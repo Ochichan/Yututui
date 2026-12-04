@@ -48,7 +48,9 @@ fn public_identity(seed: u8) -> DevicePublicIdentity {
         .find(|(existing_seed, _)| *existing_seed == seed)
         .map(|(_, recipient)| recipient.clone())
         .unwrap_or_else(|| {
-            let recipient = age::x25519::Identity::generate().to_public().to_string();
+            let recipient = crate::age_compat::generate_x25519_identity()
+                .to_public()
+                .to_string();
             recipients.push((seed, recipient.clone()));
             recipient
         });

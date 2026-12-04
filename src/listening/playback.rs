@@ -451,7 +451,7 @@ pub fn portable_track(song: &Song, local_scope: Option<&str>) -> PortableTrack {
         let mut digest = Sha256::new();
         digest.update(b"ytt-listening-local-v1\0");
         digest.update(song.video_id.as_bytes());
-        let digest = format!("{:x}", digest.finalize());
+        let digest = data_encoding::HEXLOWER.encode(&digest.finalize());
         PortableTrackKey::LocalPlaceholder {
             portable_placeholder_id: local_scope.map_or_else(
                 || format!("unbound:{digest}"),
@@ -641,7 +641,10 @@ fn local_placeholder_prefix(scope: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"ytt-listening-local-owner-v1\0");
     digest.update(scope.as_bytes());
-    format!("{:x}:", digest.finalize())
+    format!(
+        "{}:",
+        data_encoding::HEXLOWER.encode_display(&digest.finalize())
+    )
 }
 
 #[cfg(test)]

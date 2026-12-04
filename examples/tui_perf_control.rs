@@ -2000,7 +2000,7 @@ fn operation(
 
 fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)))
 }
 
 fn producer_binary_sha256() -> Result<String, String> {

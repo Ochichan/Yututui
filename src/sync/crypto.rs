@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::{BASE32_NOPAD_VISUAL, HEXLOWER};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -91,7 +91,7 @@ impl DeviceSecretMaterial {
         let device_id = device_id.into();
         validate_device_id(&device_id)?;
 
-        let age_identity = age::x25519::Identity::generate();
+        let age_identity = crate::age_compat::generate_x25519_identity();
         let seed = secure_random_bytes::<32>()?;
         let signing_key = SigningKey::from_bytes(&seed);
         if signing_key.verifying_key().is_weak() {
@@ -562,9 +562,11 @@ fn valid_vault_identifier(value: &str, max_bytes: usize) -> bool {
             .is_some_and(u8::is_ascii_alphanumeric)
 }
 
-fn parse_canonical_age_recipient(encoded: &str) -> Result<age::x25519::Recipient, VaultError> {
-    let recipient =
-        age::x25519::Recipient::from_str(encoded).map_err(|_| VaultError::InvalidAgeRecipient)?;
+fn parse_canonical_age_recipient(
+    encoded: &str,
+) -> Result<crate::age_compat::X25519Recipient, VaultError> {
+    let recipient = crate::age_compat::X25519Recipient::from_str(encoded)
+        .map_err(|_| VaultError::InvalidAgeRecipient)?;
     if recipient.to_string() != encoded {
         return Err(VaultError::InvalidAgeRecipient);
     }
@@ -672,7 +674,7 @@ fn canonical_pairing_passphrase(pairing_code: &PairingCode) -> Result<SecretStri
 
 fn parse_recipients(
     recipient_strings: &[String],
-) -> Result<Vec<age::x25519::Recipient>, VaultError> {
+) -> Result<Vec<crate::age_compat::X25519Recipient>, VaultError> {
     if recipient_strings.is_empty() {
         return Err(VaultError::MissingRecipients);
     }
@@ -751,7 +753,7 @@ fn update_framed(mac: &mut HmacSha256, domain: &[u8], payload: &[u8]) {
 
 fn encrypt_bytes_to_recipients(
     plaintext: &[u8],
-    recipients: &[age::x25519::Recipient],
+    recipients: &[crate::age_compat::X25519Recipient],
 ) -> Result<EncryptedObject, VaultError> {
     let encryptor = age::Encryptor::with_recipients(
         recipients

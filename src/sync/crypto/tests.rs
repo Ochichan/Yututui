@@ -241,7 +241,7 @@ fn pairing_code_proof_and_scrypt_seal_round_trip() {
 
 #[test]
 fn recovery_signer_is_stable_and_scoped_to_dataset() {
-    let recovery = age::x25519::Identity::generate();
+    let recovery = crate::age_compat::generate_x25519_identity();
     let first = derive_recovery_signing_key(&recovery, "dataset-a").unwrap();
     let repeated = derive_recovery_signing_key(&recovery, "dataset-a").unwrap();
     let other = derive_recovery_signing_key(&recovery, "dataset-b").unwrap();

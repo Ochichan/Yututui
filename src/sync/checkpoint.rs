@@ -558,7 +558,7 @@ mod tests {
 
     fn fixture() -> Fixture {
         let (device_one, device_one_secrets) = device("device-one");
-        let recovery_age = age::x25519::Identity::generate();
+        let recovery_age = crate::age_compat::generate_x25519_identity();
         let recovery_key = SigningKey::from_bytes(&[13_u8; 32]);
         let root = SignedMembershipRoot::create(
             "dataset-checkpoint",
