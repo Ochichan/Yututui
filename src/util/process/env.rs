@@ -21,13 +21,16 @@ pub fn apply_tokio_env(cmd: &mut TokioCommand, profile: ProcessProfile) {
 }
 
 pub(super) fn allowed_env(profile: ProcessProfile) -> Vec<(String, String)> {
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
     let mut vars = std::env::vars()
         .filter(|(k, _)| should_inherit(k, profile))
         .collect();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     augment_env(&mut vars, profile);
     vars
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn augment_env(vars: &mut Vec<(String, String)>, profile: ProcessProfile) {
     #[cfg(target_os = "macos")]
     augment_macos_path(vars, profile);
@@ -45,8 +48,6 @@ pub(super) fn augment_env(vars: &mut Vec<(String, String)>, profile: ProcessProf
             ensure_var(vars, "MALLOC_MMAP_THRESHOLD_", "131072");
             ensure_var(vars, "MALLOC_TRIM_THRESHOLD_", "131072");
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let _ = ensure_var;
     }
 }
 

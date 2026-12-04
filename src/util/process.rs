@@ -7,8 +7,10 @@ use std::process::{Command as StdCommand, ExitStatus, Stdio};
 use std::time::Duration;
 
 mod env;
+#[cfg(all(test, target_os = "macos"))]
+use env::allowed_env;
 #[cfg(test)]
-use env::{allowed_env, should_inherit};
+use env::should_inherit;
 pub use env::{apply_std_env, apply_tokio_env};
 
 use anyhow::{Context, Result, bail};

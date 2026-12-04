@@ -999,7 +999,7 @@ fn managed_candidate(cfg: &ToolsConfig) -> Option<PathBuf> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn select_candidates(
     managed: Option<PathBuf>,
     system: Option<PathBuf>,
