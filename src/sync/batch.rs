@@ -560,14 +560,18 @@ mod tests {
             name: "Device A".to_owned(),
             revoked: false,
             public_identity: Some(DevicePublicIdentity {
-                age_recipient: age::x25519::Identity::generate().to_public().to_string(),
+                age_recipient: crate::age_compat::generate_x25519_identity()
+                    .to_public()
+                    .to_string(),
                 ed25519_verifying_key: base64url_encode(signing_key.verifying_key().as_bytes()),
             }),
         };
         let recovery_signing_key = SigningKey::from_bytes(&[9_u8; 32]);
         let root = SignedMembershipRoot::create(
             "dataset-a",
-            age::x25519::Identity::generate().to_public().to_string(),
+            crate::age_compat::generate_x25519_identity()
+                .to_public()
+                .to_string(),
             &recovery_signing_key,
             device.clone(),
         )
@@ -1103,7 +1107,9 @@ mod tests {
             name: "Device B".to_owned(),
             revoked: false,
             public_identity: Some(DevicePublicIdentity {
-                age_recipient: age::x25519::Identity::generate().to_public().to_string(),
+                age_recipient: crate::age_compat::generate_x25519_identity()
+                    .to_public()
+                    .to_string(),
                 ed25519_verifying_key: base64url_encode(second_key.verifying_key().as_bytes()),
             }),
         };

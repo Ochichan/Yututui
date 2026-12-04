@@ -261,7 +261,7 @@ struct CheckpointJournalRecord {
 fn journal_checksum(payload: &CheckpointJournalPayload) -> std::io::Result<String> {
     let bytes = serde_json::to_vec(payload).map_err(std::io::Error::other)?;
     let digest = Sha256::digest(bytes);
-    Ok(format!("{digest:x}"))
+    Ok(data_encoding::HEXLOWER.encode(&digest))
 }
 
 fn checkpoint_journal_path(job_id: &str) -> Option<PathBuf> {

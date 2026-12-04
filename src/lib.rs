@@ -4,6 +4,7 @@
 //! it. It is NOT a stable public API: no semver guarantees apply to anything in here —
 //! this crate ships binaries, not a library surface.
 
+mod age_compat;
 pub mod ai;
 pub mod api;
 pub mod app;

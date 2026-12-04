@@ -544,7 +544,7 @@ mod windows_launcher {
     fn sha256_file(path: &Path) -> Result<String, String> {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("read {} for SHA-256: {error}", path.display()))?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        Ok(data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)))
     }
 
     fn write_atomic_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {

@@ -223,7 +223,7 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(data_encoding::HEXLOWER.encode(&hasher.finalize()))
 }
 
 pub async fn inspect_binary(path: &Path) -> Result<BinaryInspection, String> {
@@ -816,7 +816,10 @@ async fn download_to_temp(
     if let Err(e) = tmp.file_mut().sync_all().await {
         return Err(format!("cannot write {}: {e}", tmp.path().display()));
     }
-    Ok((tmp.finish(), format!("{:x}", hasher.finalize())))
+    Ok((
+        tmp.finish(),
+        data_encoding::HEXLOWER.encode(&hasher.finalize()),
+    ))
 }
 
 /// Make the verified temp file executable and atomically move it into place.

@@ -65,7 +65,7 @@ impl RecoveryKit {
         let dataset_id = dataset_id.into();
         validate_dataset_id(&dataset_id)?;
         validate_endpoint(endpoint.as_deref())?;
-        let recovery_identity = age::x25519::Identity::generate();
+        let recovery_identity = crate::age_compat::generate_x25519_identity();
         Self::from_identity(dataset_id, recovery_identity, endpoint)
     }
 
