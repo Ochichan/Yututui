@@ -145,6 +145,8 @@ For guided setup, enable **Beginner Mode** in Settings → General. The next lau
 
 ## Resource use
 
+See the [1.8.1 local-playback baseline](docs/performance/1.8.1/README.md) for CPU, dirty memory, startup, input and seek measurements on macOS and NixOS.
+
 Measured on 2026-09-30 with official ytt 1.7.7 binaries. Album art and all animations were off. Each state used a separate profile and a 100×30 terminal, with 30 seconds of warmup followed by about 60 seconds of sampling at 1 Hz, repeated three times.
 
 The first table covers the main `ytt` TUI process. The second includes its guardian and mpv. CPU values are time-weighted means; one fully occupied logical core is 100%. RSS is resident memory, and 1 MiB is 1,048,576 bytes.

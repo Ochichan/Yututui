@@ -1,0 +1,89 @@
+{
+  "git_commit": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "input_sha256": {
+    "Cargo.toml": "46593adb469e0667e2c8dd22ea90dbd9918b9efde5c14f5b0bf1c248cfc03afe",
+    "Cargo.lock": "3a2de406785262edf74ca9f3fc5f63b24ab19bc57ba52e672e9a7a4eeb116b8b",
+    "flake.lock": "d09429301f88f348b7cbe8de2356bf024efa15063585c21c558afb515c3e77f5",
+    "examples/tui_render_perf.rs": "9e33a1d233bcef6d1622dea6eeef3dfa0656bc0b433872987de9c265775651cd",
+    "scripts/tui-perf-scenarios.json": "da787d3371f08d85fd1ba1a8f316d7342c75f0ebd66008ff575829a306eb3268"
+  },
+  "nixpkgs_revision": "e73de5be04e0eff4190a1432b946d469c794e7b4",
+  "release_profile": {
+    "opt-level": "s",
+    "lto": "fat",
+    "codegen-units": 1,
+    "panic": "abort",
+    "strip": "symbols"
+  },
+  "features": "default",
+  "render_per_host": {
+    "independent_runs_per_case": 7,
+    "batches_per_run": 20,
+    "draws_per_batch": 200,
+    "size_cells": [
+      "100x30",
+      "160x50"
+    ],
+    "four_selected_cases": true
+  },
+  "fixture": {
+    "format": "PCM s16le WAV",
+    "sample_rate_hz": 8000,
+    "channels": 1,
+    "duration_s": 1200,
+    "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206"
+  },
+  "machines": {
+    "mac": {
+      "os": "macOS 27.3",
+      "arch": "arm64",
+      "cpu": "Apple M5 Pro",
+      "logical_cpus": 18,
+      "memory_bytes": 68719476736,
+      "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+      "versions": {
+        "mpv": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects",
+        "yt-dlp": "2026.10.26",
+        "tmux": "tmux 3.8",
+        "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+      },
+      "ytt_sha256": "b4e8bb4194cd83d2f1c30c69bf147c2ccf978b36005fea5fd299408699aac2fb",
+      "ytt_bytes": 15294240,
+      "render_sha256": "f84670f34556609fc704ce684049dbeaacfdaeaf72e96e9f251a4001a04e0d4d"
+    },
+    "mini": {
+      "os": "NixOS 27.05 (Axolotl)",
+      "arch": "x86_64",
+      "cpu": "AMD Ryzen 5 7530U with Radeon Graphics",
+      "logical_cpus": 12,
+      "memory_bytes": 14566551552,
+      "rustc": "rustc 1.95.0 (59807616e 2026-04-14) (built from a source tarball)",
+      "versions": {
+        "mpv": "mpv v0.41.0 Copyright \u00a9 2000-2025 mpv/MPlayer/mplayer2 projects",
+        "yt-dlp": "2026.06.09",
+        "tmux": "tmux 3.6a",
+        "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers"
+      },
+      "ytt_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034",
+      "ytt_bytes": 20254216,
+      "render_sha256": "ddb8ad025933474777de5252677f8a1fe21d2c82e98d38c5fd9825dc7151fae7"
+    },
+    "gram": {
+      "os": "NixOS 27.05 (Axolotl)",
+      "arch": "x86_64",
+      "cpu": "13th Gen Intel(R) Core(TM) i5-1340P",
+      "logical_cpus": 16,
+      "memory_bytes": 16461533184,
+      "rustc": "rustc 1.95.0 (59807616e 2026-04-14) (built from a source tarball)",
+      "versions": {
+        "mpv": "mpv v0.41.0 Copyright \u00a9 2000-2025 mpv/MPlayer/mplayer2 projects",
+        "yt-dlp": "2026.06.09",
+        "tmux": "tmux 3.6a",
+        "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers"
+      },
+      "ytt_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034",
+      "ytt_bytes": 20254216,
+      "render_sha256": "ddb8ad025933474777de5252677f8a1fe21d2c82e98d38c5fd9825dc7151fae7"
+    }
+  }
+}
