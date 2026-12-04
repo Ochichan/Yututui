@@ -939,7 +939,7 @@ fn validate_device_public_identity(
 ) -> Result<(), PersonalStateError> {
     let recipient = identity
         .age_recipient
-        .parse::<age::x25519::Recipient>()
+        .parse::<crate::age_compat::X25519Recipient>()
         .map_err(|_| PersonalStateError::InvalidOperation("invalid age X25519 recipient"))?;
     if recipient.to_string() != identity.age_recipient {
         return Err(PersonalStateError::InvalidOperation(

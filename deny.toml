@@ -14,8 +14,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained as a standalone crate (merged into zbus 6), via zbus 5.16 from mpris-server 0.10 (Linux MPRIS) and notify-rust 4.18 (Linux notifications); both latest releases still require zbus ^5. Remove when both move to zbus 6. Review 2027-01" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained (merged into zbus 6), same zbus 5 path as RUSTSEC-2026-0370. Remove when mpris-server and notify-rust move to zbus 6. Review 2027-01" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained (merged into zbus 6), same zbus 5 path as RUSTSEC-2026-0370. Remove when mpris-server and notify-rust move to zbus 6. Review 2027-01" },
-    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained, via i18n-config 0.4.8 in age 0.12.1's localized error strings; age and i18n-config have no newer release. Remove when age drops it. Review 2027-01" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing side channels, via p256 0.13 in age 0.12.1 (latest). The app only uses age x25519 and scrypt recipients, never p256 tag recipients, so the affected arithmetic is not reached. Remove when age moves to crypto-bigint >=0.7.6. Review 2027-01" },
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained, via i18n-config 0.4.8 in age 0.13's localized error strings. Remove when age drops it. Review 2027-01" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, via ytmapi-rs 0.3.2 (latest ytmapi-rs 0.3.4 still requires chrono ^0.4.44); RUSTSEC lists no safe upgrade. Remove when ytmapi-rs migrates off chrono. Review 2027-01" },
 ]
 yanked = "warn"
@@ -42,15 +41,11 @@ wildcards = "allow"
 highlight = "all"
 skip = [
     { crate = "block-buffer@0.12.1", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
-    { crate = "chacha20@0.9.1", reason = "age 0.12 uses chacha20poly1305 0.10 while ytmapi's rand 0.10 uses chacha20 0.10; remove when upstream converges. Review 2026-10." },
-    { crate = "const-oid@0.9.6", reason = "age 0.12's unconditional P-256/HPKE graph has not migrated to the const-oid used by the existing digest graph. Review 2026-10." },
-    { crate = "cpufeatures@0.3.0", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "crypto-common@0.2.2", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "digest@0.11.3", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "getrandom@0.2.17", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "getrandom@0.3.4", reason = "rand 0.9 consumers stay on getrandom 0.3 while rand 0.10/ytmapi moved to 0.4; remove when upstream converges. Review 2026-11." },
     { crate = "hashbrown@0.16.1", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
-    { crate = "hybrid-array@0.2.3", reason = "age 0.12's ML-KEM graph uses hybrid-array 0.2 while the existing digest graph uses 0.4. Review 2026-10." },
     { crate = "linux-raw-sys@0.4.15", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "r-efi@5.3.0", reason = "Follows getrandom 0.3's UEFI graph; getrandom 0.4 uses r-efi 6. Review 2026-11." },
     { crate = "rand@0.8.6", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
@@ -58,11 +53,10 @@ skip = [
     { crate = "rand_core@0.6.4", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "rand_core@0.9.5", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "rustix@0.38.44", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
-    { crate = "sha2@0.11.0", reason = "age 0.12's rust-embed i18n helper uses sha2 0.11 while age crypto and the application use 0.10. Review 2026-10." },
     { crate = "syn@2.0.118", reason = "serde_derive 1.0.229 moved to syn 3 while the rest of the proc-macro graph is on syn 2; remove when upstream converges. Review 2026-11." },
     { crate = "thiserror@1.0.69", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "thiserror-impl@1.0.69", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
-    { crate = "toml@0.5.11", reason = "age 0.12's i18n macros use find-crate with toml 0.5 while embed-resource uses toml 1. Review 2026-10." },
+    { crate = "toml@0.5.11", reason = "age 0.13's i18n macros use find-crate with toml 0.5 while embed-resource uses toml 1. Review 2026-10." },
     { crate = "windows@0.61.3", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "windows-collections@0.2.0", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
     { crate = "windows-core@0.61.2", reason = "Transitive upstream graph convergence for 1.6.24; new duplicate crates must fail." },
