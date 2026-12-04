@@ -121,13 +121,6 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         return render_handle(frame, app, area, video_id);
     }
     let value = delay_label(app);
-    let expanded_w = 9usize + value.as_str().width();
-    if expanded_w > usize::from(area.width) {
-        return render_handle(frame, app, area, video_id);
-    }
-
-    let width = expanded_w as u16;
-    let rect = Rect::new(area.right() - width, area.bottom() - 1, width, 1);
     let base = Style::default()
         .fg(app.theme.color(R::TextMuted))
         .bg(app.theme.color(R::Background));
@@ -135,9 +128,7 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         .fg(app.theme.color(R::Accent))
         .bg(app.theme.color(R::Background))
         .add_modifier(Modifier::BOLD);
-    let buf = frame.buffer_mut();
-    let mut x = rect.x;
-    for (text, style) in [
+    let segments = [
         ("[ ", base),
         ("−", accent),
         (" ", base),
@@ -145,7 +136,17 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         (" ", base),
         ("+", accent),
         (" ]", base),
-    ] {
+    ];
+    let expanded_w: usize = segments.iter().map(|(text, _)| text.width()).sum();
+    if expanded_w > usize::from(area.width) {
+        return render_handle(frame, app, area, video_id);
+    }
+
+    let width = expanded_w as u16;
+    let rect = Rect::new(area.right() - width, area.bottom() - 1, width, 1);
+    let buf = frame.buffer_mut();
+    let mut x = rect.x;
+    for (text, style) in segments {
         let (next_x, truncated) = write_paragraph_text(buf, x, rect.y, rect.right(), text, style);
         x = next_x;
         if truncated {

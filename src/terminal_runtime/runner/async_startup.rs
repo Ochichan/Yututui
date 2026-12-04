@@ -124,23 +124,32 @@ pub(super) fn apply_startup_outcome(
     outcome: AsyncStartupOutcome,
     tools_cfg: &config::ToolsConfig,
     persistence_read_only: bool,
-) {
+) -> Vec<app::Cmd> {
+    let mut follow_up_cmds = Vec::new();
     if let Some(scanned) = outcome.scanned_downloads {
-        let scan_truncated = scanned.truncated;
-        let scan_limit = scanned.limit;
-        app.library_ui.downloaded_rev = app.library_ui.downloaded_rev.wrapping_add(1);
-        app.library_ui.downloaded = app.enrich_downloads(scanned.songs);
-        if scan_truncated && !persistence_read_only && app.status.text.is_empty() {
-            app.status.text = format!(
-                "{} {scan_limit} {}",
-                crate::t!("Showing first", "처음", "先頭"),
-                crate::t!(
-                    "download files; more are hidden",
-                    "개 다운로드 파일만 표시됨; 일부는 숨김",
-                    "件のダウンロードファイルのみ表示; 一部は非表示"
-                )
-            );
-            app.dirty = true;
+        if app.library_ui.downloaded_rev == 0 {
+            let scan_truncated = scanned.truncated;
+            let scan_limit = scanned.limit;
+            app.library_ui.downloaded_rev = app.library_ui.downloaded_rev.wrapping_add(1);
+            app.library_ui.downloaded = app.enrich_downloads(scanned.songs);
+            if scan_truncated && !persistence_read_only && app.status.text.is_empty() {
+                app.status.text = format!(
+                    "{} {scan_limit} {}",
+                    crate::t!("Showing first", "처음", "先頭"),
+                    crate::t!(
+                        "download files; more are hidden",
+                        "개 다운로드 파일만 표시됨; 일부는 숨김",
+                        "件のダウンロードファイルのみ表示; 一部は非表示"
+                    )
+                );
+                app.dirty = true;
+            }
+        } else {
+            // A deletion, completed download, or manual rescan updated `downloaded` while the
+            // startup scan was in flight. Preserve those newer edits and schedule a fresh scan.
+            follow_up_cmds.push(app::Cmd::Data(app::DataCmd::ScanDownloads(
+                app.config.effective_download_dir(),
+            )));
         }
     }
 
@@ -209,4 +218,5 @@ pub(super) fn apply_startup_outcome(
             app.dirty = true;
         }
     }
+    follow_up_cmds
 }

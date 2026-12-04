@@ -952,12 +952,14 @@ pub async fn run(
                         break 'owner;
                     }
                     if let Some(outcome) = outcome {
-                        apply_startup_outcome(
+                        for cmd in apply_startup_outcome(
                             &mut app,
                             outcome,
                             &tools_cfg,
                             persistence_read_only,
-                        );
+                        ) {
+                            handles.dispatch(&mut app, cmd);
+                        }
                     }
                     startup.mark("deps_checked");
                     if !persistence_read_only {

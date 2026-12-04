@@ -51,7 +51,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.style(R::BorderPrimary));
-    if theme.color(R::TextPrimary) != app.theme.color(R::TextPrimary) {
+    if theme.style(R::TextPrimary) != app.theme.style(R::TextPrimary) {
         block = block.style(theme.style(R::TextPrimary));
     }
     let inner = block.inner(area);

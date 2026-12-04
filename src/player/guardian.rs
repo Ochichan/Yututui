@@ -10,9 +10,7 @@ use std::process::{Child, Stdio};
 #[cfg(windows)]
 use std::sync::Arc;
 #[cfg(unix)]
-use std::sync::atomic::AtomicBool;
-#[cfg(unix)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 #[cfg(any(not(unix), test))]
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -44,13 +42,17 @@ const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(any(not(unix), test))]
 const CHILD_POLL: Duration = Duration::from_millis(50);
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(not(unix))]
 const PROBE_OUTPUT_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Set only by the hidden guardian's minimal SIGTERM handler. The owner sends SIGTERM instead of
 /// killing the guardian so the process which owns mpv always remains alive long enough to reap it.
 #[cfg(unix)]
 static GUARDIAN_TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Process-lifetime nonblocking self-pipe fds (FD_CLOEXEC) so SIGTERM wakes kqueue/poll immediately.
+#[cfg(unix)]
+static GUARDIAN_WAKE_READ_FD: AtomicI32 = AtomicI32::new(-1);
+#[cfg(unix)]
+static GUARDIAN_WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// mpv's input IPC client is bidirectional and may emit events even though the guardian sends no
 /// commands. Drain continuously so a long session can never fill the socket buffer and stall mpv.
@@ -516,14 +518,40 @@ fn start_guardian(mut request: GuardianRequest, long_lived: bool) -> Result<Pend
 
 #[cfg(unix)]
 unsafe extern "C" fn guardian_sigterm_handler(_signal: libc::c_int) {
-    // AtomicBool is lock-free on supported Unix targets. The handler deliberately performs no
-    // allocation, logging, locking, or process management; the normal supervision loop reaps mpv.
+    // AtomicBool/AtomicI32 are lock-free on supported Unix targets, and write(2) on a nonblocking
+    // self-pipe is POSIX async-signal-safe, waking kqueue/poll without a check-before-wait race.
     GUARDIAN_TERMINATION_REQUESTED.store(true, Ordering::SeqCst);
+    let wake_fd = GUARDIAN_WAKE_WRITE_FD.load(Ordering::Acquire);
+    if wake_fd >= 0 {
+        let byte = 1u8;
+        // SAFETY: `wake_fd` is a process-lifetime nonblocking pipe write end installed before the
+        // signal handler and never closed during supervision.
+        let _ = unsafe { libc::write(wake_fd, (&byte as *const u8).cast(), 1) };
+    }
 }
 
 #[cfg(unix)]
 fn install_guardian_sigterm_handler() -> std::io::Result<()> {
     GUARDIAN_TERMINATION_REQUESTED.store(false, Ordering::SeqCst);
+    if GUARDIAN_WAKE_WRITE_FD.load(Ordering::Acquire) < 0 {
+        let mut fds = [-1 as libc::c_int; 2];
+        // SAFETY: `fds` is a valid 2-element array for pipe(2). Both ends are marked CLOEXEC and
+        // O_NONBLOCK before the signal handler is armed so children never inherit them.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+            for fd in fds {
+                set_nonblocking_fd(fd);
+                // SAFETY: `fd` was just created by pipe(2).
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                    }
+                }
+            }
+            GUARDIAN_WAKE_READ_FD.store(fds[0], Ordering::Release);
+            GUARDIAN_WAKE_WRITE_FD.store(fds[1], Ordering::Release);
+        }
+    }
     // SAFETY: the zeroed action is fully initialized below before registration. The callback has
     // C ABI and static lifetime, and its body is async-signal-safe.
     unsafe {
@@ -735,6 +763,7 @@ fn supervise_unix_event_driven_inner(
 
     let stdin_fd = owner_stdin.as_raw_fd();
     let lease_fd = mpv_lease.as_raw_fd();
+    let wake_fd = GUARDIAN_WAKE_READ_FD.load(Ordering::Acquire);
     set_nonblocking_fd(stdin_fd);
     set_nonblocking_fd(lease_fd);
     let mut probe_fd = probe_stdout.as_ref().map(|(s, _, _)| s.as_raw_fd());
@@ -763,52 +792,55 @@ fn supervise_unix_event_driven_inner(
         if raw >= 0 {
             // SAFETY: `raw` is a newly created kqueue descriptor uniquely owned here.
             let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
-            let mut changes = [libc::kevent {
+            let empty_ev = libc::kevent {
                 ident: 0,
                 filter: 0,
                 flags: 0,
                 fflags: 0,
                 data: 0,
                 udata: std::ptr::null_mut(),
-            }; 4];
+            };
+            let mut changes = [empty_ev; 5];
             changes[0] = libc::kevent {
                 ident: child.id() as usize,
                 filter: libc::EVFILT_PROC,
                 flags: libc::EV_ADD | libc::EV_ONESHOT,
                 fflags: libc::NOTE_EXIT,
-                data: 0,
-                udata: std::ptr::null_mut(),
+                ..empty_ev
             };
             changes[1] = libc::kevent {
                 ident: stdin_fd as usize,
                 filter: libc::EVFILT_READ,
                 flags: libc::EV_ADD,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
+                ..empty_ev
             };
             changes[2] = libc::kevent {
                 ident: lease_fd as usize,
                 filter: libc::EVFILT_READ,
                 flags: libc::EV_ADD,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
+                ..empty_ev
             };
             let mut n = 3;
+            if wake_fd >= 0 {
+                changes[n as usize] = libc::kevent {
+                    ident: wake_fd as usize,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_ADD,
+                    ..empty_ev
+                };
+                n += 1;
+            }
             if let Some(fd) = probe_fd {
-                changes[3] = libc::kevent {
+                changes[n as usize] = libc::kevent {
                     ident: fd as usize,
                     filter: libc::EVFILT_READ,
                     flags: libc::EV_ADD,
-                    fflags: 0,
-                    data: 0,
-                    udata: std::ptr::null_mut(),
+                    ..empty_ev
                 };
-                n = 4;
+                n += 1;
             }
             // SAFETY: all fds and direct child pid are valid for this scope.
-            let _ = unsafe {
+            let rc = unsafe {
                 libc::kevent(
                     owned.as_raw_fd(),
                     changes.as_ptr(),
@@ -818,7 +850,7 @@ fn supervise_unix_event_driven_inner(
                     std::ptr::null(),
                 )
             };
-            Some(owned)
+            if rc >= 0 { Some(owned) } else { None }
         } else {
             None
         }
@@ -829,33 +861,50 @@ fn supervise_unix_event_driven_inner(
     let mut lease_eof = false;
     let mut scratch = [0u8; 4096];
 
+    enum ProbeDrain {
+        Active,
+        Eof,
+        Overflow,
+        ReadError(std::io::Error),
+    }
+
     let drain_probe =
         |probe_stdout: &mut Option<(&mut std::process::ChildStdout, &mut Vec<u8>, usize)>,
          probe_fd: &mut Option<std::os::fd::RawFd>,
-         scratch: &mut [u8; 4096]| {
-            if let Some((reader, out, stdout_max)) = probe_stdout.as_mut() {
-                let limit = stdout_max.saturating_add(1);
-                loop {
-                    match reader.read(scratch) {
-                        Ok(0) => {
+         scratch: &mut [u8; 4096]|
+         -> ProbeDrain {
+            let Some((reader, out, stdout_max)) = probe_stdout.as_mut() else {
+                *probe_fd = None;
+                return ProbeDrain::Eof;
+            };
+            let limit = stdout_max.saturating_add(1);
+            for _ in 0..16 {
+                match reader.read(scratch) {
+                    Ok(0) => {
+                        *probe_fd = None;
+                        return ProbeDrain::Eof;
+                    }
+                    Ok(n) => {
+                        let take = limit.saturating_sub(out.len()).min(n);
+                        if take > 0 {
+                            out.extend_from_slice(&scratch[..take]);
+                        }
+                        if out.len() > *stdout_max {
                             *probe_fd = None;
-                            break;
+                            return ProbeDrain::Overflow;
                         }
-                        Ok(n) => {
-                            let take = limit.saturating_sub(out.len()).min(n);
-                            if take > 0 {
-                                out.extend_from_slice(&scratch[..take]);
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => {
-                            *probe_fd = None;
-                            break;
-                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        return ProbeDrain::Active;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        *probe_fd = None;
+                        return ProbeDrain::ReadError(e);
                     }
                 }
             }
+            ProbeDrain::Active
         };
 
     #[cfg(target_os = "macos")]
@@ -936,18 +985,29 @@ fn supervise_unix_event_driven_inner(
             }
         }
 
-        // Drain probe stdout non-blockingly if active.
-        if probe_fd.is_some() {
-            let prev_fd = probe_fd;
-            drain_probe(probe_stdout, &mut probe_fd, &mut scratch);
-            #[cfg(target_os = "macos")]
-            if probe_fd.is_none()
-                && let Some(fd) = prev_fd
-            {
-                remove_kq_read(&kq, fd);
+        // Drain probe stdout non-blockingly if active (bounded per pass; fail fast on overflow).
+        if let Some(prev_fd) = probe_fd {
+            match drain_probe(probe_stdout, &mut probe_fd, &mut scratch) {
+                ProbeDrain::Active => {}
+                ProbeDrain::Eof => {
+                    #[cfg(target_os = "macos")]
+                    remove_kq_read(&kq, prev_fd);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = prev_fd;
+                }
+                ProbeDrain::Overflow => {
+                    child
+                        .terminate_and_wait()
+                        .context("reap protected mpv after probe output overflow")?;
+                    bail!("mpv probe output exceeded its bound");
+                }
+                ProbeDrain::ReadError(err) => {
+                    child
+                        .terminate_and_wait()
+                        .context("reap protected mpv after probe stdout error")?;
+                    return Err(err).context("read protected mpv probe output");
+                }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = prev_fd;
         }
 
         if let Some(success) = process::child_exit_without_reap(child.child())
@@ -955,7 +1015,37 @@ fn supervise_unix_event_driven_inner(
         {
             let status = child.reap_exited().context("reap protected mpv")?;
             debug_assert_eq!(status.success(), success);
-            drain_probe(probe_stdout, &mut probe_fd, &mut scratch);
+            // Allow a bounded final drain after reap so a normal pipe EOF completes, while an
+            // escaped descendant keeping stdout open fails closed instead of returning partial output.
+            if probe_fd.is_some() {
+                let drain_deadline = Instant::now() + PROBE_OUTPUT_JOIN_TIMEOUT;
+                loop {
+                    match drain_probe(probe_stdout, &mut probe_fd, &mut scratch) {
+                        ProbeDrain::Eof => break,
+                        ProbeDrain::Overflow => bail!("mpv probe output exceeded its bound"),
+                        ProbeDrain::ReadError(err) => {
+                            return Err(err).context("read protected mpv probe output");
+                        }
+                        ProbeDrain::Active => {
+                            let Some(fd) = probe_fd else { break };
+                            let rem = drain_deadline.saturating_duration_since(Instant::now());
+                            if rem.is_zero() {
+                                bail!(
+                                    "mpv probe output remained open after the protected process tree exited"
+                                );
+                            }
+                            let mut pfd = libc::pollfd {
+                                fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            let wait_ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+                            // SAFETY: `pfd.fd` is an open stdout pipe descriptor owned in this scope.
+                            let _ = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                        }
+                    }
+                }
+            }
             return Ok(Some(status.success()));
         }
 
@@ -994,7 +1084,7 @@ fn supervise_unix_event_driven_inner(
                 fflags: 0,
                 data: 0,
                 udata: std::ptr::null_mut(),
-            }; 4];
+            }; 5];
             // SAFETY: valid kqueue fd, event buffer, and timespec.
             let _ = unsafe {
                 libc::kevent(
@@ -1002,7 +1092,7 @@ fn supervise_unix_event_driven_inner(
                     std::ptr::null(),
                     0,
                     events.as_mut_ptr(),
-                    4,
+                    5,
                     &ts,
                 )
             };
@@ -1013,12 +1103,16 @@ fn supervise_unix_event_driven_inner(
             fd: -1,
             events: libc::POLLIN,
             revents: 0,
-        }; 4];
+        }; 5];
         let mut nfds = 0usize;
         fds[nfds].fd = stdin_fd;
         nfds += 1;
         if !lease_eof {
             fds[nfds].fd = lease_fd;
+            nfds += 1;
+        }
+        if wake_fd >= 0 {
+            fds[nfds].fd = wake_fd;
             nfds += 1;
         }
         if let Some(fd) = probe_fd {

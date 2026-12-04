@@ -38,8 +38,11 @@ const HEADLESS_AUDIO_FLAGS: &[&str] = &[
 ];
 const HEADLESS_AUDIO_CACHE_KEY: &str = "__yututui_headless_audio_v1";
 
-static FLAG_CACHE: Mutex<Option<HashMap<(String, String), bool>>> = Mutex::new(None);
-static LIFELINE_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+type BinaryKey = (String, Option<super::mpv_probe_cache::BinaryStamp>);
+
+static FLAG_CACHE: Mutex<Option<HashMap<(BinaryKey, String), bool>>> = Mutex::new(None);
+static LIFELINE_CACHE: Mutex<Option<(BinaryKey, bool)>> = Mutex::new(None);
+static BATCH_REJECTED: Mutex<Option<BinaryKey>> = Mutex::new(None);
 static WARM_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
 const MODERN_CACHE_FLAGS: &[&str] = &[
@@ -48,31 +51,45 @@ const MODERN_CACHE_FLAGS: &[&str] = &[
     "--cache-on-disk=no",
 ];
 
-fn cache_flag_in_memory(program: &str, flag: &str, supported: bool) {
-    let mut cache = FLAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(HashMap::new)
-        .insert((program.to_owned(), flag.to_owned()), supported);
+fn binary_key(program: &str, stamp: &Option<super::mpv_probe_cache::BinaryStamp>) -> BinaryKey {
+    (program.to_owned(), stamp.clone())
 }
 
-fn lookup_flag_in_memory(program: &str, flag: &str) -> Option<bool> {
+fn cache_flag_in_memory(key: &BinaryKey, flag: &str, supported: bool) {
     let mut cache = FLAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache
         .get_or_insert_with(HashMap::new)
-        .get(&(program.to_owned(), flag.to_owned()))
+        .insert((key.clone(), flag.to_owned()), supported);
+}
+
+fn lookup_flag_in_memory(key: &BinaryKey, flag: &str) -> Option<bool> {
+    let mut cache = FLAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(HashMap::new)
+        .get(&(key.clone(), flag.to_owned()))
         .copied()
 }
 
-fn cache_lifeline_in_memory(program: &str, supported: bool) {
+fn cache_lifeline_in_memory(key: &BinaryKey, supported: bool) {
     let mut cached = LIFELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *cached = Some((program.to_owned(), supported));
+    *cached = Some((key.clone(), supported));
 }
 
-fn lookup_lifeline_in_memory(program: &str) -> Option<bool> {
+fn lookup_lifeline_in_memory(key: &BinaryKey) -> Option<bool> {
     let cached = LIFELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cached
         .as_ref()
-        .and_then(|(cached_program, supported)| (cached_program == program).then_some(*supported))
+        .and_then(|(cached_key, supported)| (cached_key == key).then_some(*supported))
+}
+
+fn batch_was_rejected(key: &BinaryKey) -> bool {
+    let rejected = BATCH_REJECTED.lock().unwrap_or_else(|e| e.into_inner());
+    rejected.as_ref() == Some(key)
+}
+
+fn record_batch_rejected(key: &BinaryKey) {
+    let mut rejected = BATCH_REJECTED.lock().unwrap_or_else(|e| e.into_inner());
+    *rejected = Some(key.clone());
 }
 
 /// Probe `lifeline`, `--stream-record=`, `--media-controls=no`, modern packet-cache flags, and
@@ -83,28 +100,22 @@ fn lookup_lifeline_in_memory(program: &str) -> Option<bool> {
 pub fn warm_startup_probes(check_stream_record: bool) -> bool {
     let _probe_guard = WARM_PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let program = crate::tools::mpv_program();
-    if lookup_lifeline_in_memory(&program).is_some()
-        && let Some(sr_ok) = lookup_flag_in_memory(&program, "--stream-record=")
-        && lookup_flag_in_memory(&program, "--media-controls=no").is_some()
-        && lookup_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY).is_some()
+    if !crate::deps::on_path(&program) {
+        return false;
+    }
+    let stamp = super::mpv_probe_cache::capture_stamp(&program);
+    let key = binary_key(&program, &stamp);
+    if lookup_lifeline_in_memory(&key).is_some()
+        && let Some(sr_ok) = lookup_flag_in_memory(&key, "--stream-record=")
+        && lookup_flag_in_memory(&key, "--media-controls=no").is_some()
+        && lookup_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY).is_some()
         && MODERN_CACHE_FLAGS
             .iter()
-            .all(|flag| lookup_flag_in_memory(&program, flag).is_some())
+            .all(|flag| lookup_flag_in_memory(&key, flag).is_some())
     {
         return check_stream_record && sr_ok;
     }
-    if !crate::deps::on_path(&program) {
-        cache_lifeline_in_memory(&program, false);
-        cache_flag_in_memory(&program, "--stream-record=", false);
-        cache_flag_in_memory(&program, "--media-controls=no", false);
-        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, false);
-        for &flag in MODERN_CACHE_FLAGS {
-            cache_flag_in_memory(&program, flag, false);
-        }
-        return false;
-    }
 
-    let stamp = super::mpv_probe_cache::capture_stamp(&program);
     if let Some(ref stamp) = stamp
         && let Some((lifeline, flags)) = super::mpv_probe_cache::lookup_all(stamp)
         && let Some(lifeline_ok) = lifeline
@@ -115,57 +126,64 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
             .iter()
             .all(|flag| flags.contains_key(*flag))
     {
-        cache_lifeline_in_memory(&program, lifeline_ok);
-        cache_flag_in_memory(&program, "--stream-record=", sr_ok);
-        cache_flag_in_memory(&program, "--media-controls=no", mc_ok);
-        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, headless_ok);
+        cache_lifeline_in_memory(&key, lifeline_ok);
+        cache_flag_in_memory(&key, "--stream-record=", sr_ok);
+        cache_flag_in_memory(&key, "--media-controls=no", mc_ok);
+        cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, headless_ok);
         for &flag in MODERN_CACHE_FLAGS {
-            cache_flag_in_memory(&program, flag, flags[flag]);
+            cache_flag_in_memory(&key, flag, flags[flag]);
         }
         return check_stream_record && sr_ok;
     }
 
-    // Fast path: modern mpv (>= 0.39) accepts every flag together in a single spawn.
-    let mut args = Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + MODERN_CACHE_FLAGS.len() + 4);
-    args.push("--no-config".to_owned());
-    args.push("--stream-record=".to_owned());
-    args.push("--media-controls=no".to_owned());
-    for &flag in MODERN_CACHE_FLAGS {
-        args.push(flag.to_owned());
-    }
-    for &flag in HEADLESS_AUDIO_FLAGS {
-        args.push(flag.to_owned());
-    }
-    args.push("--version".to_owned());
-
-    if let Ok(out) =
-        super::guardian::probe(&program, args, std::time::Duration::from_secs(5), 64 * 1024)
-        && out.exited
-        && out.success
-    {
-        cache_lifeline_in_memory(&program, true);
-        cache_flag_in_memory(&program, "--stream-record=", true);
-        cache_flag_in_memory(&program, "--media-controls=no", true);
-        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, true);
+    if !batch_was_rejected(&key) {
+        // Fast path: modern mpv (>= 0.39) accepts every flag together in a single spawn.
+        let mut args =
+            Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + MODERN_CACHE_FLAGS.len() + 4);
+        args.push("--no-config".to_owned());
+        args.push("--stream-record=".to_owned());
+        args.push("--media-controls=no".to_owned());
         for &flag in MODERN_CACHE_FLAGS {
-            cache_flag_in_memory(&program, flag, true);
+            args.push(flag.to_owned());
         }
-        if let Some(ref stamp) = stamp {
-            super::mpv_probe_cache::store_batch(
-                &program,
-                stamp,
-                Some(true),
-                &[
-                    ("--stream-record=", true),
-                    ("--media-controls=no", true),
-                    (HEADLESS_AUDIO_CACHE_KEY, true),
-                    ("--demuxer-cache-dir=.", true),
-                    ("--demuxer-cache-unlink-files=immediate", true),
-                    ("--cache-on-disk=no", true),
-                ],
-            );
+        for &flag in HEADLESS_AUDIO_FLAGS {
+            args.push(flag.to_owned());
         }
-        return check_stream_record;
+        args.push("--version".to_owned());
+
+        if let Ok(out) =
+            super::guardian::probe(&program, args, std::time::Duration::from_secs(5), 64 * 1024)
+            && out.exited
+        {
+            if out.success {
+                cache_lifeline_in_memory(&key, true);
+                cache_flag_in_memory(&key, "--stream-record=", true);
+                cache_flag_in_memory(&key, "--media-controls=no", true);
+                cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, true);
+                for &flag in MODERN_CACHE_FLAGS {
+                    cache_flag_in_memory(&key, flag, true);
+                }
+                if let Some(ref stamp) = stamp {
+                    super::mpv_probe_cache::store_batch(
+                        &program,
+                        stamp,
+                        Some(true),
+                        &[
+                            ("--stream-record=", true),
+                            ("--media-controls=no", true),
+                            (HEADLESS_AUDIO_CACHE_KEY, true),
+                            ("--demuxer-cache-dir=.", true),
+                            ("--demuxer-cache-unlink-files=immediate", true),
+                            ("--cache-on-disk=no", true),
+                        ],
+                    );
+                }
+                return check_stream_record;
+            }
+            // Definitive option rejection by an older mpv build: skip repeating the combined
+            // batch on later lazy spawns for this same executable stamp.
+            record_batch_rejected(&key);
+        }
     }
 
     // Fallback for older mpv builds: probe individually so unsupported optional flags fail closed
@@ -179,19 +197,19 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
 
 pub fn headless_audio_flags_supported() -> bool {
     let program = crate::tools::mpv_program();
-    if let Some(supported) = lookup_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY) {
-        return supported;
-    }
     if !crate::deps::on_path(&program) {
-        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, false);
         return false;
     }
     let stamp = super::mpv_probe_cache::capture_stamp(&program);
+    let key = binary_key(&program, &stamp);
+    if let Some(supported) = lookup_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY) {
+        return supported;
+    }
     if let Some(ref stamp) = stamp
         && let Some(supported) =
             super::mpv_probe_cache::lookup_flag(stamp, HEADLESS_AUDIO_CACHE_KEY)
     {
-        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, supported);
+        cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, supported);
         return supported;
     }
     let mut args = Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + 2);
@@ -221,24 +239,24 @@ pub fn headless_audio_flags_supported() -> bool {
         }
         Err(_) => false,
     };
-    cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, supported);
+    cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, supported);
     supported
 }
 
 pub fn flag_supported(flag: &str) -> bool {
     let program = crate::tools::mpv_program();
-    if let Some(supported) = lookup_flag_in_memory(&program, flag) {
-        return supported;
-    }
     if !crate::deps::on_path(&program) {
-        cache_flag_in_memory(&program, flag, false);
         return false;
     }
     let stamp = super::mpv_probe_cache::capture_stamp(&program);
+    let key = binary_key(&program, &stamp);
+    if let Some(supported) = lookup_flag_in_memory(&key, flag) {
+        return supported;
+    }
     if let Some(ref stamp) = stamp
         && let Some(supported) = super::mpv_probe_cache::lookup_flag(stamp, flag)
     {
-        cache_flag_in_memory(&program, flag, supported);
+        cache_flag_in_memory(&key, flag, supported);
         return supported;
     }
     // Route through the timeout-bounded runner so a wedged/hung mpv binary can't block this
@@ -265,7 +283,7 @@ pub fn flag_supported(flag: &str) -> bool {
         }
         Err(_) => false,
     };
-    cache_flag_in_memory(&program, flag, supported);
+    cache_flag_in_memory(&key, flag, supported);
     supported
 }
 
@@ -278,25 +296,18 @@ pub fn lifeline_supported() -> bool {
     #[cfg(any(unix, windows))]
     {
         let program = crate::tools::mpv_program();
-        {
-            let cached = LIFELINE_CACHE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some((cached_program, supported)) = cached.as_ref()
-                && cached_program == &program
-            {
-                return *supported;
-            }
-        }
         if !crate::deps::on_path(&program) {
-            cache_lifeline_in_memory(&program, false);
             return false;
         }
         let stamp = super::mpv_probe_cache::capture_stamp(&program);
+        let key = binary_key(&program, &stamp);
+        if let Some(supported) = lookup_lifeline_in_memory(&key) {
+            return supported;
+        }
         if let Some(ref stamp) = stamp
             && let Some(supported) = super::mpv_probe_cache::lookup_lifeline(stamp)
         {
-            cache_lifeline_in_memory(&program, supported);
+            cache_lifeline_in_memory(&key, supported);
             return supported;
         }
         // On POSIX the guardian injects its own valid fd:// client immediately before --version.
@@ -317,7 +328,7 @@ pub fn lifeline_supported() -> bool {
             }
             Err(_) => false,
         };
-        cache_lifeline_in_memory(&program, supported);
+        cache_lifeline_in_memory(&key, supported);
         supported
     }
     #[cfg(not(any(unix, windows)))]
@@ -509,8 +520,13 @@ fn shared_spawn_args(
         },
         // Only allocate mpv's RAM demuxer cache for network streams (`--cache=auto`).
         // Local files already sit in the OS page cache, so forcing `--cache=yes` needlessly
-        // copies tens of MiB into mpv's private dirty heap.
-        "--cache=auto".to_owned(),
+        // copies tens of MiB into mpv's private dirty heap. Preserve `--cache=yes` when the user
+        // explicitly turns on `--cache-on-disk=yes` without setting `--cache`.
+        if explicit_disk_cache_requested(&audio.extra_args, environment_extra) {
+            "--cache=yes".to_owned()
+        } else {
+            "--cache=auto".to_owned()
+        },
         format!("--input-ipc-server={ipc_path}"),
     ];
     if headless_audio_flags_supported() {
@@ -571,6 +587,53 @@ fn shared_spawn_args(
         }
     }
     args
+}
+
+/// True when the user's extra mpv arguments explicitly enable disk caching (`--cache-on-disk=yes`)
+/// without passing an explicit `--cache` flag. In that case mpv needs `--cache=yes` so local files
+/// still open a seekable disk cache as before.
+fn explicit_disk_cache_requested(audio_extra: &[String], environment_extra: Option<&str>) -> bool {
+    let mut disk_cache_enabled = false;
+    let mut explicit_cache = false;
+    let env_tokens = environment_extra.map(split_shell_like).unwrap_or_default();
+    for raw in audio_extra
+        .iter()
+        .map(String::as_str)
+        .chain(env_tokens.iter().map(String::as_str))
+    {
+        let Some(opt) = raw
+            .trim()
+            .strip_prefix('-')
+            .map(|s| s.trim_start_matches('-'))
+        else {
+            continue;
+        };
+        let (negated, rest) = match opt.strip_prefix("no-") {
+            Some(r) => (true, r),
+            None => (false, opt),
+        };
+        let (name, val) = rest
+            .split_once('=')
+            .map_or((rest, None), |(k, v)| (k, Some(v)));
+        let norm = name.replace('_', "-").to_ascii_lowercase();
+        match norm.as_str() {
+            "cache-on-disk" => {
+                disk_cache_enabled = if negated {
+                    false
+                } else {
+                    !matches!(
+                        val.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+                        Some("no" | "false" | "0" | "off")
+                    )
+                };
+            }
+            "cache" => {
+                explicit_cache = true;
+            }
+            _ => {}
+        }
+    }
+    disk_cache_enabled && !explicit_cache
 }
 
 pub(crate) fn spawn_standby(

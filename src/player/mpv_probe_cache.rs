@@ -34,7 +34,7 @@ struct MpvProbeEntry {
     lifeline: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct BinaryStamp {
     path: String,
     mtime_unix: u64,

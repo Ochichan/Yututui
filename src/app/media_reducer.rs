@@ -342,8 +342,9 @@ impl App {
         self.bump_position_epoch(PositionEpochReason::Stop);
         self.playback.stream_now_playing = None;
         self.anim.last_shown_sec = -1;
-        // Dropping the loaded id makes the next play action reload from the start
-        // instead of just unpausing mid-track.
+        // Dropping both loaded markers makes the next play action reload from the start
+        // instead of just unpausing mid-track, and allows idle lazy-mpv retirement after Stop.
+        self.playback.loaded = None;
         self.prefetch.loaded_video_id = None;
         self.video.paused_audio = false;
         self.dirty = true;

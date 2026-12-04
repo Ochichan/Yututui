@@ -97,13 +97,6 @@ pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
                 ""
             };
             let chapter = app.current_chapter_name();
-            let mut total = UnicodeWidthStr::width(heart)
-                + UnicodeWidthStr::width(title.as_ref())
-                + UnicodeWidthStr::width(" — ")
-                + UnicodeWidthStr::width(artist.as_ref());
-            if let Some(ch) = chapter {
-                total += UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(ch);
-            }
             let pieces: [&str; 6] = [
                 heart,
                 title.as_ref(),
@@ -112,12 +105,7 @@ pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
                 if chapter.is_some() { " · " } else { "" },
                 chapter.unwrap_or(""),
             ];
-            let total_u16 = total.min(usize::from(u16::MAX)) as u16;
-            let fitted = if total_u16 <= area.width {
-                total_u16
-            } else {
-                paragraph_truncated_width(pieces, area.width)
-            };
+            let fitted = paragraph_truncated_width(pieces, area.width);
             let mut x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
             for piece in pieces {
                 if piece.is_empty() {
@@ -132,7 +120,7 @@ pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
         None => {
-            let mut key = StackStr::<24>::new();
+            let mut key = StackStr::<64>::new();
             app.keymap.write_label_for_display(
                 KeyContext::Player,
                 Action::OpenSearch,
@@ -145,15 +133,7 @@ pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
                 _ => ("Nothing playing — press ", " to search"),
             };
             let pieces = [prefix, key.as_str(), suffix];
-            let total = UnicodeWidthStr::width(prefix)
-                + UnicodeWidthStr::width(key.as_str())
-                + UnicodeWidthStr::width(suffix);
-            let total_u16 = total.min(usize::from(u16::MAX)) as u16;
-            let fitted = if total_u16 <= area.width {
-                total_u16
-            } else {
-                paragraph_truncated_width(pieces, area.width)
-            };
+            let fitted = paragraph_truncated_width(pieces, area.width);
             let mut x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
             for piece in pieces {
                 let (next_x, truncated) =

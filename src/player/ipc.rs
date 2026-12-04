@@ -682,6 +682,9 @@ pub(super) async fn run_actor(input: ActorInput) {
                             "seek completion flight dispatched"
                         );
                     }
+                    if state.audio_output.is_idle() && !state.cache_actions.is_empty() {
+                        continue;
+                    }
                 }
                 Err(error) => {
                     break transport_exit_or_shutdown(
