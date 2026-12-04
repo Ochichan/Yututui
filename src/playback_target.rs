@@ -493,28 +493,41 @@ pub async fn validate_playable_url_destination(
     follow_redirects(url).await.map(|url| url.to_string())
 }
 
-/// Player boundary guard. Local filesystem paths are allowed through; remote HTTP(S) targets get
-/// destination validation unless they are app-generated YouTube/googlevideo URLs.
-pub async fn validate_playback_target_for_handoff(raw: &str) -> Result<String, PlayableUrlError> {
+/// Synchronous fast path for [`validate_playback_target_for_handoff`].
+///
+/// Returns `Some(...)` whenever the target needs no network DNS or redirect probing (local
+/// filesystem paths, app-generated YouTube/googlevideo URLs, and immediately-rejected schemes).
+/// Returns `None` only for untrusted HTTP(S) URLs that require async destination validation.
+pub fn try_validate_playback_target_sync(raw: &str) -> Option<Result<String, PlayableUrlError>> {
     let trimmed = raw.trim();
     let Ok(url) = Url::parse(trimmed) else {
-        return Ok(raw.to_owned());
+        return Some(Ok(raw.to_owned()));
     };
     match url.scheme() {
         "http" | "https" => {
             if is_trusted_handoff_url(&url) {
-                return validate_playable_url(SearchSource::Youtube, trimmed);
+                Some(validate_playable_url(SearchSource::Youtube, trimmed))
+            } else {
+                None
             }
-            validate_playable_url_destination(SearchSource::All, trimmed).await
         }
         scheme => {
             #[cfg(windows)]
             if is_windows_drive_path(trimmed) {
-                return Ok(raw.to_owned());
+                return Some(Ok(raw.to_owned()));
             }
-            Err(PlayableUrlError::UnsupportedScheme(scheme.to_owned()))
+            Some(Err(PlayableUrlError::UnsupportedScheme(scheme.to_owned())))
         }
     }
+}
+
+/// Player boundary guard. Local filesystem paths are allowed through; remote HTTP(S) targets get
+/// destination validation unless they are app-generated YouTube/googlevideo URLs.
+pub async fn validate_playback_target_for_handoff(raw: &str) -> Result<String, PlayableUrlError> {
+    if let Some(result) = try_validate_playback_target_sync(raw) {
+        return result;
+    }
+    validate_playable_url_destination(SearchSource::All, raw.trim()).await
 }
 
 async fn follow_redirects(mut url: Url) -> Result<Url, PlayableUrlError> {

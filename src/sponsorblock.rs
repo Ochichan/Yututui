@@ -208,13 +208,9 @@ async fn run_actor<F>(
 ) where
     F: Fn(SponsorBlockEvent) + Send + Sync + 'static,
 {
-    let client = match http::build_no_redirect_client(USER_AGENT, TIMEOUT) {
-        Ok(client) => Some(client),
-        Err(error) => {
-            tracing::warn!(%error, "sponsorblock http client unavailable");
-            None
-        }
-    };
+    // Lazily initialize the HTTP/TLS client on the first cache miss so SponsorBlock pays zero
+    // OpenSSL / CA-store heap when `skip_non_music` is off or idle.
+    let mut client: Option<Option<reqwest::Client>> = None;
     let mut cache = Cache::default();
 
     while wake_rx.recv().await.is_some() {
@@ -229,6 +225,15 @@ async fn run_actor<F>(
         let segments = if let Some(cached) = cache.get(&video_id, Instant::now()) {
             cached
         } else {
+            let client = client.get_or_insert_with(|| {
+                match http::build_no_redirect_client(USER_AGENT, TIMEOUT) {
+                    Ok(client) => Some(client),
+                    Err(error) => {
+                        tracing::warn!(%error, "sponsorblock http client unavailable");
+                        None
+                    }
+                }
+            });
             match fetch(client.as_ref(), &video_id).await {
                 Ok(found) => {
                     cache.insert(video_id.clone(), CacheValue::Found(found.clone()));

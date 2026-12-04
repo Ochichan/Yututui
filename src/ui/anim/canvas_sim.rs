@@ -8,11 +8,12 @@
 //! stale — pausing freezes them mid-scene and they resume cleanly.
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-use super::canvas::{CanvasWriter, reset_scratch_vec};
+use super::canvas::{CanvasWriter, reset_scratch_vec, resize_scratch_vec_preserving};
 use super::{ease_out_cubic, hash32, lerp_color};
 use crate::app::App;
 use crate::theme::ThemeRole as R;
@@ -241,28 +242,65 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                 let prev_y = if y == 0 { h - 1 } else { y - 1 } * w;
                 let row_y = y * w;
                 let next_y = if y + 1 == h { 0 } else { y + 1 } * w;
-                for x in 0..w {
-                    // Toroidal wrap keeps gliders flying forever. Resolve the four edge cases
-                    // once instead of executing eight modulo operations for every cell.
-                    let prev_x = if x == 0 { w - 1 } else { x - 1 };
-                    let next_x = if x + 1 == w { 0 } else { x + 1 };
-                    let n = u8::from(age[prev_y + prev_x] > 0)
-                        + u8::from(age[prev_y + x] > 0)
-                        + u8::from(age[prev_y + next_x] > 0)
-                        + u8::from(age[row_y + prev_x] > 0)
-                        + u8::from(age[row_y + next_x] > 0)
-                        + u8::from(age[next_y + prev_x] > 0)
-                        + u8::from(age[next_y + x] > 0)
-                        + u8::from(age[next_y + next_x] > 0);
-                    let idx = row_y + x;
-                    let was = age[idx] > 0;
-                    let lives = matches!((was, n), (true, 2) | (true, 3) | (false, 3));
-                    next[idx] = if lives {
-                        alive += 1;
-                        age[idx].saturating_add(1).max(1)
+                let prev_row = &age[prev_y..prev_y + w];
+                let curr_row = &age[row_y..row_y + w];
+                let next_row = &age[next_y..next_y + w];
+                let out_row = &mut next[row_y..row_y + w];
+
+                let step_edge = |x: usize, prev_x: usize, next_x: usize| -> (u8, usize) {
+                    let n = u8::from(prev_row[prev_x] > 0)
+                        + u8::from(prev_row[x] > 0)
+                        + u8::from(prev_row[next_x] > 0)
+                        + u8::from(curr_row[prev_x] > 0)
+                        + u8::from(curr_row[next_x] > 0)
+                        + u8::from(next_row[prev_x] > 0)
+                        + u8::from(next_row[x] > 0)
+                        + u8::from(next_row[next_x] > 0);
+                    let cur = curr_row[x];
+                    if n == 3 || (cur > 0 && n == 2) {
+                        (cur.saturating_add(1).max(1), 1)
                     } else {
-                        0
-                    };
+                        (0, 0)
+                    }
+                };
+
+                // Toroidal edge x = 0.
+                let (v0, a0) = step_edge(0, w - 1, if w > 1 { 1 } else { 0 });
+                out_row[0] = v0;
+                alive += a0;
+
+                // Branch-free interior `1..w - 1`: slice windows remove wrap and bounds checks.
+                if w > 2 {
+                    for (((p, c), b), out) in prev_row
+                        .windows(3)
+                        .zip(curr_row.windows(3))
+                        .zip(next_row.windows(3))
+                        .zip(&mut out_row[1..w - 1])
+                    {
+                        let n = u8::from(p[0] > 0)
+                            + u8::from(p[1] > 0)
+                            + u8::from(p[2] > 0)
+                            + u8::from(c[0] > 0)
+                            + u8::from(c[2] > 0)
+                            + u8::from(b[0] > 0)
+                            + u8::from(b[1] > 0)
+                            + u8::from(b[2] > 0);
+                        let cur = c[1];
+                        let lives = n == 3 || (cur > 0 && n == 2);
+                        *out = if lives {
+                            alive += 1;
+                            cur.saturating_add(1).max(1)
+                        } else {
+                            0
+                        };
+                    }
+                }
+
+                // Toroidal edge x = w - 1.
+                if w > 1 {
+                    let (vl, al) = step_edge(w - 1, w - 2, 0);
+                    out_row[w - 1] = vl;
+                    alive += al;
                 }
             }
             std::mem::swap(age, next);
@@ -277,11 +315,13 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
 
         for y in 0..h {
             let abs_y = zone.top() + y as u16;
+            let row_off = y * w;
             let (spans, span_count) = canvas.visible_spans(zone, abs_y);
             for span in &spans[..span_count] {
-                for abs_x in span.start..span.end {
-                    let x = usize::from(abs_x - zone.left());
-                    let a = s.age[y * w + x];
+                let row_cells = canvas.visible_row_slice_mut(abs_y, *span);
+                let x_start = usize::from(span.start - zone.left());
+                for (dx, cell) in row_cells.iter_mut().enumerate() {
+                    let a = s.age[row_off + x_start + dx];
                     if a == 0 {
                         continue;
                     }
@@ -291,7 +331,8 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                         3..=8 => (glyphs[1], age_colors[1]),
                         _ => (glyphs[2], age_colors[2]),
                     };
-                    canvas.put_visible_fg(abs_x, abs_y, g, color);
+                    cell.set_char(g);
+                    cell.fg = color;
                 }
             }
         }
@@ -562,6 +603,118 @@ pub(super) fn plasma(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u6
                     let ci = ((v * 15.999) as usize).min(15);
                     cell.set_symbol(PLASMA_GLYPH_STRS[bucket]);
                     cell.fg = ramp[ci];
+                }
+            }
+        }
+    });
+}
+
+const DONUT_LUM: &[u8; 12] = b".,-~:;=!*#$@";
+
+#[derive(Default)]
+struct DonutScratch {
+    zbuf: Vec<f64>,
+    out: Vec<u8>,
+}
+
+thread_local! {
+    static DONUT_SCRATCH: RefCell<DonutScratch> = RefCell::new(DonutScratch::default());
+}
+
+fn donut_trig_steps() -> &'static [(f64, f64)] {
+    static STEPS: OnceLock<Vec<(f64, f64)>> = OnceLock::new();
+    STEPS.get_or_init(|| {
+        let mut steps = Vec::new();
+        let mut angle = 0.0f64;
+        while angle < std::f64::consts::TAU {
+            steps.push(angle.sin_cos());
+            angle += 0.06;
+        }
+        steps
+    })
+}
+
+/// The classic spinning ASCII torus (Andy Sloane's donut), z-buffered into the centre of the zone.
+/// Two rotation angles advance with the frame counter. Luminance picks a glyph and a colour ramp
+/// from accent to alt-accent.
+pub(super) fn donut(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
+    let w = i32::from(zone.width);
+    let h = i32::from(zone.height);
+    if w < 8 || h < 5 {
+        return;
+    }
+    let (sa, ca) = (f as f64 * 0.04).sin_cos();
+    let (sb, cb) = (f as f64 * 0.02).sin_cos();
+    let cells = (w * h) as usize;
+    let k1 = (f64::from(w) * 0.32).min(f64::from(h) * 0.62);
+    let k2 = 5.0;
+    let steps = donut_trig_steps();
+    let base = app.theme.color(R::Accent);
+    let bright = app.theme.color(R::AccentAlt);
+    let colors: [Color; 12] = std::array::from_fn(|ci| {
+        let t = ci as f64 / (DONUT_LUM.len() - 1) as f64;
+        lerp_color(base, bright, t)
+    });
+
+    DONUT_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        if scratch.zbuf.len() != cells {
+            resize_scratch_vec_preserving(&mut scratch.zbuf, cells, 0.0);
+            resize_scratch_vec_preserving(&mut scratch.out, cells, 0);
+        } else {
+            scratch.zbuf.fill(0.0);
+            scratch.out.fill(0);
+        }
+
+        let sa_sb = sa * sb;
+        let sa_cb = sa * cb;
+        let half_w = f64::from(w) / 2.0;
+        let half_h = f64::from(h) / 2.0;
+
+        for &(st, ct) in steps {
+            let circle_x = 2.0 + ct; // R2 + R1*cos(theta), R1 = 1, R2 = 2
+            let circle_y = st;
+            let cy_ca_sb = circle_y * ca * sb;
+            let cy_ca_cb = circle_y * ca * cb;
+            let ca_cx = ca * circle_x;
+            let cy_sa = circle_y * sa;
+            let ca_ct = ca * ct;
+            let sa_st = sa * st;
+            let ca_st = ca * st;
+            let ct_sa = ct * sa;
+            for &(sp, cp) in steps {
+                let x = circle_x * (cb * cp + sa_sb * sp) - cy_ca_sb;
+                let y = circle_x * (sb * cp - sa_cb * sp) + cy_ca_cb;
+                let z = k2 + ca_cx * sp + cy_sa;
+                let ooz = 1.0 / z;
+                let xp = (half_w + k1 * ooz * x) as i32;
+                let yp = (half_h - k1 * ooz * y * 0.5) as i32;
+                if xp >= 0 && xp < w && yp >= 0 && yp < h {
+                    let idx = (xp + yp * w) as usize;
+                    if ooz > scratch.zbuf[idx] {
+                        let lum = cp * ct * sb - ca_ct * sp - sa_st + cb * (ca_st - ct_sa * sp);
+                        scratch.zbuf[idx] = ooz;
+                        let li = if lum > 0.0 { (lum * 8.0) as usize } else { 0 };
+                        scratch.out[idx] = (li.min(DONUT_LUM.len() - 1) + 1) as u8;
+                    }
+                }
+            }
+        }
+
+        for yy in 0..h {
+            let abs_y = zone.top() + yy as u16;
+            let row_off = (yy * w) as usize;
+            let (spans, span_count) = canvas.visible_spans(zone, abs_y);
+            for span in &spans[..span_count] {
+                let row_cells = canvas.visible_row_slice_mut(abs_y, *span);
+                let x_start = usize::from(span.start - zone.left());
+                for (dx, cell) in row_cells.iter_mut().enumerate() {
+                    let v = scratch.out[row_off + x_start + dx];
+                    if v != 0 {
+                        let ci = (v as usize - 1).min(DONUT_LUM.len() - 1);
+                        cell.set_char(DONUT_LUM[ci] as char);
+                        cell.fg = colors[ci];
+                    }
                 }
             }
         }

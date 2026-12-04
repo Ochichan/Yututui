@@ -872,6 +872,23 @@ fn stage_path(intent: &SaveIntent) -> PathBuf {
 
 pub(super) fn recover_pending(temp_dir: &Path, final_dir: &Path) -> RecoveryReport {
     let mut report = RecoveryReport::default();
+    // Fast path for profiles that have never recorded: avoid creating `.ytt-recorder-state` and
+    // fsyncing its parent directory when none of the recorder directories exist at all.
+    let no_recorder_dirs = [
+        temp_dir.to_path_buf(),
+        ownership::stable_root(temp_dir),
+        work_dir(final_dir),
+    ]
+    .iter()
+    .all(|path| {
+        matches!(
+            std::fs::symlink_metadata(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        )
+    });
+    if no_recorder_dirs {
+        return report;
+    }
     let _publication = match ownership::acquire_publication_lock(temp_dir) {
         Ok(lock) => lock,
         Err(error) => {

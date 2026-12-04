@@ -46,42 +46,44 @@ impl FaultingAtomicWriteOps {
     }
 }
 
+const REAL_DURABLE_OPS: RealAtomicWriteOps = RealAtomicWriteOps { durable: true };
+
 impl AtomicWriteOps for FaultingAtomicWriteOps {
     fn create(&self, path: &Path) -> io::Result<File> {
         if self.stage == AtomicWriteFault::Create {
             return Err(self.error(AtomicWriteFault::Create));
         }
-        RealAtomicWriteOps.create(path)
+        REAL_DURABLE_OPS.create(path)
     }
 
     fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
         if self.stage == AtomicWriteFault::Write {
             let partial_len = bytes.len().div_ceil(2);
-            RealAtomicWriteOps.write_all(file, &bytes[..partial_len])?;
+            REAL_DURABLE_OPS.write_all(file, &bytes[..partial_len])?;
             return Err(self.error(AtomicWriteFault::Write));
         }
-        RealAtomicWriteOps.write_all(file, bytes)
+        REAL_DURABLE_OPS.write_all(file, bytes)
     }
 
     fn sync_file(&self, file: &File) -> io::Result<()> {
         if self.stage == AtomicWriteFault::FileSync {
             return Err(self.error(AtomicWriteFault::FileSync));
         }
-        RealAtomicWriteOps.sync_file(file)
+        REAL_DURABLE_OPS.sync_file(file)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         if self.stage == AtomicWriteFault::Rename {
             return Err(self.error(AtomicWriteFault::Rename));
         }
-        RealAtomicWriteOps.rename(from, to)
+        REAL_DURABLE_OPS.rename(from, to)
     }
 
     fn sync_parent(&self, path: &Path) -> io::Result<()> {
         if self.stage == AtomicWriteFault::ParentSync {
             return Err(self.error(AtomicWriteFault::ParentSync));
         }
-        RealAtomicWriteOps.sync_parent(path)
+        REAL_DURABLE_OPS.sync_parent(path)
     }
 }
 

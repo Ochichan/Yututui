@@ -99,43 +99,15 @@ fn finish_load_validation(
     pending: PendingLoadValidation,
     validated: LoadValidationOutcome,
 ) -> Option<PendingLoadBoundary> {
-    match validated {
-        LoadValidationOutcome::Validated { url, route_lease } => {
-            let wait_for_cache_reset = prepare_load_replacement(state);
-            Some(PendingLoadBoundary::Validated(Box::new(ValidatedLoad {
-                request_id: pending.request_id,
-                file_generation: pending.file_generation,
-                url,
-                route_lease,
-                resume: pending.resume,
-                source_context: pending.source_context,
-                wait_for_cache_reset,
-            })))
-        }
-        LoadValidationOutcome::Superseded => {
-            record_resume_outcome(
-                pending.resume.request(),
-                super::diagnostics::SourceRecoveryOutcome::Superseded,
-            );
-            None
-        }
-        LoadValidationOutcome::Rejected(error) => {
-            record_resume_outcome(
-                pending.resume.request(),
-                super::diagnostics::SourceRecoveryOutcome::ValidationRejected,
-            );
-            tracing::warn!(%error, "blocked unsafe playback URL");
-            emit(PlayerEvent::file_scoped(
-                pending.file_generation,
-                PlayerEvent::Error(format!("blocked playback URL: {error}")),
-            ));
-            let wait_for_cache_reset = prepare_load_replacement(state);
-            Some(PendingLoadBoundary::RejectedStop {
-                file_generation: pending.file_generation,
-                wait_for_cache_reset,
-            })
-        }
-    }
+    finish_load_validation_parts(
+        emit,
+        state,
+        pending.request_id,
+        pending.file_generation,
+        pending.resume,
+        pending.source_context,
+        validated,
+    )
 }
 
 fn prepare_load_replacement(state: &mut DispatchState) -> bool {
@@ -679,8 +651,10 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
     // counts and raw counts always describe the same set of fully-dispatched events.
     log_numeric_perf(state, false);
     // Fast path: normalize and dedup the two high-rate progress properties before allocating.
-    // Other property shapes fail or fall through to the general parser unchanged.
-    if let Ok(property) = serde_json::from_str::<NumericPropertyLine>(line.trim())
+    // Guard with a cheap substring check so non-progress IPC lines are never parsed twice.
+    let trimmed = line.trim();
+    if (trimmed.contains("time-pos") || trimmed.contains("demuxer-cache-time"))
+        && let Ok(property) = serde_json::from_str::<NumericPropertyLine>(trimmed)
         && property.event == "property-change"
     {
         match property.name {

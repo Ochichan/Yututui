@@ -157,6 +157,7 @@ fn spawn_actor_thread(
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("ytt-scrobble-actor".to_owned())
+        .stack_size(512 * 1024)
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -254,7 +255,7 @@ struct Actor {
     emit: EventSink,
     monitor: ScrobbleMonitor,
     queue: Option<QueueFile>,
-    http: reqwest::Client,
+    http: Option<reqwest::Client>,
     lastfm: Option<LastfmClient>,
     lastfm_health: Health,
     listenbrainz: Option<ListenBrainzClient>,
@@ -300,6 +301,18 @@ struct Actor {
     love_tasks: HashMap<(String, String), tokio::task::JoinHandle<()>>,
 }
 
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(format!("yututui/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_default()
+}
+
+fn ensure_http_client(http: &mut Option<reqwest::Client>) -> &reqwest::Client {
+    http.get_or_insert_with(build_http_client)
+}
+
 async fn run_actor(
     mut rx: Receiver<ScrobbleCmd>,
     mut shutdown_rx: Receiver<ShutdownRequest>,
@@ -309,14 +322,12 @@ async fn run_actor(
     queue: Option<QueueFile>,
 ) {
     let (open_subsonic_ack_tx, mut open_subsonic_ack_rx) = bounded_channel(SCROBBLE_CONTROL_QUEUE);
-    let http = reqwest::Client::builder()
-        .user_agent(format!("yututui/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_default();
+    let mut http = None;
+    let lastfm = lastfm_client(&mut http, &settings);
+    let listenbrainz = listenbrainz_client(&mut http, &settings);
     let mut actor = Actor {
-        lastfm: lastfm_client(&http, &settings),
-        listenbrainz: listenbrainz_client(&http, &settings),
+        lastfm,
+        listenbrainz,
         settings,
         emit,
         monitor: ScrobbleMonitor::new(),
@@ -342,8 +353,14 @@ async fn run_actor(
         love_tasks: HashMap::new(),
     };
     // Leftovers from the previous run include durable OpenSubsonic submissions even when no
-    // external scrobble service is active, so every writable queue gets an early replay pass.
-    if actor.queue.is_some() {
+    // external scrobble service is active, so every writable queue gets an early replay pass
+    // when a queue file actually exists (or metadata lookup fails non-ENOENT).
+    if actor.queue.as_ref().is_some_and(|queue| {
+        !matches!(
+            std::fs::symlink_metadata(queue.path()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    }) {
         actor.schedule_flush(FLUSH_ON_START);
     }
 
@@ -514,11 +531,14 @@ fn record_shutdown_command(actor: &mut Actor, command: ScrobbleCmd) {
     }
 }
 
-fn lastfm_client(http: &reqwest::Client, settings: &ScrobbleSettings) -> Option<LastfmClient> {
+fn lastfm_client(
+    http: &mut Option<reqwest::Client>,
+    settings: &ScrobbleSettings,
+) -> Option<LastfmClient> {
     let app = settings.lastfm_app.as_ref()?;
     let session = settings.lastfm.as_ref()?;
     Some(LastfmClient::new(
-        http.clone(),
+        ensure_http_client(http).clone(),
         app.api_key.clone(),
         app.api_secret.clone(),
         Some(session.session_key.clone()),
@@ -526,12 +546,12 @@ fn lastfm_client(http: &reqwest::Client, settings: &ScrobbleSettings) -> Option<
 }
 
 fn listenbrainz_client(
-    http: &reqwest::Client,
+    http: &mut Option<reqwest::Client>,
     settings: &ScrobbleSettings,
 ) -> Option<ListenBrainzClient> {
     let session = settings.listenbrainz.as_ref()?;
     Some(ListenBrainzClient::new(
-        http.clone(),
+        ensure_http_client(http).clone(),
         session.token.clone(),
         session.api_url.clone(),
     ))
@@ -974,8 +994,8 @@ impl Actor {
 
     fn reconfigure(&mut self, settings: ScrobbleSettings) {
         self.settings = settings;
-        self.lastfm = lastfm_client(&self.http, &self.settings);
-        self.listenbrainz = listenbrainz_client(&self.http, &self.settings);
+        self.lastfm = lastfm_client(&mut self.http, &self.settings);
+        self.listenbrainz = listenbrainz_client(&mut self.http, &self.settings);
         // Fresh credentials mean a fresh start: clear latches and retry soon.
         self.lastfm_health.reset();
         self.listenbrainz_health.reset();
@@ -994,7 +1014,12 @@ impl Actor {
             ));
             return;
         };
-        let client = LastfmClient::new(self.http.clone(), app.api_key, app.api_secret, None);
+        let client = LastfmClient::new(
+            ensure_http_client(&mut self.http).clone(),
+            app.api_key,
+            app.api_secret,
+            None,
+        );
         let emit = Arc::clone(&self.emit);
         self.auth_task = Some(tokio::spawn(async move {
             let token = match client.get_token().await {

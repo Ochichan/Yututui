@@ -10,8 +10,8 @@ use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuild
 use tracing_subscriber::EnvFilter;
 
 /// The upstream default is 128,000 lines, which can retain a large burst indefinitely. Logging is
-/// diagnostic and must never apply backpressure to the reducer, so keep a much smaller lossy queue.
-const BUFFERED_LINES_LIMIT: usize = 8_192;
+/// diagnostic and must never apply backpressure to the reducer, so keep a compact lossy queue.
+const BUFFERED_LINES_LIMIT: usize = 512;
 
 static DROPPED_LINES: OnceLock<ErrorCounter> = OnceLock::new();
 

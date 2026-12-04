@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,16 +22,16 @@ pub(super) struct AcceptedJournalOrder {
 }
 
 pub(super) struct JournalOrderSource {
-    pub(super) process_epoch: u64,
-    pub(super) allocation_error: Option<Arc<str>>,
+    epoch: OnceLock<(u64, Option<Arc<str>>)>,
     pub(super) next_sequence: Mutex<u128>,
 }
 
 impl JournalOrderSource {
     pub(super) fn unavailable(reason: Arc<str>) -> Self {
+        let epoch = OnceLock::new();
+        let _ = epoch.set((0, Some(reason)));
         Self {
-            process_epoch: 0,
-            allocation_error: Some(reason),
+            epoch,
             next_sequence: Mutex::new(0),
         }
     }
@@ -43,36 +43,54 @@ impl JournalOrderSource {
             Self::for_test(NEXT_TEST_EPOCH.fetch_add(1, Ordering::Relaxed))
         }
         #[cfg(not(test))]
-        match allocate_process_epoch() {
-            Ok(process_epoch) => Self {
-                process_epoch,
-                allocation_error: None,
+        {
+            // Defer disk-synced epoch reservation until the first durable write (or background
+            // startup warm-up) so process launch never blocks first_draw on 4 platter fsyncs.
+            Self {
+                epoch: OnceLock::new(),
                 next_sequence: Mutex::new(0),
-            },
-            Err(error) => {
-                let error: Arc<str> = Arc::from(format!(
-                    "failed to reserve persistence process epoch: {error}"
-                ));
-                tracing::error!(error = %error, "persistence ordering is unavailable");
-                Self {
-                    process_epoch: 0,
-                    allocation_error: Some(error),
-                    next_sequence: Mutex::new(0),
-                }
             }
         }
     }
 
     #[cfg(test)]
     pub(super) fn for_test(process_epoch: u64) -> Self {
+        Self::for_test_with_sequence(process_epoch, 0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test_with_sequence(process_epoch: u64, initial_sequence: u128) -> Self {
+        let epoch = OnceLock::new();
+        let _ = epoch.set((process_epoch, None));
         Self {
-            process_epoch,
-            allocation_error: None,
-            next_sequence: Mutex::new(0),
+            epoch,
+            next_sequence: Mutex::new(initial_sequence),
         }
     }
 
+    pub(super) fn ensure_allocated(&self) -> &(u64, Option<Arc<str>>) {
+        self.epoch.get_or_init(|| {
+            #[cfg(test)]
+            {
+                (1, None)
+            }
+            #[cfg(not(test))]
+            match allocate_process_epoch() {
+                Ok(process_epoch) => (process_epoch, None),
+                Err(error) => {
+                    let error: Arc<str> = Arc::from(format!(
+                        "failed to reserve persistence process epoch: {error}"
+                    ));
+                    tracing::error!(error = %error, "persistence ordering is unavailable");
+                    (0, Some(error))
+                }
+            }
+        })
+    }
+
     pub(super) fn accept(&self) -> AcceptedJournalOrder {
+        let (process_epoch, allocation_error) = self.ensure_allocated();
+        let process_epoch = *process_epoch;
         let mut sequence = self
             .next_sequence
             .lock()
@@ -80,9 +98,9 @@ impl JournalOrderSource {
         let Some(next_sequence) = sequence.checked_add(1) else {
             return AcceptedJournalOrder {
                 order: JournalOrder {
-                    process_epoch: self.process_epoch,
+                    process_epoch,
                     sequence: u128::MAX,
-                    generation: JournalGeneration::for_order(self.process_epoch, u128::MAX),
+                    generation: JournalGeneration::for_order(process_epoch, u128::MAX),
                 },
                 error: Some(Arc::from("persistence acceptance sequence exhausted")),
             };
@@ -90,11 +108,11 @@ impl JournalOrderSource {
         *sequence = next_sequence;
         AcceptedJournalOrder {
             order: JournalOrder {
-                process_epoch: self.process_epoch,
+                process_epoch,
                 sequence: *sequence,
-                generation: JournalGeneration::for_order(self.process_epoch, *sequence),
+                generation: JournalGeneration::for_order(process_epoch, *sequence),
             },
-            error: self.allocation_error.clone(),
+            error: allocation_error.clone(),
         }
     }
 }

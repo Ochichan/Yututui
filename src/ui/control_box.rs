@@ -4,27 +4,33 @@
 //! screen shows in Bottom mode (`render_docked`), and the miniplayer's rows
 //! (`ui::views::mini`).
 
-use std::borrow::Cow;
+use std::cell::RefCell;
+use std::fmt::Write as _;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Gauge, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Mode, MouseTarget};
-use crate::keymap::{Action, KeyContext};
+use crate::keymap::Action;
 use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons::{self, Seg};
+use crate::ui::text::StackStr;
 use crate::util::format;
 
 mod beginner;
+#[cfg(test)]
 use beginner::StatusLabelTier;
 mod status_glyphs;
 mod status_line;
+pub(in crate::ui) use status_line::PartText;
+#[cfg(test)]
 use status_line::status_line_parts_with_labels_reusing;
+use status_line::{fitted_status_line_parts_reusing, render_plain_title_row, render_seekbar_gauge};
 #[cfg(test)]
 mod taste_chip_tests;
 #[cfg(test)]
@@ -85,29 +91,37 @@ pub fn render_docked(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let animated = app.mode == Mode::Player;
-    let rows = Layout::vertical([
-        Constraint::Length(1), // separator rule
-        Constraint::Length(1), // title
-        Constraint::Length(1), // seekbar
-        Constraint::Length(1), // transport controls
-        Constraint::Length(1), // status line
-    ])
-    .split(area);
-    // The rule is drawn from single-cell glyphs chosen at the source (not left to the retro
-    // scrubber), like every other retro stand-in.
+    let rows = if area.height >= 5 {
+        [
+            Rect::new(area.x, area.y, area.width, 1),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            Rect::new(area.x, area.y + 2, area.width, 1),
+            Rect::new(area.x, area.y + 3, area.width, 1),
+            Rect::new(area.x, area.y + 4, area.width, 1),
+        ]
+    } else {
+        let split = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        [split[0], split[1], split[2], split[3], split[4]]
+    };
     let rule = if app.retro_mode() { "-" } else { "─" };
-    frame.render_widget(
-        Paragraph::new(
-            Line::from(rule.repeat(usize::from(area.width)))
-                .style(app.theme.style(R::BorderPrimary)),
-        ),
-        rows[0],
-    );
+    let rule_style = app.theme.style(R::BorderPrimary);
+    if rows[0].height > 0 && rows[0].width > 0 {
+        let buf = frame.buffer_mut();
+        for x in rows[0].left()..rows[0].right() {
+            buf[(x, rows[0].y)].set_symbol(rule).set_style(rule_style);
+        }
+    }
     render_title_row(frame, app, rows[1], animated, false);
     render_seekbar(frame, app, rows[2], animated);
     render_controls(frame, app, rows[3], animated);
     render_status_line(frame, app, rows[4], animated);
-    // No like-burst here: its sparks decorate the blank gap rows the docked box doesn't have.
 }
 
 /// Title (or an error, if playback failed). With the title/heart animations off this is the
@@ -140,6 +154,8 @@ pub(in crate::ui) fn render_title_row(
             })
     }) {
         frame.render_widget(Paragraph::new(line), area);
+    } else if !marquee {
+        render_plain_title_row(frame, app, area);
     } else {
         let text = match app.queue.current() {
             Some(s) => {
@@ -151,45 +167,21 @@ pub(in crate::ui) fn render_title_row(
                     ""
                 };
                 let mut text = format!("{heart}{title} — {artist}");
-                // A chaptered long-form track names its current chapter on the title line;
-                // the marquee below scrolls the combined string when it overflows.
                 if let Some(chapter) = app.current_chapter_name() {
                     text.push_str(" · ");
                     text.push_str(chapter);
                 }
-                // Scroll an overflowing title so it stays readable in the mini player.
-                // `selected_marquee` is deliberately independent of the animation masters
-                // (like the radio card's title) and returns the text unchanged when it
-                // already fits, so the fits case stays byte-identical.
-                if marquee {
-                    crate::ui::anim::selected_marquee(
-                        app,
-                        crate::app::ScrollSurface::PlayerTitle,
-                        0,
-                        &text,
-                        usize::from(area.width),
-                    )
-                } else {
-                    text
-                }
+                crate::ui::anim::selected_marquee(
+                    app,
+                    crate::app::ScrollSurface::PlayerTitle,
+                    0,
+                    &text,
+                    usize::from(area.width),
+                )
             }
             None => {
-                // The search key respects rebinds (the chord bound to `OpenSearch`, not a
-                // hardcoded letter).
-                let key = app.keymap.label_for_display(
-                    KeyContext::Player,
-                    Action::OpenSearch,
-                    app.retro_mode(),
-                );
-                match crate::i18n::current() {
-                    crate::i18n::Language::Korean => {
-                        format!("재생 중인 곡 없음 — {key} 를 눌러 검색")
-                    }
-                    crate::i18n::Language::Japanese => {
-                        format!("再生中の曲なし — {key} を押して検索")
-                    }
-                    _ => format!("Nothing playing — press {key} to search"),
-                }
+                render_plain_title_row(frame, app, area);
+                return;
             }
         };
         frame.render_widget(
@@ -204,22 +196,37 @@ pub(in crate::ui) fn render_title_row(
 }
 
 /// Seekbar. Ratio + label (incl. the None/zero-duration handling) live in `format` so the
-/// edge cases are unit-tested without a frame buffer. With the seekbar animation on, the
-/// fill also interpolates between mpv's ~1 Hz position reports (the label stays on whole
-/// seconds), so the gauge glides instead of stepping. A live radio stream has no duration,
-/// so its gauge shows the timeshift state instead (full = live edge, backed off = behind);
-/// the position-interpolating smoother would fight that meaning, so radio skips it.
+/// edge cases are unit-tested without a frame buffer.
 pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, animated: bool) {
-    // Publish the seekbar's screen rect before reading `seekbar_preview_target()` so an
-    // active mouse scrub matches the current frame's geometry (the frame starts by clearing
-    // hit rects) while still invalidating automatically if a resize moved the bar.
     app.hits.set_seekbar_rect(area);
-    let (ratio, label) = if app.current_is_radio_stream() {
-        format::radio_seekbar(
+    let gauge_style = Style::default()
+        .fg(app.theme.color(R::GaugeFilled))
+        .bg(app.theme.color(R::GaugeEmpty));
+    let gauge_style = if animated {
+        crate::ui::anim::time_glow_gauge_style(app, gauge_style)
+    } else {
+        gauge_style
+    };
+    let label_style = if animated {
+        crate::ui::anim::time_glow_label_style(app)
+    } else {
+        Style::default()
+    };
+    let (ratio, label_width) = if app.current_is_radio_stream() {
+        let (ratio, label) = format::radio_seekbar(
             app.playback.time_pos,
             app.radio_behind_secs(),
             app.radio_live_synced(),
-        )
+        );
+        let w = render_seekbar_gauge(
+            frame.buffer_mut(),
+            area,
+            ratio,
+            gauge_style,
+            &label,
+            label_style,
+        );
+        (ratio, w)
     } else {
         let preview = app.seekbar_preview_target();
         let shown_position = preview.or(app.playback.time_pos);
@@ -229,38 +236,33 @@ pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, an
         } else {
             raw
         };
-        (ratio, status_line::seekbar_label(app, preview, area.width))
+        let w = if preview.is_none() {
+            let mut label = StackStr::<32>::new();
+            format::write_seekbar_label(app.playback.time_pos, app.playback.duration, &mut label);
+            render_seekbar_gauge(
+                frame.buffer_mut(),
+                area,
+                ratio,
+                gauge_style,
+                label.as_str(),
+                label_style,
+            )
+        } else {
+            let label = status_line::seekbar_label(app, preview, area.width);
+            render_seekbar_gauge(
+                frame.buffer_mut(),
+                area,
+                ratio,
+                gauge_style,
+                &label,
+                label_style,
+            )
+        };
+        (ratio, w)
     };
-    // With the time-glow animation on, the gauge and its label pulse toward the accent for
-    // a beat as each playback second lands (identity style/plain label otherwise).
-    let gauge_style = Style::default()
-        .fg(app.theme.color(R::GaugeFilled))
-        .bg(app.theme.color(R::GaugeEmpty));
-    let gauge_style = if animated {
-        crate::ui::anim::time_glow_gauge_style(app, gauge_style)
-    } else {
-        gauge_style
-    };
-    let label = if animated {
-        crate::ui::anim::time_glow_label(app, label)
-    } else {
-        ratatui::text::Span::raw(label)
-    };
-    let label_width = u16::try_from(label.width()).unwrap_or(area.width);
-    let seekbar = Gauge::default()
-        .gauge_style(gauge_style)
-        .ratio(ratio)
-        .label(label);
-    frame.render_widget(seekbar, area);
-    // SponsorBlock non-music spans and chapter-boundary ticks sit on top of the gauge so
-    // long-form tracks read at a glance; drawing lives in status_line (size cap).
     status_line::render_sponsorblock_ticks(frame, app, area, label_width);
     status_line::render_chapter_ticks(frame, app, area);
     status_line::render_ab_loop_markers(frame, app, area, label_width);
-    // A bright comet sweeps the filled portion when the seekbar animation is on (no-op
-    // otherwise), a short ripple marks the head right after a seek, and sparks dance on
-    // the playhead while the sparkle flag is on. Skipped in the static (off-Player)
-    // forms — a frozen comet is a permanent bright smear.
     if animated {
         crate::ui::anim::seekbar_overlay(frame, app, area, ratio);
         crate::ui::anim::seek_flash_overlay(frame, app, area, ratio);
@@ -268,121 +270,80 @@ pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, an
     }
 }
 
-/// The transport status line: state, queue position, rating, shuffle, repeat, speed, EQ, etc.
-///
-/// Rendered as click segments rather than one string so repeat and
-/// `EQ:` (opens the preset dropdown) are mouse targets — but every segment shares the same
-/// cyan style, so the line looks exactly like the plain status text it replaced. `EQ:` is
-/// always shown now (so the dropdown is always reachable); the rest stay conditional.
-pub(in crate::ui) fn render_status_line(frame: &mut Frame, app: &App, area: Rect, animated: bool) {
-    // Roomy separators normally; progressively tighter when the line wouldn't fit (narrow
-    // terminals, or text zoom shrinking the virtual grid). Content always wins over air —
-    // the `EQ:` / repeat toggles at the tail must stay visible and clickable.
-    let (gap_w, parts) = fitted_status_line_parts(app, area.width, animated);
-    // The identify chip (`ID?` / `지듣노`) is the smallest control on the line, and its
-    // trailing `?` sits right on its rect's edge — fold up to two cells of the flanking
-    // gaps into its hit rect (never more than the gap itself, so it can't annex a
-    // neighbouring control's cells).
-    let id_pad = gap_w.min(2);
-    let segments: Vec<Seg> = parts
-        .iter()
-        .map(|(target, text)| match target {
-            Some(t @ MouseTarget::Player(Action::IdentifyNowPlaying)) => {
-                Seg::padded_button(t.clone(), text.as_ref(), id_pad)
-            }
-            Some(t) => Seg::button(t.clone(), text.as_ref()),
-            None => Seg::label(text.as_ref()),
-        })
-        .collect();
-    let label_style = app.theme.style(R::PlayerLabel);
-    let button_style = if app.beginner_labels_enabled() {
-        app.theme.style(R::Accent).add_modifier(Modifier::BOLD)
-    } else {
-        // Beginner mode off preserves the legacy status-line styling exactly.
-        label_style
-    };
-    buttons::render_segments(
-        frame,
-        app,
-        area,
-        &segments,
-        button_style,
-        label_style,
-        Alignment::Center,
-    );
+thread_local! {
+    static STATUS_PARTS_SCRATCH: RefCell<StatusLineParts> = RefCell::new(Vec::with_capacity(24));
 }
 
-type StatusLinePart = (Option<MouseTarget>, Cow<'static, str>);
+pub(in crate::ui) fn render_status_line(frame: &mut Frame, app: &App, area: Rect, animated: bool) {
+    STATUS_PARTS_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let parts = std::mem::take(&mut *scratch);
+        let (gap_w, parts) = fitted_status_line_parts_reusing(app, area.width, animated, parts);
+        let id_pad = gap_w.min(2);
+        let label_style = app.theme.style(R::PlayerLabel);
+        let button_style = if app.beginner_labels_enabled() {
+            app.theme.style(R::Accent).add_modifier(Modifier::BOLD)
+        } else {
+            label_style
+        };
+        const INLINE_SEGS: usize = 24;
+        if parts.len() <= INLINE_SEGS {
+            let mut segs = [const {
+                Seg {
+                    target: None,
+                    text: "",
+                    hit_pad: 0,
+                }
+            }; INLINE_SEGS];
+            for (slot, (target, text)) in segs.iter_mut().zip(parts.iter()) {
+                *slot = match target {
+                    Some(t @ MouseTarget::Player(Action::IdentifyNowPlaying)) => {
+                        Seg::padded_button(t.clone(), text.as_str(), id_pad)
+                    }
+                    Some(t) => Seg::button(t.clone(), text.as_str()),
+                    None => Seg::label(text.as_str()),
+                };
+            }
+            buttons::render_segments(
+                frame,
+                app,
+                area,
+                &segs[..parts.len()],
+                button_style,
+                label_style,
+                Alignment::Center,
+            );
+        } else {
+            let segments: Vec<Seg> = parts
+                .iter()
+                .map(|(target, text)| match target {
+                    Some(t @ MouseTarget::Player(Action::IdentifyNowPlaying)) => {
+                        Seg::padded_button(t.clone(), text.as_str(), id_pad)
+                    }
+                    Some(t) => Seg::button(t.clone(), text.as_str()),
+                    None => Seg::label(text.as_str()),
+                })
+                .collect();
+            buttons::render_segments(
+                frame,
+                app,
+                area,
+                &segments,
+                button_style,
+                label_style,
+                Alignment::Center,
+            );
+        }
+        *scratch = parts;
+    });
+}
+
+type StatusLinePart = (Option<MouseTarget>, PartText);
 type StatusLineParts = Vec<StatusLinePart>;
 
+#[cfg(test)]
 fn fitted_status_line_parts(app: &App, width: u16, animated: bool) -> (u16, StatusLineParts) {
-    let fits = |parts: &[StatusLinePart]| {
-        parts
-            .iter()
-            .map(|(_, text)| buttons::text_width(text))
-            .sum::<u16>()
-            <= width
-    };
-    if app.beginner_labels_enabled() {
-        // Shed keycaps and decoration before names, then use compact labels only when necessary.
-        let mut parts = StatusLineParts::with_capacity(16);
-        for (gap, minimal, labels) in [
-            ("    ", false, StatusLabelTier::BeginnerKeys),
-            ("  ", false, StatusLabelTier::BeginnerKeys),
-            (" ", false, StatusLabelTier::BeginnerKeys),
-            (" ", true, StatusLabelTier::BeginnerKeys),
-            ("  ", false, StatusLabelTier::BeginnerNames),
-            (" ", false, StatusLabelTier::BeginnerNames),
-            (" ", true, StatusLabelTier::BeginnerNames),
-            (" ", true, StatusLabelTier::Compact),
-        ] {
-            parts =
-                status_line_parts_with_labels_reusing(app, gap, minimal, animated, labels, parts);
-            if fits(&parts) {
-                return (buttons::text_width(gap), parts);
-            }
-            parts = without_optional_why_gem(parts);
-            if fits(&parts) {
-                return (buttons::text_width(gap), parts);
-            }
-        }
-        (1, parts)
-    } else {
-        let mut parts = StatusLineParts::with_capacity(16);
-        for (gap, minimal) in [("    ", false), ("  ", false), (" ", false), (" ", true)] {
-            parts = status_line_parts_with_labels_reusing(
-                app,
-                gap,
-                minimal,
-                animated,
-                StatusLabelTier::Compact,
-                parts,
-            );
-            if fits(&parts) {
-                return (buttons::text_width(gap), parts);
-            }
-            parts = without_optional_why_gem(parts);
-            if fits(&parts) {
-                return (buttons::text_width(gap), parts);
-            }
-        }
-        (1, parts)
-    }
-}
-
-/// The WhyGem chip is supplementary. On the final responsive tier it yields its own label and
-/// preceding gap before established transport controls are allowed to run off-screen.
-fn without_optional_why_gem(mut parts: StatusLineParts) -> StatusLineParts {
-    if let Some(index) = parts
-        .iter()
-        .position(|(target, _)| matches!(target, Some(MouseTarget::Global(Action::WhyAi))))
-    {
-        parts.remove(index);
-        if index > 0 && parts[index - 1].0.is_none() {
-            parts.remove(index - 1);
-        }
-    }
-    parts
+    fitted_status_line_parts_reusing(app, width, animated, StatusLineParts::with_capacity(16))
 }
 
 /// Build the transport status-line as `(target, text)` segments from app state, kept apart
@@ -440,13 +401,13 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
         " ‖ "
     };
     let animations = app.animations();
-    let vol = if animations.master && animations.volume_flash {
-        // The flash morphs this cluster into a gauge, so keep its numeric slot fixed while the
-        // effect is enabled. The disabled branch deliberately retains the legacy bytes.
-        format!("{:>3}%", app.playback.volume.clamp(0, 100))
+    let mut vol_buf = StackStr::<16>::new();
+    if animations.master && animations.volume_flash {
+        let _ = write!(vol_buf, "{:>3}%", app.playback.volume.clamp(0, 100));
     } else {
-        format!("{}%", app.playback.volume)
-    };
+        let _ = write!(vol_buf, "{}%", app.playback.volume);
+    }
+    let vol = vol_buf.as_str();
     // Roomy gaps normally; tighter ones when the strip wouldn't fit (a narrow terminal or
     // text zoom shrinking the virtual grid). Beginner mode first shortens Volume to `vol`,
     // then sheds its keycaps, while the legacy path retains exactly the old segment bytes.
@@ -470,7 +431,7 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
     let cluster_width = |label: &str, down: &str, up: &str| {
         buttons::text_width(label)
             .saturating_add(buttons::text_width(down))
-            .saturating_add(buttons::text_width(&vol))
+            .saturating_add(buttons::text_width(vol))
             .saturating_add(buttons::text_width(up))
     };
     let fits_tight = |label: &str, down: &str, up: &str| {
@@ -501,7 +462,7 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
         Seg::label(vol_gap),
         Seg::label(volume_label),
         Seg::button(MouseTarget::Player(Action::VolDown), volume_down),
-        Seg::label(&vol),
+        Seg::label(vol),
         Seg::button(MouseTarget::Player(Action::VolUp), volume_up),
     ];
     let widths: [u16; 10] = std::array::from_fn(|index| buttons::text_width(segments[index].text));
@@ -686,12 +647,10 @@ mod tests {
     use super::status_glyphs::*;
     use super::*;
     use crate::api::Song;
+    use crate::keymap::KeyContext;
     use crate::queue::Repeat;
 
-    fn has_target(
-        parts: &[(Option<MouseTarget>, Cow<'static, str>)],
-        pred: impl Fn(&MouseTarget) -> bool,
-    ) -> bool {
+    fn has_target(parts: &[StatusLinePart], pred: impl Fn(&MouseTarget) -> bool) -> bool {
         parts.iter().any(|(t, _)| t.as_ref().is_some_and(&pred))
     }
 

@@ -42,6 +42,22 @@ impl RuntimeHandles {
         }
     }
 
+    /// Start tracked recorder crash recovery without awaiting it synchronously on startup.
+    pub fn start_recorder_recovery(
+        &mut self,
+        temp_dir: PathBuf,
+        final_dir: PathBuf,
+    ) -> Option<tokio::sync::oneshot::Receiver<crate::recorder::job::RecoveryReport>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let admitted = self
+            .background_tasks
+            .spawn_blocking("recorder_recovery", move || {
+                let report = crate::recorder::job::recover_pending(&temp_dir, &final_dir);
+                let _ = tx.send(report);
+            });
+        admitted.then_some(rx)
+    }
+
     /// Recover durably accepted recorder Saves before ordinary temp recordings are wiped.
     ///
     /// Startup awaits the result, but all filesystem work runs in (and remains owned by) the

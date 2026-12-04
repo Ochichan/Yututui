@@ -225,7 +225,7 @@ fn finish_seek_flight(emit: &EventSink, state: &mut DispatchState, completed: Se
     );
 }
 const SEEK_LIFECYCLE_DRAIN_GRACE: Duration = Duration::from_millis(20);
-const INTERACTIVE_SEEK_TRAILING_DEBOUNCE: Duration = Duration::from_millis(50);
+const INTERACTIVE_SEEK_TRAILING_DEBOUNCE: Duration = Duration::from_millis(30);
 
 #[derive(Debug, Default)]
 struct InteractiveBurstGate {

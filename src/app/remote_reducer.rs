@@ -49,10 +49,26 @@ impl App {
 
     /// Apply one remote command and return `(response, side-effect commands)`. The commands
     /// flow through the normal run-loop dispatch exactly as a keypress's would.
+    #[cfg(test)]
     pub(in crate::app) fn apply_remote(
         &mut self,
         cmd: RemoteCommand,
     ) -> (RemoteResponse, Vec<Cmd>) {
+        self.apply_remote_inner(cmd, true)
+    }
+
+    pub(in crate::app) fn apply_remote_inner(
+        &mut self,
+        cmd: RemoteCommand,
+        build_status: bool,
+    ) -> (RemoteResponse, Vec<Cmd>) {
+        let ok_status = |app: &Self| {
+            if build_status {
+                RemoteResponse::status(app.status_snapshot())
+            } else {
+                RemoteResponse::ok(String::new())
+            }
+        };
         if cmd
             .expected_queue_rev()
             .is_some_and(|rev| rev != self.queue.rev())
@@ -150,7 +166,7 @@ impl App {
                 // Then through the same guarded path an OS scrubber drag takes, so the epoch
                 // bump and radio guard live in one place.
                 let cmds = self.apply_media(crate::media::MediaCommand::SeekTo(secs));
-                (RemoteResponse::status(self.status_snapshot()), cmds)
+                (ok_status(self), cmds)
             }
             RemoteCommand::Chapter { direction } => {
                 // The daemon's `loaded_video_id` guard, so both owners refuse the same states.
@@ -158,12 +174,12 @@ impl App {
                     return (RemoteResponse::err("nothing_playing"), Vec::new());
                 }
                 match self.try_jump_chapter(direction) {
-                    Ok(cmds) => (RemoteResponse::status(self.status_snapshot()), cmds),
+                    Ok(cmds) => (ok_status(self), cmds),
                     Err(refusal) => (RemoteResponse::err(refusal.reason()), Vec::new()),
                 }
             }
             RemoteCommand::AbLoop { action } => match self.try_ab_loop(action, false) {
-                Ok(cmds) => (RemoteResponse::status(self.status_snapshot()), cmds),
+                Ok(cmds) => (ok_status(self), cmds),
                 Err(refusal) => (RemoteResponse::err(refusal.reason()), Vec::new()),
             },
             RemoteCommand::SeekBack => {
@@ -207,7 +223,7 @@ impl App {
             }
             RemoteCommand::QueuePlay { position }
             | RemoteCommand::QueuePlayIfRevision { position, .. } => {
-                self.remote_queue_play(position)
+                self.remote_queue_play(position, build_status)
             }
             RemoteCommand::QueueRemove { position }
             | RemoteCommand::QueueRemoveIfRevision { position, .. } => {
@@ -244,14 +260,23 @@ impl App {
         }
     }
 
-    fn remote_queue_play(&mut self, position: usize) -> (RemoteResponse, Vec<Cmd>) {
+    fn remote_queue_play(
+        &mut self,
+        position: usize,
+        build_status: bool,
+    ) -> (RemoteResponse, Vec<Cmd>) {
         if position >= self.queue.len() {
             return (RemoteResponse::err("queue_index"), Vec::new());
         }
         // The shared transition commits the cursor, popup state, load bookkeeping, and
         // low-queue streaming top-up only after the player accepts the batch.
         let cmds = self.queue_popup_play(position);
-        (RemoteResponse::status(self.status_snapshot()), cmds)
+        let resp = if build_status {
+            RemoteResponse::status(self.status_snapshot())
+        } else {
+            RemoteResponse::ok(String::new())
+        };
+        (resp, cmds)
     }
 
     fn remote_ban(&mut self, target: BanTarget) -> (RemoteResponse, Vec<Cmd>) {

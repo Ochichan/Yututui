@@ -5,30 +5,46 @@
 //! The guardian then owns mpv, a heartbeat lease, and (on POSIX) an mpv-native `fd://` IPC lease.
 //! Losing any owner/guardian boundary terminates mpv and every helper it launched.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 use std::process::{Child, Stdio};
+#[cfg(windows)]
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
+#[cfg(any(not(unix), test))]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
 
 use crate::util::process::{self, ProcessProfile};
 use crate::util::process_guard::ChildTreeGuard;
 
-const REQUEST_MAX: usize = 1024 * 1024;
-const RESPONSE_MAX: usize = 4 * 1024 * 1024;
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+mod protocol;
+#[cfg(any(not(unix), test))]
+use protocol::LeaseEvent;
+pub(crate) use protocol::ProbeOutput;
+#[cfg(unix)]
+use protocol::install_native_lease_arg;
+#[cfg(test)]
+use protocol::write_request;
+#[cfg(all(unix, test))]
+use protocol::write_response_to;
+use protocol::{
+    GuardianMode, GuardianRequest, GuardianResponse, HEARTBEAT_INTERVAL, HELPER_THREAD_STACK,
+    MAX_PROBE_OUTPUT, MAX_PROBE_TIMEOUT, ProtectedChild, RESPONSE_MAX, RuntimeHeartbeatMsg,
+    encode_request, heartbeat_writer, new_identity_marker, read_request, read_startup_heartbeat,
+    runtime_heartbeat_writer, write_response,
+};
+
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
-const RUNTIME_PULSE_POLL: Duration = Duration::from_millis(100);
+#[cfg(any(not(unix), test))]
 const CHILD_POLL: Duration = Duration::from_millis(50);
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
+#[cfg(not(unix))]
 const PROBE_OUTPUT_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Set only by the hidden guardian's minimal SIGTERM handler. The owner sends SIGTERM instead of
@@ -36,56 +52,15 @@ const PROBE_OUTPUT_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 #[cfg(unix)]
 static GUARDIAN_TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, Serialize, Deserialize)]
-struct GuardianRequest {
-    program: String,
-    args: Vec<String>,
-    detached: bool,
-    mode: GuardianMode,
-    /// A handle valid in the guardian process. Windows requires the guardian-only inner Job;
-    /// Unix uses a private fd lease instead and leaves this empty.
-    windows_inner_job: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-enum GuardianMode {
-    LongLived,
-    Probe { timeout_ms: u64, stdout_max: usize },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-enum GuardianResponse {
-    Ready {
-        mpv_pid: u32,
-    },
-    Probe {
-        #[serde(default)]
-        exited: bool,
-        success: bool,
-        stdout: Vec<u8>,
-    },
-    Error {
-        message: String,
-    },
-}
-
-#[derive(Debug)]
-enum LeaseEvent {
-    Heartbeat,
-    Closed,
-}
-
 /// mpv's input IPC client is bidirectional and may emit events even though the guardian sends no
 /// commands. Drain continuously so a long session can never fill the socket buffer and stall mpv.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 struct NativeMpvLease {
     control: std::os::unix::net::UnixStream,
     drain: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 impl NativeMpvLease {
     fn new(mut stream: std::os::unix::net::UnixStream) -> Result<Self> {
         let control = stream.try_clone().context("clone mpv native IPC lease")?;
@@ -114,104 +89,11 @@ impl NativeMpvLease {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 impl Drop for NativeMpvLease {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-/// Own a spawned child from the instant it exists until its status has been synchronously reaped.
-///
-/// Every error after `Command::spawn` unwinds through this guard. That includes a broken Ready
-/// response pipe, a failed output reader, and an unexpected supervision error: none may hand an
-/// exited mpv (or a blocked guardian during owner-side bootstrap) to container PID 1.
-struct ProtectedChild {
-    // Terminate the group/Job before the Child handle can be dropped.
-    tree: Option<ChildTreeGuard>,
-    child: Option<Child>,
-}
-
-impl ProtectedChild {
-    fn new(child: Child, profile: ProcessProfile) -> Self {
-        let tree = ChildTreeGuard::for_std(&child, profile);
-        Self {
-            tree: Some(tree),
-            child: Some(child),
-        }
-    }
-
-    fn id(&self) -> u32 {
-        self.child.as_ref().expect("protected child").id()
-    }
-
-    fn child(&self) -> &Child {
-        self.child.as_ref().expect("protected child")
-    }
-
-    fn child_mut(&mut self) -> &mut Child {
-        self.child.as_mut().expect("protected child")
-    }
-
-    fn tree(&self) -> &ChildTreeGuard {
-        self.tree.as_ref().expect("protected child tree")
-    }
-
-    fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
-        self.child_mut().stdout.take()
-    }
-
-    fn into_parts(mut self) -> (ChildTreeGuard, Child) {
-        (
-            self.tree.take().expect("protected child tree"),
-            self.child.take().expect("protected child"),
-        )
-    }
-
-    fn reap_exited(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        if let Some(tree) = self.tree.as_mut() {
-            // The direct child still owns its pid/process object, so killing its group/Job here
-            // cannot target a reused generation and also removes any helper it left behind.
-            tree.terminate();
-        }
-        let status = self.child_mut().wait()?;
-        self.child = None;
-        Ok(status)
-    }
-
-    fn terminate_and_wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        if let Some(tree) = self.tree.as_mut() {
-            tree.terminate();
-        }
-        let child = self.child_mut();
-        let _ = child.kill();
-        let status = child.wait()?;
-        self.child = None;
-        Ok(status)
-    }
-
-    fn is_reaped(&self) -> bool {
-        self.child.is_none()
-    }
-}
-
-impl Drop for ProtectedChild {
-    fn drop(&mut self) {
-        if self.child.is_some()
-            && let Err(error) = self.terminate_and_wait()
-        {
-            tracing::warn!(%error, "failed to reap protected child during error cleanup");
-        }
-    }
-}
-
-/// Bounded output from a probe executed under the same guardian boundary as playback.
-pub(crate) struct ProbeOutput {
-    /// True when the probed process exited on its own; false when terminated by timeout or lease
-    /// teardown so callers never persist an indeterminate probe failure to disk.
-    pub(crate) exited: bool,
-    pub(crate) success: bool,
-    pub(crate) stdout: Vec<u8>,
 }
 
 /// The private heartbeat writer plus the fixed-capacity kill-all registry slot.
@@ -226,7 +108,7 @@ pub(crate) struct GuardianLease {
 
 enum HeartbeatOwner {
     Runtime {
-        stop: mpsc::Sender<()>,
+        control: mpsc::Sender<RuntimeHeartbeatMsg>,
         writer_thread: std::thread::JoinHandle<()>,
         pulse_task: tokio::task::JoinHandle<()>,
     },
@@ -244,30 +126,31 @@ impl GuardianLease {
     ) -> Result<Self> {
         let runtime = tokio::runtime::Handle::try_current()
             .context("long-lived mpv guardian requires the owner Tokio runtime")?;
-        let pulse = Arc::new(AtomicU64::new(1));
-        let writer_pulse = Arc::clone(&pulse);
-        let (stop, stopped) = mpsc::channel();
+        let (control, control_rx) = mpsc::channel();
+        let pulse_tx = control.clone();
         let writer_thread = std::thread::Builder::new()
             .name("ytt-mpv-runtime-heartbeat".to_owned())
+            .stack_size(HELPER_THREAD_STACK)
             .spawn(move || {
-                runtime_heartbeat_writer(
-                    writer,
-                    request_frame,
-                    stopped,
-                    writer_pulse,
-                    HEARTBEAT_TIMEOUT,
-                )
+                runtime_heartbeat_writer(writer, request_frame, control_rx, HEARTBEAT_TIMEOUT)
             })
             .context("start runtime-gated mpv heartbeat writer")?;
         let pulse_task = runtime.spawn(async move {
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+                HEARTBEAT_INTERVAL,
+            );
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::time::sleep(HEARTBEAT_INTERVAL).await;
-                pulse.fetch_add(1, Ordering::Release);
+                interval.tick().await;
+                if pulse_tx.send(RuntimeHeartbeatMsg::Pulse).is_err() {
+                    break;
+                }
             }
         });
         Ok(Self {
             heartbeat: Some(HeartbeatOwner::Runtime {
-                stop,
+                control,
                 writer_thread,
                 pulse_task,
             }),
@@ -286,6 +169,7 @@ impl GuardianLease {
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ytt-mpv-probe-heartbeat".to_owned())
+            .stack_size(HELPER_THREAD_STACK)
             .spawn(move || heartbeat_writer(writer, request_frame, stopped))
             .context("start bounded mpv probe heartbeat")?;
         Ok(Self {
@@ -298,11 +182,11 @@ impl GuardianLease {
     fn stop_heartbeat(&mut self) {
         match self.heartbeat.take() {
             Some(HeartbeatOwner::Runtime {
-                stop,
+                control,
                 writer_thread,
                 pulse_task,
             }) => {
-                let _ = stop.send(());
+                let _ = control.send(RuntimeHeartbeatMsg::Stop);
                 // Never let a pathological blocked request write pin owner teardown. Detaching is
                 // safe: guardian termination closes the pipe and unblocks the writer independently.
                 drop(writer_thread);
@@ -463,17 +347,6 @@ pub(crate) fn spawn(program: &str, mut args: Vec<String>, detached: bool) -> Res
     })
 }
 
-fn new_identity_marker() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).context("generate mpv lifeline identity")?;
-    let mut marker = String::with_capacity(bytes.len() * 2);
-    use std::fmt::Write as _;
-    for byte in bytes {
-        write!(&mut marker, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    Ok(marker)
-}
-
 /// Run a bounded mpv probe without ever launching an unguarded mpv process.
 pub(crate) fn probe(
     program: &str,
@@ -532,6 +405,7 @@ impl PendingGuardian {
         let (sent, received) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("ytt-mpv-guardian-reply".to_owned())
+            .stack_size(HELPER_THREAD_STACK)
             .spawn(move || {
                 let mut line = Vec::new();
                 let mut reader = std::io::BufReader::new(stdout).take((RESPONSE_MAX + 1) as u64);
@@ -640,177 +514,6 @@ fn start_guardian(mut request: GuardianRequest, long_lived: bool) -> Result<Pend
     Ok(pending)
 }
 
-fn runtime_heartbeat_writer(
-    mut writer: impl Write,
-    request_frame: Vec<u8>,
-    stopped: Receiver<()>,
-    pulse: Arc<AtomicU64>,
-    stale_timeout: Duration,
-) {
-    if writer
-        .write_all(&request_frame)
-        .and_then(|_| writer.write_all(&[0xA5]))
-        .and_then(|_| writer.flush())
-        .is_err()
-    {
-        return;
-    }
-    let mut observed = pulse.load(Ordering::Acquire);
-    let mut last_runtime_pulse = Instant::now();
-    loop {
-        match stopped.recv_timeout(RUNTIME_PULSE_POLL) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        let current = pulse.load(Ordering::Acquire);
-        if current != observed {
-            observed = current;
-            last_runtime_pulse = Instant::now();
-            if writer
-                .write_all(&[0xA5])
-                .and_then(|_| writer.flush())
-                .is_err()
-            {
-                return;
-            }
-        } else if last_runtime_pulse.elapsed() >= stale_timeout {
-            // The OS writer remains schedulable when Tokio is frozen, but deliberately closes the
-            // pipe instead of masking that freeze from the guardian.
-            return;
-        }
-    }
-}
-
-fn heartbeat_writer(
-    mut writer: std::process::ChildStdin,
-    request_frame: Vec<u8>,
-    stopped: Receiver<()>,
-) {
-    if writer
-        .write_all(&request_frame)
-        .and_then(|_| writer.flush())
-        .is_err()
-    {
-        return;
-    }
-    loop {
-        if writer
-            .write_all(&[0xA5])
-            .and_then(|_| writer.flush())
-            .is_err()
-        {
-            return;
-        }
-        match stopped.recv_timeout(HEARTBEAT_INTERVAL) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    }
-}
-
-#[cfg(test)]
-fn write_request(writer: &mut impl Write, request: &GuardianRequest) -> Result<()> {
-    let frame = encode_request(request)?;
-    writer.write_all(&frame)?;
-    writer.flush()?;
-    Ok(())
-}
-
-fn encode_request(request: &GuardianRequest) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(request).context("encode mpv guardian request")?;
-    if bytes.len() > REQUEST_MAX {
-        bail!("mpv guardian request is too large");
-    }
-    let len: u32 = bytes
-        .len()
-        .try_into()
-        .context("mpv guardian request length overflow")?;
-    let mut frame = Vec::with_capacity(4 + bytes.len());
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(&bytes);
-    Ok(frame)
-}
-
-fn read_request(reader: &mut impl Read) -> Result<GuardianRequest> {
-    let mut len = [0u8; 4];
-    reader.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > REQUEST_MAX {
-        bail!("mpv guardian request exceeds its bound");
-    }
-    let mut bytes = vec![0; len];
-    reader.read_exact(&mut bytes)?;
-    let request: GuardianRequest =
-        serde_json::from_slice(&bytes).context("decode mpv guardian request")?;
-    if request.program.is_empty() || request.args.len() > 4096 {
-        bail!("invalid mpv guardian spawn request");
-    }
-    #[cfg(windows)]
-    if request.windows_inner_job.is_none() {
-        bail!("mpv guardian has no inner Job Object");
-    }
-    if let GuardianMode::Probe {
-        timeout_ms,
-        stdout_max,
-        ..
-    } = &request.mode
-        && (*timeout_ms == 0
-            || Duration::from_millis(*timeout_ms) > MAX_PROBE_TIMEOUT
-            || *stdout_max > MAX_PROBE_OUTPUT)
-    {
-        bail!("mpv guardian probe limits are invalid");
-    }
-    Ok(request)
-}
-
-fn write_response(response: &GuardianResponse) -> Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    write_response_to(&mut stdout, response)?;
-    Ok(())
-}
-
-fn write_response_to(writer: &mut impl Write, response: &GuardianResponse) -> Result<()> {
-    serde_json::to_writer(&mut *writer, response).context("encode mpv guardian response")?;
-    writer.write_all(b"\n")?;
-    writer.flush()?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn install_native_lease_arg(
-    args: &mut Vec<String>,
-    mode: &GuardianMode,
-    lease_arg: String,
-) -> Result<()> {
-    if args.iter().any(|arg| arg == "--") {
-        bail!("mpv lifetime protection unavailable: bare -- can bypass the native IPC lease");
-    }
-    match mode {
-        GuardianMode::LongLived => {
-            if args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h"))
-            {
-                bail!(
-                    "mpv lifetime protection unavailable: early-exit option cannot be used for playback"
-                );
-            }
-            // Last-option-wins prevents user/config arguments from replacing the safety client.
-            args.push(lease_arg);
-        }
-        GuardianMode::Probe { .. } => {
-            // mpv short-circuits option parsing at --version. Insert immediately before it so an
-            // old build fails the capability probe instead of silently ignoring the lease.
-            let index = args
-                .iter()
-                .position(|arg| matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h"))
-                .unwrap_or(args.len());
-            args.insert(index, lease_arg);
-        }
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
 unsafe extern "C" fn guardian_sigterm_handler(_signal: libc::c_int) {
     // AtomicBool is lock-free on supported Unix targets. The handler deliberately performs no
@@ -875,6 +578,474 @@ pub fn run_cli() -> i32 {
     }
 }
 
+#[cfg(unix)]
+fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
+    use std::os::fd::AsRawFd;
+
+    let request = read_request(&mut input)?;
+    // The request alone is not permission to spawn. The owner must have successfully installed
+    // its runtime/probe heartbeat writer and deliver this explicit first pulse.
+    read_startup_heartbeat(&mut input)?;
+    ensure_guardian_may_spawn()?;
+
+    let mut command = process::std_command(&request.program, ProcessProfile::Media);
+    let mut guarded_args = request.args.clone();
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+
+    let (mut mpv_lease, inherited_lease) = {
+        let (guardian, inherited) =
+            std::os::unix::net::UnixStream::pair().context("create mpv native IPC lease")?;
+        let fd = inherited.as_raw_fd();
+        process::inherit_fd_in_child(&mut command, fd);
+        install_native_lease_arg(
+            &mut guarded_args,
+            &request.mode,
+            format!("--input-ipc-client=fd://{fd}"),
+        )?;
+        (guardian, inherited)
+    };
+    process::configure_parent_death_signal(&mut command);
+    command.args(&guarded_args);
+    ensure_guardian_may_spawn()?;
+
+    match request.mode {
+        GuardianMode::LongLived => {
+            command.stdout(Stdio::null());
+            let child = command.spawn().context("spawn protected mpv")?;
+            drop(inherited_lease);
+            let mut child = ProtectedChild::new(child, ProcessProfile::Media);
+            if guardian_termination_requested() {
+                child
+                    .terminate_and_wait()
+                    .context("reap mpv after pre-spawn guardian termination request")?;
+                return Ok(0);
+            }
+            write_response(&GuardianResponse::Ready {
+                mpv_pid: child.id(),
+            })?;
+            let result =
+                supervise_unix_event_driven(&mut child, &mut input, &mut mpv_lease, None, None);
+            let _ = mpv_lease.shutdown(std::net::Shutdown::Both);
+            debug_assert!(child.is_reaped());
+            finish_guardian(result, request.windows_inner_job)
+        }
+        GuardianMode::Probe {
+            timeout_ms,
+            stdout_max,
+        } => {
+            command.stdout(Stdio::piped());
+            let child = command.spawn().context("spawn protected mpv probe")?;
+            drop(inherited_lease);
+            let mut child = ProtectedChild::new(child, ProcessProfile::Media);
+            if guardian_termination_requested() {
+                child
+                    .terminate_and_wait()
+                    .context("reap mpv probe after pre-spawn guardian termination request")?;
+                return Ok(0);
+            }
+            let mut probe_stdout = child
+                .take_stdout()
+                .context("mpv probe output pipe missing")?;
+            let mut stdout_bytes = Vec::new();
+            let timeout = Duration::from_millis(timeout_ms).min(MAX_PROBE_TIMEOUT);
+            let result = supervise_unix_event_driven(
+                &mut child,
+                &mut input,
+                &mut mpv_lease,
+                Some(timeout),
+                Some((&mut probe_stdout, &mut stdout_bytes, stdout_max)),
+            );
+            if stdout_bytes.len() > stdout_max {
+                bail!("mpv probe output exceeded its bound");
+            }
+            let (exited, success) = match result? {
+                Some(success) => (true, success),
+                None => (false, false),
+            };
+            let _ = mpv_lease.shutdown(std::net::Shutdown::Both);
+            debug_assert!(child.is_reaped());
+            write_response(&GuardianResponse::Probe {
+                exited,
+                success,
+                stdout: stdout_bytes,
+            })?;
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblocking_fd(fd: std::os::fd::RawFd) {
+    // SAFETY: `fd` is an open descriptor owned by the caller for the supervision loop.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// Single-threaded event-driven Unix guardian supervisor.
+///
+/// Multiplexes owner heartbeat stdin, mpv's native IPC lease drain, optional probe stdout, and
+/// child exit (`pidfd_open`+`poll` on Linux, `kqueue` `EVFILT_PROC` on macOS) in one thread with
+/// zero periodic polling — eliminating 20 Hz wakeups and 2–3 auxiliary OS threads per guardian.
+#[cfg(unix)]
+fn supervise_unix_event_driven(
+    child: &mut ProtectedChild,
+    owner_stdin: &mut std::io::Stdin,
+    mpv_lease: &mut std::os::unix::net::UnixStream,
+    timeout: Option<Duration>,
+    mut probe_stdout: Option<(&mut std::process::ChildStdout, &mut Vec<u8>, usize)>,
+) -> Result<Option<bool>> {
+    let result = supervise_unix_event_driven_inner(
+        child,
+        owner_stdin,
+        mpv_lease,
+        timeout,
+        &mut probe_stdout,
+    );
+    match result {
+        Ok(res) => {
+            debug_assert!(child.is_reaped());
+            Ok(res)
+        }
+        Err(error) => {
+            if !child.is_reaped()
+                && let Err(cleanup_error) = child.terminate_and_wait()
+            {
+                return Err(anyhow::anyhow!(
+                    "{error:#}; protected mpv cleanup also failed: {cleanup_error}"
+                ));
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn supervise_unix_event_driven_inner(
+    child: &mut ProtectedChild,
+    owner_stdin: &mut std::io::Stdin,
+    mpv_lease: &mut std::os::unix::net::UnixStream,
+    timeout: Option<Duration>,
+    probe_stdout: &mut Option<(&mut std::process::ChildStdout, &mut Vec<u8>, usize)>,
+) -> Result<Option<bool>> {
+    use std::os::fd::AsRawFd;
+
+    let stdin_fd = owner_stdin.as_raw_fd();
+    let lease_fd = mpv_lease.as_raw_fd();
+    set_nonblocking_fd(stdin_fd);
+    set_nonblocking_fd(lease_fd);
+    let mut probe_fd = probe_stdout.as_ref().map(|(s, _, _)| s.as_raw_fd());
+    if let Some(fd) = probe_fd {
+        set_nonblocking_fd(fd);
+    }
+
+    #[cfg(target_os = "linux")]
+    let pidfd: Option<std::os::fd::OwnedFd> = {
+        use std::os::fd::FromRawFd;
+        // SAFETY: `child.id()` is our direct unreaped child pid.
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0u32) };
+        if raw >= 0 {
+            // SAFETY: `raw` is a fresh pidfd returned by `pidfd_open` and uniquely owned here.
+            Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw as libc::c_int) })
+        } else {
+            None
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let kq: Option<std::os::fd::OwnedFd> = {
+        use std::os::fd::FromRawFd;
+        // SAFETY: `kqueue()` allocates a fresh descriptor closed on OwnedFd drop.
+        let raw = unsafe { libc::kqueue() };
+        if raw >= 0 {
+            // SAFETY: `raw` is a newly created kqueue descriptor uniquely owned here.
+            let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+            let mut changes = [libc::kevent {
+                ident: 0,
+                filter: 0,
+                flags: 0,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            }; 4];
+            changes[0] = libc::kevent {
+                ident: child.id() as usize,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            changes[1] = libc::kevent {
+                ident: stdin_fd as usize,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            changes[2] = libc::kevent {
+                ident: lease_fd as usize,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_ADD,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let mut n = 3;
+            if let Some(fd) = probe_fd {
+                changes[3] = libc::kevent {
+                    ident: fd as usize,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_ADD,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                n = 4;
+            }
+            // SAFETY: all fds and direct child pid are valid for this scope.
+            let _ = unsafe {
+                libc::kevent(
+                    owned.as_raw_fd(),
+                    changes.as_ptr(),
+                    n,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            Some(owned)
+        } else {
+            None
+        }
+    };
+
+    let started = Instant::now();
+    let mut heartbeat = Instant::now();
+    let mut lease_eof = false;
+    let mut scratch = [0u8; 4096];
+
+    let drain_probe =
+        |probe_stdout: &mut Option<(&mut std::process::ChildStdout, &mut Vec<u8>, usize)>,
+         probe_fd: &mut Option<std::os::fd::RawFd>,
+         scratch: &mut [u8; 4096]| {
+            if let Some((reader, out, stdout_max)) = probe_stdout.as_mut() {
+                let limit = stdout_max.saturating_add(1);
+                loop {
+                    match reader.read(scratch) {
+                        Ok(0) => {
+                            *probe_fd = None;
+                            break;
+                        }
+                        Ok(n) => {
+                            let take = limit.saturating_sub(out.len()).min(n);
+                            if take > 0 {
+                                out.extend_from_slice(&scratch[..take]);
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => {
+                            *probe_fd = None;
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+
+    #[cfg(target_os = "macos")]
+    let remove_kq_read = |kq: &Option<std::os::fd::OwnedFd>, fd: std::os::fd::RawFd| {
+        if let Some(kq_fd) = kq.as_ref() {
+            let ev = libc::kevent {
+                ident: fd as usize,
+                filter: libc::EVFILT_READ,
+                flags: libc::EV_DELETE,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            // SAFETY: `kq_fd` is valid and `EV_DELETE` safely detaches `fd`.
+            let _ = unsafe {
+                libc::kevent(
+                    kq_fd.as_raw_fd(),
+                    &ev,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+        }
+    };
+
+    loop {
+        if guardian_termination_requested() {
+            child
+                .terminate_and_wait()
+                .context("reap protected mpv after guardian SIGTERM request")?;
+            return Ok(None);
+        }
+
+        // Drain owner heartbeat stdin non-blockingly.
+        loop {
+            let mut hbuf = [0u8; 64];
+            match owner_stdin.read(&mut hbuf) {
+                Ok(0) => {
+                    child
+                        .terminate_and_wait()
+                        .context("reap protected mpv after owner lease closed")?;
+                    return Ok(None);
+                }
+                Ok(_) => heartbeat = Instant::now(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    child
+                        .terminate_and_wait()
+                        .context("reap protected mpv after owner lease error")?;
+                    return Ok(None);
+                }
+            }
+        }
+
+        // Drain mpv native IPC lease socket so its send buffer never blocks mpv.
+        if !lease_eof {
+            loop {
+                match mpv_lease.read(&mut scratch) {
+                    Ok(0) => {
+                        lease_eof = true;
+                        #[cfg(target_os = "macos")]
+                        remove_kq_read(&kq, lease_fd);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        lease_eof = true;
+                        #[cfg(target_os = "macos")]
+                        remove_kq_read(&kq, lease_fd);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Drain probe stdout non-blockingly if active.
+        if probe_fd.is_some() {
+            let prev_fd = probe_fd;
+            drain_probe(probe_stdout, &mut probe_fd, &mut scratch);
+            #[cfg(target_os = "macos")]
+            if probe_fd.is_none()
+                && let Some(fd) = prev_fd
+            {
+                remove_kq_read(&kq, fd);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = prev_fd;
+        }
+
+        if let Some(success) = process::child_exit_without_reap(child.child())
+            .context("poll protected mpv without reaping")?
+        {
+            let status = child.reap_exited().context("reap protected mpv")?;
+            debug_assert_eq!(status.success(), success);
+            drain_probe(probe_stdout, &mut probe_fd, &mut scratch);
+            return Ok(Some(status.success()));
+        }
+
+        let now = Instant::now();
+        if let Some(limit) = timeout
+            && now.saturating_duration_since(started) >= limit
+        {
+            child
+                .terminate_and_wait()
+                .context("reap protected mpv after probe timeout")?;
+            return Ok(None);
+        }
+        if now.saturating_duration_since(heartbeat) >= HEARTBEAT_TIMEOUT {
+            child
+                .terminate_and_wait()
+                .context("reap protected mpv after owner heartbeat timeout")?;
+            return Ok(None);
+        }
+
+        let mut wait_for =
+            HEARTBEAT_TIMEOUT.saturating_sub(now.saturating_duration_since(heartbeat));
+        if let Some(limit) = timeout {
+            wait_for = wait_for.min(limit.saturating_sub(now.saturating_duration_since(started)));
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(kq_fd) = kq.as_ref() {
+            let ts = libc::timespec {
+                tv_sec: wait_for.as_secs() as libc::time_t,
+                tv_nsec: wait_for.subsec_nanos() as libc::c_long,
+            };
+            let mut events = [libc::kevent {
+                ident: 0,
+                filter: 0,
+                flags: 0,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            }; 4];
+            // SAFETY: valid kqueue fd, event buffer, and timespec.
+            let _ = unsafe {
+                libc::kevent(
+                    kq_fd.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    4,
+                    &ts,
+                )
+            };
+            continue;
+        }
+
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 4];
+        let mut nfds = 0usize;
+        fds[nfds].fd = stdin_fd;
+        nfds += 1;
+        if !lease_eof {
+            fds[nfds].fd = lease_fd;
+            nfds += 1;
+        }
+        if let Some(fd) = probe_fd {
+            fds[nfds].fd = fd;
+            nfds += 1;
+        }
+        #[cfg(target_os = "linux")]
+        let has_pidfd = if let Some(pfd) = pidfd.as_ref() {
+            fds[nfds].fd = pfd.as_raw_fd();
+            nfds += 1;
+            true
+        } else {
+            false
+        };
+        #[cfg(not(target_os = "linux"))]
+        let has_pidfd = false;
+
+        if !has_pidfd {
+            wait_for = wait_for.min(Duration::from_millis(50));
+        }
+        let wait_ms = wait_for.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        // SAFETY: `fds[..nfds]` contains valid open descriptors owned for this call.
+        let _ = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, wait_ms) };
+    }
+}
+
+#[cfg(not(unix))]
 fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
     let request = read_request(&mut input)?;
     // The request alone is not permission to spawn. The owner must have successfully installed
@@ -888,9 +1059,6 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
     ensure_guardian_may_spawn()?;
 
     let mut command = process::std_command(&request.program, ProcessProfile::Media);
-    let guarded_args = request.args.clone();
-    #[cfg(unix)]
-    let mut guarded_args = guarded_args;
     command.stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     if request.detached {
@@ -899,31 +1067,13 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
         command.creation_flags(DETACHED_PROCESS);
     }
 
-    #[cfg(unix)]
-    let (mut mpv_lease, inherited_lease) = {
-        use std::os::fd::AsRawFd;
-        let (guardian, inherited) =
-            std::os::unix::net::UnixStream::pair().context("create mpv native IPC lease")?;
-        let fd = inherited.as_raw_fd();
-        process::inherit_fd_in_child(&mut command, fd);
-        install_native_lease_arg(
-            &mut guarded_args,
-            &request.mode,
-            format!("--input-ipc-client=fd://{fd}"),
-        )?;
-        (NativeMpvLease::new(guardian)?, inherited)
-    };
-    #[cfg(unix)]
-    process::configure_parent_death_signal(&mut command);
-    command.args(&guarded_args);
+    command.args(&request.args);
     ensure_guardian_may_spawn()?;
 
     match request.mode {
         GuardianMode::LongLived => {
             command.stdout(Stdio::null());
             let child = command.spawn().context("spawn protected mpv")?;
-            #[cfg(unix)]
-            drop(inherited_lease);
             let mut child = ProtectedChild::new(child, ProcessProfile::Media);
             if guardian_termination_requested() {
                 child
@@ -935,8 +1085,6 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
                 mpv_pid: child.id(),
             })?;
             let result = supervise(&mut child, &lease_rx, None);
-            #[cfg(unix)]
-            mpv_lease.close();
             debug_assert!(child.is_reaped());
             finish_guardian(result, request.windows_inner_job)
         }
@@ -946,8 +1094,6 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
         } => {
             command.stdout(Stdio::piped());
             let child = command.spawn().context("spawn protected mpv probe")?;
-            #[cfg(unix)]
-            drop(inherited_lease);
             let mut child = ProtectedChild::new(child, ProcessProfile::Media);
             if guardian_termination_requested() {
                 child
@@ -978,8 +1124,6 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
                 Some(success) => (true, success),
                 None => (false, false),
             };
-            #[cfg(unix)]
-            mpv_lease.close();
             debug_assert!(child.is_reaped());
             write_response(&GuardianResponse::Probe {
                 exited,
@@ -991,17 +1135,7 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
     }
 }
 
-fn read_startup_heartbeat(reader: &mut impl Read) -> Result<()> {
-    let mut first_heartbeat = [0u8; 1];
-    reader
-        .read_exact(&mut first_heartbeat)
-        .context("mpv guardian owner did not send the startup heartbeat")?;
-    if first_heartbeat != [0xA5] {
-        bail!("mpv guardian owner sent an invalid startup heartbeat");
-    }
-    Ok(())
-}
-
+#[cfg(not(unix))]
 fn read_owner_lease(mut input: std::io::Stdin, events: mpsc::Sender<LeaseEvent>) {
     let mut buf = [0u8; 64];
     loop {
@@ -1019,6 +1153,7 @@ fn read_owner_lease(mut input: std::io::Stdin, events: mpsc::Sender<LeaseEvent>)
     }
 }
 
+#[cfg(any(not(unix), test))]
 fn supervise(
     child: &mut ProtectedChild,
     lease: &Receiver<LeaseEvent>,
@@ -1027,6 +1162,7 @@ fn supervise(
     supervise_with_termination(child, lease, timeout, guardian_termination_requested)
 }
 
+#[cfg(any(not(unix), test))]
 fn supervise_with_termination(
     child: &mut ProtectedChild,
     lease: &Receiver<LeaseEvent>,
@@ -1052,6 +1188,7 @@ fn supervise_with_termination(
     }
 }
 
+#[cfg(any(not(unix), test))]
 fn supervise_inner(
     child: &mut ProtectedChild,
     lease: &Receiver<LeaseEvent>,
@@ -1119,6 +1256,7 @@ fn finish_guardian(result: Result<Option<bool>>, windows_inner_job: Option<u64>)
     Ok(0)
 }
 
+#[cfg(not(unix))]
 fn join_probe_output(output: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>> {
     let deadline = Instant::now() + PROBE_OUTPUT_JOIN_TIMEOUT;
     while !output.is_finished() && Instant::now() < deadline {
@@ -1142,10 +1280,14 @@ pub(crate) fn wait_for_guardian_exit_without_reap(
     timeout: Duration,
 ) -> std::io::Result<Option<bool>> {
     let deadline = Instant::now() + timeout;
+    let mut delay = Duration::from_millis(1);
     loop {
         match process::child_exit_without_reap(child)? {
             Some(clean) => return Ok(Some(clean)),
-            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            None if Instant::now() < deadline => {
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(5));
+            }
             None => return Ok(None),
         }
     }
@@ -1274,243 +1416,4 @@ pub(crate) fn shutdown_and_reap_guardian(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn request_frame_is_bounded_and_round_trips() {
-        let request = GuardianRequest {
-            program: "mpv".to_owned(),
-            args: vec!["--version".to_owned()],
-            detached: false,
-            mode: GuardianMode::Probe {
-                timeout_ms: 250,
-                stdout_max: 1024,
-            },
-            // The decoder enforces Windows' fail-closed contract; this token is only serialized.
-            windows_inner_job: cfg!(windows).then_some(1),
-        };
-        let mut frame = Vec::new();
-        write_request(&mut frame, &request).unwrap();
-        let decoded = read_request(&mut frame.as_slice()).unwrap();
-        assert_eq!(decoded.program, "mpv");
-        assert_eq!(decoded.args, ["--version"]);
-        assert!(matches!(decoded.mode, GuardianMode::Probe { .. }));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn native_lease_precedes_probe_short_circuit_and_rejects_option_terminator() {
-        let mode = GuardianMode::Probe {
-            timeout_ms: 250,
-            stdout_max: 1024,
-        };
-        let mut args = vec!["--no-config".to_owned(), "--version".to_owned()];
-        install_native_lease_arg(&mut args, &mode, "--input-ipc-client=fd://9".to_owned()).unwrap();
-        assert_eq!(
-            args,
-            ["--no-config", "--input-ipc-client=fd://9", "--version"]
-        );
-
-        let mut bypass = vec!["--".to_owned(), "--version".to_owned()];
-        assert!(
-            install_native_lease_arg(
-                &mut bypass,
-                &GuardianMode::LongLived,
-                "--input-ipc-client=fd://9".to_owned(),
-            )
-            .is_err()
-        );
-
-        let mut long_lived = vec!["--input-ipc-client=fd://999".to_owned()];
-        install_native_lease_arg(
-            &mut long_lived,
-            &GuardianMode::LongLived,
-            "--input-ipc-client=fd://9".to_owned(),
-        )
-        .unwrap();
-        assert_eq!(long_lived.last().unwrap(), "--input-ipc-client=fd://9");
-    }
-
-    #[test]
-    fn guardian_requires_exact_go_heartbeat_before_spawn_phase() {
-        assert!(read_startup_heartbeat(&mut [].as_slice()).is_err());
-        assert!(read_startup_heartbeat(&mut [0x00].as_slice()).is_err());
-        assert!(read_startup_heartbeat(&mut [0xA5].as_slice()).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn runtime_heartbeat_writer_closes_when_the_async_runtime_stops_pulsing() {
-        let (writer, mut reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        reader
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let (stop, stopped) = mpsc::channel();
-        let pulse = Arc::new(AtomicU64::new(1));
-        let worker = std::thread::spawn(move || {
-            runtime_heartbeat_writer(
-                writer,
-                vec![1, 2, 3],
-                stopped,
-                pulse,
-                Duration::from_millis(25),
-            )
-        });
-
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).unwrap();
-        worker.join().unwrap();
-        drop(stop);
-        assert_eq!(bytes, [1, 2, 3, 0xA5]);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn owner_shutdown_prefers_pipe_eof_then_cooperative_sigterm() {
-        let _pid_guard = super::super::lifetime::lock_mpv_pid_for_test().await;
-        for (script, expect_success) in [("cat >/dev/null", true), ("sleep 30", false)] {
-            let mut command = process::std_command("sh", ProcessProfile::Media);
-            command
-                .args(["-c", script])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let mut child = command.spawn().unwrap();
-            let mut tree = ChildTreeGuard::for_std(&child, ProcessProfile::Media);
-            let registration =
-                super::super::lifetime::register_live_mpv(child.id(), child.id()).unwrap();
-            let writer = child.stdin.take().unwrap();
-            let mut lease = GuardianLease::new_probe(writer, Vec::new(), registration).unwrap();
-
-            let started = Instant::now();
-            let status = shutdown_and_reap_guardian(child, &mut tree, &mut lease);
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert_eq!(
-                status.is_some_and(|status| status.success()),
-                expect_success
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn closed_owner_lease_terminates_the_whole_media_group() {
-        let mut command = process::std_command("sh", ProcessProfile::Media);
-        command
-            .args(["-c", "sleep 30 & wait"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = command.spawn().unwrap();
-        let pid = libc::pid_t::try_from(child.id()).unwrap();
-        let mut child = ProtectedChild::new(child, ProcessProfile::Media);
-        let (tx, rx) = mpsc::channel();
-        tx.send(LeaseEvent::Closed).unwrap();
-        let result = supervise(&mut child, &rx, None);
-        assert_eq!(result.unwrap(), None);
-        assert!(child.is_reaped());
-        assert!(!process::process_exists_for_test(pid));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn natural_mpv_exit_is_reaped_before_guardian_completion() {
-        let mut command = process::std_command("sh", ProcessProfile::Media);
-        command
-            .args(["-c", "exit 0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = command.spawn().unwrap();
-        let pid = libc::pid_t::try_from(child.id()).unwrap();
-        let mut child = ProtectedChild::new(child, ProcessProfile::Media);
-        let (_lease_owner, lease) = mpsc::channel();
-
-        assert_eq!(supervise(&mut child, &lease, None).unwrap(), Some(true));
-        assert!(child.is_reaped());
-        assert!(
-            !process::process_exists_for_test(pid),
-            "the guardian must never leave its exited mpv for container PID 1 to reap"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cooperative_guardian_termination_kills_and_reaps_mpv() {
-        let mut command = process::std_command("sh", ProcessProfile::Media);
-        command
-            .args(["-c", "sleep 30 & wait"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = command.spawn().unwrap();
-        let pid = libc::pid_t::try_from(child.id()).unwrap();
-        let mut child = ProtectedChild::new(child, ProcessProfile::Media);
-        let (_lease_owner, lease) = mpsc::channel();
-
-        let result = supervise_with_termination(&mut child, &lease, None, || true).unwrap();
-        assert_eq!(result, None);
-        assert!(child.is_reaped());
-        assert!(
-            !process::process_exists_for_test(pid),
-            "cooperative SIGTERM handling must retain the guardian long enough to reap mpv"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn broken_ready_response_still_terminates_and_reaps_spawned_mpv() {
-        struct BrokenWriter;
-
-        impl Write for BrokenWriter {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "owner response pipe closed",
-                ))
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut pid = 0;
-        let result: Result<()> = (|| {
-            let mut command = process::std_command("sh", ProcessProfile::Media);
-            command
-                .args(["-c", "sleep 30 & wait"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let child = command.spawn()?;
-            pid = child.id();
-            let _child = ProtectedChild::new(child, ProcessProfile::Media);
-            write_response_to(&mut BrokenWriter, &GuardianResponse::Ready { mpv_pid: pid })?;
-            Ok(())
-        })();
-
-        assert!(result.is_err());
-        assert_ne!(pid, 0);
-        assert!(
-            !process::process_exists_for_test(libc::pid_t::try_from(pid).unwrap()),
-            "Ready EPIPE cleanup must reap mpv instead of delegating it to PID 1"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn native_mpv_lease_drains_more_than_a_socket_buffer() {
-        let (guardian, mut mpv) = std::os::unix::net::UnixStream::pair().unwrap();
-        let mut lease = NativeMpvLease::new(guardian).unwrap();
-        let writer = std::thread::spawn(move || {
-            let block = [b'x'; 16 * 1024];
-            for _ in 0..256 {
-                mpv.write_all(&block).unwrap();
-            }
-        });
-        writer.join().expect("IPC drain must prevent writer stall");
-        lease.close();
-    }
-}
+mod tests;

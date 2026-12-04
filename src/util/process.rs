@@ -3,10 +3,13 @@
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
 use std::process::{Command as StdCommand, ExitStatus, Stdio};
 use std::time::Duration;
+
+mod env;
+#[cfg(test)]
+use env::{allowed_env, should_inherit};
+pub use env::{apply_std_env, apply_tokio_env};
 
 use anyhow::{Context, Result, bail};
 use tokio::io::AsyncReadExt;
@@ -64,61 +67,268 @@ pub fn std_output_limited(
     let mut child = cmd.spawn().context("spawn child process")?;
     let mut child_tree = ChildTreeGuard::for_std(&child, profile);
 
-    // Drain stdout on a side thread WHILE polling for exit. Reading only after the child exits
-    // (as before) deadlocks if the child fills the OS pipe buffer and blocks writing — the
-    // classic pipe deadlock. The reader is bounded (`take`), so a chatty child can't grow
-    // memory either.
-    let stdout = child.stdout.take();
-    let limit = stdout_max.saturating_add(1) as u64;
-    let reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        if let Some(mut stdout) = stdout {
-            stdout.by_ref().take(limit).read_to_end(&mut out)?;
-        }
-        Ok(out)
-    });
+    #[cfg(unix)]
+    {
+        std_output_limited_unix(&mut child, &mut child_tree, profile, timeout, stdout_max)
+    }
 
-    let start = std::time::Instant::now();
+    #[cfg(not(unix))]
+    {
+        let stdout = child.stdout.take();
+        let limit = stdout_max.saturating_add(1) as u64;
+        let reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            if let Some(mut stdout) = stdout {
+                stdout.by_ref().take(limit).read_to_end(&mut out)?;
+            }
+            Ok(out)
+        });
+        let start = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(error) => {
+                    child_tree.terminate();
+                    kill_and_wait_std(&mut child, profile);
+                    let _ = reader.join();
+                    return Err(error).context("poll child process");
+                }
+            }
+            if start.elapsed() >= timeout {
+                child_tree.terminate();
+                kill_and_wait_std(&mut child, profile);
+                let _ = reader.join();
+                bail!("child process timed out");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        child_tree.terminate();
+        let out = match reader.join() {
+            Ok(Ok(out)) => out,
+            Ok(Err(error)) => {
+                child_tree.terminate();
+                return Err(error).context("read child stdout");
+            }
+            Err(_) => {
+                child_tree.terminate();
+                bail!("child stdout reader panicked");
+            }
+        };
+        if out.len() > stdout_max {
+            child_tree.terminate();
+            bail!("child stdout too large: more than {stdout_max} bytes");
+        }
+        Ok(LimitedOutput {
+            status,
+            stdout: out,
+            stderr_tail: Vec::new(),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn std_output_limited_unix(
+    child: &mut std::process::Child,
+    child_tree: &mut ChildTreeGuard,
+    profile: ProcessProfile,
+    timeout: Duration,
+    stdout_max: usize,
+) -> Result<LimitedOutput> {
+    use std::os::fd::AsRawFd;
+    let mut stdout = child.stdout.take();
+    let stdout_fd = stdout.as_ref().map(|s| s.as_raw_fd());
+    if let Some(fd) = stdout_fd {
+        // SAFETY: `fd` is owned by `stdout` for the duration of this function.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+    }
+    let limit = stdout_max.saturating_add(1);
+    let mut out = Vec::new();
+    let mut stdout_eof = stdout.is_none();
+    let deadline = std::time::Instant::now() + timeout;
+    let mut chunk = [0u8; 4096];
+
+    // On Linux, also open a pidfd so exit wakes poll() even if a descendant inherited stdout.
+    #[cfg(target_os = "linux")]
+    let pidfd: Option<std::os::fd::OwnedFd> = {
+        use std::os::fd::FromRawFd;
+        // SAFETY: `child.id()` is a direct unreaped child pid.
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0u32) };
+        if raw >= 0 {
+            // SAFETY: `raw` is a fresh pidfd returned by `pidfd_open` and uniquely owned here.
+            Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw as libc::c_int) })
+        } else {
+            None
+        }
+    };
+
+    // On macOS, use a kqueue watching EVFILT_PROC(NOTE_EXIT) + stdout EVFILT_READ.
+    #[cfg(target_os = "macos")]
+    let kq: Option<std::os::fd::OwnedFd> = {
+        use std::os::fd::FromRawFd;
+        // SAFETY: kqueue/kevent register valid owned fd and direct child pid.
+        let raw = unsafe { libc::kqueue() };
+        if raw >= 0 {
+            // SAFETY: `raw` is a fresh kqueue descriptor uniquely owned here.
+            let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+            let mut changes = [libc::kevent {
+                ident: child.id() as usize,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            }; 2];
+            let mut n = 1;
+            if let Some(fd) = stdout_fd {
+                changes[1] = libc::kevent {
+                    ident: fd as usize,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_ADD,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                n = 2;
+            }
+            // SAFETY: `owned` is a valid kqueue fd and `changes[..n]` contains valid registrations.
+            let _ = unsafe {
+                libc::kevent(
+                    owned.as_raw_fd(),
+                    changes.as_ptr(),
+                    n,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            Some(owned)
+        } else {
+            None
+        }
+    };
+
+    let drain_stdout = |stdout: &mut Option<std::process::ChildStdout>,
+                        out: &mut Vec<u8>,
+                        eof: &mut bool,
+                        chunk: &mut [u8; 4096]|
+     -> std::io::Result<()> {
+        let Some(reader) = stdout.as_mut() else {
+            *eof = true;
+            return Ok(());
+        };
+        loop {
+            match reader.read(chunk) {
+                Ok(0) => {
+                    *eof = true;
+                    return Ok(());
+                }
+                Ok(n) => {
+                    let take = limit.saturating_sub(out.len()).min(n);
+                    if take > 0 {
+                        out.extend_from_slice(&chunk[..take]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    };
+
     let status = loop {
+        if !stdout_eof
+            && let Err(error) = drain_stdout(&mut stdout, &mut out, &mut stdout_eof, &mut chunk)
+        {
+            child_tree.terminate();
+            kill_and_wait_std(child, profile);
+            return Err(error).context("read child stdout");
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
                 child_tree.terminate();
-                kill_and_wait_std(&mut child, profile);
-                let _ = reader.join();
+                kill_and_wait_std(child, profile);
                 return Err(error).context("poll child process");
             }
         }
-        if start.elapsed() >= timeout {
+        let now = std::time::Instant::now();
+        if now >= deadline {
             child_tree.terminate();
-            kill_and_wait_std(&mut child, profile);
-            let _ = reader.join();
+            kill_and_wait_std(child, profile);
             bail!("child process timed out");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let rem = deadline.saturating_duration_since(now);
+        #[cfg(target_os = "macos")]
+        if let Some(kq_fd) = kq.as_ref() {
+            let ts = libc::timespec {
+                tv_sec: rem.as_secs() as libc::time_t,
+                tv_nsec: rem.subsec_nanos() as libc::c_long,
+            };
+            let mut ev = [libc::kevent {
+                ident: 0,
+                filter: 0,
+                flags: 0,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            }; 2];
+            // SAFETY: valid kqueue fd, event buffer, and timespec.
+            let _ = unsafe {
+                libc::kevent(
+                    kq_fd.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    ev.as_mut_ptr(),
+                    2,
+                    &ts,
+                )
+            };
+            continue;
+        }
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 2];
+        let mut nfds = 0usize;
+        if !stdout_eof && let Some(fd) = stdout_fd {
+            fds[nfds].fd = fd;
+            nfds += 1;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pfd) = pidfd.as_ref() {
+            fds[nfds].fd = pfd.as_raw_fd();
+            nfds += 1;
+        }
+        if nfds > 0 {
+            let cap = if nfds == 1 && stdout_eof {
+                rem.min(Duration::from_millis(2))
+            } else {
+                rem
+            };
+            let wait_ms = cap.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            // SAFETY: `fds[..nfds]` contains open descriptors owned in this scope.
+            let _ = unsafe { libc::poll(fds.as_mut_ptr(), nfds as libc::nfds_t, wait_ms) };
+        } else {
+            std::thread::sleep(rem.min(Duration::from_millis(2)));
+        }
     };
 
-    // The direct child is already reaped. Terminate its process group / close its Job Object
-    // before joining the pipe reader: a detached helper may have inherited stdout and can keep
-    // that reader from ever observing EOF even though the requested command succeeded.
+    // Child is reaped; drain remaining buffered stdout non-blockingly and terminate any helper.
     child_tree.terminate();
-    let out = match reader.join() {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
-            child_tree.terminate();
-            return Err(error).context("read child stdout");
-        }
-        Err(_) => {
-            child_tree.terminate();
-            bail!("child stdout reader panicked");
-        }
-    };
+    if !stdout_eof {
+        let _ = drain_stdout(&mut stdout, &mut out, &mut stdout_eof, &mut chunk);
+    }
     if out.len() > stdout_max {
-        child_tree.terminate();
         bail!("child stdout too large: more than {stdout_max} bytes");
     }
-
     Ok(LimitedOutput {
         status,
         stdout: out,
@@ -841,195 +1051,31 @@ pub async fn kill_and_wait_tokio(child: &mut tokio::process::Child, profile: Pro
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
-pub fn apply_std_env(cmd: &mut StdCommand, profile: ProcessProfile) {
-    cmd.env_clear();
-    for (k, v) in allowed_env(profile) {
-        cmd.env(k, v);
+/// Configure the process allocator for low dirty-RAM footprint on glibc Linux before threads spawn.
+pub fn tune_allocator_for_low_dirty_ram() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `mallopt` is a standard glibc tuning call with scalar constants.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 65536);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 65536);
     }
 }
 
-pub fn apply_tokio_env(cmd: &mut TokioCommand, profile: ProcessProfile) {
-    cmd.env_clear();
-    for (k, v) in allowed_env(profile) {
-        cmd.env(k, v);
+/// Ask glibc to return freed top-of-heap pages to the OS after startup or idle transitions.
+pub fn trim_allocator_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim(0)` is a safe glibc memory-reclamation hint.
+    unsafe {
+        libc::malloc_trim(0);
     }
-}
-
-fn allowed_env(profile: ProcessProfile) -> Vec<(String, String)> {
-    let mut vars = std::env::vars()
-        .filter(|(k, _)| should_inherit(k, profile))
-        .collect();
-    augment_env(&mut vars, profile);
-    vars
-}
-
-fn augment_env(vars: &mut Vec<(String, String)>, profile: ProcessProfile) {
-    #[cfg(target_os = "macos")]
-    augment_macos_path(vars, profile);
-    #[cfg(not(target_os = "macos"))]
-    let _ = (vars, profile);
-}
-
-#[cfg(target_os = "macos")]
-fn augment_macos_path(vars: &mut Vec<(String, String)>, profile: ProcessProfile) {
-    if !matches!(
-        profile,
-        ProcessProfile::Media
-            | ProcessProfile::Daemon
-            | ProcessProfile::YtDlp
-            | ProcessProfile::DesktopOpen
-            | ProcessProfile::Clipboard
-    ) {
-        return;
-    }
-
-    let current = vars
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
-    let mut paths: Vec<PathBuf> = std::env::split_paths(&current).collect();
-    for hint in macos_path_hints() {
-        if !paths.iter().any(|path| path == &hint) {
-            paths.push(hint);
-        }
-    }
-    let Ok(joined) = std::env::join_paths(&paths) else {
-        return;
-    };
-    let joined = joined.to_string_lossy().into_owned();
-    if let Some((_, value)) = vars.iter_mut().find(|(key, _)| key == "PATH") {
-        *value = joined;
-    } else {
-        vars.push(("PATH".to_string(), joined));
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn macos_path_hints() -> Vec<PathBuf> {
-    let mut hints = vec![
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        hints.push(home.join(".cargo/bin"));
-        hints.push(home.join(".local/bin"));
-    }
-    hints
-}
-
-fn should_inherit(key: &str, profile: ProcessProfile) -> bool {
-    if is_sensitive_env_key(key) {
-        return false;
-    }
-    let upper = key.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "PATH"
-            | "PATHEXT"
-            | "HOME"
-            | "USER"
-            | "USERNAME"
-            | "LOGNAME"
-            | "USERPROFILE"
-            | "LOCALAPPDATA"
-            | "APPDATA"
-            | "TMPDIR"
-            | "TEMP"
-            | "TMP"
-            | "SYSTEMROOT"
-            | "WINDIR"
-            | "COMSPEC"
-            | "LANG"
-            | "SSL_CERT_FILE"
-            | "SSL_CERT_DIR"
-            | "NIX_SSL_CERT_FILE"
-    ) || upper.starts_with("LC_")
-    {
-        return true;
-    }
-
-    if matches!(
-        profile,
-        ProcessProfile::Media | ProcessProfile::Daemon | ProcessProfile::YtDlp
-    ) && matches!(
-        upper.as_str(),
-        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"
-    ) {
-        return true;
-    }
-
-    if matches!(profile, ProcessProfile::Daemon)
-        && matches!(
-            upper.as_str(),
-            "RUST_LOG"
-                | "YTM_MPV_EXTRA"
-                | "YTM_NO_MEDIA_SESSION"
-                | "YTM_YTDLP"
-                | "YTM_MPV"
-                | "YTM_YTDLP_USER_CONFIG"
-        )
-    {
-        return true;
-    }
-
-    if matches!(
-        profile,
-        ProcessProfile::Media
-            | ProcessProfile::Daemon
-            | ProcessProfile::DesktopOpen
-            | ProcessProfile::Clipboard
-    ) && matches!(
-        upper.as_str(),
-        "DISPLAY"
-            | "WAYLAND_DISPLAY"
-            | "XAUTHORITY"
-            | "XDG_RUNTIME_DIR"
-            | "XDG_CONFIG_HOME"
-            | "XDG_CACHE_HOME"
-            | "XDG_DATA_HOME"
-            | "DBUS_SESSION_BUS_ADDRESS"
-            | "__CF_USER_TEXT_ENCODING"
-    ) {
-        return true;
-    }
-
-    // xdg-open needs these to resolve the default browser handler: Flatpak/Snap
-    // register their .desktop files via XDG_DATA_DIRS, and DE detection selects
-    // the right opener. Scoped to DesktopOpen only — mpv/yt-dlp/clipboard don't
-    // need them. Without XDG_DATA_DIRS, xdg-open can't find a Flatpak Firefox
-    // handler and fails silently.
-    if matches!(profile, ProcessProfile::DesktopOpen)
-        && matches!(
-            upper.as_str(),
-            "XDG_DATA_DIRS" | "XDG_CURRENT_DESKTOP" | "DESKTOP_SESSION" | "BROWSER"
-        )
-    {
-        return true;
-    }
-
-    false
-}
-
-fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    upper == "GEMINI_API_KEY"
-        || upper == "GOOGLE_API_KEY"
-        || upper == "OPENAI_API_KEY"
-        || upper == "ANTHROPIC_API_KEY"
-        || upper.starts_with("AWS_")
-        || upper.starts_with("NPM_")
-        || upper.starts_with("GITHUB_")
-        || upper.contains("TOKEN")
-        || upper.contains("SECRET")
-        || upper.contains("PASSWORD")
-        || upper.ends_with("_KEY")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::path::PathBuf;
 
     #[cfg(unix)]
     fn child_tree_test_root(label: &str) -> std::path::PathBuf {

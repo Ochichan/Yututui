@@ -3,7 +3,6 @@
 use std::io;
 use std::time::Duration;
 
-use interprocess::local_socket::tokio::Stream;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -56,8 +55,8 @@ impl TrackedRemoteResponse {
     }
 }
 
-pub(super) async fn write_tracked_response(
-    conn: &Stream,
+pub(super) async fn write_tracked_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     tracked: TrackedRemoteResponse,
     _hub: &RemoteSessionHub,
 ) -> io::Result<()> {
@@ -74,22 +73,18 @@ pub(super) async fn write_tracked_response(
         response,
         retained_replay,
     };
-    let mut writer = conn;
-    let result = write_json_line_to(
-        &mut writer,
-        &envelope,
-        crate::remote::RESPONSE_WRITE_TIMEOUT,
-    )
-    .await;
+    let result = write_json_line_to(writer, &envelope, crate::remote::RESPONSE_WRITE_TIMEOUT).await;
     // Success means the newline-delimited response was flushed. A write error/timeout also owns
     // the terminal disposition: there is no live wire left for shutdown to preserve.
     drop(settlement);
     result
 }
 
-pub(super) async fn write_response(conn: &Stream, resp: &RemoteResponse) -> io::Result<()> {
-    let mut writer = conn;
-    write_response_to(&mut writer, resp, crate::remote::RESPONSE_WRITE_TIMEOUT).await
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    resp: &RemoteResponse,
+) -> io::Result<()> {
+    write_response_to(writer, resp, crate::remote::RESPONSE_WRITE_TIMEOUT).await
 }
 
 pub(super) async fn write_response_to<W: AsyncWrite + Unpin>(

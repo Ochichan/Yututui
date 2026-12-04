@@ -182,6 +182,80 @@ pub(super) fn lookup_flag(stamp: &BinaryStamp, flag: &str) -> Option<bool> {
     lookup_flag_at(&cache_file, stamp, flag)
 }
 
+pub(super) fn store_batch(
+    program: &str,
+    expected_stamp: &BinaryStamp,
+    lifeline: Option<bool>,
+    flags: &[(&str, bool)],
+) {
+    if crate::persist::persistence_access().is_read_only() {
+        return;
+    }
+    let Some(cache_file) = cache_path() else {
+        return;
+    };
+    let Some(current_stamp) = resolve_binary_stamp(program) else {
+        return;
+    };
+    if current_stamp != *expected_stamp {
+        return;
+    }
+    let mut cache = load_for_write_at(&cache_file);
+    let mut changed = false;
+    if let Some(entry) = cache
+        .entries
+        .iter_mut()
+        .find(|entry| entry_matches(entry, &current_stamp))
+    {
+        if let Some(val) = lifeline
+            && entry.lifeline != Some(val)
+        {
+            entry.lifeline = Some(val);
+            changed = true;
+        }
+        for &(flag, supported) in flags {
+            if entry.flags.get(flag).copied() != Some(supported) {
+                entry.flags.insert(flag.to_owned(), supported);
+                changed = true;
+            }
+        }
+    } else {
+        cache
+            .entries
+            .retain(|entry| entry.path != current_stamp.path);
+        let mut map = HashMap::with_capacity(flags.len());
+        for &(flag, supported) in flags {
+            map.insert(flag.to_owned(), supported);
+        }
+        cache.entries.push(MpvProbeEntry {
+            path: current_stamp.path,
+            mtime_unix: current_stamp.mtime_unix,
+            mtime_nanos: Some(current_stamp.mtime_nanos),
+            len: current_stamp.len,
+            flags: map,
+            lifeline,
+        });
+        if cache.entries.len() > MAX_ENTRIES {
+            let excess = cache.entries.len() - MAX_ENTRIES;
+            cache.entries.drain(..excess);
+        }
+        changed = true;
+    }
+    if changed {
+        save_at(&cache_file, &cache);
+    }
+}
+
+pub(super) fn lookup_all(stamp: &BinaryStamp) -> Option<(Option<bool>, HashMap<String, bool>)> {
+    let cache_file = cache_path()?;
+    let cache = load_readonly_at(&cache_file);
+    cache
+        .entries
+        .into_iter()
+        .find(|entry| entry_matches(entry, stamp))
+        .map(|entry| (entry.lifeline, entry.flags))
+}
+
 pub(super) fn store_flag(program: &str, expected_stamp: &BinaryStamp, flag: &str, supported: bool) {
     if crate::persist::persistence_access().is_read_only() {
         return;

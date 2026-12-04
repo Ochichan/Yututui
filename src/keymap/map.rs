@@ -5,10 +5,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use super::compat;
 use super::defaults::default_chord;
 use super::metadata::all_contexts;
-use super::{
-    Action, Chord, KeyContext, chord_to_config, default_bindings, format_chord_for_display,
-    parse_chord,
-};
+use super::{Action, Chord, KeyContext, chord_to_config, default_bindings, parse_chord};
 
 /// Why a rebind was rejected: `chord` is already bound to `existing` in context `ctx`
 /// (the screen where it would have fired). Surfaced to the user as a warning popup so a
@@ -182,17 +179,31 @@ impl KeyMap {
     }
 
     /// The chord bound to `action` in `ctx`, formatted for the current display mode.
-    pub fn label_for_display(&self, ctx: KeyContext, action: Action, retro: bool) -> String {
+    pub fn write_label_for_display(
+        &self,
+        ctx: KeyContext,
+        action: Action,
+        retro: bool,
+        out: &mut impl std::fmt::Write,
+    ) {
         let chord = self
             .labels
             .get(&(ctx, action))
             .or_else(|| self.labels.get(&(KeyContext::Common, action)))
             .or_else(|| self.labels.get(&(KeyContext::Global, action)))
             .copied();
-        chord.map_or_else(
-            || "?".to_owned(),
-            |chord| format_chord_for_display(chord, retro),
-        )
+        match chord {
+            Some(chord) => super::display::write_chord_for_display(chord, retro, out),
+            None => {
+                let _ = out.write_str("?");
+            }
+        }
+    }
+
+    pub fn label_for_display(&self, ctx: KeyContext, action: Action, retro: bool) -> String {
+        let mut s = String::with_capacity(8);
+        self.write_label_for_display(ctx, action, retro, &mut s);
+        s
     }
 
     /// The chord currently bound to `(ctx, action)`, if any (for the editor).

@@ -149,6 +149,10 @@ impl PersonalStateCommit {
         )
     }
 
+    pub(crate) fn into_state_and_projection(self) -> (PersonalStateV2, PersonalProjection) {
+        (self.state, self.projection)
+    }
+
     pub fn commit(
         &self,
         paths: &PersonalStatePaths,
@@ -332,8 +336,14 @@ pub fn recover_pending_transactions(paths: &PersonalStatePaths) -> Result<(), Pe
 pub(crate) fn load_ledger(
     paths: &PersonalStatePaths,
 ) -> Result<Option<PersonalStateV2>, PersonalStateError> {
+    Ok(load_ledger_with_projection(paths)?.map(|(state, _)| state))
+}
+
+pub(crate) fn load_ledger_with_projection(
+    paths: &PersonalStatePaths,
+) -> Result<Option<(PersonalStateV2, PersonalProjection)>, PersonalStateError> {
     recover_pending_transactions(paths)?;
-    read_installed_ledger(paths)
+    read_installed_ledger_with_projection(paths)
 }
 
 /// Read the installed ledger without repairing or deleting transaction artifacts.
@@ -361,6 +371,12 @@ pub(crate) fn load_ledger_read_only(
 fn read_installed_ledger(
     paths: &PersonalStatePaths,
 ) -> Result<Option<PersonalStateV2>, PersonalStateError> {
+    Ok(read_installed_ledger_with_projection(paths)?.map(|(state, _)| state))
+}
+
+fn read_installed_ledger_with_projection(
+    paths: &PersonalStatePaths,
+) -> Result<Option<(PersonalStateV2, PersonalProjection)>, PersonalStateError> {
     let bytes = match crate::util::safe_fs::read_no_symlink_limited(&paths.ledger, LEDGER_MAX_BYTES)
     {
         Ok(bytes) => bytes,
@@ -373,7 +389,7 @@ fn read_installed_ledger(
     if state.projection_fingerprint.as_deref() != Some(projection.fingerprint.as_str()) {
         return Err(PersonalStateError::ProjectionMismatch);
     }
-    Ok(Some(state))
+    Ok(Some((state, projection)))
 }
 
 fn install_transaction(
@@ -408,10 +424,8 @@ fn install_transaction(
                     ensure_real_directory(parent)?;
                 }
             }
+            // `write_private_atomic` already syncs both the temp file and the parent directory.
             crate::util::safe_fs::write_private_atomic(target_path, &staged)?;
-            if let Some(parent) = target_path.parent() {
-                sync_directory(parent)?;
-            }
         }
         after_install(file.target)?;
     }

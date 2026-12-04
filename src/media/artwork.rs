@@ -184,24 +184,10 @@ async fn run_actor<F>(mut wake_rx: mpsc::Receiver<()>, pending: Arc<Mutex<Pendin
 where
     F: Fn(MediaArtworkReady) + Send + Sync + 'static,
 {
-    let Some(dir) = cache_dir() else {
-        tracing::warn!("media artwork cache disabled: no cache directory");
-        return;
-    };
-    if let Err(e) = crate::util::safe_fs::ensure_private_dir(&dir) {
-        tracing::warn!(error = %e, "media artwork cache disabled: could not create cache dir");
-        return;
-    }
-    let client = match http::build_no_redirect_client(
-        "yututui/1 (https://github.com/Ochichan/Yututui)",
-        FETCH_TIMEOUT,
-    ) {
-        Ok(client) => Some(client),
-        Err(error) => {
-            tracing::warn!(%error, "remote media artwork disabled: could not build bounded HTTP client");
-            None
-        }
-    };
+    // Defer cache dir creation and HTTP/TLS client construction until the first actual media
+    // artwork request arrives (avoids eager OpenSSL/CA-store heap when media controls are off).
+    let mut dir: Option<PathBuf> = None;
+    let mut client: Option<Option<reqwest::Client>> = None;
 
     // Tracks that failed this session, so a stuck thumbnail isn't re-fetched on
     // every publish of the same track (spec AW-4: fail → show without artwork).
@@ -210,6 +196,20 @@ where
     // Sequential, like the in-TUI artwork actor. The pending store is newest-first
     // and keyed, so rapid skips neither fan out tasks nor walk a stale FIFO backlog.
     while wake_rx.recv().await.is_some() {
+        let cache_root = match dir.as_ref() {
+            Some(existing) => existing,
+            None => {
+                let Some(resolved) = cache_dir() else {
+                    tracing::warn!("media artwork cache disabled: no cache directory");
+                    return;
+                };
+                if let Err(e) = crate::util::safe_fs::ensure_private_dir(&resolved) {
+                    tracing::warn!(error = %e, "media artwork cache disabled: could not create cache dir");
+                    return;
+                }
+                dir.insert(resolved)
+            }
+        };
         loop {
             let next = pending
                 .lock()
@@ -218,7 +218,19 @@ where
             let Some((key, query)) = next else {
                 break;
             };
-            process_request(&dir, client.as_ref(), &mut failed, key, query, &emit).await;
+            let client = client.get_or_insert_with(|| {
+                match http::build_no_redirect_client(
+                    "yututui/1 (https://github.com/Ochichan/Yututui)",
+                    FETCH_TIMEOUT,
+                ) {
+                    Ok(client) => Some(client),
+                    Err(error) => {
+                        tracing::warn!(%error, "remote media artwork disabled: could not build bounded HTTP client");
+                        None
+                    }
+                }
+            });
+            process_request(cache_root, client.as_ref(), &mut failed, key, query, &emit).await;
         }
     }
 }

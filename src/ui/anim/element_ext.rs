@@ -47,18 +47,24 @@ pub fn time_glow_gauge_style(app: &App, base: Style) -> Style {
 
 /// The seekbar's time label as a span: glows toward the accent for a beat as each second
 /// lands, and stays the plain unstyled label the rest of the time (and always, when off).
-pub fn time_glow_label(app: &App, label: String) -> Span<'static> {
+pub fn time_glow_label_style(app: &App) -> Style {
     let Some(glow) = second_glow(app) else {
-        return Span::raw(label);
+        return Style::default();
     };
-    Span::styled(
-        label,
-        Style::default().fg(lerp_color(
-            app.theme.color(R::TextPrimary),
-            app.theme.color(R::Accent),
-            glow,
-        )),
-    )
+    Style::default().fg(lerp_color(
+        app.theme.color(R::TextPrimary),
+        app.theme.color(R::Accent),
+        glow,
+    ))
+}
+
+pub fn time_glow_label(app: &App, label: String) -> Span<'static> {
+    let style = time_glow_label_style(app);
+    if style == Style::default() {
+        Span::raw(label)
+    } else {
+        Span::styled(label, style)
+    }
 }
 
 const SPARKLE_GLYPHS: [char; 3] = ['✦', '·', '*'];

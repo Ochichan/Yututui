@@ -1,3 +1,52 @@
+fn finish_load_validation_parts(
+    emit: &EventSink,
+    state: &mut DispatchState,
+    request_id: u64,
+    file_generation: u64,
+    resume: resume::ResumeLoad,
+    source_context: MediaSourceContext,
+    validated: LoadValidationOutcome,
+) -> Option<PendingLoadBoundary> {
+    match validated {
+        LoadValidationOutcome::Validated { url, route_lease } => {
+            let wait_for_cache_reset = prepare_load_replacement(state);
+            Some(PendingLoadBoundary::Validated(Box::new(ValidatedLoad {
+                request_id,
+                file_generation,
+                url,
+                route_lease,
+                resume,
+                source_context,
+                wait_for_cache_reset,
+            })))
+        }
+        LoadValidationOutcome::Superseded => {
+            record_resume_outcome(
+                resume.request(),
+                super::diagnostics::SourceRecoveryOutcome::Superseded,
+            );
+            None
+        }
+        LoadValidationOutcome::Rejected(error) => {
+            record_resume_outcome(
+                resume.request(),
+                super::diagnostics::SourceRecoveryOutcome::ValidationRejected,
+            );
+            tracing::warn!(%error, "blocked unsafe playback URL");
+            emit(PlayerEvent::file_scoped(
+                file_generation,
+                PlayerEvent::Error(format!("blocked playback URL: {error}")),
+            ));
+            let wait_for_cache_reset = prepare_load_replacement(state);
+            Some(PendingLoadBoundary::RejectedStop {
+                file_generation,
+                wait_for_cache_reset,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn begin_or_dispatch_command(
     conn: &Stream,
     emit: &EventSink,
@@ -5,6 +54,8 @@ async fn begin_or_dispatch_command(
     request_id: &mut u64,
     file_generation_rx: &watch::Receiver<u64>,
     route_provider: &crate::playback_target::PlaybackRouteProviderHandle,
+    pending_load_boundary: &mut Option<PendingLoadBoundary>,
+    cache_reset_pending: &mut bool,
     cmd: PlayerCmd,
 ) -> io::Result<Option<PendingLoadValidation>> {
     if let PlayerCmd::SetLongFormSeekOptimization(requested) = &cmd {
@@ -49,6 +100,64 @@ async fn begin_or_dispatch_command(
             reserved_generation,
         );
         let load_request_id = *request_id;
+        // Synchronous fast path for local filesystem paths and trusted YouTube/googlevideo URLs:
+        // avoids spawning a Tokio task and an extra select turn on every track load.
+        if let crate::playback_target::PlaybackDestination::Direct(ref target) = destination
+            && let Some(sync_result) =
+                crate::playback_target::try_validate_playback_target_sync(target)
+        {
+            let outcome = if *file_generation_rx.borrow() > file_generation {
+                LoadValidationOutcome::Superseded
+            } else {
+                match sync_result {
+                    Ok(url) => LoadValidationOutcome::Validated {
+                        url,
+                        route_lease: None,
+                    },
+                    Err(error) => LoadValidationOutcome::Rejected(error.handoff_reason().to_owned()),
+                }
+            };
+            let boundary = finish_load_validation_parts(
+                emit,
+                state,
+                load_request_id,
+                file_generation,
+                resume::ResumeLoad::from_request(resume),
+                source_context,
+                outcome,
+            );
+            if boundary
+                .as_ref()
+                .is_some_and(PendingLoadBoundary::wait_for_cache_reset)
+            {
+                *cache_reset_pending = true;
+            }
+            if let Some(boundary) = boundary {
+                if !boundary.wait_for_cache_reset() || !*cache_reset_pending {
+                    match boundary {
+                        PendingLoadBoundary::Validated(validated_load) => {
+                            dispatch_validated_load(conn, state, request_id, *validated_load)
+                                .await?;
+                        }
+                        PendingLoadBoundary::RejectedStop {
+                            file_generation, ..
+                        } => {
+                            dispatch_rejected_load_stop(
+                                conn,
+                                emit,
+                                state,
+                                request_id,
+                                file_generation,
+                            )
+                            .await?;
+                        }
+                    }
+                } else {
+                    *pending_load_boundary = Some(boundary);
+                }
+            }
+            return Ok(None);
+        }
         let task = tokio::spawn(validate_load_until_superseded(
             destination,
             file_generation,

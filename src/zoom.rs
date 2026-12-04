@@ -466,9 +466,12 @@ pub struct ZoomBackend<W: Write> {
     inner: CrosstermBackend<W>,
     zoom: ZoomHandle,
     physical_rows: StateCell<u16>,
+    prefetched_size: StateCell<Option<Size>>,
     dhl_active: bool,
     prepared_physical_rows: u16,
     touched_dhl_rows: u16,
+    in_sync_frame: bool,
+    run_scratch: String,
 }
 
 impl<W: Write> ZoomBackend<W> {
@@ -477,10 +480,60 @@ impl<W: Write> ZoomBackend<W> {
             inner,
             zoom,
             physical_rows: StateCell::new(0),
+            prefetched_size: StateCell::new(None),
             dhl_active: false,
             prepared_physical_rows: 0,
             touched_dhl_rows: 0,
+            in_sync_frame: false,
+            run_scratch: String::new(),
         }
+    }
+
+    fn query_size(&self) -> io::Result<Size> {
+        let s = self.scale();
+        let size = self.inner.size()?;
+        self.physical_rows.set(size.height);
+        Ok(Size {
+            width: size.width / s,
+            height: size.height / s,
+        })
+    }
+
+    /// Query the logical terminal size once and stash it for the immediately following
+    /// `Terminal::autoresize()` call so each rendered frame performs one `TIOCGWINSZ` ioctl.
+    pub(crate) fn prefetch_size(&self) -> io::Result<Size> {
+        let size = self.query_size()?;
+        self.prefetched_size.set(Some(size));
+        Ok(size)
+    }
+
+    /// Discard any unused prefetched size if a draw errored before `autoresize()`.
+    pub(crate) fn clear_prefetched_size(&self) {
+        self.prefetched_size.set(None);
+    }
+
+    /// Buffer `BeginSynchronizedUpdate` and defer cursor/backend flushes until
+    /// [`Self::end_synchronized_frame`] so the full frame flushes in one write syscall.
+    pub(crate) fn begin_synchronized_frame(&mut self) -> io::Result<()> {
+        queue!(
+            &mut self.inner,
+            crossterm::terminal::BeginSynchronizedUpdate
+        )?;
+        self.in_sync_frame = true;
+        Ok(())
+    }
+
+    /// Queue raw VT bytes into the same buffered backend stream as the frame diff.
+    pub(crate) fn write_raw_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write_all(bytes)
+    }
+
+    /// End a synchronized frame, queueing `EndSynchronizedUpdate` and flushing the entire batch.
+    pub(crate) fn end_synchronized_frame(&mut self) -> io::Result<()> {
+        self.in_sync_frame = false;
+        let queued = queue!(&mut self.inner, crossterm::terminal::EndSynchronizedUpdate);
+        let flushed = Backend::flush(&mut self.inner);
+        queued.and(flushed)
     }
 
     fn scale(&self) -> u16 {
@@ -639,7 +692,8 @@ impl<W: Write> ZoomBackend<W> {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        let mut run = String::new();
+        let mut run = std::mem::take(&mut self.run_scratch);
+        run.clear();
         let mut run_pos: (u16, u16) = (0, 0);
         let mut next: Option<(u16, u16)> = None;
         let mut style: Option<(Color, Color, Color, Modifier)> = None;
@@ -673,7 +727,9 @@ impl<W: Write> ZoomBackend<W> {
             next = Some((x + sym.width().max(1) as u16, y));
         }
         let (rx, ry) = run_pos;
-        self.flush_run_dhl(&mut run, rx, ry)?;
+        let flushed = self.flush_run_dhl(&mut run, rx, ry);
+        self.run_scratch = run;
+        flushed?;
 
         queue!(
             &mut self.inner,
@@ -703,7 +759,8 @@ impl<W: Write> Backend for ZoomBackend<W> {
         self.reset_dhl_rows()?;
         let (s, frac) = zoom_params(self.zoom.percent());
 
-        let mut run = String::new();
+        let mut run = std::mem::take(&mut self.run_scratch);
+        run.clear();
         // Virtual origin of the pending run and the virtual cell the next style-matching
         // symbol must start at for the run to stay contiguous.
         let mut run_pos: (u16, u16) = (0, 0);
@@ -740,7 +797,9 @@ impl<W: Write> Backend for ZoomBackend<W> {
             next = Some((x + sym.width().max(1) as u16, y));
         }
         let (rx, ry) = run_pos;
-        self.flush_run(&mut run, rx, ry, s, frac)?;
+        let flushed = self.flush_run(&mut run, rx, ry, s, frac);
+        self.run_scratch = run;
+        flushed?;
 
         queue!(
             &mut self.inner,
@@ -752,7 +811,11 @@ impl<W: Write> Backend for ZoomBackend<W> {
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.inner.hide_cursor()
+        if self.in_sync_frame {
+            queue!(&mut self.inner, crossterm::cursor::Hide)
+        } else {
+            self.inner.hide_cursor()
+        }
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
@@ -800,13 +863,10 @@ impl<W: Write> Backend for ZoomBackend<W> {
     }
 
     fn size(&self) -> io::Result<Size> {
-        let s = self.scale();
-        let size = self.inner.size()?;
-        self.physical_rows.set(size.height);
-        Ok(Size {
-            width: size.width / s,
-            height: size.height / s,
-        })
+        if let Some(size) = self.prefetched_size.take() {
+            return Ok(size);
+        }
+        self.query_size()
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
@@ -819,7 +879,11 @@ impl<W: Write> Backend for ZoomBackend<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Backend::flush(&mut self.inner)
+        if self.in_sync_frame {
+            Ok(())
+        } else {
+            Backend::flush(&mut self.inner)
+        }
     }
 }
 

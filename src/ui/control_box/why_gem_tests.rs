@@ -1,12 +1,8 @@
 use super::*;
-use std::borrow::Cow;
 
 use crate::api::Song;
 
-fn has_target(
-    parts: &[(Option<MouseTarget>, Cow<'static, str>)],
-    pred: impl Fn(&MouseTarget) -> bool,
-) -> bool {
+fn has_target(parts: &[StatusLinePart], pred: impl Fn(&MouseTarget) -> bool) -> bool {
     parts
         .iter()
         .any(|(target, _)| target.as_ref().is_some_and(&pred))

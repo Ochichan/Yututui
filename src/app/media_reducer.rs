@@ -255,6 +255,10 @@ impl App {
         }
     }
 
+    pub fn has_loaded_media(&self) -> bool {
+        self.playback.loaded.is_some() || self.prefetch.loaded_video_id.is_some()
+    }
+
     fn media_can_seek(&self) -> bool {
         self.prefetch.loaded_video_id.is_some()
             && self

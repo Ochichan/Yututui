@@ -15,41 +15,230 @@ use crate::config::MpvAudioRuntimeConfig;
 #[cfg(unix)]
 use crate::util::runtime;
 
-/// Whether the installed mpv accepts `flag` — the version-independence gate for any
-/// option newer than a particular build. POSIX playback requires mpv 0.33+ for the native
-/// guardian lease, but version-independent probes still avoid brittle version-string parsing.
-/// Unsupported mpv must never see an unknown flag
-/// (they are fatal at startup), and version parsing breaks on git builds, so this
-/// runs a capability probe instead:
+/// Built-in UI/OSD/subtitle/input options disabled for headless audio playback.
 ///
-/// ```text
-/// <mpv> --no-config <flag> --version
-/// ```
-///
-/// The flag must come BEFORE `--version`: mpv validates only the options parsed
-/// before `--version` short-circuits, so the reversed order reports success for
-/// any flag. Probed once per (process, flag) — the daemon respawns mpv on every
-/// stop→play cycle, and the answer can't change mid-run.
-pub fn flag_supported(flag: &str) -> bool {
-    static CACHE: Mutex<Option<HashMap<(String, String), bool>>> = Mutex::new(None);
-    // Recover the guard on poison instead of panicking: a probe is a pure, cached bool, so a
-    // prior panic while holding the lock can't leave it in a bad state worth propagating.
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
+/// Even under `--no-config --no-video`, modern mpv loads ~8 built-in Lua UI scripts (`osc`,
+/// `stats`, `console`, `select`, `commands`, `auto_profiles`, `positioning`, `context_menu`),
+/// OSD, and subtitle auto-loading. Disabling them cuts mpv dirty RAM and startup time while
+/// keeping `ytdl_hook` active. Probed once per mpv binary so older builds (0.32–0.38) stay safe.
+const HEADLESS_AUDIO_FLAGS: &[&str] = &[
+    "--osc=no",
+    "--osd-level=0",
+    "--video-osd=no",
+    "--load-stats-overlay=no",
+    "--load-console=no",
+    "--load-auto-profiles=no",
+    "--load-select=no",
+    "--load-positioning=no",
+    "--load-commands=no",
+    "--load-context-menu=no",
+    "--sub-auto=no",
+    "--no-sub",
+    "--no-input-default-bindings",
+];
+const HEADLESS_AUDIO_CACHE_KEY: &str = "__yututui_headless_audio_v1";
+
+static FLAG_CACHE: Mutex<Option<HashMap<(String, String), bool>>> = Mutex::new(None);
+static LIFELINE_CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+static WARM_PROBE_LOCK: Mutex<()> = Mutex::new(());
+
+const MODERN_CACHE_FLAGS: &[&str] = &[
+    "--demuxer-cache-dir=.",
+    "--demuxer-cache-unlink-files=immediate",
+    "--cache-on-disk=no",
+];
+
+fn cache_flag_in_memory(program: &str, flag: &str, supported: bool) {
+    let mut cache = FLAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(HashMap::new)
+        .insert((program.to_owned(), flag.to_owned()), supported);
+}
+
+fn lookup_flag_in_memory(program: &str, flag: &str) -> Option<bool> {
+    let mut cache = FLAG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(HashMap::new)
+        .get(&(program.to_owned(), flag.to_owned()))
+        .copied()
+}
+
+fn cache_lifeline_in_memory(program: &str, supported: bool) {
+    let mut cached = LIFELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cached = Some((program.to_owned(), supported));
+}
+
+fn lookup_lifeline_in_memory(program: &str) -> Option<bool> {
+    let cached = LIFELINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cached
+        .as_ref()
+        .and_then(|(cached_program, supported)| (cached_program == program).then_some(*supported))
+}
+
+/// Probe `lifeline`, `--stream-record=`, `--media-controls=no`, modern packet-cache flags, and
+/// headless UI-script-disabling flags in ONE batched `guardian::probe` call (with one atomic cache
+/// write), falling back to individual probes only if the combined probe fails on an older mpv.
+/// Serialized by `WARM_PROBE_LOCK` so an eager `first_play` shares the in-flight startup probe
+/// instead of spawning duplicate `guardian -> mpv` processes.
+pub fn warm_startup_probes(check_stream_record: bool) -> bool {
+    let _probe_guard = WARM_PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let program = crate::tools::mpv_program();
-    let key = (program.clone(), flag.to_owned());
-    if let Some(&supported) = cache.get(&key) {
+    if lookup_lifeline_in_memory(&program).is_some()
+        && let Some(sr_ok) = lookup_flag_in_memory(&program, "--stream-record=")
+        && lookup_flag_in_memory(&program, "--media-controls=no").is_some()
+        && lookup_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY).is_some()
+        && MODERN_CACHE_FLAGS
+            .iter()
+            .all(|flag| lookup_flag_in_memory(&program, flag).is_some())
+    {
+        return check_stream_record && sr_ok;
+    }
+    if !crate::deps::on_path(&program) {
+        cache_lifeline_in_memory(&program, false);
+        cache_flag_in_memory(&program, "--stream-record=", false);
+        cache_flag_in_memory(&program, "--media-controls=no", false);
+        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, false);
+        for &flag in MODERN_CACHE_FLAGS {
+            cache_flag_in_memory(&program, flag, false);
+        }
+        return false;
+    }
+
+    let stamp = super::mpv_probe_cache::capture_stamp(&program);
+    if let Some(ref stamp) = stamp
+        && let Some((lifeline, flags)) = super::mpv_probe_cache::lookup_all(stamp)
+        && let Some(lifeline_ok) = lifeline
+        && let Some(&sr_ok) = flags.get("--stream-record=")
+        && let Some(&mc_ok) = flags.get("--media-controls=no")
+        && let Some(&headless_ok) = flags.get(HEADLESS_AUDIO_CACHE_KEY)
+        && MODERN_CACHE_FLAGS
+            .iter()
+            .all(|flag| flags.contains_key(*flag))
+    {
+        cache_lifeline_in_memory(&program, lifeline_ok);
+        cache_flag_in_memory(&program, "--stream-record=", sr_ok);
+        cache_flag_in_memory(&program, "--media-controls=no", mc_ok);
+        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, headless_ok);
+        for &flag in MODERN_CACHE_FLAGS {
+            cache_flag_in_memory(&program, flag, flags[flag]);
+        }
+        return check_stream_record && sr_ok;
+    }
+
+    // Fast path: modern mpv (>= 0.39) accepts every flag together in a single spawn.
+    let mut args = Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + MODERN_CACHE_FLAGS.len() + 4);
+    args.push("--no-config".to_owned());
+    args.push("--stream-record=".to_owned());
+    args.push("--media-controls=no".to_owned());
+    for &flag in MODERN_CACHE_FLAGS {
+        args.push(flag.to_owned());
+    }
+    for &flag in HEADLESS_AUDIO_FLAGS {
+        args.push(flag.to_owned());
+    }
+    args.push("--version".to_owned());
+
+    if let Ok(out) =
+        super::guardian::probe(&program, args, std::time::Duration::from_secs(5), 64 * 1024)
+        && out.exited
+        && out.success
+    {
+        cache_lifeline_in_memory(&program, true);
+        cache_flag_in_memory(&program, "--stream-record=", true);
+        cache_flag_in_memory(&program, "--media-controls=no", true);
+        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, true);
+        for &flag in MODERN_CACHE_FLAGS {
+            cache_flag_in_memory(&program, flag, true);
+        }
+        if let Some(ref stamp) = stamp {
+            super::mpv_probe_cache::store_batch(
+                &program,
+                stamp,
+                Some(true),
+                &[
+                    ("--stream-record=", true),
+                    ("--media-controls=no", true),
+                    (HEADLESS_AUDIO_CACHE_KEY, true),
+                    ("--demuxer-cache-dir=.", true),
+                    ("--demuxer-cache-unlink-files=immediate", true),
+                    ("--cache-on-disk=no", true),
+                ],
+            );
+        }
+        return check_stream_record;
+    }
+
+    // Fallback for older mpv builds: probe individually so unsupported optional flags fail closed
+    // without breaking playback.
+    let _ = lifeline_supported();
+    let sr_ok = check_stream_record && stream_record_supported();
+    let _ = media_controls_flag_supported();
+    let _ = headless_audio_flags_supported();
+    sr_ok
+}
+
+pub fn headless_audio_flags_supported() -> bool {
+    let program = crate::tools::mpv_program();
+    if let Some(supported) = lookup_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY) {
         return supported;
     }
     if !crate::deps::on_path(&program) {
-        cache.insert(key, false);
+        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, false);
+        return false;
+    }
+    let stamp = super::mpv_probe_cache::capture_stamp(&program);
+    if let Some(ref stamp) = stamp
+        && let Some(supported) =
+            super::mpv_probe_cache::lookup_flag(stamp, HEADLESS_AUDIO_CACHE_KEY)
+    {
+        cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, supported);
+        return supported;
+    }
+    let mut args = Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + 2);
+    args.push("--no-config".to_owned());
+    for &flag in HEADLESS_AUDIO_FLAGS {
+        args.push(flag.to_owned());
+    }
+    args.push("--version".to_owned());
+    let supported = match super::guardian::probe(
+        &program,
+        args,
+        std::time::Duration::from_secs(5),
+        64 * 1024,
+    ) {
+        Ok(out) => {
+            if out.exited
+                && let Some(ref stamp) = stamp
+            {
+                super::mpv_probe_cache::store_flag(
+                    &program,
+                    stamp,
+                    HEADLESS_AUDIO_CACHE_KEY,
+                    out.success,
+                );
+            }
+            out.exited && out.success
+        }
+        Err(_) => false,
+    };
+    cache_flag_in_memory(&program, HEADLESS_AUDIO_CACHE_KEY, supported);
+    supported
+}
+
+pub fn flag_supported(flag: &str) -> bool {
+    let program = crate::tools::mpv_program();
+    if let Some(supported) = lookup_flag_in_memory(&program, flag) {
+        return supported;
+    }
+    if !crate::deps::on_path(&program) {
+        cache_flag_in_memory(&program, flag, false);
         return false;
     }
     let stamp = super::mpv_probe_cache::capture_stamp(&program);
     if let Some(ref stamp) = stamp
         && let Some(supported) = super::mpv_probe_cache::lookup_flag(stamp, flag)
     {
-        cache.insert(key, supported);
+        cache_flag_in_memory(&program, flag, supported);
         return supported;
     }
     // Route through the timeout-bounded runner so a wedged/hung mpv binary can't block this
@@ -76,7 +265,7 @@ pub fn flag_supported(flag: &str) -> bool {
         }
         Err(_) => false,
     };
-    cache.insert(key, supported);
+    cache_flag_in_memory(&program, flag, supported);
     supported
 }
 
@@ -88,23 +277,26 @@ pub fn flag_supported(flag: &str) -> bool {
 pub fn lifeline_supported() -> bool {
     #[cfg(any(unix, windows))]
     {
-        static CACHE: Mutex<Option<(String, bool)>> = Mutex::new(None);
         let program = crate::tools::mpv_program();
-        let mut cached = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((cached_program, supported)) = cached.as_ref()
-            && cached_program == &program
         {
-            return *supported;
+            let cached = LIFELINE_CACHE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some((cached_program, supported)) = cached.as_ref()
+                && cached_program == &program
+            {
+                return *supported;
+            }
         }
         if !crate::deps::on_path(&program) {
-            *cached = Some((program, false));
+            cache_lifeline_in_memory(&program, false);
             return false;
         }
         let stamp = super::mpv_probe_cache::capture_stamp(&program);
         if let Some(ref stamp) = stamp
             && let Some(supported) = super::mpv_probe_cache::lookup_lifeline(stamp)
         {
-            *cached = Some((program, supported));
+            cache_lifeline_in_memory(&program, supported);
             return supported;
         }
         // On POSIX the guardian injects its own valid fd:// client immediately before --version.
@@ -125,7 +317,7 @@ pub fn lifeline_supported() -> bool {
             }
             Err(_) => false,
         };
-        *cached = Some((program, supported));
+        cache_lifeline_in_memory(&program, supported);
         supported
     }
     #[cfg(not(any(unix, windows)))]
@@ -315,12 +507,17 @@ fn shared_spawn_args(
         } else {
             "--gapless-audio=no".to_owned()
         },
-        // Bound the streaming cache: mpv's default forward demuxer cache is 150 MiB,
-        // which would balloon RAM on long tracks. ~40 MiB total is plenty of audio
-        // buffering while keeping us honest on priority #1 (low RAM).
-        "--cache=yes".to_owned(),
+        // Only allocate mpv's RAM demuxer cache for network streams (`--cache=auto`).
+        // Local files already sit in the OS page cache, so forcing `--cache=yes` needlessly
+        // copies tens of MiB into mpv's private dirty heap.
+        "--cache=auto".to_owned(),
         format!("--input-ipc-server={ipc_path}"),
     ];
+    if headless_audio_flags_supported() {
+        for &flag in HEADLESS_AUDIO_FLAGS {
+            args.push(flag.to_owned());
+        }
+    }
     args.extend(structured_audio_args(audio));
 
     // Capability-selected current-media cache lifecycle options. They precede both raw user

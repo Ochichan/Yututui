@@ -12,12 +12,21 @@ const PLAYER_START_TIMEOUT: Duration = Duration::from_secs(
     player::guardian::STARTUP_TIMEOUT.as_secs() + player::ipc::MPV_IPC_CONNECT_TIMEOUT.as_secs(),
 );
 
+pub(super) const IDLE_MPV_RETIRE_AFTER: Duration = Duration::from_millis(1_500);
+
 pub(super) struct PlayerStartup {
     pub(super) ready_rx: Option<tokio::sync::oneshot::Receiver<PlayerReadyResult>>,
     pub(super) task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl PlayerStartup {
+    pub(super) fn idle() -> Self {
+        Self {
+            ready_rx: None,
+            task: None,
+        }
+    }
+
     pub(super) async fn recv(
         &mut self,
     ) -> std::result::Result<PlayerReadyResult, tokio::sync::oneshot::error::RecvError> {
@@ -86,6 +95,28 @@ where
         ready_rx: Some(ready_rx),
         task: Some(task),
     }
+}
+
+pub(super) fn app_allows_idle_mpv_retire(
+    app: &crate::app::App,
+    handles: &runtime::RuntimeHandles,
+) -> bool {
+    handles.player_is_live()
+        && !handles.has_pending_player_intents()
+        && !app.has_loaded_media()
+        && !app.recorder_active()
+        && app.overlays.audio_output_picker.is_none()
+        && app.audio_devices.pending.is_none()
+        && !app.audio_devices.loading
+}
+
+pub(super) fn live_player_runtime(
+    app: &crate::app::App,
+    base: &config::PlayerRuntimeConfig,
+) -> config::PlayerRuntimeConfig {
+    let mut cfg = app.config.player_runtime(base.cookies_file.clone());
+    cfg.overlap_enabled = !app.audio.local_crossfade.is_off();
+    cfg
 }
 
 pub(super) fn spawn_audio_player(

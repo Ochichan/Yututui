@@ -1,8 +1,53 @@
 use super::*;
 
 impl SettingsDraft {
+    /// Zero-allocation boolean lookup for every [`FieldKind::Toggle`] field.
+    pub fn toggle_value(&self, field: Field) -> Option<bool> {
+        Some(match field {
+            Field::Atlas(f) => return f.toggle_value(&self.atlas),
+            Field::BeginnerMode => self.beginner_mode,
+            Field::LocalIncludeDownloadDir => self.local_include_download_dir,
+            Field::LocalMusicRootRecursive => self.local_music_root_recursive,
+            Field::Mouse => self.mouse,
+            Field::AlbumArt => self.album_art,
+            Field::AutoplayOnStart => self.autoplay_on_start,
+            Field::EnqueueNext => self.enqueue_next,
+            Field::UpdateCheck => self.update_check_enabled,
+            Field::BigText => self.big_text,
+            Field::SearchYoutube => self.search.youtube,
+            Field::SearchSoundCloud => self.search.soundcloud,
+            Field::SearchAudius => self.search.audius,
+            Field::SearchJamendo => self.search.jamendo,
+            Field::SearchInternetArchive => self.search.internet_archive,
+            Field::SearchRadioBrowser => self.search.radio_browser,
+            Field::MouseWheelVolume => self.mouse_wheel_volume,
+            Field::Gapless => self.gapless,
+            Field::MediaControls => self.media_controls,
+            Field::AutoContinueVideos => self.auto_continue_videos,
+            Field::SkipNonMusic => self.skip_non_music,
+            Field::Normalize => self.normalize,
+            Field::AutoplayStreaming => self.autoplay_streaming,
+            Field::AiEnabled => self.ai_enabled,
+            Field::RomanizedTitles => self.romanized_titles,
+            Field::RetroMode => self.retro_mode,
+            Field::BackgroundNone => self.theme.is_role_transparent(ThemeRole::Background),
+            Field::AnimPauseUnfocused => self.animations.pause_unfocused,
+            Field::LastfmEnabled => self.lastfm_enabled,
+            Field::LastfmLoveSync => self.lastfm_love_sync,
+            Field::ListenBrainzEnabled => self.listenbrainz_enabled,
+            Field::ScrobbleLocalFiles => self.scrobble_local_files,
+            other => {
+                let mut a = self.animations;
+                return other.anim_flag(&mut a).copied();
+            }
+        })
+    }
+
     /// Render the current value of `field` for display.
     pub fn value_display(&self, field: Field) -> String {
+        if let Some(on) = self.toggle_value(field) {
+            return toggle_str(on);
+        }
         match field {
             Field::Atlas(field) => field.value_display(&self.atlas),
             Field::BeginnerMode

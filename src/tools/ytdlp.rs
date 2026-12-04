@@ -50,7 +50,7 @@ mod update_lock_tests;
 
 use download_temp::DownloadTemp;
 pub use probe_cache::ProbeEntry;
-pub(crate) use probe_cache::{cached_js_runtimes_support, cached_probe};
+pub(crate) use probe_cache::{cached_js_runtimes_support, cached_probe, cached_probe_full};
 use signature::verify_sha256sums_signature;
 
 /// Persisted managed-binary state. Every field `#[serde(default)]` so the file

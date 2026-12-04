@@ -21,13 +21,14 @@ use super::player_layout::calculate_player_filler_layout;
 use super::queue_actions;
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
+    // `ui::render` already fills the full screen with `TextPrimary` on `Background`, so the outer
+    // block only needs to draw its border perimeter instead of repainting every cell a second time.
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(crate::ui::anim::border_style(
             app,
             app.theme.style(R::BorderPrimary),
-        ))
-        .style(app.theme.style(R::TextPrimary));
+        ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     // A bright comet chasing the outer border (no-op unless its flag is on). Drawn before
@@ -50,44 +51,60 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom {
         // Docked layout: the filler gets the top of the screen and the control block sits
         // just above the footer, matching the box every other screen shows in this mode.
-        let rows = Layout::vertical([
-            Constraint::Length(1), // gap (border → filler)
-            Constraint::Min(0),    // filler
-            Constraint::Length(crate::ui::control_box::DOCKED_BOX_ROWS),
-            Constraint::Length(1), // help
-        ])
-        .split(inner);
+        const DOCKED: u16 = crate::ui::control_box::DOCKED_BOX_ROWS;
+        let (filler_row, docked_row, help_row) = if inner.height >= DOCKED + 2 {
+            let filler_h = inner.height - DOCKED - 2;
+            (
+                Rect::new(inner.x, inner.y + 1, inner.width, filler_h),
+                Rect::new(inner.x, inner.y + 1 + filler_h, inner.width, DOCKED),
+                Rect::new(inner.x, inner.y + 1 + filler_h + DOCKED, inner.width, 1),
+            )
+        } else {
+            let rows = Layout::vertical([
+                Constraint::Length(1), // gap (border → filler)
+                Constraint::Min(0),    // filler
+                Constraint::Length(DOCKED),
+                Constraint::Length(1), // help
+            ])
+            .split(inner);
+            (rows[1], rows[2], rows[3])
+        };
         // Field animations belong to the filler only. Passing the full player inner rect here
         // lets sparse effects survive in the unused cells of the docked controls/help rows.
-        render_filler(frame, app, rows[1], rows[1]);
-        crate::ui::control_box::render_docked(frame, app, rows[2]);
-        buttons::render_help_button(frame, app, rows[3]);
+        render_filler(frame, app, filler_row, filler_row);
+        crate::ui::control_box::render_docked(frame, app, docked_row);
+        buttons::render_help_button(frame, app, help_row);
     } else {
-        let rows = Layout::vertical([
-            Constraint::Length(1), // gap (border → title)
-            Constraint::Length(1), // title
-            Constraint::Length(1), // gap (title → seekbar)
-            Constraint::Length(1), // seekbar
-            Constraint::Length(1), // gap (seekbar → controls)
-            Constraint::Length(1), // mouse controls
-            Constraint::Length(1), // gap (controls → status)
-            Constraint::Length(1), // transport status
-            Constraint::Min(0),    // filler
-            Constraint::Length(1), // help
-        ])
-        .split(inner);
+        let (r1, r3, r5, r7, r8, r9) = if inner.height >= 9 {
+            let filler_h = inner.height - 9;
+            (
+                Rect::new(inner.x, inner.y + 1, inner.width, 1),
+                Rect::new(inner.x, inner.y + 3, inner.width, 1),
+                Rect::new(inner.x, inner.y + 5, inner.width, 1),
+                Rect::new(inner.x, inner.y + 7, inner.width, 1),
+                Rect::new(inner.x, inner.y + 8, inner.width, filler_h),
+                Rect::new(inner.x, inner.y + 8 + filler_h, inner.width, 1),
+            )
+        } else {
+            let rows = Layout::vertical([
+                Constraint::Length(1), // gap (border → title)
+                Constraint::Length(1), // title
+                Constraint::Length(1), // gap (title → seekbar)
+                Constraint::Length(1), // seekbar
+                Constraint::Length(1), // gap (seekbar → controls)
+                Constraint::Length(1), // mouse controls
+                Constraint::Length(1), // gap (controls → status)
+                Constraint::Length(1), // transport status
+                Constraint::Min(0),    // filler
+                Constraint::Length(1), // help
+            ])
+            .split(inner);
+            (rows[1], rows[3], rows[5], rows[7], rows[8], rows[9])
+        };
 
-        // Title / seekbar / transport strip / status line — the shared control block
-        // (see `ui::control_box`); the rects are this view's legacy rows, so bytes are unchanged.
-        // The canvas composes before every foreground player surface. With animations off this
-        // reordering is cell-identical; with a field effect on, the control widgets cover it in
-        // one deterministic foreground pass.
-        render_filler(frame, app, inner, rows[8]);
-        crate::ui::control_box::render_at(frame, app, rows[1], rows[3], rows[5], rows[7]);
-
-        // The full key list lives in the `?` cheat-sheet now; the footer just points to it
-        // (chord pulled live from the keymap, so a remap of "toggle help" updates it).
-        buttons::render_help_button(frame, app, rows[9]);
+        render_filler(frame, app, inner, r8);
+        crate::ui::control_box::render_at(frame, app, r1, r3, r5, r7);
+        buttons::render_help_button(frame, app, r9);
     }
 
     // The status-line dropdowns draw over the screen so their rows win hit-testing.

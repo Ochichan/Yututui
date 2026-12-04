@@ -722,6 +722,19 @@ impl CacheRuntime {
         )
     }
 
+    pub(crate) fn timer_active(&self) -> bool {
+        self.watchdog_needed()
+            || self.rate_sampling_needed()
+            || !self.pending.is_empty()
+            || self.deferred_cache_enable.is_some()
+            || self.disable_control_started_ms.is_some()
+            || !self
+                .persistence_results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+    }
+
     pub(crate) fn rate_sampling_needed(&self) -> bool {
         let status = self.controller.status();
         status.file_generation.is_some()

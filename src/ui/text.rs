@@ -167,11 +167,194 @@ fn previous_grapheme_boundary(value: &str, cursor: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Fixed-capacity stack UTF-8 buffer for hot-path UI labels (zero heap allocation).
+pub struct StackStr<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackStr<N> {
+    pub const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    pub fn push_str(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() <= N {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+        }
+    }
+}
+
+impl<const N: usize> Default for StackStr<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> std::fmt::Write for StackStr<N> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = N.saturating_sub(self.len);
+        if bytes.len() <= avail {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            Ok(())
+        } else {
+            // Preserve valid UTF-8 boundary on truncation.
+            let mut take = avail;
+            while take > 0 && !s.is_char_boundary(take) {
+                take -= 1;
+            }
+            self.buf[self.len..self.len + take].copy_from_slice(&bytes[..take]);
+            self.len += take;
+            Ok(())
+        }
+    }
+}
+
+const PRINTABLE_ASCII: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+#[inline]
+fn grapheme_cell_width(grapheme: &str) -> u16 {
+    if grapheme.len() == 1 {
+        1
+    } else {
+        let base = UnicodeWidthStr::width(grapheme) as u16;
+        let marks = grapheme
+            .chars()
+            .filter(|&c| matches!(c, '\u{FF9E}' | '\u{FF9F}'))
+            .count() as u16;
+        base.saturating_add(marks)
+    }
+}
+
+/// Exact horizontal offset used by `ratatui::widgets::Paragraph::render_line`.
+#[inline]
+pub(crate) const fn paragraph_line_offset(
+    line_width: u16,
+    area_width: u16,
+    alignment: ratatui::layout::Alignment,
+) -> u16 {
+    match alignment {
+        ratatui::layout::Alignment::Center => (area_width / 2).saturating_sub(line_width / 2),
+        ratatui::layout::Alignment::Right => area_width.saturating_sub(line_width),
+        ratatui::layout::Alignment::Left => 0,
+    }
+}
+
+/// Fitted cell width matching `ratatui`'s `LineTruncator` across one or more text segments.
+pub(crate) fn paragraph_truncated_width<'a>(
+    segments: impl IntoIterator<Item = &'a str>,
+    max_width: u16,
+) -> u16 {
+    let mut used = 0u16;
+    for text in segments {
+        if text.is_ascii() {
+            for b in text.bytes() {
+                if b.is_ascii_control() {
+                    continue;
+                }
+                if used >= max_width {
+                    return used;
+                }
+                used += 1;
+            }
+        } else {
+            for grapheme in text.graphemes(true) {
+                if grapheme.contains(char::is_control) {
+                    continue;
+                }
+                let w = grapheme_cell_width(grapheme);
+                if w == 0 {
+                    continue;
+                }
+                if used.saturating_add(w) > max_width {
+                    return used;
+                }
+                used = used.saturating_add(w);
+            }
+        }
+    }
+    used
+}
+
+/// Write a single styled text segment directly into `buf` matching
+/// `ratatui::widgets::Paragraph::render_line` cell-for-cell (without resetting hidden
+/// continuation cells of wide graphemes) and with zero heap allocations.
+/// Returns `(next_x, truncated)`.
+pub(crate) fn write_paragraph_text(
+    buf: &mut ratatui::buffer::Buffer,
+    mut x: u16,
+    y: u16,
+    right: u16,
+    text: &str,
+    style: ratatui::style::Style,
+) -> (u16, bool) {
+    let area = buf.area;
+    if y < area.top() || y >= area.bottom() {
+        return (x, false);
+    }
+    let limit = right.min(area.right());
+    let row_base = usize::from(y - area.y) * usize::from(area.width);
+    if text.is_ascii() {
+        for b in text.bytes() {
+            if b.is_ascii_control() {
+                continue;
+            }
+            if x >= limit {
+                return (x, true);
+            }
+            if x >= area.left() {
+                let idx = usize::from(b - 0x20);
+                let sym = &PRINTABLE_ASCII[idx..idx + 1];
+                buf.content[row_base + usize::from(x - area.x)]
+                    .set_symbol(sym)
+                    .set_style(style);
+            }
+            x = x.saturating_add(1);
+        }
+        return (x, false);
+    }
+    for grapheme in text.graphemes(true) {
+        if grapheme.contains(char::is_control) {
+            continue;
+        }
+        let w = grapheme_cell_width(grapheme);
+        if w == 0 {
+            continue;
+        }
+        if x.saturating_add(w) > limit {
+            return (x, true);
+        }
+        if x >= area.left() {
+            buf.content[row_base + usize::from(x - area.x)]
+                .set_symbol(grapheme)
+                .set_style(style);
+        }
+        x = x.saturating_add(w);
+    }
+    (x, false)
+}
+
 /// Right-pad `s` with spaces to a target terminal *display* width (CJK-aware). Returns `s`
 /// unchanged when it is already at least `width` cells wide.
 pub fn pad_to_width(s: &str, width: usize) -> String {
     let pad = width.saturating_sub(UnicodeWidthStr::width(s));
-    format!("{s}{}", " ".repeat(pad))
+    let mut out = String::with_capacity(s.len() + pad);
+    out.push_str(s);
+    for _ in 0..pad {
+        out.push(' ');
+    }
+    out
 }
 
 /// Truncate `s` to at most `max` display cells, never splitting a wide character. Returns the

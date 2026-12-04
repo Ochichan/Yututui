@@ -48,10 +48,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let theme = &st.draft.theme;
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_style(theme.style(R::BorderPrimary))
-        .style(theme.style(R::TextPrimary));
+        .border_style(theme.style(R::BorderPrimary));
+    if theme.color(R::TextPrimary) != app.theme.color(R::TextPrimary) {
+        block = block.style(theme.style(R::TextPrimary));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -72,14 +74,20 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     // Sized with the optional scroll hint assumed, which never changes how the essential hints
     // wrap, so the hints drawn below always fit the rows reserved here.
     let text_width = footer_width(app, inner.width);
-    let help = help_hint(app);
-    let footer_rows = if crate::ui::status_band_active(app) {
-        1
+    let status_active = crate::ui::status_band_active(app);
+    let help = if status_active {
+        String::new()
     } else {
-        fit_footer(&footer_hints(app, st, true), &help, text_width)
-            .len()
-            .clamp(1, FOOTER_MAX_ROWS) as u16
+        help_hint(app)
     };
+    let overflow_footer = if status_active {
+        None
+    } else {
+        Some(fit_footer(&footer_hints(app, st, true), &help, text_width))
+    };
+    let footer_rows = overflow_footer
+        .as_ref()
+        .map_or(1, |lines| lines.len().clamp(1, FOOTER_MAX_ROWS) as u16);
     let rows = Layout::vertical([
         Constraint::Length(1),                                        // tab bar
         Constraint::Length(1),                                        // spacer
@@ -124,24 +132,26 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::control_box::render_docked(frame, app, rows[3]);
 
     // The list was drawn above, so the overflow check reads this frame's numbers.
-    let overflowing = app
-        .bridges
-        .settings_list_len
-        .get()
-        .is_some_and(|len| len > app.bridges.settings_scroll.viewport());
-    let footer: Vec<Line> = fit_footer(&footer_hints(app, st, overflowing), &help, text_width)
-        .into_iter()
-        .map(Line::from)
-        .collect();
     // The footer row doubles as the status/toast surface. An active status message (Spotify
     // connect/import feedback, errors, the browser/clipboard-fallback hint) takes the row so it
     // is visible without leaving Settings; otherwise the keybinding hint shows. Every other view
     // renders `app.status` — Settings must too, or account actions look like silent no-ops.
     // With the docked control box on screen its title row already shows the same status, so
     // the footer keeps the keybinding hint instead of doubling the message.
-    if crate::ui::status_band_active(app) {
+    if status_active {
         crate::ui::render_status_band(frame, app, rows[4]);
     } else {
+        let overflowing = app
+            .bridges
+            .settings_list_len
+            .get()
+            .is_some_and(|len| len > app.bridges.settings_scroll.viewport());
+        let footer_lines = if overflowing {
+            overflow_footer.unwrap_or_default()
+        } else {
+            fit_footer(&footer_hints(app, st, false), &help, text_width)
+        };
+        let footer: Vec<Line> = footer_lines.into_iter().map(Line::from).collect();
         frame.render_widget(
             Paragraph::new(footer).style(theme.style(R::TextMuted)),
             rows[4],
@@ -162,9 +172,13 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             width: 2,
             height: 1,
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(glyph).style(theme.style(R::TextMuted))),
-            rect,
+        crate::ui::text::write_paragraph_text(
+            frame.buffer_mut(),
+            rect.x,
+            rect.y,
+            rect.right(),
+            glyph,
+            theme.style(R::TextMuted),
         );
         app.register_mouse_button(rect, MouseTarget::Global(Action::ToggleControlBox));
     }
@@ -185,7 +199,7 @@ fn other_label_width(tab: SettingsTab) -> usize {
     tab.fields()
         .iter()
         .filter(|f| !matches!(f, Field::ThemeColor(_)))
-        .map(|f| UnicodeWidthStr::width(f.label().as_str()))
+        .map(|f| UnicodeWidthStr::width(f.label_cow().as_ref()))
         .max()
         .unwrap_or(20)
         .max(20)
@@ -208,20 +222,20 @@ fn slider_str(bar: &str, num: &str) -> String {
     format!("‹ {bar}  {num} ›")
 }
 
-/// A toggle's state, read back from its display value so every toggle (including the Atlas
-/// rows) shares the one source of truth in `value_display`.
+/// A toggle's state, read directly from `SettingsDraft::toggle_value` without allocating.
 fn toggle_on(st: &SettingsState, field: Field) -> bool {
-    st.draft.value_display(field) == crate::settings::toggle_str(true)
+    st.draft.toggle_value(field).unwrap_or(false)
 }
 
 /// A toggle drawn as a 3-cell switch: the knob sits right and the track is heavy when on.
 /// The shape alone carries the state, because the focused row repaints every span in one
 /// color. Retro keeps the `[x]` checkbox, which reads better on a console font.
-fn switch_str(on: bool, retro: bool) -> String {
+fn switch_str(on: bool, retro: bool) -> &'static str {
     match (on, retro) {
-        (true, false) => "━━●".to_owned(),
-        (false, false) => "○──".to_owned(),
-        (on, true) => crate::settings::toggle_str(on),
+        (true, false) => "━━●",
+        (false, false) => "○──",
+        (true, true) => "[x]",
+        (false, true) => "[ ]",
     }
 }
 
@@ -238,7 +252,7 @@ fn field_value_text(
     match (field, field.kind()) {
         (Field::ExportPersonalData, _) => st.personal_data_export.value_display(),
         (Field::AudioOutput, _) => app.audio_output_display_label(&st.draft.audio_mpv_device),
-        (_, FieldKind::Toggle) => switch_str(toggle_on(st, field), retro),
+        (_, FieldKind::Toggle) => switch_str(toggle_on(st, field), retro).to_owned(),
         (f, FieldKind::Text) if focused && st.editing_text => {
             let value = st.draft.text_value(field).unwrap_or_default();
             let cursor = st.text_cursor.byte_index(value);
@@ -283,6 +297,19 @@ fn field_value_text(
 }
 
 fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
+    enum DisplayRow {
+        Spacer,
+        Header {
+            title: &'static str,
+            stagger_row: usize,
+        },
+        Field {
+            index: usize,
+            stagger_row: usize,
+        },
+        Detail(usize),
+    }
+
     let theme = &st.draft.theme;
     let fields = st.fields();
     // Must use `st.sections()` (not `st.tab.sections()`): it applies the same visibility
@@ -290,90 +317,90 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     // `fields[i]` walk below never runs past the end.
     let sections = st.sections();
     let focused_field = st.row.min(fields.len().saturating_sub(1));
-    let value_width = (area.width as usize)
-        .saturating_sub(UnicodeWidthStr::width(HL_SYMBOL) + other_label_width(st.tab));
+    let other_lw = other_label_width(st.tab);
+    let color_lw = if fields.iter().any(|f| matches!(f, Field::ThemeColor(_))) {
+        color_label_width()
+    } else {
+        0
+    };
+    let hl_w = UnicodeWidthStr::width(HL_SYMBOL);
+    let value_width = (area.width as usize).saturating_sub(hl_w + other_lw);
 
-    // Build fields plus unselectable section headers/spacers and retain their index mapping.
-    let mut items: Vec<ListItem> = Vec::new();
-    let mut display_to_field: Vec<Option<usize>> = Vec::new();
+    // The focused row expands in place: its whole value (when the row cuts it off), its cost
+    // meter, and its description follow it as unselectable rows. They scroll with the list, so
+    // the wheel, the scrollbar, and keyboard navigation reach every line on any screen size.
+    let mut detail = fields
+        .get(focused_field)
+        .map(|&field| detail_rows(app, st, field, area.width, value_width))
+        .unwrap_or_default();
+    let detail_len = detail.len();
+
+    // Build lightweight row metadata first so only rows inside the visible viewport allocate
+    // `ListItem`s and formatted spans. `stagger_row` excludes detail rows to preserve the
+    // original cascade timing for fields after the focused row.
+    let est_rows = fields.len() + sections.len() * 2 + detail_len;
+    let mut rows: Vec<DisplayRow> = Vec::with_capacity(est_rows);
+    let mut display_to_field: Vec<Option<usize>> = Vec::with_capacity(est_rows);
     let mut selected = 0usize;
+    let mut stagger_row = 0usize;
+
+    let push_field = |i: usize,
+                      rows: &mut Vec<DisplayRow>,
+                      display_to_field: &mut Vec<Option<usize>>,
+                      selected: &mut usize,
+                      stagger_row: &mut usize| {
+        if i == focused_field {
+            *selected = rows.len();
+        }
+        rows.push(DisplayRow::Field {
+            index: i,
+            stagger_row: *stagger_row,
+        });
+        display_to_field.push(Some(i));
+        *stagger_row += 1;
+        if i == focused_field {
+            for di in 0..detail_len {
+                rows.push(DisplayRow::Detail(di));
+                display_to_field.push(None);
+            }
+        }
+    };
 
     if sections.is_empty() {
-        for (i, &field) in fields.iter().enumerate() {
-            if i == focused_field {
-                selected = items.len();
-            }
-            let row = items.len();
-            items.push(field_row(
-                app,
-                st,
-                field,
-                i == focused_field,
-                row,
-                value_width,
-            ));
-            display_to_field.push(Some(i));
+        for i in 0..fields.len() {
+            push_field(
+                i,
+                &mut rows,
+                &mut display_to_field,
+                &mut selected,
+                &mut stagger_row,
+            );
         }
     } else {
         let mut i = 0usize;
         for (si, (title, count)) in sections.iter().enumerate() {
             if si > 0 {
-                items.push(ListItem::new(Line::from("")));
+                rows.push(DisplayRow::Spacer);
                 display_to_field.push(None);
+                stagger_row += 1;
             }
-            // The header runs a light rule to the right edge so each group reads as its own
-            // block. The list reserves the marker gutter on this row too.
-            let fade = |s: Style| {
-                crate::ui::anim::stagger_style(app, crate::app::Mode::Settings, items.len(), s)
-            };
-            let rule_width = (area.width as usize)
-                .saturating_sub(UnicodeWidthStr::width(HL_SYMBOL))
-                .saturating_sub(UnicodeWidthStr::width(*title) + 1);
-            items.push(ListItem::new(Line::from(vec![
-                Span::styled(
-                    (*title).to_owned(),
-                    fade(theme.style(R::SettingsGroup).add_modifier(Modifier::BOLD)),
-                ),
-                Span::styled(
-                    format!(" {}", "─".repeat(rule_width)),
-                    fade(theme.style(R::BorderMuted)),
-                ),
-            ])));
+            rows.push(DisplayRow::Header { title, stagger_row });
             display_to_field.push(None);
+            stagger_row += 1;
             for _ in 0..*count {
-                if i == focused_field {
-                    selected = items.len();
-                }
-                let row = items.len();
-                items.push(field_row(
-                    app,
-                    st,
-                    fields[i],
-                    i == focused_field,
-                    row,
-                    value_width,
-                ));
-                display_to_field.push(Some(i));
+                push_field(
+                    i,
+                    &mut rows,
+                    &mut display_to_field,
+                    &mut selected,
+                    &mut stagger_row,
+                );
                 i += 1;
             }
         }
     }
 
-    // The focused row expands in place: its whole value (when the row cuts it off), its cost
-    // meter, and its description follow it as unselectable rows. They scroll with the list, so
-    // the wheel, the scrollbar, and keyboard navigation reach every line on any screen size.
-    let detail = fields
-        .get(focused_field)
-        .map(|&field| detail_rows(app, st, field, area.width, value_width))
-        .unwrap_or_default();
-    let detail_len = detail.len();
-    let at = (selected + 1).min(items.len());
-    for (index, line) in detail.into_iter().enumerate() {
-        items.insert(at + index, ListItem::new(line));
-        display_to_field.insert(at + index, None);
-    }
-
-    let len = items.len();
+    let len = rows.len();
     app.bridges.settings_list_len.set(Some(len));
     let first = display_to_field
         .iter()
@@ -382,16 +409,6 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     app.bridges
         .settings_focus
         .set(Some((first, selected, selected + detail_len)));
-    let list = List::new(items)
-        .style(theme.style(R::TextPrimary))
-        .highlight_style(
-            theme
-                .style(R::SettingsValueFocused)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol(HL_SYMBOL)
-        // Reserve the marker gutter on every row so control hit-rects sit at a fixed x.
-        .highlight_spacing(HighlightSpacing::Always);
 
     // Keep the scroll offset across frames so a click on a visible row focuses it *in place*.
     // (A fresh `ListState::default()` let ratatui re-derive the offset from 0 every frame and
@@ -408,20 +425,81 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
         len,
         detail_len,
     );
-    let mut state = ListState::default().with_offset(offset);
-    if (offset..offset + usize::from(area.height)).contains(&selected) {
-        state.select(Some(selected));
+    let visible_end = (offset + usize::from(area.height)).min(len);
+    let mut visible_items: Vec<ListItem> = Vec::with_capacity(visible_end.saturating_sub(offset));
+    for row in &rows[offset..visible_end] {
+        match *row {
+            DisplayRow::Spacer => visible_items.push(ListItem::new(Line::from(""))),
+            DisplayRow::Header { title, stagger_row } => {
+                // The header runs a light rule to the right edge so each group reads as its own
+                // block. The list reserves the marker gutter on this row too.
+                let fade = |s: Style| {
+                    crate::ui::anim::stagger_style(app, crate::app::Mode::Settings, stagger_row, s)
+                };
+                let rule_width = (area.width as usize)
+                    .saturating_sub(hl_w)
+                    .saturating_sub(UnicodeWidthStr::width(title) + 1);
+                visible_items.push(ListItem::new(Line::from(vec![
+                    Span::styled(
+                        title,
+                        fade(theme.style(R::SettingsGroup).add_modifier(Modifier::BOLD)),
+                    ),
+                    Span::styled(
+                        format!(" {}", "─".repeat(rule_width)),
+                        fade(theme.style(R::BorderMuted)),
+                    ),
+                ])));
+            }
+            DisplayRow::Field { index, stagger_row } => {
+                visible_items.push(field_row(
+                    app,
+                    st,
+                    fields[index],
+                    index == focused_field,
+                    stagger_row,
+                    value_width,
+                    other_lw,
+                    color_lw,
+                ));
+            }
+            DisplayRow::Detail(di) => {
+                visible_items.push(ListItem::new(std::mem::take(&mut detail[di])));
+            }
+        }
+    }
+
+    let list = List::new(visible_items)
+        .style(theme.style(R::TextPrimary))
+        .highlight_style(
+            theme
+                .style(R::SettingsValueFocused)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(HL_SYMBOL)
+        // Reserve the marker gutter on every row so control hit-rects sit at a fixed x.
+        .highlight_spacing(HighlightSpacing::Always);
+
+    let mut state = ListState::default();
+    if (offset..visible_end).contains(&selected) {
+        state.select(Some(selected - offset));
     }
     frame.render_stateful_widget(list, area, &mut state);
 
-    let offset = state.offset();
     // Whole-row clicks select the field; header/blank rows aren't targets.
     buttons::register_list_rows(app, area, offset, display_to_field.len(), |d| {
         display_to_field.get(d).copied().flatten()
     });
     // Per-control click targets (checkbox / arrows / button / text) on top of the row rects, so
     // they win where they overlap (`mouse_target_at` takes the last-registered match).
-    register_field_controls(app, st, area, offset, &display_to_field);
+    register_field_controls(
+        app,
+        st,
+        area,
+        offset,
+        &display_to_field,
+        other_lw as u16,
+        color_lw as u16,
+    );
     spotify::render_spotify_import_mode_dropdown(frame, app, st, area, offset, &display_to_field);
     // Right-border scrollbar tracking the viewport; a no-op when every row fits.
     buttons::render_list_scrollbar(
@@ -477,12 +555,12 @@ fn register_field_controls(
     area: Rect,
     offset: usize,
     display_to_field: &[Option<usize>],
+    other_lw: u16,
+    color_lw: u16,
 ) {
     let fields = st.fields();
     let focused_field = st.row.min(fields.len().saturating_sub(1));
     let gutter = buttons::text_width(HL_SYMBOL);
-    let other_lw = other_label_width(st.tab) as u16;
-    let color_lw = color_label_width() as u16;
     let right = area.right();
 
     // Register a clamped 1-row rect, skipping anything that starts past the visible width.
@@ -523,19 +601,9 @@ fn register_field_controls(
 
         let vx = area.x + gutter + other_lw;
         // Text/Button rows use one whole-value target; slider arrow positions remain stable.
-        let value = field_value_text(app, st, field, focused, right.saturating_sub(vx) as usize);
-        let w = buttons::text_width(&value);
         match field.kind() {
             FieldKind::Toggle => {
                 put(vx, 3, y, MouseTarget::SettingsChange { row: i, delta: 1 });
-            }
-            FieldKind::Select | FieldKind::Slider => {
-                if field == Field::SpotifyImportMode {
-                    put(vx, w, y, MouseTarget::SettingsSpotifyImportModeMenu);
-                }
-                put(vx, 1, y, MouseTarget::SettingsChange { row: i, delta: -1 });
-                let last = vx.saturating_add(w.saturating_sub(1));
-                put(last, 1, y, MouseTarget::SettingsChange { row: i, delta: 1 });
             }
             FieldKind::Button
                 if field == Field::ExportPersonalData && st.personal_data_export.is_busy() =>
@@ -543,7 +611,21 @@ fn register_field_controls(
                 // Keep the row focusable while work is running, but do not publish an action
                 // target that could enqueue a duplicate export from a second click.
             }
+            FieldKind::Select | FieldKind::Slider => {
+                let value =
+                    field_value_text(app, st, field, focused, right.saturating_sub(vx) as usize);
+                let w = buttons::text_width(&value);
+                if field == Field::SpotifyImportMode {
+                    put(vx, w, y, MouseTarget::SettingsSpotifyImportModeMenu);
+                }
+                put(vx, 1, y, MouseTarget::SettingsChange { row: i, delta: -1 });
+                let last = vx.saturating_add(w.saturating_sub(1));
+                put(last, 1, y, MouseTarget::SettingsChange { row: i, delta: 1 });
+            }
             FieldKind::Button | FieldKind::Text => {
+                let value =
+                    field_value_text(app, st, field, focused, right.saturating_sub(vx) as usize);
+                let w = buttons::text_width(&value);
                 put(vx, w, y, MouseTarget::SettingsActivate(i));
             }
         }
@@ -554,6 +636,7 @@ fn register_field_controls(
 /// fields, `< … >` arrows for cycles, and a caret for the text field being edited).
 /// `display_row` is the row's position in the rendered list, used by the cascade reveal —
 /// every span's style passes through `stagger_style`, an identity outside its window.
+#[allow(clippy::too_many_arguments)]
 fn field_row<'a>(
     app: &App,
     st: &SettingsState,
@@ -561,12 +644,14 @@ fn field_row<'a>(
     focused: bool,
     display_row: usize,
     value_width: usize,
+    other_lw: usize,
+    color_lw: usize,
 ) -> ListItem<'a> {
     let theme = &st.draft.theme;
     let fade =
         |s: Style| crate::ui::anim::stagger_style(app, crate::app::Mode::Settings, display_row, s);
     if let Field::ThemeColor(role) = field {
-        let label = pad_to_width(role.label(), color_label_width());
+        let label = pad_to_width(role.label(), color_lw);
         let value = if focused && st.editing_text {
             let raw = st.draft.text_value(field).unwrap_or_default();
             let cursor = st.text_cursor.byte_index(raw);
@@ -592,20 +677,19 @@ fn field_row<'a>(
             swatch,
             Span::raw("  "),
             Span::styled(pad_to_width(&value, 9), fade(theme.style(value_role))),
-            Span::styled(
-                role.description().to_owned(),
-                fade(theme.style(R::TextMuted)),
-            ),
+            Span::styled(role.description(), fade(theme.style(R::TextMuted))),
         ]));
     }
     // Pad every label in this tab to the widest one (+ a 2-space gutter, min 20) so the value
     // column lines up regardless of label length. The value text itself is produced by the
     // shared `field_value_text`, so the click-target math stays in lockstep with the glyphs.
-    let label = pad_to_width(&field.label(), other_label_width(st.tab));
+    let label = pad_to_width(field.label_cow().as_ref(), other_lw);
+    let kind = field.kind();
+    let toggle_state = (kind == FieldKind::Toggle).then(|| toggle_on(st, field));
     // An unset text field shows its default or "(none)" as a placeholder, muted so it does not
     // read as a value the user typed. Buttons take an action color; the resets that wipe
     // settings are red.
-    let placeholder = field.kind() == FieldKind::Text
+    let placeholder = kind == FieldKind::Text
         && !(focused && st.editing_text)
         && st
             .draft
@@ -619,15 +703,22 @@ fn field_row<'a>(
         R::TextMuted
     } else if matches!(field, Field::ResetAll | Field::ResetKeybindings) {
         R::Error
-    } else if field.kind() == FieldKind::Button
-        || (field.kind() == FieldKind::Toggle && toggle_on(st, field))
-    {
+    } else if kind == FieldKind::Button || toggle_state == Some(true) {
         R::Accent
-    } else if field.kind() == FieldKind::Toggle {
+    } else if kind == FieldKind::Toggle {
         R::TextMuted
     } else {
         R::SettingsValue
     };
+    if let Some(on) = toggle_state {
+        return ListItem::new(Line::from(vec![
+            Span::styled(label, fade(theme.style(R::SettingsLabel))),
+            Span::styled(
+                switch_str(on, app.retro_mode()),
+                fade(theme.style(value_role)),
+            ),
+        ]));
+    }
     // The frame-rate slider is the one row whose value isn't a single flat span: the track cells
     // above the 30-fps mark are always red (a "this is heavy" danger zone) and the number reddens
     // once fps > 30. The glyphs are byte-identical to `field_value_text`'s `AnimFps` arm, so the
@@ -658,12 +749,12 @@ fn field_row<'a>(
         };
         return ListItem::new(Line::from(vec![
             Span::styled(label, fade(theme.style(R::SettingsLabel))),
-            Span::styled("\u{2039} ".to_owned(), val_style),
+            Span::styled("\u{2039} ", val_style),
             Span::styled(normal, val_style),
             Span::styled(hot, hot_style),
-            Span::styled("  ".to_owned(), val_style),
+            Span::styled("  ", val_style),
             Span::styled(num, num_style),
-            Span::styled(" \u{203a}".to_owned(), val_style),
+            Span::styled(" \u{203a}", val_style),
         ]));
     }
     let value = field_value_text(app, st, field, focused, value_width);

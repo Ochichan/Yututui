@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+#[cfg(test)]
+pub(super) use super::player_lazy::reconcile_cache_safety_event;
 use crate::app::{App, Cmd, PlayerIntent, PlayerMsg};
 use crate::player::{PlayerCmd, pending};
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
@@ -92,6 +94,10 @@ impl PendingPlayerIntents {
     pub(super) fn drain(&mut self) -> Vec<PlayerIntent> {
         self.command_count = 0;
         self.intents.drain(..).collect()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.intents.is_empty()
     }
 
     #[cfg(test)]
@@ -254,7 +260,7 @@ impl<H, G> ActivePlayer<H, G> {
     }
 
     /// Close actor ingress before dropping the process guard which kills mpv.
-    fn retire(self) {
+    pub(super) fn retire(self) {
         drop(self.handle);
         drop(self.guard);
     }
@@ -470,7 +476,7 @@ impl super::RuntimeHandles {
             .player
             .handle()
             .map(crate::player::PlayerHandle::current_file_generation);
-        reconcile_cache_safety_event(event, current_generation);
+        super::player_lazy::reconcile_cache_safety_event(event, current_generation);
     }
 
     pub fn player_event_is_current(&self, event: &crate::player::PlayerEvent) -> bool {
@@ -500,6 +506,12 @@ impl super::RuntimeHandles {
             PlayerAdmission::Live(player) => admit_player_intent(player, app, *intent),
             PlayerAdmission::Closed => {
                 settle_player_intent(app, *intent, Err(DeliveryError::Closed))
+            }
+            PlayerAdmission::Deferred
+                if self.player_dormant
+                    && super::player_lazy::is_dormant_state_only_intent(&intent) =>
+            {
+                settle_player_intent(app, *intent, Ok(DeliveryReceipt::Deferred))
             }
             PlayerAdmission::Deferred => match self.pending_player_intents.push(intent) {
                 Ok(receipt) => {
@@ -571,7 +583,11 @@ impl super::RuntimeHandles {
                             .send(PlayerCmd::SetAudioFilter(af)),
                     );
                 }
-                if !was_recovery && let Ok(url) = std::env::var("YTM_PLAY_URL") {
+                if !was_recovery
+                    && !self.initial_env_url_consumed
+                    && let Ok(url) = std::env::var("YTM_PLAY_URL")
+                {
+                    self.initial_env_url_consumed = true;
                     report_player_delivery(
                         app,
                         "load",
@@ -705,22 +721,5 @@ impl super::RuntimeHandles {
     /// which drops any obsolete startup result before launching the sole replacement actor.
     pub fn take_player_restart_request(&mut self) -> bool {
         self.player.take_restart_request()
-    }
-}
-
-pub(super) fn reconcile_cache_safety_event(
-    event: &mut crate::player::PlayerEvent,
-    current_generation: Option<u64>,
-) {
-    let crate::player::PlayerEvent::CacheEmergency {
-        file_generation,
-        reason,
-        ..
-    } = event
-    else {
-        return;
-    };
-    if current_generation != Some(*file_generation) {
-        *event = crate::player::PlayerEvent::CacheReplacementEmergency { reason: *reason };
     }
 }

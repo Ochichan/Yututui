@@ -795,10 +795,9 @@ fn log_connection_task_result(result: Result<(), JoinError>) {
 /// (`hello` key) upgrades into a long-lived session. The two shapes are structurally
 /// unambiguous, so this is two explicit parse attempts, never `untagged`.
 ///
-/// The first line is read **unbuffered** (byte-wise off the raw stream): a `BufReader`
-/// here could slurp bytes past line 1 — frames a fast session client already sent — and
-/// dropping it would lose them. The read buffer is sized for session frames from the
-/// start; the one-shot 4 KB cap is enforced post-parse.
+/// The connection is split up front and read through one shared `BufReader`, which is handed
+/// directly to [`run_session`] on upgrade so bytes sent right after `Hello` are never lost while
+/// one-shot and session handshakes both read in a single syscall instead of byte-by-byte.
 async fn handle_conn(
     conn: Stream,
     token: &str,
@@ -806,29 +805,28 @@ async fn handle_conn(
     hub: Arc<RemoteSessionHub>,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> io::Result<()> {
-    let mut line = Vec::new();
+    let (read_half, mut write_half) = tokio::io::split(conn);
+    let mut reader = tokio::io::BufReader::with_capacity(4096, read_half);
+    let mut line = Vec::with_capacity(256);
+    match timeout(
+        READ_TIMEOUT,
+        read_bounded_line_buf(&mut reader, &mut line, PREHANDSHAKE_MAX_LINE),
+    )
+    .await
     {
-        let mut raw = &conn;
-        match timeout(
-            READ_TIMEOUT,
-            read_bounded_line(&mut raw, &mut line, PREHANDSHAKE_MAX_LINE),
-        )
-        .await
-        {
-            Ok(Ok(ReadLineOutcome::Line)) => {}
-            Ok(Ok(ReadLineOutcome::TooLarge)) => {
-                write_response(&conn, &RemoteResponse::err("bad_request")).await?;
-                return Ok(());
-            }
-            // EOF, read error, or timeout: drop the connection silently.
-            _ => return Ok(()),
+        Ok(Ok(ReadLineOutcome::Line)) => {}
+        Ok(Ok(ReadLineOutcome::TooLarge)) => {
+            write_response(&mut write_half, &RemoteResponse::err("bad_request")).await?;
+            return Ok(());
         }
+        // EOF, read error, or timeout: drop the connection silently.
+        _ => return Ok(()),
     }
 
     let text = match std::str::from_utf8(&line) {
         Ok(s) => s.trim(),
         Err(_) => {
-            write_response(&conn, &RemoteResponse::err("bad_request")).await?;
+            write_response(&mut write_half, &RemoteResponse::err("bad_request")).await?;
             return Ok(());
         }
     };
@@ -841,16 +839,16 @@ async fn handle_conn(
         } else {
             build_tracked_response(req, token, &emit, &hub).await
         };
-        write_tracked_response(&conn, tracked, &hub).await?;
+        write_tracked_response(&mut write_half, tracked, &hub).await?;
         return Ok(());
     }
     if let Ok(hello) = serde_json::from_str::<HelloRequest>(text) {
         // Handshake done: release the pre-handshake slot before the long-lived session, which
         // is bounded for the rest of its life by the separate session cap.
         drop(permit);
-        return run_session(conn, hello, token, hub, emit).await;
+        return run_session(reader, write_half, hello, token, hub, emit).await;
     }
-    write_response(&conn, &RemoteResponse::err("bad_request")).await?;
+    write_response(&mut write_half, &RemoteResponse::err("bad_request")).await?;
     Ok(())
 }
 
@@ -859,15 +857,14 @@ pub(crate) enum ReadLineOutcome {
     TooLarge,
 }
 
-/// Thin wrapper over the shared [`crate::util::io::read_bounded_line`] that keeps the remote
-/// protocol's semantics: a clean EOF is an error here (a peer vanishing mid-request is fatal),
-/// unlike mpv where EOF is a normal close. One reader implementation, two policies.
-pub(crate) async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+/// Fast buffered wrapper over [`crate::util::io::read_bounded_line_buf`] preserving remote EOF
+/// semantics.
+pub(crate) async fn read_bounded_line_buf<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     line: &mut Vec<u8>,
     max_bytes: usize,
 ) -> io::Result<ReadLineOutcome> {
-    match crate::util::io::read_bounded_line(reader, line, max_bytes).await? {
+    match crate::util::io::read_bounded_line_buf(reader, line, max_bytes).await? {
         crate::util::io::BoundedLine::Line => Ok(ReadLineOutcome::Line),
         crate::util::io::BoundedLine::TooLarge => Ok(ReadLineOutcome::TooLarge),
         crate::util::io::BoundedLine::Eof => {

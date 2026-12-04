@@ -101,7 +101,7 @@ pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
         ),
         (
             t!("Notifications", "알림", "通知").to_owned(),
-            switch_str(d.recording_notify, app.retro_mode()),
+            switch_str(d.recording_notify, app.retro_mode()).to_owned(),
         ),
         (
             t!("Browse recordings…", "녹음 목록 보기…", "録音一覧を表示…").to_owned(),

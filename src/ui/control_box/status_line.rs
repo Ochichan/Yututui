@@ -4,18 +4,213 @@
 //! so each control's beginner/compact labelling reads on its own; the push order is the
 //! render order and must not change — every later segment's hit rect depends on it.
 
-use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::ops::Deref;
 use std::time::Instant;
 
-use super::StatusLineParts;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols;
+use unicode_width::UnicodeWidthStr;
+
 use super::beginner::{
     StatusLabelTier, control_label as beginner_control_label, pad_display_state,
 };
 use super::status_glyphs::*;
+use super::{StatusLinePart, StatusLineParts};
 use crate::app::{App, DownloadState, MouseTarget};
 use crate::keymap::{Action, KeyContext};
 use crate::queue::Repeat;
 use crate::t;
+use crate::theme::ThemeRole as R;
+use crate::ui::buttons;
+use crate::ui::text::{
+    StackStr, paragraph_line_offset, paragraph_truncated_width, write_paragraph_text,
+};
+
+/// Status-line text segment that keeps short dynamic labels (`1/12`, `s:🔀`, `EQ:Flat`, etc.)
+/// inline on the stack with zero heap allocation per frame.
+pub(in crate::ui) enum PartText {
+    Borrowed(&'static str),
+    Inline(StackStr<32>),
+    Owned(String),
+}
+
+impl PartText {
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Inline(s) => s.as_str(),
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+impl Deref for PartText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for PartText {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for PartText {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for PartText {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Debug for PartText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+/// Direct centered render of the non-animated, non-marquee title row (zero `format!` / `Paragraph`).
+pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let style = app.theme.style(R::TextPrimary).add_modifier(Modifier::BOLD);
+    let buf = frame.buffer_mut();
+    match app.queue.current() {
+        Some(s) => {
+            let title = app.display_title(s);
+            let artist = app.display_artist(s);
+            let heart = if app.library.is_favorite(&s.video_id) {
+                "♥ "
+            } else {
+                ""
+            };
+            let chapter = app.current_chapter_name();
+            let mut total = UnicodeWidthStr::width(heart)
+                + UnicodeWidthStr::width(title.as_ref())
+                + UnicodeWidthStr::width(" — ")
+                + UnicodeWidthStr::width(artist.as_ref());
+            if let Some(ch) = chapter {
+                total += UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(ch);
+            }
+            let pieces: [&str; 6] = [
+                heart,
+                title.as_ref(),
+                " — ",
+                artist.as_ref(),
+                if chapter.is_some() { " · " } else { "" },
+                chapter.unwrap_or(""),
+            ];
+            let total_u16 = total.min(usize::from(u16::MAX)) as u16;
+            let fitted = if total_u16 <= area.width {
+                total_u16
+            } else {
+                paragraph_truncated_width(pieces, area.width)
+            };
+            let mut x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
+            for piece in pieces {
+                if piece.is_empty() {
+                    continue;
+                }
+                let (next_x, truncated) =
+                    write_paragraph_text(buf, x, area.y, area.right(), piece, style);
+                x = next_x;
+                if truncated {
+                    break;
+                }
+            }
+        }
+        None => {
+            let mut key = StackStr::<24>::new();
+            app.keymap.write_label_for_display(
+                KeyContext::Player,
+                Action::OpenSearch,
+                app.retro_mode(),
+                &mut key,
+            );
+            let (prefix, suffix) = match crate::i18n::current() {
+                crate::i18n::Language::Korean => ("재생 중인 곡 없음 — ", " 를 눌러 검색"),
+                crate::i18n::Language::Japanese => ("再生中の曲なし — ", " を押して検索"),
+                _ => ("Nothing playing — press ", " to search"),
+            };
+            let pieces = [prefix, key.as_str(), suffix];
+            let total = UnicodeWidthStr::width(prefix)
+                + UnicodeWidthStr::width(key.as_str())
+                + UnicodeWidthStr::width(suffix);
+            let total_u16 = total.min(usize::from(u16::MAX)) as u16;
+            let fitted = if total_u16 <= area.width {
+                total_u16
+            } else {
+                paragraph_truncated_width(pieces, area.width)
+            };
+            let mut x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
+            for piece in pieces {
+                let (next_x, truncated) =
+                    write_paragraph_text(buf, x, area.y, area.right(), piece, style);
+                x = next_x;
+                if truncated {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Bit-identical zero-allocation replacement for `ratatui::widgets::Gauge` on the seekbar row.
+/// Avoids ratatui's unconditional `format!("{}%", ...)` default-label allocation on every draw.
+pub(super) fn render_seekbar_gauge(
+    buf: &mut Buffer,
+    area: Rect,
+    ratio: f64,
+    gauge_style: Style,
+    label: &str,
+    label_style: Style,
+) -> u16 {
+    let label_width = u16::try_from(UnicodeWidthStr::width(label)).unwrap_or(area.width);
+    if area.is_empty() {
+        return label_width;
+    }
+    let ratio = ratio.clamp(0.0, 1.0);
+    buf.set_style(area, gauge_style);
+    let clamped_label_width = area.width.min(label_width);
+    let label_col = area.left() + (area.width - clamped_label_width) / 2;
+    let label_row = area.top() + area.height / 2;
+    let filled_width = f64::from(area.width) * ratio;
+    let end = area.left() + filled_width.round() as u16;
+    let fg = gauge_style.fg.unwrap_or(Color::Reset);
+    let bg = gauge_style.bg.unwrap_or(Color::Reset);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..end {
+            if x < label_col || x > label_col + clamped_label_width || y != label_row {
+                buf[(x, y)]
+                    .set_symbol(symbols::block::FULL)
+                    .set_fg(fg)
+                    .set_bg(bg);
+            } else {
+                buf[(x, y)].set_symbol(" ").set_fg(bg).set_bg(fg);
+            }
+        }
+    }
+    buf.set_stringn(
+        label_col,
+        label_row,
+        label,
+        usize::from(clamped_label_width),
+        label_style,
+    );
+    label_width
+}
 
 pub(super) fn status_line_parts_with_labels_reusing(
     app: &App,
@@ -27,47 +222,41 @@ pub(super) fn status_line_parts_with_labels_reusing(
 ) -> StatusLineParts {
     let retro = app.retro_mode();
     parts.clear();
-    // A braille throbber leads the line when the spinner animation is on (no-op otherwise). It's a
-    // plain label, so `render_segments` keeps every later hit rect aligned to its rendered text.
     if (!minimal || !labels.beginner())
         && animated
         && let Some(spin) = crate::ui::anim::spinner_prefix(app)
     {
-        parts.push((None, Cow::Owned(format!("{spin} "))));
+        let mut buf = StackStr::<32>::new();
+        buf.push_str(spin);
+        buf.push_str(" ");
+        parts.push((None, PartText::Inline(buf)));
     }
     push_playback_state(&mut parts, app, labels, minimal, retro);
     push_queue_position(&mut parts, app, labels, gap, retro);
     push_rating(&mut parts, app, labels, gap, retro);
     push_why_gem(&mut parts, app, labels, gap, retro);
-    // Shuffle and repeat are both always shown as click toggles, and every state of each keeps
-    // one display width, so the line's layout never shifts as they toggle or appear. Each
-    // carries its media glyph — `<key>:🔀` shuffle, `<key>:🔁`/`<key>:🔂` repeat — or a padded cross when
-    // off, so they read the same in every UI language.
-    // On a live radio stream the same two slots (and the same actions/keys behind them)
-    // read as the live transport instead: `LIVE:` sync verdict, `SYNC:` re-sync.
     if app.current_is_radio_stream() {
         push_live_transport(&mut parts, app, labels, gap, retro);
     } else {
         push_shuffle_repeat(&mut parts, app, labels, gap, retro);
     }
     if !minimal && (app.playback.speed - 1.0).abs() > f64::EPSILON {
-        parts.push((None, Cow::Owned(format!("{gap}{:.1}x", app.playback.speed))));
+        let mut buf = StackStr::<32>::new();
+        let _ = write!(buf, "{gap}{:.1}x", app.playback.speed);
+        parts.push((None, PartText::Inline(buf)));
     }
     if !minimal && let Some(fade) = app.crossfade_chip() {
-        parts.push((None, Cow::Owned(format!("{gap}xfade {fade}"))));
+        let mut buf = StackStr::<32>::new();
+        let _ = write!(buf, "{gap}xfade {fade}");
+        parts.push((None, PartText::Inline(buf)));
     }
     push_eq(&mut parts, app, labels, gap, retro);
-    // Faux VU bars trail the EQ label when the EQ-bars animation is on (no-op otherwise).
     if !minimal
         && animated
         && let Some(mut bars) = crate::ui::anim::eq_bars(app)
     {
-        // `eq_bars` already owns this frame's five-glyph buffer. Prefix the separator in
-        // place instead of formatting it into a second allocation and immediately dropping
-        // the original. This keeps the single label segment (and therefore its exact cells)
-        // unchanged.
         bars.insert_str(0, gap);
-        parts.push((None, Cow::Owned(bars)));
+        parts.push((None, PartText::Owned(bars)));
     }
     push_streaming_mode(&mut parts, app, labels, gap, retro);
     push_taste_counts(&mut parts, app, labels, gap, minimal, retro);
@@ -79,8 +268,7 @@ pub(super) fn status_line_parts_with_labels_reusing(
     parts
 }
 
-/// Per-track provenance for the current queue item. The compact chip is deliberately ASCII:
-/// ambiguous-width symbols would move every click target that follows it on CJK terminals.
+/// Per-track provenance for the current queue item.
 fn push_why_gem(
     parts: &mut StatusLineParts,
     app: &App,
@@ -95,9 +283,9 @@ fn push_why_gem(
         return;
     }
 
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((None, PartText::Borrowed(gap)));
     let text = if labels.beginner() {
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Global,
@@ -108,15 +296,13 @@ fn push_why_gem(
                 crate::i18n::why_gem::title()
             },
             None,
-        )
+        ))
     } else {
-        "WHY?".to_owned()
+        PartText::Borrowed("WHY?")
     };
-    parts.push((Some(MouseTarget::Global(Action::WhyAi)), Cow::Owned(text)));
+    parts.push((Some(MouseTarget::Global(Action::WhyAi)), text));
 }
 
-/// The playback state (`▸ playing` / `‖ paused`), shrunk to its one-cell glyph in the
-/// minimal tier.
 fn push_playback_state(
     parts: &mut StatusLineParts,
     app: &App,
@@ -124,12 +310,7 @@ fn push_playback_state(
     minimal: bool,
     retro: bool,
 ) {
-    // EAW-neutral glyphs (one cell everywhere) — the ⏸/▶ media emoji widen to two
-    // cells on some terminals (Windows), which drifts every later segment's hit rect
-    // off its rendered text and makes `R:`/`EQ:` unclickable. See `render_controls`.
     if !(minimal && labels.beginner()) {
-        // Nothing loaded is its own state: "playing" beside "Nothing playing" contradicted
-        // the title line. `■` is one cell and in the console font, like `▸`/`‖`.
         let idle = app.queue.current().is_none();
         let state = match (minimal, app.playback.paused, labels.beginner() && retro) {
             (true, _, _) if idle => "■",
@@ -142,11 +323,10 @@ fn push_playback_state(
             (false, true, false) => t!("‖ paused", "‖ 일시정지", "‖ 一時停止"),
             (false, false, false) => t!("▸ playing", "▸ 재생 중", "▸ 再生中"),
         };
-        parts.push((None, Cow::Borrowed(state)));
+        parts.push((None, PartText::Borrowed(state)));
     }
 }
 
-/// The `pos/len` queue position, shown while the queue is non-empty.
 fn push_queue_position(
     parts: &mut StatusLineParts,
     app: &App,
@@ -156,12 +336,10 @@ fn push_queue_position(
 ) {
     if !app.queue.is_empty() {
         let (pos, _) = app.queue.position();
-        // Clickable (opens the queue window) but styled exactly like the labels around it,
-        // so the line looks unchanged — same as the shuffle/repeat toggles next to it.
-        parts.push((None, Cow::Borrowed(gap)));
-        let value = format!("{pos}/{}", app.queue.len());
+        parts.push((None, PartText::Borrowed(gap)));
         let text = if labels.beginner() {
-            beginner_control_label(
+            let value = format!("{pos}/{}", app.queue.len());
+            PartText::Owned(beginner_control_label(
                 app,
                 labels,
                 KeyContext::Player,
@@ -172,17 +350,16 @@ fn push_queue_position(
                     t!("Queue", "대기열", "キュー")
                 },
                 Some(value),
-            )
+            ))
         } else {
-            value
+            let mut buf = StackStr::<32>::new();
+            let _ = write!(buf, "{pos}/{}", app.queue.len());
+            PartText::Inline(buf)
         };
-        parts.push((Some(MouseTarget::QueuePos), Cow::Owned(text)));
+        parts.push((Some(MouseTarget::QueuePos), text));
     }
 }
 
-/// The current track's rating: one tri-state glyph (🤔/👍/👎) that replaces the old separate
-/// ♥ favorite + ✗ dislike columns. Same `PlayerLabel` style and 4-space gap as the toggles next
-/// to it; click and the `f` key hit the same Action, so it mirrors the keyboard exactly.
 fn push_rating(
     parts: &mut StatusLineParts,
     app: &App,
@@ -193,7 +370,7 @@ fn push_rating(
     if let Some(cur) = app.queue.current() {
         let liked = app.library.is_favorite(&cur.video_id);
         let disliked = app.signals.is_disliked(&cur.video_id);
-        parts.push((None, Cow::Borrowed(gap)));
+        parts.push((None, PartText::Borrowed(gap)));
         let text = if labels.beginner() {
             let (state, states) = if retro {
                 (
@@ -222,7 +399,7 @@ fn push_rating(
                     ],
                 )
             };
-            beginner_control_label(
+            PartText::Owned(beginner_control_label(
                 app,
                 labels,
                 KeyContext::Player,
@@ -233,20 +410,14 @@ fn push_rating(
                     t!("Rating", "평가", "評価")
                 },
                 Some(pad_display_state(state, &states)),
-            )
+            ))
         } else {
-            rating_glyph(liked, disliked, retro).to_owned()
+            PartText::Borrowed(rating_glyph(liked, disliked, retro))
         };
-        parts.push((
-            Some(MouseTarget::Player(Action::CycleRating)),
-            Cow::Owned(text),
-        ));
+        parts.push((Some(MouseTarget::Player(Action::CycleRating)), text));
     }
 }
 
-/// The live-radio transport occupying the shuffle/repeat slots (and the same actions/keys):
-/// `LIVE:` sync verdict, `SYNC:` re-sync, the `ID?` identify card, and the `REC` chip while
-/// the radio recorder is writing a track.
 fn push_live_transport(
     parts: &mut StatusLineParts,
     app: &App,
@@ -254,7 +425,7 @@ fn push_live_transport(
     gap: &'static str,
     retro: bool,
 ) {
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((None, PartText::Borrowed(gap)));
     let live = if labels.beginner() {
         let synced = app.radio_live_synced();
         let (state, states) = if retro {
@@ -280,7 +451,7 @@ fn push_live_transport(
                 ],
             )
         };
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -291,17 +462,17 @@ fn push_live_transport(
                 t!("Live", "라이브", "ライブ")
             },
             Some(pad_display_state(state, &states)),
-        )
+        ))
     } else {
-        format!("LIVE:{}", live_sync_glyph(app.radio_live_synced(), retro))
+        let mut buf = StackStr::<32>::new();
+        buf.push_str("LIVE:");
+        buf.push_str(live_sync_glyph(app.radio_live_synced(), retro));
+        PartText::Inline(buf)
     };
-    parts.push((
-        Some(MouseTarget::Player(Action::ToggleShuffle)),
-        Cow::Owned(live),
-    ));
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((Some(MouseTarget::Player(Action::ToggleShuffle)), live));
+    parts.push((None, PartText::Borrowed(gap)));
     let resync = if labels.beginner() {
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -312,20 +483,17 @@ fn push_live_transport(
                 t!("Resync", "다시 동기화", "再同期")
             },
             None,
-        )
+        ))
     } else {
-        format!("SYNC:{}", resync_glyph(retro))
+        let mut buf = StackStr::<32>::new();
+        buf.push_str("SYNC:");
+        buf.push_str(resync_glyph(retro));
+        PartText::Inline(buf)
     };
-    parts.push((
-        Some(MouseTarget::Player(Action::CycleRepeat)),
-        Cow::Owned(resync),
-    ));
-    // The "what's playing" card — now ICY-metadata-backed, so always offered on a live
-    // radio stream, DJ Gem or not. A text label, not a glyph: EAW-ambiguous symbols
-    // (♪ …) render wide on some CJK terminals and would drift every later hit rect.
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((Some(MouseTarget::Player(Action::CycleRepeat)), resync));
+    parts.push((None, PartText::Borrowed(gap)));
     let identify = if labels.beginner() {
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -336,21 +504,18 @@ fn push_live_transport(
                 t!("Identify", "곡 찾기", "曲を特定")
             },
             None,
-        )
+        ))
     } else {
-        t!("ID?", "지듣노", "この曲?").to_owned()
+        PartText::Borrowed(t!("ID?", "지듣노", "この曲?"))
     };
     parts.push((
         Some(MouseTarget::Player(Action::IdentifyNowPlaying)),
-        Cow::Owned(identify),
+        identify,
     ));
-    // While the radio recorder is writing a track, a click-to-open `REC` chip. A plain
-    // text label (not a glyph) for the same EAW-neutral reason as `ID?` above — an
-    // ambiguous-width mark would drift later hit rects on some CJK terminals.
     if app.recorder.is_recording() {
-        parts.push((None, Cow::Borrowed(gap)));
+        parts.push((None, PartText::Borrowed(gap)));
         let recordings = if labels.beginner() {
-            beginner_control_label(
+            PartText::Owned(beginner_control_label(
                 app,
                 labels,
                 KeyContext::Player,
@@ -361,18 +526,17 @@ fn push_live_transport(
                     t!("Recordings", "녹음 목록", "録音一覧")
                 },
                 None,
-            )
+            ))
         } else {
-            t!("REC", "녹음", "録音").to_owned()
+            PartText::Borrowed(t!("REC", "녹음", "録音"))
         };
         parts.push((
             Some(MouseTarget::Player(Action::ToggleRecordings)),
-            Cow::Owned(recordings),
+            recordings,
         ));
     }
 }
 
-/// The shuffle and repeat click toggles (the non-radio form of the two transport slots).
 fn push_shuffle_repeat(
     parts: &mut StatusLineParts,
     app: &App,
@@ -380,7 +544,7 @@ fn push_shuffle_repeat(
     gap: &'static str,
     retro: bool,
 ) {
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((None, PartText::Borrowed(gap)));
     let shuffle = if labels.beginner() {
         let (state, states) = if retro {
             (if app.queue.shuffle { "On" } else { "Off" }, ["On", "Off"])
@@ -394,7 +558,7 @@ fn push_shuffle_repeat(
                 [t!("On", "켬", "オン"), t!("Off", "끔", "オフ")],
             )
         };
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -405,19 +569,16 @@ fn push_shuffle_repeat(
                 t!("Shuffle", "셔플", "シャッフル")
             },
             Some(pad_display_state(state, &states)),
-        )
+        ))
     } else {
-        format!(
-            "{}:{}",
-            player_action_key_label(app, Action::ToggleShuffle, retro),
-            shuffle_glyph(app.queue.shuffle, retro)
-        )
+        let mut buf = StackStr::<32>::new();
+        write_player_action_key_label(app, Action::ToggleShuffle, retro, &mut buf);
+        buf.push_str(":");
+        buf.push_str(shuffle_glyph(app.queue.shuffle, retro));
+        PartText::Inline(buf)
     };
-    parts.push((
-        Some(MouseTarget::Player(Action::ToggleShuffle)),
-        Cow::Owned(shuffle),
-    ));
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((Some(MouseTarget::Player(Action::ToggleShuffle)), shuffle));
+    parts.push((None, PartText::Borrowed(gap)));
     let repeat = if labels.beginner() {
         let (state, states) = if retro {
             (
@@ -442,7 +603,7 @@ fn push_shuffle_repeat(
                 ],
             )
         };
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -453,21 +614,17 @@ fn push_shuffle_repeat(
                 t!("Repeat", "반복", "リピート")
             },
             Some(pad_display_state(state, &states)),
-        )
+        ))
     } else {
-        format!(
-            "{}:{}",
-            player_action_key_label(app, Action::CycleRepeat, retro),
-            repeat_glyph(app.queue.repeat, retro)
-        )
+        let mut buf = StackStr::<32>::new();
+        write_player_action_key_label(app, Action::CycleRepeat, retro, &mut buf);
+        buf.push_str(":");
+        buf.push_str(repeat_glyph(app.queue.repeat, retro));
+        PartText::Inline(buf)
     };
-    parts.push((
-        Some(MouseTarget::Player(Action::CycleRepeat)),
-        Cow::Owned(repeat),
-    ));
+    parts.push((Some(MouseTarget::Player(Action::CycleRepeat)), repeat));
 }
 
-/// The `EQ:` preset label — a click target that opens the EQ menu.
 fn push_eq(
     parts: &mut StatusLineParts,
     app: &App,
@@ -475,9 +632,9 @@ fn push_eq(
     gap: &'static str,
     retro: bool,
 ) {
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((None, PartText::Borrowed(gap)));
     let eq = if labels.beginner() {
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Player,
@@ -491,15 +648,16 @@ fn push_eq(
                 app.audio.preset.label(),
                 &["Flat", "Bass", "Treble", "Vocal", "Rock", "Jazz", "Custom"],
             )),
-        )
+        ))
     } else {
-        format!("EQ:{}", app.audio.preset.label())
+        let mut buf = StackStr::<32>::new();
+        buf.push_str("EQ:");
+        buf.push_str(app.audio.preset.label());
+        PartText::Inline(buf)
     };
-    parts.push((Some(MouseTarget::EqMenu), Cow::Owned(eq)));
+    parts.push((Some(MouseTarget::EqMenu), eq));
 }
 
-/// The streaming-autoplay mode label while a station is active — or, in Local Deck, the
-/// `off(saved:on)` form that keeps the suppressed preference visible.
 fn push_streaming_mode(
     parts: &mut StatusLineParts,
     app: &App,
@@ -508,9 +666,7 @@ fn push_streaming_mode(
     retro: bool,
 ) {
     if app.streaming_active() {
-        // Show the station's mode (Focused/Balanced/Discovery) as a click target that opens the
-        // mode dropdown — same affordance as the `EQ:` label next to it.
-        parts.push((None, Cow::Borrowed(gap)));
+        parts.push((None, PartText::Borrowed(gap)));
         let streaming = if labels.beginner() {
             let states = if retro {
                 ["Focused", "Balanced", "Discovery"]
@@ -526,7 +682,7 @@ fn push_streaming_mode(
             } else {
                 app.config.streaming.mode.label()
             };
-            beginner_control_label(
+            PartText::Owned(beginner_control_label(
                 app,
                 labels,
                 KeyContext::Global,
@@ -549,21 +705,23 @@ fn push_streaming_mode(
                     },
                     pad_display_state(mode, &states)
                 )),
-            )
+            ))
         } else {
-            format!(
-                "streaming:{}",
-                app.config.streaming.mode.label().to_lowercase()
-            )
+            let label = app.config.streaming.mode.label();
+            let mut buf = StackStr::<32>::new();
+            buf.push_str("streaming:");
+            for ch in label.chars() {
+                for lc in ch.to_lowercase() {
+                    let _ = buf.write_char(lc);
+                }
+            }
+            PartText::Inline(buf)
         };
-        parts.push((Some(MouseTarget::StreamingMenu), Cow::Owned(streaming)));
+        parts.push((Some(MouseTarget::StreamingMenu), streaming));
     } else if app.local_dedicated_mode && app.autoplay_streaming {
-        // Local Deck suppresses the effective online top-up without rewriting the user's normal
-        // preference. Keep that distinction visible instead of making the control disappear and
-        // leaving a saved `On` setting looking like it was lost.
-        parts.push((None, Cow::Borrowed(gap)));
+        parts.push((None, PartText::Borrowed(gap)));
         let streaming = if labels.beginner() {
-            beginner_control_label(
+            PartText::Owned(beginner_control_label(
                 app,
                 labels,
                 KeyContext::Global,
@@ -582,11 +740,11 @@ fn push_streaming_mode(
                 } else {
                     t!("Off (saved On)", "끔 (저장: 켬)", "オフ (保存: オン)").to_owned()
                 }),
-            )
+            ))
         } else {
-            "streaming:off(saved:on)".to_owned()
+            PartText::Borrowed("streaming:off(saved:on)")
         };
-        parts.push((Some(MouseTarget::StreamingMenu), Cow::Owned(streaming)));
+        parts.push((Some(MouseTarget::StreamingMenu), streaming));
     }
 }
 
@@ -602,9 +760,9 @@ fn push_taste_counts(
     if !app.streaming_active() || (minimal && counts.is_empty()) {
         return;
     }
-    parts.push((None, Cow::Borrowed(gap)));
+    parts.push((None, PartText::Borrowed(gap)));
     let text = if labels.beginner() {
-        beginner_control_label(
+        PartText::Owned(beginner_control_label(
             app,
             labels,
             KeyContext::Station,
@@ -615,36 +773,34 @@ fn push_taste_counts(
                 t!("Bans & seeds", "차단 & 시드", "禁止 & シード")
             },
             Some(format!("{} · {}", counts.banned, counts.seeds)),
-        )
+        ))
     } else {
-        format!("banned {} · seeds {}", counts.banned, counts.seeds)
+        let mut buf = StackStr::<32>::new();
+        let _ = write!(buf, "banned {} · seeds {}", counts.banned, counts.seeds);
+        PartText::Inline(buf)
     };
-    parts.push((Some(MouseTarget::StationCard), Cow::Owned(text)));
+    parts.push((Some(MouseTarget::StationCard), text));
 }
 
-/// Download indicator for the current track, if one is in flight or finished. While one is
-/// actually running and the activity animation is on, a spinner stands in for the `⬇` so
-/// live progress reads as motion (same single cell, so the line never shifts).
 fn push_download_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, minimal: bool) {
     if !minimal
         && let Some(s) = app.queue.current()
         && let Some(state) = app.downloads.active.get(&s.video_id)
     {
-        let tag = match state {
+        let mut buf = StackStr::<32>::new();
+        buf.push_str(gap);
+        match state {
             DownloadState::Running(p) => {
                 let head = crate::ui::anim::download_spinner(app).unwrap_or("⬇");
-                format!("{head} {p}%")
+                let _ = write!(buf, "{head} {p}%");
             }
-            DownloadState::Done => "⬇ ✓".to_owned(),
-            DownloadState::Failed => "⬇ ✗".to_owned(),
-        };
-        parts.push((None, Cow::Owned(format!("{gap}{tag}"))));
+            DownloadState::Done => buf.push_str("⬇ ✓"),
+            DownloadState::Failed => buf.push_str("⬇ ✗"),
+        }
+        parts.push((None, PartText::Inline(buf)));
     }
 }
 
-/// The current chapter's title while a chaptered track plays. Informational only — a plain
-/// label so it never shifts later hit rects; the width cap keeps a verbose chapter name
-/// from crowding out the clickable toggles on narrow terminals.
 fn push_chapter_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, minimal: bool) {
     if minimal {
         return;
@@ -653,11 +809,9 @@ fn push_chapter_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, m
         return;
     };
     let name = crate::ui::text::ellipsize_owned_to_width(name.to_owned(), 24);
-    parts.push((None, Cow::Owned(format!("{gap}· {name}"))));
+    parts.push((None, PartText::Owned(format!("{gap}· {name}"))));
 }
 
-/// The sleep-timer countdown while a timer is armed. Plain text (no ambiguous-width
-/// symbols): retro mode spells the label out, every other mode uses the sleep glyph.
 fn push_sleep_timer(parts: &mut StatusLineParts, app: &App, gap: &'static str, minimal: bool) {
     if minimal {
         return;
@@ -668,15 +822,15 @@ fn push_sleep_timer(parts: &mut StatusLineParts, app: &App, gap: &'static str, m
     let Some(remaining) = timer.remaining_secs(Instant::now()) else {
         return;
     };
-    let label = if app.retro_mode() {
-        format!("sleep {}:{:02}", remaining / 60, remaining % 60)
+    let mut buf = StackStr::<32>::new();
+    if app.retro_mode() {
+        let _ = write!(buf, "{gap}sleep {}:{:02}", remaining / 60, remaining % 60);
     } else {
-        format!("⏾ {}:{:02}", remaining / 60, remaining % 60)
-    };
-    parts.push((None, Cow::Owned(format!("{gap}{label}"))));
+        let _ = write!(buf, "{gap}⏾ {}:{:02}", remaining / 60, remaining % 60);
+    }
+    parts.push((None, PartText::Inline(buf)));
 }
 
-/// Active A–B loop indicator in the docked status line (`A 1:12–…` or `A-B 1:12–1:48`).
 fn push_ab_loop_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, minimal: bool) {
     if minimal {
         return;
@@ -702,7 +856,7 @@ fn push_ab_loop_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, m
             }
         }
     };
-    parts.push((None, Cow::Owned(format!("{gap}{label}"))));
+    parts.push((None, PartText::Owned(format!("{gap}{label}"))));
 }
 
 /// Seekbar timestamp label, enriched during an active mouse scrub with a signed seek delta
@@ -902,4 +1056,76 @@ pub(super) fn render_chapter_ticks(
             cell.set_char('│').set_style(tick_style);
         }
     }
+}
+
+pub(super) fn fitted_status_line_parts_reusing(
+    app: &App,
+    width: u16,
+    animated: bool,
+    mut parts: StatusLineParts,
+) -> (u16, StatusLineParts) {
+    let fits = |parts: &[StatusLinePart]| {
+        parts
+            .iter()
+            .map(|(_, text)| buttons::text_width(text.as_str()))
+            .sum::<u16>()
+            <= width
+    };
+    if app.beginner_labels_enabled() {
+        for (gap, minimal, labels) in [
+            ("    ", false, StatusLabelTier::BeginnerKeys),
+            ("  ", false, StatusLabelTier::BeginnerKeys),
+            (" ", false, StatusLabelTier::BeginnerKeys),
+            (" ", true, StatusLabelTier::BeginnerKeys),
+            ("  ", false, StatusLabelTier::BeginnerNames),
+            (" ", false, StatusLabelTier::BeginnerNames),
+            (" ", true, StatusLabelTier::BeginnerNames),
+            (" ", true, StatusLabelTier::Compact),
+        ] {
+            parts =
+                status_line_parts_with_labels_reusing(app, gap, minimal, animated, labels, parts);
+            if fits(&parts) {
+                return (buttons::text_width(gap), parts);
+            }
+            parts = without_optional_why_gem(parts);
+            if fits(&parts) {
+                return (buttons::text_width(gap), parts);
+            }
+        }
+        (1, parts)
+    } else {
+        for (gap, minimal) in [("    ", false), ("  ", false), (" ", false), (" ", true)] {
+            parts = status_line_parts_with_labels_reusing(
+                app,
+                gap,
+                minimal,
+                animated,
+                StatusLabelTier::Compact,
+                parts,
+            );
+            if fits(&parts) {
+                return (buttons::text_width(gap), parts);
+            }
+            parts = without_optional_why_gem(parts);
+            if fits(&parts) {
+                return (buttons::text_width(gap), parts);
+            }
+        }
+        (1, parts)
+    }
+}
+
+/// The WhyGem chip is supplementary. On the final responsive tier it yields its own label and
+/// preceding gap before established transport controls are allowed to run off-screen.
+fn without_optional_why_gem(mut parts: StatusLineParts) -> StatusLineParts {
+    if let Some(index) = parts
+        .iter()
+        .position(|(target, _)| matches!(target, Some(MouseTarget::Global(Action::WhyAi))))
+    {
+        parts.remove(index);
+        if index > 0 && parts[index - 1].0.is_none() {
+            parts.remove(index - 1);
+        }
+    }
+    parts
 }

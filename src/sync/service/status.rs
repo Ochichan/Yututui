@@ -70,6 +70,12 @@ impl Default for SyncStatusReport {
 }
 
 pub fn read_status(paths: &SyncPaths) -> Result<SyncStatusReport, SyncServiceError> {
+    if !regular_file_exists(paths.private_store())?
+        && !regular_file_exists(paths.profile())?
+        && !regular_file_exists(paths.health())?
+    {
+        return Ok(SyncStatusReport::default());
+    }
     let private_store = PrivateStore::new(paths.private_store())?;
     let private = match private_store.load() {
         Ok(private) => Some(private),

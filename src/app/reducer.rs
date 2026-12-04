@@ -161,7 +161,8 @@ impl App {
             _ => {}
         }
         let deferred = Self::remote_reply_plan(&cmd);
-        let (resp, mut cmds) = self.apply_remote(cmd);
+        let skip_immediate_status = matches!(deferred, Some(RemoteReplyPlan::Status));
+        let (resp, mut cmds) = self.apply_remote_inner(cmd, !skip_immediate_status);
         // Admission-sensitive success snapshots wait for their player intent, while a
         // command rejected during validation (for example an empty resume session) must
         // preserve its explicit error instead of being replaced by a fake status reply.
