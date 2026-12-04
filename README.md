@@ -113,7 +113,9 @@ diagnostic command. POSIX systems require **mpv 0.33 or newer** for the inherite
 
 `ytt` routes mpv launches through a private guardian. The guardian uses an owner heartbeat; POSIX
 adds an inherited mpv `fd://` IPC lease, Linux also adds `PR_SET_PDEATHSIG`, and Windows instead
-uses kill-on-close Job Objects. These bind mpv to the `ytt` owner. The
+uses kill-on-close Job Objects. These bind mpv to the `ytt` owner. `ytt` starts the guardian and
+mpv on demand when playback or audio-device probing begins, and retires them after playback stops
+and stays idle, so an idle session keeps only the TUI process running. The
 standalone Unix TUI also fails closed when it loses a recognized direct/conmon PTY or a supported
 tmux/screen/Zellij client; an inaccessible or ambiguous multiplexer query must fail twice before
 shutdown. Normal Windows console-control events are handled too. A retained ConPTY/tmux-control
@@ -145,7 +147,43 @@ For guided setup, enable **Beginner Mode** in Settings → General. The next lau
 
 ## Resource use
 
-### 1.8.1 local playback
+### Local playback (post-1.8.1 optimization)
+
+On December 5, 2026, we measured the process tree (`ytt`, its guardian, and mpv) in an attached 100×30 tmux terminal with an empty queue and while playing a 20-minute local WAV through null audio output (8 seconds of warmup followed by a 20-second window per state). CPU is a percentage of one logical core. Dirty memory uses macOS `vmmap` TOTAL DIRTY and Linux `smaps_rollup` `Private_Dirty + Shared_Dirty`.
+
+| Machine | Idle CPU (%) | Playing CPU (%) | Idle dirty (MiB) | Playing dirty (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| macOS · M5 Pro | 0.102 | 2.852 | 4.70 | 39.30 |
+| NixOS · Ryzen 5 7530U | 0.150 | 1.249 | 5.66 | 24.84 |
+| NixOS · i5-1340P | 0.150 | 1.498 | 5.68 | 24.78 |
+
+Because `ytt` starts the guardian and mpv lazily on first play, idle runs keep only the TUI process resident (13.77 MiB RSS on macOS, 34.57 MiB on Ryzen 5 7530U, 31.70 MiB on i5-1340P). Headless audio flags and `--cache=auto` keep Mac playback dirty memory flat near 39 MiB instead of climbing past 300–500 MiB.
+
+<details>
+<summary>Startup, seek, and rendering details</summary>
+
+Startup medians (p50 across 10 launches per profile, measured from tmux launch to first screen / visible key response):
+
+| Machine | Fresh (ms) | Populated, empty app cache (ms) | Populated, repeat launch (ms) |
+| --- | ---: | ---: | ---: |
+| macOS · M5 Pro | 82.1 / 109.8 | 88.1 / 142.1 | 83.1 / 103.3 |
+| NixOS · Ryzen 5 7530U | 16.5 / 22.2 | 12.7 / 18.9 | 12.8 / 19.0 |
+| NixOS · i5-1340P | 48.7 / 59.0 | 37.6 / 48.7 | 37.9 / 48.2 |
+
+Local playback and seek medians across 15 cycles (null audio):
+
+| Machine | Cold seek (ms) | Warm reseek (ms) | Pause (ms) | First play from idle (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| macOS · M5 Pro | 1.55 | 32.94 | 1.81 | 1952.2 |
+| NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
+| NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
+
+The first play from idle pays the one-time lazy launch of guardian and mpv; later opens reach 100 ms playback progress in 112–126 ms median. In `tui_render_perf`, all 8 player and canvas scenes perform `0` heap allocations and allocate `0 B` per draw (down from 43–47 allocations and 21–27 KB) with 21/21 unchanged buffer, style, and hit-map digests. On macOS, the December 5 run overlapped host thermal/background load (a same-window back-to-back render check measured 1.39×–1.70× faster p50 draw times than the 1.8.1 binary, and internal process startup traces reached `first_draw` in 14.2–20.5 ms).
+
+</details>
+
+<details>
+<summary>1.8.1 pre-optimization baseline (December 4, 2026)</summary>
 
 On December 4, 2026, we measured ytt, its guardian and mpv with an empty queue and while playing a local WAV through null audio output. Values are medians across runs. CPU is a percentage of one logical core.
 
@@ -156,6 +194,8 @@ On December 4, 2026, we measured ytt, its guardian and mpv with an empty queue a
 | NixOS · i5-1340P | 0.367 | 1.778 | 31.08 | 67.06 |
 
 Mac playback memory varied substantially. A separate 85-second run put mpv alone at 200–509 MiB dirty. The report includes startup times, seek latency and the OS-specific memory definitions. [Measurement report and samples](docs/performance/1.8.1/README.md)
+
+</details>
 
 ### 1.7.7 streaming measurements
 
