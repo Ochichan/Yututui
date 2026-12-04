@@ -145,6 +145,20 @@ For guided setup, enable **Beginner Mode** in Settings → General. The next lau
 
 ## Resource use
 
+### 1.8.1 local playback
+
+On December 4, 2026, we measured ytt, its guardian and mpv with an empty queue and while playing a local WAV through null audio output. Values are medians across runs. CPU is a percentage of one logical core.
+
+| Machine | Idle CPU (%) | Playing CPU (%) | Idle dirty (MiB) | Playing dirty (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| macOS · M5 Pro | 0.157 | 1.701 | 47.01 | 303.25 |
+| NixOS · Ryzen 5 7530U | 0.533 | 2.111 | 31.27 | 67.54 |
+| NixOS · i5-1340P | 0.367 | 1.778 | 31.08 | 67.06 |
+
+Mac playback memory varied substantially. A separate 85-second run put mpv alone at 200–509 MiB dirty. The report includes startup times, seek latency and the OS-specific memory definitions. [Measurement report and samples](docs/performance/1.8.1/README.md)
+
+### 1.7.7 streaming measurements
+
 Measured on 2026-09-30 with official ytt 1.7.7 binaries. Album art and all animations were off. Each state used a separate profile and a 100×30 terminal, with 30 seconds of warmup followed by about 60 seconds of sampling at 1 Hz, repeated three times.
 
 The first table covers the main `ytt` TUI process. The second includes its guardian and mpv. CPU values are time-weighted means; one fully occupied logical core is 100%. RSS is resident memory, and 1 MiB is 1,048,576 bytes.
