@@ -354,14 +354,17 @@ fn log_numeric_perf(state: &mut DispatchState, force: bool) {
 include!("ipc/incoming.rs");
 
 pub(crate) const MPV_IPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MPV_IPC_CONNECT_RETRY_DELAY: Duration = Duration::from_millis(15);
+const MPV_IPC_CONNECT_INITIAL_DELAY: Duration = Duration::from_millis(1);
+const MPV_IPC_CONNECT_MAX_DELAY: Duration = Duration::from_millis(15);
 
 /// Connect to the mpv IPC endpoint while mpv finishes starting up.
 ///
 /// Cold Intel Macs can take longer than three seconds to initialize a Homebrew mpv after a
-/// resource-heavy build. Keep the retry bounded, but leave enough headroom for that first launch.
+/// resource-heavy build. Keep the retry bounded, but back off exponentially from 1 ms so fast
+/// local spawns connect immediately instead of waiting a fixed 15 ms tick.
 pub async fn connect_retry(path: &str) -> io::Result<Stream> {
     let deadline = Instant::now() + MPV_IPC_CONNECT_TIMEOUT;
+    let mut delay = MPV_IPC_CONNECT_INITIAL_DELAY;
     loop {
         let name = path.to_fs_name::<GenericFilePath>()?;
         match Stream::connect(name).await {
@@ -370,7 +373,8 @@ pub async fn connect_retry(path: &str) -> io::Result<Stream> {
                 if Instant::now() >= deadline {
                     return Err(e);
                 }
-                sleep(MPV_IPC_CONNECT_RETRY_DELAY).await;
+                sleep(delay).await;
+                delay = (delay * 2).min(MPV_IPC_CONNECT_MAX_DELAY);
             }
         }
     }
@@ -450,20 +454,24 @@ pub(super) async fn run_actor(input: ActorInput) {
         // re-emits this per file, so an empty list reliably clears the previous file's markers.
         (20, "chapter-list"),
     ];
+    let mut batch_wire = Vec::with_capacity(observed_properties.len() * 64);
     for &(id, prop) in &observed_properties {
         remember_pending_command(&mut state, id, format!("observe {prop}"));
-        if let Err(error) = write_json(&conn, &proto::cmd_observe(id, prop)).await {
-            let exit = transport_exit_or_shutdown(
-                &cmd_rx,
-                &intentional_close,
-                ActorExit::Write {
-                    operation: "property subscription",
-                    error,
-                },
-            );
-            finish_actor(exit, &emit);
-            return;
-        }
+        let cmd = proto::cmd_observe(id, prop);
+        batch_wire.extend_from_slice(cmd.as_bytes());
+        batch_wire.push(b'\n');
+    }
+    if let Err(error) = wire::write_framed(&conn, &batch_wire).await {
+        let exit = transport_exit_or_shutdown(
+            &cmd_rx,
+            &intentional_close,
+            ActorExit::Write {
+                operation: "property subscription",
+                error,
+            },
+        );
+        finish_actor(exit, &emit);
+        return;
     }
 
     let mut reader = BufReader::new(&conn);
@@ -648,6 +656,8 @@ pub(super) async fn run_actor(input: ActorInput) {
                 &mut request_id,
                 &file_generation_rx,
                 &route_provider,
+                &mut pending_load_boundary,
+                &mut cache_reset_pending,
                 cmd,
             )
             .await
@@ -672,6 +682,9 @@ pub(super) async fn run_actor(input: ActorInput) {
                             "seek completion flight dispatched"
                         );
                     }
+                    if state.audio_output.is_idle() && !state.cache_actions.is_empty() {
+                        continue;
+                    }
                 }
                 Err(error) => {
                     break transport_exit_or_shutdown(
@@ -689,6 +702,7 @@ pub(super) async fn run_actor(input: ActorInput) {
         let resume_terminal_deadline = resume_position_terminal_deadline(&state);
         let pending_terminal_contract = earliest_terminal_contract(&state);
         let audio_device_selection_deadline = state.audio_output.tokio_deadline();
+        let cache_timer_active = state.cache.as_ref().is_some_and(CacheRuntime::timer_active);
         tokio::select! {
             cmd = cmd_rx.recv(), if command_backlog.len() < LOAD_VALIDATION_BACKLOG_CAPACITY => {
                 if let Some(exit) = actor_handlers::handle_command(
@@ -720,7 +734,7 @@ pub(super) async fn run_actor(input: ActorInput) {
             // Bounded read (shared with the remote protocol): a well-behaved mpv sends tiny
             // JSON lines, so a line past the cap means a broken/hostile endpoint — tear down
             // rather than let one line grow memory without limit.
-            read = crate::util::io::read_bounded_line(&mut reader, &mut line, MPV_IPC_MAX_LINE) => {
+            read = crate::util::io::read_bounded_line_buf(&mut reader, &mut line, MPV_IPC_MAX_LINE) => {
                 if let Some(exit) = actor_handlers::handle_read(
                     read,
                     &conn,
@@ -780,7 +794,7 @@ pub(super) async fn run_actor(input: ActorInput) {
                 &intentional_close,
                 &state,
             ),
-            _ = cache_watchdog.tick() => {
+            _ = cache_watchdog.tick(), if cache_timer_active => {
                 if let Some(exit) = actor_handlers::handle_cache_watchdog(
                     &conn,
                     &cmd_rx,

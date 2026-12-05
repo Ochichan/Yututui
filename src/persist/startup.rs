@@ -29,10 +29,10 @@ fn load_startup_store_set_after_preflight(
     let romanization = crate::romanize::RomanizeCache::load();
     let paths = crate::personal_state::PersonalStatePaths::current()
         .map_err(personal_state_startup_error)?;
-    let existing =
-        crate::personal_state::load_ledger(&paths).map_err(personal_state_startup_error)?;
-    let personal_state = match existing {
-        Some(state) => {
+    let existing = crate::personal_state::load_ledger_with_projection(&paths)
+        .map_err(personal_state_startup_error)?;
+    let (personal_state, projection) = match existing {
+        Some((state, projection)) => {
             let actual = crate::personal_state::runtime_fingerprint(
                 &library, &playlists, &signals, &station,
             )
@@ -42,27 +42,43 @@ fn load_startup_store_set_after_preflight(
                     crate::personal_state::PersonalStateError::ProjectionMismatch,
                 ));
             }
-            state
+            (state, projection)
         }
         None => {
+            let has_legacy_files = [
+                &paths.library,
+                &paths.playlists,
+                &paths.signals,
+                &paths.station,
+            ]
+            .iter()
+            .any(|path| {
+                !matches!(
+                    std::fs::symlink_metadata(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                )
+            });
             let state =
                 crate::personal_state::legacy_state(&library, &playlists, &signals, &station)
                     .map_err(personal_state_startup_error)?;
             let commit = crate::personal_state::PersonalStateCommit::prepare(state)
                 .map_err(personal_state_startup_error)?;
-            if crate::persist::persistence_access().is_read_only() {
-                commit.state().clone()
+            // On a brand-new empty profile with no legacy files on disk, keep the empty ledger in
+            // memory instead of running a 5-file synced transaction before first_draw. Any real
+            // personal-state mutation commits atomically via the persistence actor.
+            if !has_legacy_files || crate::persist::persistence_access().is_read_only() {
+                commit.into_state_and_projection()
             } else {
-                commit
+                let committed = commit
                     .commit(&paths)
-                    .map_err(personal_state_startup_error)?
+                    .map_err(personal_state_startup_error)?;
+                let (_, projection) = commit.into_state_and_projection();
+                (committed, projection)
             }
         }
     };
     let personal_state_device_id =
         active_personal_state_device_id(sync_private_store.as_ref(), &personal_state)?;
-    let projection =
-        crate::personal_state::project(&personal_state).map_err(personal_state_startup_error)?;
     let (library, playlists, signals, station) = projection.into_runtime();
     Ok(StartupStoreSet {
         personal_state,

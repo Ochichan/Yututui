@@ -119,6 +119,10 @@ fn main() -> Result<()> {
 }
 
 fn run() -> Result<()> {
+    // Tune glibc malloc arenas/thresholds before spawning any threads (covers both ytt and
+    // the same-binary mpv guardian).
+    yututui::util::process::tune_allocator_for_low_dirty_ram();
+
     // The private mpv guardian must run before process identity, persistence, a Tokio runtime,
     // or terminal setup. Its only authority comes from the one-shot protocol on inherited
     // stdio; it is intentionally absent from help and is never a user-facing subcommand.

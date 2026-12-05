@@ -366,7 +366,6 @@ impl QueueFile {
         crate::paths::data_dir().map(|d| d.join("scrobble-queue.jsonl"))
     }
 
-    #[cfg(test)]
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
     }

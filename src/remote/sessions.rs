@@ -32,7 +32,7 @@ use super::proto::{
     REMOTE_MAX_TOPICS, RemoteResponse, ServerFrame, Topic,
 };
 use super::requests::{CommandDeduper, RequestKey};
-use super::server::{ReadLineOutcome, RemoteEvent, RemoteReply, read_bounded_line};
+use super::server::{ReadLineOutcome, RemoteEvent, RemoteReply, read_bounded_line_buf};
 use super::{WireSettlement, WireSettlements};
 
 mod writer;
@@ -854,13 +854,13 @@ impl RemoteSessionHandle {
 /// queue; the two halves share the hub registration, and either side ending tears the
 /// session down (registry entry removed, writer drained, socket closed).
 pub(crate) async fn run_session(
-    conn: Stream,
+    mut reader: BufReader<tokio::io::ReadHalf<Stream>>,
+    mut write_half: tokio::io::WriteHalf<Stream>,
     hello: HelloRequest,
     token: &str,
     hub: Arc<RemoteSessionHub>,
     emit: Arc<dyn Fn(RemoteEvent) -> bool + Send + Sync>,
 ) -> io::Result<()> {
-    let (read_half, mut write_half) = tokio::io::split(conn);
     let tuning = hub.tuning;
 
     // Handshake: validate, then ack (the ack is written directly — the writer task
@@ -943,8 +943,9 @@ pub(crate) async fn run_session(
         )),
     };
 
-    // Reader loop: one ClientFrame line per iteration, idle-GC'd.
-    let mut reader = BufReader::new(read_half);
+    // Reader loop: one ClientFrame line per iteration, idle-GC'd. Reuse the already-buffered
+    // reader handed off from the handshake so any pipelined frames remain intact.
+    let mut line = Vec::with_capacity(256);
     let close_reason = loop {
         // Quiesce stops new owner work but must not close this writer: it may still own a tracked
         // reply accepted on the preceding turn. Full hub shutdown wakes this wait after the wire
@@ -953,13 +954,13 @@ pub(crate) async fn run_session(
             hub.wait_for_shutdown().await;
             break CloseReason::ShuttingDown;
         }
-        let mut line = Vec::new();
+        line.clear();
         let read = tokio::select! {
             biased;
             reason = handle.close.cancelled() => break reason,
             read = timeout(
                 tuning.idle_timeout,
-                read_bounded_line(&mut reader, &mut line, SESSION_MAX_FRAME_BYTES),
+                read_bounded_line_buf(&mut reader, &mut line, SESSION_MAX_FRAME_BYTES),
             ) => read,
         };
         let frame: ClientFrame = match read {

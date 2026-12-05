@@ -27,6 +27,11 @@ impl PersistHandle {
         self.queue_snapshot(snapshot).map(|(receipt, _)| receipt)
     }
 
+    /// Reserve the monotonic persistence process epoch on a background worker after first paint.
+    pub fn warm_process_epoch(&self) {
+        let _ = self.order_source.ensure_allocated();
+    }
+
     /// Queue a snapshot and return its exact acceptance identity for targeted confirmation.
     pub(crate) fn save_tracked(
         &self,

@@ -30,6 +30,7 @@ mod open_subsonic_runtime;
 mod persist_delivery;
 mod personal_sync_commit;
 pub(crate) mod player_delivery;
+mod player_lazy;
 mod publish_track_task;
 mod read_only;
 mod recorder_recovery;
@@ -624,6 +625,8 @@ pub struct RuntimeHandles {
     /// restore batch in one reachable state.
     player: RuntimePlayerLifecycle<PlayerHandle, crate::player::Mpv>,
     pending_player_intents: PendingPlayerIntents,
+    player_dormant: bool,
+    initial_env_url_consumed: bool,
     /// Command sender for the *current* video overlay's IPC client. Replaced wholesale
     /// on every `Cmd::VideoConnect` (each spawn generation gets a fresh client); rejected
     /// sends are surfaced through the common player-delivery status path.
@@ -731,6 +734,8 @@ impl RuntimeHandles {
             worker_tx,
             player: RuntimePlayerLifecycle::default(),
             pending_player_intents: PendingPlayerIntents::default(),
+            player_dormant: false,
+            initial_env_url_consumed: false,
             video_handle: None,
             api_handle,
             lyrics_handle,

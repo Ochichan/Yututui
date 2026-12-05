@@ -993,11 +993,7 @@ fn process_epoch_and_acceptance_sequence_exhaustion_fail_explicitly() {
     assert_eq!(epoch_error.kind(), std::io::ErrorKind::InvalidData);
     assert!(epoch_error.to_string().contains("exhausted"));
 
-    let source = JournalOrderSource {
-        process_epoch: 9,
-        allocation_error: None,
-        next_sequence: Mutex::new(u128::MAX - 1),
-    };
+    let source = JournalOrderSource::for_test_with_sequence(9, u128::MAX - 1);
     let last = source.accept();
     assert_eq!(last.order.sequence, u128::MAX);
     assert!(last.error.is_none());

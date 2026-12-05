@@ -17,7 +17,12 @@ use crossterm::event::{
     PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+#[cfg(unix)]
+use crossterm::queue;
+#[cfg(test)]
+use crossterm::terminal::BeginSynchronizedUpdate;
+#[cfg(any(test, unix))]
+use crossterm::terminal::EndSynchronizedUpdate;
 #[cfg(unix)]
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -57,7 +62,7 @@ impl<W: Write> PanicSafeBufWriter<W> {
 
     fn with_drop_fence(writer: W, drop_fence: Arc<AtomicBool>) -> Self {
         Self {
-            inner: Some(io::BufWriter::new(writer)),
+            inner: Some(io::BufWriter::with_capacity(64 * 1024, writer)),
             drop_fence,
         }
     }
@@ -296,12 +301,15 @@ fn init_unix(
             ))?,
             drop_fence,
         );
+        let mut init_buf = Vec::with_capacity(64);
         if mouse {
-            execute!(control, EnableMouseCapture)?;
+            queue!(init_buf, EnableMouseCapture)?;
         }
-        execute!(control, DisableBracketedPaste)?;
+        queue!(init_buf, DisableBracketedPaste)?;
         // Focus reports let the reducer park hidden animations; unsupported terminals ignore it.
-        let _ = execute!(control, EnableFocusChange);
+        let _ = queue!(init_buf, EnableFocusChange);
+        control.write_all(&init_buf)?;
+        control.flush()?;
         let keyboard_mode = enable_keyboard_input_with(&mut control, deadline);
         zoom.set_mode(crate::zoom::detect_mode_with_output_until(
             &mut control,
@@ -397,9 +405,9 @@ pub fn draw_synced<F>(terminal: &mut AppTerminal, render: F) -> io::Result<()>
 where
     F: FnOnce(&mut Frame),
 {
-    let mut output = terminal_io::active_writer()?;
+    let output = terminal_io::active_writer()?;
     let _operation = output.begin_operation("synchronized frame", OWNER_OUTPUT_BUDGET)?;
-    with_synchronized_update(&mut output, |_| draw_frame_inner(terminal, render))
+    draw_frame_buffered(terminal, true, false, render)
 }
 
 /// Draw one frame, using synchronized update only when the caller expects large image/canvas
@@ -432,11 +440,45 @@ pub(crate) fn draw_frame_until<F>(
 where
     F: FnOnce(&mut Frame),
 {
-    let mut output = terminal_io::active_writer()?;
+    let output = terminal_io::active_writer()?;
     let _operation = output.begin_operation_until("terminal frame", deadline)?;
-    draw_frame_with_output(terminal, &mut output, synchronized, clear_before, render)
+    draw_frame_buffered(terminal, synchronized, clear_before, render)
 }
 
+fn draw_frame_buffered<W, F>(
+    terminal: &mut Terminal<ZoomBackend<W>>,
+    synchronized: bool,
+    clear_before: bool,
+    render: F,
+) -> io::Result<()>
+where
+    W: Write,
+    F: FnOnce(&mut Frame),
+{
+    if synchronized {
+        terminal.backend_mut().begin_synchronized_frame()?;
+        let result = if clear_before {
+            terminal
+                .backend_mut()
+                .write_raw_bytes(b"\x1b[2J\x1b[H")
+                .and_then(|()| draw_frame_after_explicit_clear(terminal, render))
+        } else {
+            draw_frame_inner(terminal, render)
+        };
+        let ended = terminal.backend_mut().end_synchronized_frame();
+        return match result {
+            Err(error) => Err(error),
+            Ok(()) => ended,
+        };
+    }
+    if clear_before {
+        terminal.backend_mut().write_raw_bytes(b"\x1b[2J\x1b[H")?;
+        return draw_frame_after_explicit_clear(terminal, render);
+    }
+    draw_frame_inner(terminal, render)
+}
+
+#[cfg(test)]
 fn draw_frame_with_output<B, W, F>(
     terminal: &mut Terminal<B>,
     output: &mut W,
@@ -465,6 +507,7 @@ where
     draw_frame_inner(terminal, render)
 }
 
+#[cfg(test)]
 fn write_vt_clear_for_native_images(output: &mut impl Write) -> io::Result<()> {
     // Clear native terminal graphics directly. We deliberately do not use `Terminal::clear()` for
     // this path: ratatui preserves the cursor by querying crossterm's cursor position, which can
@@ -473,6 +516,7 @@ fn write_vt_clear_for_native_images(output: &mut impl Write) -> io::Result<()> {
     output.flush()
 }
 
+#[cfg(test)]
 fn with_synchronized_update<W, T>(
     output: &mut W,
     operation: impl FnOnce(&mut W) -> io::Result<T>,
@@ -509,6 +553,7 @@ where
     Ok(terminal.size()? != terminal.get_frame().area().as_size())
 }
 
+#[cfg(test)]
 fn scrub_ime_preedit_with_output<B, W>(
     terminal: &mut Terminal<B>,
     output: &mut W,
@@ -549,9 +594,22 @@ pub(crate) fn scrub_ime_preedit_until(
     deadline: Instant,
 ) -> io::Result<ImeScrubResult> {
     // `init` always constructs this AppTerminal with ratatui's fullscreen viewport.
-    let mut output = terminal_io::active_writer()?;
+    let output = terminal_io::active_writer()?;
     let _operation = output.begin_operation_until("IME preedit scrub", deadline)?;
-    scrub_ime_preedit_with_output(terminal, &mut output, synchronized, true)
+    if fullscreen_size_changed(terminal)? {
+        return Ok(ImeScrubResult::Resized);
+    }
+    if synchronized {
+        terminal.backend_mut().begin_synchronized_frame()?;
+        let result = scrub_unchanged_terminal(terminal);
+        let ended = terminal.backend_mut().end_synchronized_frame();
+        return match result {
+            Err(error) => Err(error),
+            Ok(()) => ended.map(|()| ImeScrubResult::Fast),
+        };
+    }
+    scrub_unchanged_terminal(terminal)?;
+    Ok(ImeScrubResult::Fast)
 }
 
 fn draw_frame_inner<B, F>(terminal: &mut Terminal<B>, render: F) -> Result<(), B::Error>

@@ -46,7 +46,15 @@ pub(crate) fn on_path(bin: &str) -> bool {
 /// would do at spawn. Used by `crate::tools` to identify the system yt-dlp so its
 /// version can be probed (and probe-cached) against the managed copy.
 pub(crate) fn resolve_on_path(bin: &str) -> Option<PathBuf> {
-    resolve_all_on_path(bin).into_iter().next()
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        for candidate in executable_candidates(&dir, bin) {
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// All executable paths `bin` resolves to on `PATH`, in the exact PATH order the

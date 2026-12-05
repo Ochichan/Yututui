@@ -824,7 +824,7 @@ impl PlayerHandle {
             })
             .unwrap_or(0);
         let prefix_len = pending.cmds.len();
-        let stamped: std::collections::VecDeque<PlayerCmd> = staged
+        pending.cmds = staged
             .cmds
             .into_iter()
             .enumerate()
@@ -838,7 +838,6 @@ impl PlayerHandle {
             })
             .collect();
         self.publish_file_generation(admission);
-        pending.cmds = stamped;
         if needs_drainer {
             pending.drainer_running = true;
         }
@@ -1185,6 +1184,7 @@ where
     // from that same lease so a secondary/read-only instance cannot create packet-cache state.
     let writable_cache_root = data_dir.as_ref().and_then(|_| crate::paths::cache_dir());
     let environment_args = std::env::var("YTM_MPV_EXTRA").ok();
+    let _ = tokio::task::spawn_blocking(|| mpv::warm_startup_probes(false)).await;
     let cache_support = cache_support::prepare_cache_support(
         &audio.mpv,
         writable_cache_root.as_deref(),

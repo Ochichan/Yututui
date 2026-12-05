@@ -135,7 +135,8 @@ impl App {
         self.playback.speed = cfg.effective_speed();
         self.audio.seek_seconds = cfg.effective_seek_seconds();
         self.audio.local_crossfade = cfg.effective_local_crossfade();
-        self.audio.overlap_support = crate::crossfade::overlap_support();
+        // Overlap capability is populated asynchronously after startup tool selection so
+        // `apply_config` never spawns a synchronous `mpv` probe before the first frame paints.
         self.queue.set_shuffle(cfg.effective_shuffle());
         self.queue.repeat = cfg.effective_repeat();
         // Music-mode invariant (single-sourced with the daemon): streaming and repeat can't

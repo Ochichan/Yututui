@@ -9,8 +9,8 @@ use tokio::time::MissedTickBehavior;
 use crate::app::{self, App, Cmd, Msg};
 use crate::runtime::RuntimeEvent;
 use crate::{
-    ai, api, artwork, config, deps, download, event, library, logging, lyrics, media, notify,
-    persist, player, remote, resolver, runtime, scrobble, tools, tui, update, zoom,
+    ai, api, artwork, config, download, event, logging, lyrics, media, notify, persist, player,
+    remote, resolver, runtime, scrobble, tools, tui, update, zoom,
 };
 
 use super::art::log_art_picker;
@@ -18,6 +18,7 @@ use super::persistence_shutdown::flush_owner_persistence;
 use super::persistent_startup::{PersistentStartupState, TerminalStartupState};
 use super::startup::StartupTrace;
 
+mod async_startup;
 mod buffered_events;
 mod perf_stats;
 mod player_startup;
@@ -28,18 +29,21 @@ mod teardown;
 mod teardown_tests;
 mod terminal_events;
 mod terminal_output;
+use async_startup::{AsyncStartup, apply_startup_outcome};
 use buffered_events::BufferedWorkerEvents;
 use perf_stats::PerfStats;
-use player_startup::spawn_audio_player;
 #[cfg(test)]
 use player_startup::spawn_player_startup;
+use player_startup::{
+    IDLE_MPV_RETIRE_AFTER, PlayerStartup, app_allows_idle_mpv_retire, live_player_runtime,
+    spawn_audio_player,
+};
+#[cfg(test)]
 use recorder_status::recorder_capacity_blocked_status;
 use runtime_paths::{TerminalRuntimePaths, resolve as terminal_runtime_paths};
 use teardown::{LiveOwnerTeardown, complete_owner_teardown};
 use terminal_events::TerminalEventWorker;
-#[cfg(test)]
-use terminal_output::finish_draw_cycle;
-use terminal_output::{draw_app_frame, draw_full_app_frame};
+use terminal_output::{draw_app_frame, draw_full_app_frame, finish_draw_cycle};
 
 /// The animation tick period for a given frame rate. `fps` is expected pre-clamped (via
 /// [`config::AnimationsConfig::effective_fps`]); the `.max(1)` is a divide-by-zero guard only.
@@ -493,10 +497,17 @@ pub async fn run(
         return finish_interrupted_startup(&app, &persist, None).await;
     }
     let mut perf = PerfStats::from_env();
-    if let Err(error) = draw_app_frame(terminal, &mut app, &mut perf, None) {
-        // A draw failure during an already-requested shutdown is not the owner error.
-        let error = (!shutdown.is_triggered()).then_some(error);
-        return finish_interrupted_startup(&app, &persist, error).await;
+    match draw_app_frame(terminal, &mut app, &mut perf, None) {
+        Ok(rendered) => {
+            if rendered {
+                finish_draw_cycle(&mut app);
+            }
+        }
+        Err(error) => {
+            // A draw failure during an already-requested shutdown is not the owner error.
+            let error = (!shutdown.is_triggered()).then_some(error);
+            return finish_interrupted_startup(&app, &persist, error).await;
+        }
     }
     startup.mark("first_draw");
     if shutdown.is_triggered() {
@@ -534,78 +545,10 @@ pub async fn run(
     let (worker_tx, mut worker_rx) = runtime::channel(crate::util::backpressure::OWNER_EVENT_QUEUE);
     persist.set_event_sink(runtime::sink(worker_tx.clone(), RuntimeEvent::Persist));
 
-    // Resolve which yt-dlp (managed vs system vs override) and mpv this process runs, overlapping
-    // the download directory scan with tool selection after first draw so large download folders
-    // never delay the initial paint.
-    let download_dir = download_runtime.dir.clone();
-    let (_, scanned_downloads) = tokio::join!(
-        tools::init(&cfg.tools),
-        tokio::task::spawn_blocking(move || library::scan_downloads(&download_dir)),
-    );
-    if let Ok(scanned) = scanned_downloads {
-        let scan_truncated = scanned.truncated;
-        let scan_limit = scanned.limit;
-        app.library_ui.downloaded_rev = app.library_ui.downloaded_rev.wrapping_add(1);
-        app.library_ui.downloaded = app.enrich_downloads(scanned.songs);
-        if scan_truncated && !persistence_read_only && app.status.text.is_empty() {
-            app.status.text = format!(
-                "{} {scan_limit} {}",
-                crate::t!("Showing first", "처음", "先頭"),
-                crate::t!(
-                    "download files; more are hidden",
-                    "개 다운로드 파일만 표시됨; 일부는 숨김",
-                    "件のダウンロードファイルのみ表示; 一部は非表示"
-                )
-            );
-            app.dirty = true;
-        }
-    }
-    startup.mark("tools_selected");
-    if shutdown.is_triggered() {
-        // The terminal watchdog or an OS signal may win while tool discovery is awaiting. Close
-        // the terminal worker and return before the first mpv capability probe is admitted.
-        player::lifetime::kill_mpv_now();
-        let terminal_error = terminal_event_worker
-            .shutdown()
-            .await
-            .or_else(|| events.take_failure());
-        return finish_interrupted_startup(&app, &persist, terminal_error).await;
-    }
-
-    // Probe after `tools::init` so it hits the selected mpv. Warm both optional flag probes off
-    // the async worker; warm starts hit the disk probe cache with zero subprocess spawns.
-    app.recorder.supported = tokio::task::spawn_blocking(move || {
-        let supported = !persistence_read_only && player::mpv::stream_record_supported();
-        let _ = player::mpv::media_controls_flag_supported();
-        supported
-    })
-    .await
-    .unwrap_or(false);
-
-    // Preflight the external tools. If mpv/yt-dlp are missing, show an install hint up
-    // front rather than surfacing an opaque spawn failure later.
-    let mut missing = deps::missing();
-    app.enable_runtime_tool_checks();
-    if !missing.is_empty() {
-        tracing::warn!(missing = ?missing, "required external tools not found on PATH");
-        // A missing yt-dlp is about to be fetched by the maintainer spawned below -
-        // its "Downloading yt-dlp..." status supersedes the install nag. mpv stays a
-        // hard nag; there is no managed download for it.
-        if !persistence_read_only
-            && cfg.tools.managed_enabled()
-            && tools::ytdlp::asset_name().is_some()
-        {
-            missing.retain(|bin| *bin != "yt-dlp");
-        }
-    }
-    if !missing.is_empty() {
-        app.show_tool_setup(app::ToolSetupContext::Startup, missing);
-    }
     app.prepare_beginner_onboarding(beginner_profile_persistable(
         persistence_read_only,
         config::config_path().is_some(),
     ));
-    startup.mark("deps_checked");
 
     // Latest-only in behavior: the bounded inbox caps memory and the drain loop below
     // skips to the newest request whenever multiple resizes are already waiting.
@@ -633,43 +576,20 @@ pub async fn run(
             }
         });
 
-    // Keep the managed yt-dlp present and fresh in the background (the fix for
-    // distro-frozen yt-dlp breaking playback). Never blocks startup or playback;
-    // download progress and outcomes surface on the status line via Msg::Tools.
-    let ytdlp_maintainer = if persistence_read_only {
-        crate::util::background_task::BackgroundTask::disabled(
-            "managed yt-dlp maintainer (read-only)",
-        )
-    } else {
-        tools::ytdlp::spawn_maintainer(
-            cfg.tools.clone(),
-            runtime::sink(worker_tx.clone(), RuntimeEvent::Tools),
-        )
-    };
-
-    // Background app-update check: resolve the latest GitHub release and, if we're behind,
-    // surface it in the About card (+ nav-brand dot + one-time toast). Never blocks startup;
-    // no-ops entirely when disabled or on a development build.
-    let update_check = if persistence_read_only {
-        crate::util::background_task::BackgroundTask::disabled("update check (read-only)")
-    } else {
-        update::spawn_update_check(
-            current_version,
-            cfg.update_check_enabled,
-            runtime::sink(worker_tx.clone(), RuntimeEvent::Update),
-        )
-    };
+    // Maintainer and update check start once `AsyncStartup` finishes tool selection so they never
+    // compete with cold/warm launch or observe an unselected yt-dlp binary.
     let mut terminal_background = TerminalBackgroundTasks {
         terminal_events: terminal_event_worker,
         art_resize: art_resize_task,
-        ytdlp_maintainer,
-        update_check,
+        ytdlp_maintainer: crate::util::background_task::BackgroundTask::disabled(
+            "managed yt-dlp maintainer (pending startup)",
+        ),
+        update_check: crate::util::background_task::BackgroundTask::disabled(
+            "update check (pending startup)",
+        ),
     };
 
     if shutdown.is_triggered() {
-        // Capability probes and dependency preflight are bounded, but shutdown may arrive during
-        // either. Re-check after all background ownership has been assembled and immediately
-        // before creating the long-lived player startup task.
         player::lifetime::kill_mpv_now();
         let terminal_error = terminal_background
             .shutdown()
@@ -685,14 +605,11 @@ pub async fn run(
     // already bound (in `bind_or_detect`), so the single-instance guard is in force from launch.
 
     let open_subsonic_routes = crate::playback_target::PlaybackRouteProviderSlot::default();
-    let mut player_startup = spawn_audio_player(
-        worker_tx.clone(),
-        player_registry_dir.clone(),
-        &player_runtime,
-        shutdown.clone(),
-        open_subsonic_routes.handle(),
-    );
-    let mut player_ready_pending = true;
+    let eager_mpv_start =
+        cfg.effective_autoplay_on_start() || std::env::var_os("YTM_PLAY_URL").is_some();
+    let mut player_startup = PlayerStartup::idle();
+    let mut player_ready_pending = false;
+    let mut idle_mpv_retire_at: Option<Instant> = None;
     startup.mark("mpv_spawned");
 
     // Spawn the API actor. Cookie auth runs inside the actor so first render and player setup
@@ -759,6 +676,8 @@ pub async fn run(
         persist.clone(),
         open_subsonic_routes.clone(),
     );
+    // Player starts lazily once `AsyncStartup` finishes tool selection and capability probes.
+    handles.enable_lazy_player();
     if let Some(data_root) = data_dir.clone() {
         let _ = handles.spawn_open_subsonic_reload(
             0,
@@ -783,70 +702,29 @@ pub async fn run(
         handles.dispatch(&mut app, cmd);
     }
 
-    // An explicit Save is journaled in the stable recorder cache before its copy worker is
-    // admitted. Recover those intents off the owner task and wait for the tracked job before
-    // deleting ordinary incomplete/Decide temps or admitting any live recorder command. The
-    // journal retains its originally accepted destination even if configuration changed.
-    if recorder_temp_dir.is_some() {
-        let report = handles
-            .recover_recordings(app.recorder.temp_dir.clone(), cfg.effective_recording_dir())
-            .await;
-        app.recorder.capacity_blocked = report.capacity_blocked();
-        if report.capacity_blocked() {
-            app.status.kind = app::StatusKind::Error;
-            app.status.text = recorder_capacity_blocked_status(&report);
-            app.recorder.health_warning = Some(app.status.text.clone());
-            app.recorder.health_sticky = true;
-            app.dirty = true;
-        } else if !report.warnings.is_empty() {
-            tracing::warn!(
-                recovered = report.recovered,
-                pending = report.pending,
-                warnings = ?report.warnings,
-                "recording crash recovery completed with warnings"
-            );
-            app.status.kind = app::StatusKind::Error;
-            app.status.text = match crate::i18n::current() {
-                crate::i18n::Language::Korean => format!(
-                    "녹음 복구: {}개 복구, {}개 대기 — {}",
-                    report.recovered, report.pending, report.warnings[0]
-                ),
-                crate::i18n::Language::Japanese => format!(
-                    "録音復旧: {}件復旧, {}件待機 — {}",
-                    report.recovered, report.pending, report.warnings[0]
-                ),
-                _ => format!(
-                    "Recording recovery: {} recovered, {} pending — {}",
-                    report.recovered, report.pending, report.warnings[0]
-                ),
-            };
-            app.recorder.health_warning = Some(app.status.text.clone());
-            app.recorder.health_sticky = true;
-            app.dirty = true;
-        } else if report.recovered > 0 {
-            app.status.kind = app::StatusKind::Info;
-            app.status.text = match crate::i18n::current() {
-                crate::i18n::Language::Korean => {
-                    format!("중단된 녹음 저장 {}개를 복구했어요", report.recovered)
-                }
-                crate::i18n::Language::Japanese => {
-                    format!("中断された録音保存を{}件復旧しました", report.recovered)
-                }
-                _ => format!("Recovered {} interrupted recording saves", report.recovered),
-            };
-            app.dirty = true;
-        }
-    }
+    // Run tool probing (yt-dlp/mpv/JS runtime), download scan, and recorder crash recovery
+    // asynchronously in parallel while the owner loop immediately accepts user input.
+    let recorder_rx = recorder_temp_dir
+        .is_some()
+        .then(|| {
+            handles.start_recorder_recovery(
+                app.recorder.temp_dir.clone(),
+                cfg.effective_recording_dir(),
+            )
+        })
+        .flatten();
+    let mut async_startup = AsyncStartup::spawn(
+        cfg.tools.clone(),
+        download_runtime.dir.clone(),
+        persistence_read_only,
+        shutdown.clone(),
+        persist.clone(),
+        recorder_rx,
+    );
+    let autoplay_on_start = cfg.effective_autoplay_on_start();
+    let tools_cfg = cfg.tools.clone();
+    let update_check_enabled = cfg.update_check_enabled;
     startup.mark("recorder_ready");
-
-    // Opt-in autoplay-on-launch: every actor handle now exists, so reduce and dispatch this
-    // owner-local startup action directly. Sending it through the bounded worker ingress before
-    // the owner loop starts could reject the action behind an early burst of actor callbacks.
-    if cfg.effective_autoplay_on_start() {
-        for cmd in app.update(Msg::Autoplay) {
-            handles.dispatch(&mut app, cmd);
-        }
-    }
 
     // OS media session (macOS Now Playing / Windows SMTC / Linux MPRIS): commands from
     // media keys and OS widgets come back through the normal message pump as
@@ -938,9 +816,8 @@ pub async fn run(
     let mut pending_shutdown_events: VecDeque<RuntimeEvent> = VecDeque::new();
     let mut deferred_local_msg: Option<Msg> = None;
     let mut owner_error = None;
-    // Startup mutates App after the first paint. Until a later successful full render proves the
-    // terminal matches all reducer-owned state, the IME clock must take the normal draw path.
-    let mut reducer_turn_unrendered = true;
+    // First draw already painted the terminal unless later startup steps dirtied App.
+    let mut reducer_turn_unrendered = app.dirty;
 
     enum OwnerTurnInput {
         Local(Msg),
@@ -991,6 +868,11 @@ pub async fn run(
         let waiting_for_connectivity = app.automatic_sync_waiting_for_connectivity();
         if !waiting_for_connectivity && let Some(network_changes) = network_changes.as_ref() {
             network_changes.park();
+        }
+        if app_allows_idle_mpv_retire(&app, &handles) {
+            idle_mpv_retire_at.get_or_insert_with(|| Instant::now() + IDLE_MPV_RETIRE_AFTER);
+        } else {
+            idle_mpv_retire_at = None;
         }
         let input = if let Some(pending) =
             pending_worker_events.pop_current(|event| handles.player_event_is_current(event))
@@ -1063,6 +945,59 @@ pub async fn run(
                     } else {
                         OwnerTurnInput::Worker(event)
                     }
+                },
+                outcome = async_startup.recv(), if async_startup.is_pending() => {
+                    if shutdown.is_triggered() {
+                        handles.begin_player_shutdown(&mut app);
+                        break 'owner;
+                    }
+                    if let Some(outcome) = outcome {
+                        for cmd in apply_startup_outcome(
+                            &mut app,
+                            outcome,
+                            &tools_cfg,
+                            persistence_read_only,
+                        ) {
+                            handles.dispatch(&mut app, cmd);
+                        }
+                    }
+                    startup.mark("deps_checked");
+                    if !persistence_read_only {
+                        terminal_background.ytdlp_maintainer = tools::ytdlp::spawn_maintainer(
+                            tools_cfg.clone(),
+                            runtime::sink(worker_tx.clone(), RuntimeEvent::Tools),
+                        );
+                        terminal_background.update_check = update::spawn_update_check(
+                            current_version,
+                            update_check_enabled,
+                            runtime::sink(worker_tx.clone(), RuntimeEvent::Update),
+                        );
+                    }
+                    if autoplay_on_start {
+                        for cmd in app.update(Msg::Autoplay) {
+                            handles.dispatch(&mut app, cmd);
+                        }
+                    }
+                    if !player_ready_pending
+                        && (eager_mpv_start || handles.needs_lazy_player_start())
+                    {
+                        handles.mark_lazy_player_starting();
+                        let lazy_runtime = live_player_runtime(&app, &player_runtime);
+                        player_startup = spawn_audio_player(
+                            worker_tx.clone(),
+                            player_registry_dir.clone(),
+                            &lazy_runtime,
+                            shutdown.clone(),
+                            open_subsonic_routes.handle(),
+                        );
+                        player_ready_pending = true;
+                    }
+                    if app.dirty {
+                        reducer_turn_unrendered = true;
+                        draw_or_break!('owner);
+                        perf.maybe_log(&app);
+                    }
+                    continue;
                 },
                 result = player_startup.recv(), if player_ready_pending => {
                     if shutdown.is_triggered() {
@@ -1146,6 +1081,15 @@ pub async fn run(
                 },
                 _ = media_pump.tick(), if media.wants_pump() => {
                     media.pump();
+                    continue;
+                },
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
+                    idle_mpv_retire_at.unwrap_or_else(Instant::now)
+                )), if idle_mpv_retire_at.is_some() => {
+                    idle_mpv_retire_at = None;
+                    if app_allows_idle_mpv_retire(&app, &handles) {
+                        handles.retire_idle_player(&app);
+                    }
                     continue;
                 },
             }
@@ -1318,12 +1262,25 @@ pub async fn run(
             player_startup.cancel_and_join().await;
             // The startup snapshot predates any crossfade toggle, and SetOverlap is only sent on
             // a toggle, so the successor must be seeded from the live setting.
-            let mut respawn_runtime = player_runtime.clone();
-            respawn_runtime.overlap_enabled = !app.audio.local_crossfade.is_off();
+            let respawn_runtime = live_player_runtime(&app, &player_runtime);
             player_startup = spawn_audio_player(
                 worker_tx.clone(),
                 player_registry_dir.clone(),
                 &respawn_runtime,
+                shutdown.clone(),
+                open_subsonic_routes.handle(),
+            );
+            player_ready_pending = true;
+        } else if !async_startup.is_pending()
+            && !player_ready_pending
+            && handles.needs_lazy_player_start()
+        {
+            handles.mark_lazy_player_starting();
+            let lazy_runtime = live_player_runtime(&app, &player_runtime);
+            player_startup = spawn_audio_player(
+                worker_tx.clone(),
+                player_registry_dir.clone(),
+                &lazy_runtime,
                 shutdown.clone(),
                 open_subsonic_routes.handle(),
             );
@@ -1394,6 +1351,7 @@ pub async fn run(
     // joins later. Otherwise a clean quit leaves an unconsumed event queue and live heartbeats
     // which can manufacture a terminal failure while orderly teardown is already in progress.
     shutdown.trigger();
+    async_startup.cancel_and_join().await;
 
     // A terminal failure is stored before its out-of-band latch is triggered. Preserve that cause
     // even when the biased shutdown branch won the select turn and no channel item was consumed.

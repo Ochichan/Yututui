@@ -182,13 +182,15 @@ fn test_actor_with_ack(
     emit: EventSink,
 ) -> (Actor, Receiver<OpenSubsonicMarkerAckRequest>) {
     let (open_subsonic_ack_tx, open_subsonic_ack_rx) = bounded_channel(SCROBBLE_CONTROL_QUEUE);
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_millis(50))
-        .build()
-        .unwrap_or_default();
+    let mut http = Some(
+        reqwest::Client::builder()
+            .timeout(Duration::from_millis(50))
+            .build()
+            .unwrap_or_default(),
+    );
     let actor = Actor {
-        lastfm: lastfm_client(&http, &settings),
-        listenbrainz: listenbrainz_client(&http, &settings),
+        lastfm: lastfm_client(&mut http, &settings),
+        listenbrainz: listenbrainz_client(&mut http, &settings),
         settings,
         emit,
         monitor: ScrobbleMonitor::new(),

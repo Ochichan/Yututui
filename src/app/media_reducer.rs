@@ -255,6 +255,10 @@ impl App {
         }
     }
 
+    pub fn has_loaded_media(&self) -> bool {
+        self.playback.loaded.is_some() || self.prefetch.loaded_video_id.is_some()
+    }
+
     fn media_can_seek(&self) -> bool {
         self.prefetch.loaded_video_id.is_some()
             && self
@@ -338,8 +342,9 @@ impl App {
         self.bump_position_epoch(PositionEpochReason::Stop);
         self.playback.stream_now_playing = None;
         self.anim.last_shown_sec = -1;
-        // Dropping the loaded id makes the next play action reload from the start
-        // instead of just unpausing mid-track.
+        // Dropping both loaded markers makes the next play action reload from the start
+        // instead of just unpausing mid-track, and allows idle lazy-mpv retirement after Stop.
+        self.playback.loaded = None;
         self.prefetch.loaded_video_id = None;
         self.video.paused_audio = false;
         self.dirty = true;

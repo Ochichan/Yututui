@@ -9,12 +9,13 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Mode, MouseTarget, ScrollSurface};
 use crate::t;
+use crate::ui::text::{
+    StackStr, paragraph_line_offset, paragraph_truncated_width, write_paragraph_text,
+};
 
 /// The nav-bar label for a screen, in the active UI language. (`DJ Gem` is a proper noun, kept
 /// as-is in both languages.)
@@ -211,8 +212,23 @@ fn render_segments_inner(
         Alignment::Right => area.x + area.width.saturating_sub(total),
         Alignment::Left => area.x,
     };
+    let text_y = if opts.center_vertically {
+        area.y + area.height.saturating_sub(1) / 2
+    } else {
+        area.y
+    };
+    let can_draw = area.height > 0 && area.width > 0;
+    let fitted = if total <= area.width {
+        total
+    } else if opts.alignment == Alignment::Left {
+        area.width
+    } else {
+        paragraph_truncated_width(segments.iter().map(|s| s.text), area.width)
+    };
+    let mut draw_x = area.x + paragraph_line_offset(fitted, area.width, opts.alignment);
+    let mut truncated = false;
+    let buf = frame.buffer_mut();
 
-    let mut spans = Vec::with_capacity(segments.len());
     for (seg, width) in segments.iter().zip(widths.as_slice().iter().copied()) {
         let style = if let Some(target) = seg.target.clone() {
             // The rect hugs the text, plus any `hit_pad` cells of flanking air —
@@ -241,23 +257,14 @@ fn render_segments_inner(
         } else {
             opts.label_style
         };
-        spans.push(Span::styled(seg.text, style));
+        if can_draw && !truncated {
+            let (next_x, hit_end) =
+                write_paragraph_text(buf, draw_x, text_y, area.right(), seg.text, style);
+            draw_x = next_x;
+            truncated = hit_end;
+        }
         x = x.saturating_add(width);
     }
-
-    let text_area = if opts.center_vertically {
-        Rect {
-            y: area.y + area.height.saturating_sub(1) / 2,
-            height: area.height.min(1),
-            ..area
-        }
-    } else {
-        area
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(spans).alignment(opts.alignment)),
-        text_area,
-    );
 }
 
 /// Every screen in nav order. Radio mode swaps only the player tab's *label*
@@ -339,15 +346,24 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
     }
 
     // Left-aligned strip starting at the inner edge. Brand + separator are static labels;
-    // each tab is clickable, so we walk `x` in step with the spans to keep hit rects on text.
-    let mut spans = Vec::with_capacity(items.len() * 4 + 4);
+    // each tab is clickable, so we walk `x` in step with direct buffer writes to avoid
+    // allocating a `Vec<Span>` and running `Paragraph`/`LineTruncator` every frame.
+    let buf = frame.buffer_mut();
+    let can_draw = area.height > 0 && area.width > 0;
     let mut x = area.x;
+    let mut truncated = false;
+    let mut draw = |buf: &mut ratatui::buffer::Buffer, x: &mut u16, text: &str, style: Style| {
+        let w = text_width(text);
+        if can_draw && !truncated {
+            let (_, hit_end) = write_paragraph_text(buf, *x, area.y, area.right(), text, style);
+            truncated = hit_end;
+        }
+        *x = x.saturating_add(w);
+    };
 
     // Left gutter doubles as the global animation toggle: a ✨ when animations are on, two blank
     // cells when off. Both are exactly 2 cells wide (`text_width("✨") == text_width("  ") == 2`),
-    // so the brand and tabs never shift between states. The hit rect is published in both states,
-    // so clicking the blank slot turns animations back on. Color emoji ignore SGR fg on many
-    // terminals, so the on/off signal is the glyph itself (✨ vs blank), not its color.
+    // so the brand and tabs never shift between states.
     let spark = if app.animations().master {
         "✨"
     } else {
@@ -362,8 +378,7 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         },
         MouseTarget::Global(Action::ToggleAnimations),
     );
-    spans.push(Span::styled(spark, brand));
-    x = x.saturating_add(text_width(spark));
+    draw(buf, &mut x, spark, brand);
 
     // The brand doubles as a click target that opens the About card.
     app.register_mouse_button(
@@ -375,22 +390,20 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         },
         MouseTarget::AboutTitle,
     );
-    spans.push(Span::styled(BRAND, brand));
-    x = x.saturating_add(text_width(BRAND));
+    draw(buf, &mut x, BRAND, brand);
     if !update_dot.is_empty() {
-        spans.push(Span::styled(
+        draw(
+            buf,
+            &mut x,
             update_dot,
             app.theme.style(R::AccentAlt).add_modifier(Modifier::BOLD),
-        ));
-        x = x.saturating_add(text_width(update_dot));
+        );
     }
-    spans.push(Span::styled(SEP, sep));
-    x = x.saturating_add(text_width(SEP));
+    draw(buf, &mut x, SEP, sep);
 
     for (i, mode) in items.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled(GAP, muted));
-            x = x.saturating_add(text_width(GAP));
+            draw(buf, &mut x, GAP, muted);
         }
         let label = nav_label(*mode, app.radio_dedicated_mode, app.local_dedicated_mode);
         let w = text_width(label).saturating_add(2);
@@ -409,22 +422,13 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         } else {
             muted
         };
-        spans.push(Span::styled(" ", style));
-        spans.push(Span::styled(label, style));
-        spans.push(Span::styled(" ", style));
-        x = x.saturating_add(w);
+        draw(buf, &mut x, " ", style);
+        draw(buf, &mut x, label, style);
+        draw(buf, &mut x, " ", style);
     }
-    // Right gutter, then render into a rect sized to the text (not the full row) so when this
-    // strip rides a border line the border keeps drawing in the cells past it.
-    spans.push(Span::raw(END_PAD));
-    x = x.saturating_add(text_width(END_PAD));
-    let used = x.saturating_sub(area.x).min(area.width);
-    let strip = Rect {
-        width: used,
-        ..area
-    };
-    frame.render_widget(Paragraph::new(Line::from(spans)), strip);
-    used
+    // Right gutter — draw into the exact used cells so the border keeps drawing past it.
+    draw(buf, &mut x, END_PAD, Style::default());
+    x.saturating_sub(area.x).min(area.width)
 }
 
 /// The narrow-width nav: `◀` and `▶` page to the previous / next screen, and between them
@@ -473,17 +477,20 @@ fn render_nav_paged(
         }
     }
 
-    let mut spans = Vec::with_capacity((hi - lo + 1) * 3 + 6);
+    let buf = frame.buffer_mut();
+    let can_draw = area.height > 0 && area.width > 0;
     let mut x = area.x;
-    let push = |spans: &mut Vec<Span>, x: &mut u16, text: &str, style: Style| {
-        spans.push(Span::styled(text.to_owned(), style));
-        *x = x.saturating_add(text_width(text));
+    let mut truncated = false;
+    let mut draw = |buf: &mut ratatui::buffer::Buffer, x: &mut u16, text: &str, style: Style| {
+        let w = text_width(text);
+        if can_draw && !truncated {
+            let (_, hit_end) = write_paragraph_text(buf, *x, area.y, area.right(), text, style);
+            truncated = hit_end;
+        }
+        *x = x.saturating_add(w);
     };
 
-    push(&mut spans, &mut x, MARGIN, muted);
-    // `◀`: one screen back. Hollow (`◁`) and inert at the first screen, like a scrollbar
-    // end — shape, not color, carries the on/off signal, since Accent vs TextMuted are
-    // near-identical in some themes.
+    draw(buf, &mut x, MARGIN, muted);
     if active_idx > 0 {
         app.register_mouse_button(
             Rect {
@@ -494,14 +501,14 @@ fn render_nav_paged(
             },
             MouseTarget::Nav(items[active_idx - 1]),
         );
-        push(&mut spans, &mut x, "◀ ", arrow_on);
+        draw(buf, &mut x, "◀ ", arrow_on);
     } else {
-        push(&mut spans, &mut x, "◁ ", muted);
+        draw(buf, &mut x, "◁ ", muted);
     }
 
     for (i, mode) in items.iter().enumerate().take(hi + 1).skip(lo) {
         if i > lo {
-            push(&mut spans, &mut x, " ", muted);
+            draw(buf, &mut x, " ", muted);
         }
         let label = nav_label(*mode, app.radio_dedicated_mode, app.local_dedicated_mode);
         let w = text_width(label).saturating_add(2);
@@ -519,12 +526,11 @@ fn render_nav_paged(
         } else {
             muted
         };
-        push(&mut spans, &mut x, " ", style);
-        push(&mut spans, &mut x, label, style);
-        push(&mut spans, &mut x, " ", style);
+        draw(buf, &mut x, " ", style);
+        draw(buf, &mut x, label, style);
+        draw(buf, &mut x, " ", style);
     }
 
-    // `▶`: one screen forward. Hollow (`▷`) and inert at the last screen.
     if active_idx + 1 < items.len() {
         app.register_mouse_button(
             Rect {
@@ -535,18 +541,12 @@ fn render_nav_paged(
             },
             MouseTarget::Nav(items[active_idx + 1]),
         );
-        push(&mut spans, &mut x, " ▶", arrow_on);
+        draw(buf, &mut x, " ▶", arrow_on);
     } else {
-        push(&mut spans, &mut x, " ▷", muted);
+        draw(buf, &mut x, " ▷", muted);
     }
 
-    let used = x.saturating_sub(area.x).min(area.width);
-    let strip = Rect {
-        width: used,
-        ..area
-    };
-    frame.render_widget(Paragraph::new(Line::from(spans)), strip);
-    used
+    x.saturating_sub(area.x).min(area.width)
 }
 
 /// Register a `ListRow(i)` click target over each visible row of a ratatui `List`. Call
@@ -639,75 +639,96 @@ pub fn render_list_scrollbar(
 /// Footer hints: the keybinding cheat-sheet plus a mouse-only cheat-sheet icon. They read as
 /// status-bar hints, not boxed buttons. Shared by every screen's footer.
 pub fn render_help_button(frame: &mut Frame, app: &App, area: Rect) {
-    let key_label = app.help_footer();
+    let retro = app.retro_mode();
+    let mut key_label = StackStr::<64>::new();
+    app.keymap.write_label_for_display(
+        crate::keymap::KeyContext::Global,
+        Action::ToggleHelp,
+        retro,
+        &mut key_label,
+    );
+    key_label.push_str("  ");
+    key_label.push_str(t!("keybindings", "단축키", "ショートカット"));
+
     // CP437 has no mouse glyph, and a `?` icon reads as a second help hint — retro mode
     // drops the icon and keeps the plain word.
-    let mouse_label = if app.retro_mode() {
-        t!("mouse", "마우스", "マウス").to_owned()
+    let mouse_label = if retro {
+        t!("mouse", "마우스", "マウス")
     } else {
-        format!("🖱 {}", t!("mouse", "마우스", "マウス"))
+        t!("🖱 mouse", "🖱 마우스", "🖱 マウス")
     };
-    let mut segs = vec![
+
+    let mut palette_label = StackStr::<64>::new();
+    match app.keymap.chord(
+        crate::keymap::KeyContext::Global,
+        Action::OpenCommandPalette,
+    ) {
+        Some(chord) => crate::keymap::write_chord_for_display(chord, retro, &mut palette_label),
+        None => palette_label.push_str("Ctrl+K"),
+    }
+    palette_label.push_str(" ");
+    palette_label.push_str(t!("commands", "명령", "コマンド"));
+
+    let mut segs = [
         Seg::button(MouseTarget::Global(Action::ToggleHelp), key_label.as_str()),
         Seg::label("   "),
-        Seg::button(MouseTarget::MouseHelp, mouse_label.as_str()),
+        Seg::button(MouseTarget::MouseHelp, mouse_label),
+        Seg::label(""),
+        Seg::label(""),
+        Seg::label(""),
+        Seg::label(""),
+        Seg::label(""),
+        Seg::label(""),
     ];
+    let mut len = 3usize;
+    let mut used = text_width(key_label.as_str())
+        .saturating_add(3)
+        .saturating_add(text_width(mouse_label));
+
     // The docked-bar collapse/expand toggle, right of the mouse hint — only where it can
     // act (Bottom bar mode, off the Player screen), so the legacy Top footer stays
     // byte-identical. Retro stand-ins are chosen at the source, like the mouse label.
     if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom
         && app.mode != Mode::Player
     {
-        let glyph = match (app.config.control_box_collapsed(), app.retro_mode()) {
+        let glyph = match (app.config.control_box_collapsed(), retro) {
             (false, false) => "▼",
             (true, false) => "▲",
             (false, true) => "v",
             (true, true) => "^",
         };
-        segs.push(Seg::label("   "));
-        segs.push(Seg::button(
-            MouseTarget::Global(Action::ToggleControlBox),
-            glyph,
-        ));
+        segs[len] = Seg::label("   ");
+        segs[len + 1] = Seg::button(MouseTarget::Global(Action::ToggleControlBox), glyph);
+        len += 2;
+        used = used.saturating_add(3).saturating_add(text_width(glyph));
     }
     let records_label = t!("bookmarks", "북마크", "ブックマーク");
-    let used: u16 = segs.iter().map(|segment| text_width(segment.text)).sum();
-    if used
-        .saturating_add(text_width(records_label))
-        .saturating_add(3)
-        <= area.width
-    {
-        segs.push(Seg::label("   "));
-        segs.push(Seg::button(
-            MouseTarget::Global(Action::OpenBookmarks),
-            records_label,
-        ));
+    let records_w = text_width(records_label);
+    if used.saturating_add(records_w).saturating_add(3) <= area.width {
+        segs[len] = Seg::label("   ");
+        segs[len + 1] = Seg::button(MouseTarget::Global(Action::OpenBookmarks), records_label);
+        len += 2;
+        used = used.saturating_add(3).saturating_add(records_w);
     }
-    let palette_key = app
-        .keymap
-        .chord(
-            crate::keymap::KeyContext::Global,
-            Action::OpenCommandPalette,
-        )
-        .map_or_else(
-            || "Ctrl+K".to_owned(),
-            |chord| crate::keymap::format_chord_for_display(chord, app.retro_mode()),
-        );
-    let palette_label = format!("{palette_key} {}", t!("commands", "명령", "コマンド"));
-    let used: u16 = segs.iter().map(|segment| text_width(segment.text)).sum();
-    if used
-        .saturating_add(text_width(palette_label.as_str()))
-        .saturating_add(3)
-        <= area.width
-    {
-        segs.push(Seg::label("   "));
-        segs.push(Seg::button(
+    let palette_w = text_width(palette_label.as_str());
+    if used.saturating_add(palette_w).saturating_add(3) <= area.width {
+        segs[len] = Seg::label("   ");
+        segs[len + 1] = Seg::button(
             MouseTarget::Global(Action::OpenCommandPalette),
             palette_label.as_str(),
-        ));
+        );
+        len += 2;
     }
     let hint = app.theme.style(R::TextMuted);
-    render_segments(frame, app, area, &segs, hint, hint, Alignment::Center);
+    render_segments(
+        frame,
+        app,
+        area,
+        &segs[..len],
+        hint,
+        hint,
+        Alignment::Center,
+    );
 }
 
 #[cfg(test)]

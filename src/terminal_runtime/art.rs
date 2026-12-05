@@ -41,7 +41,27 @@ pub async fn build_art_picker_with_access_until_bounded(
 ) -> std::io::Result<ratatui_image::picker::Picker> {
     #[cfg(unix)]
     {
+        use ratatui_image::picker::{Picker, ProtocolType};
+        use std::io::IsTerminal as _;
         use std::os::fd::AsFd as _;
+
+        // Fast-path cases that never touch termios or write to the terminal: resolve inline
+        // without cloning stdin or spawning the two graphics-probe helper threads.
+        if query_cancellation.is_cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "terminal graphics probe was cancelled before it started",
+            ));
+        }
+        if Instant::now() >= deadline || !std::io::stdout().is_terminal() {
+            return Ok(Picker::halfblocks());
+        }
+        if image_protocol_override() == Some(ProtocolType::Halfblocks) {
+            return Ok(Picker::halfblocks());
+        }
+        if let Some(picker) = cached_halfblocks_art_picker() {
+            return Ok(picker);
+        }
 
         let stdin = std::io::stdin();
         let initial_termios = stdin.as_fd().try_clone_to_owned().ok().and_then(|input| {
@@ -58,6 +78,7 @@ pub async fn build_art_picker_with_access_until_bounded(
         let cleanup_cancellation = query_cancellation.clone();
         let cleanup_worker = std::thread::Builder::new()
             .name("ytt-terminal-graphics-cleanup".to_owned())
+            .stack_size(256 * 1024)
             .spawn(move || match cleanup_request_rx.recv() {
                 Ok(GraphicsProbeCleanupRequest::Restore(primary)) => {
                     let result = restore_after_failed_probe_blocking(
@@ -85,6 +106,7 @@ pub async fn build_art_picker_with_access_until_bounded(
         let (worker_tx, mut worker_rx) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("ytt-terminal-graphics-probe".to_owned())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 let result = try_build_art_picker_with_access_deadline_controlled(
                     &access,

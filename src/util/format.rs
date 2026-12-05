@@ -2,21 +2,33 @@
 
 use std::fmt::Write as _;
 
-fn push_time(out: &mut String, secs: f64) {
+fn write_time(out: &mut impl std::fmt::Write, secs: f64) {
     let total = secs.max(0.0) as u64;
     let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
     if h > 0 {
-        write!(out, "{h}:{m:02}:{s:02}").expect("writing to String cannot fail");
+        let _ = write!(out, "{h}:{m:02}:{s:02}");
     } else {
-        write!(out, "{m}:{s:02}").expect("writing to String cannot fail");
+        let _ = write!(out, "{m}:{s:02}");
     }
 }
 
 /// Format a number of seconds as `M:SS` (or `H:MM:SS` past an hour).
 pub fn time(secs: f64) -> String {
     let mut out = String::with_capacity(8);
-    push_time(&mut out, secs);
+    write_time(&mut out, secs);
     out
+}
+
+/// Write the seekbar's `M:SS / M:SS` label without heap allocation.
+pub fn write_seekbar_label(pos: Option<f64>, dur: Option<f64>, out: &mut impl std::fmt::Write) {
+    write_time(out, pos.unwrap_or(0.0));
+    let _ = out.write_str(" / ");
+    match dur {
+        Some(d) if d > 0.0 => write_time(out, d),
+        _ => {
+            let _ = out.write_str("--:--");
+        }
+    }
 }
 
 /// Filled fraction (`0.0..=1.0`) of the seekbar gauge for `pos`/`dur` seconds. An absent or
@@ -37,12 +49,7 @@ pub fn seekbar_ratio(pos: Option<f64>, dur: Option<f64>) -> f64 {
 /// bar from [`seekbar_ratio`].
 pub fn seekbar_label(pos: Option<f64>, dur: Option<f64>) -> String {
     let mut out = String::with_capacity(20);
-    push_time(&mut out, pos.unwrap_or(0.0));
-    out.push_str(" / ");
-    match dur {
-        Some(d) if d > 0.0 => push_time(&mut out, d),
-        _ => out.push_str("--:--"),
-    }
+    write_seekbar_label(pos, dur, &mut out);
     out
 }
 
@@ -64,13 +71,13 @@ pub fn radio_seekbar(pos: Option<f64>, behind: Option<f64>, synced: Option<bool>
             let b = crate::util::finite_or(b, 0.0);
             let ratio = (1.0 - b / RADIO_RENDER_WINDOW_SECS).clamp(0.05, 1.0);
             let mut label = String::with_capacity(24);
-            push_time(&mut label, pos.unwrap_or(0.0));
+            write_time(&mut label, pos.unwrap_or(0.0));
             write!(label, " · -{}s", b as i64).expect("writing to String cannot fail");
             (ratio, label)
         }
         (_, Some(_), _) | (Some(_), None, _) => {
             let mut label = String::with_capacity(16);
-            push_time(&mut label, pos.unwrap_or(0.0));
+            write_time(&mut label, pos.unwrap_or(0.0));
             label.push_str(" · LIVE");
             (1.0, label)
         }

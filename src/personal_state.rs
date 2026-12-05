@@ -45,7 +45,7 @@ pub use server_playlist::{
 };
 pub use server_rating::{OpenSubsonicRatingWinner, open_subsonic_rating_winners};
 pub use transaction::{PersonalStateCommit, PersonalStatePaths, recover_pending_transactions};
-pub(crate) use transaction::{load_ledger, load_ledger_read_only};
+pub(crate) use transaction::{load_ledger, load_ledger_read_only, load_ledger_with_projection};
 
 #[cfg(test)]
 mod import_tests;

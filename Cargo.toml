@@ -257,8 +257,23 @@ crossterm = { path = "crates/crossterm" }
 opt-level = 1
 
 [profile.release]
-opt-level = "s"      # optimise for size; revisit "z"/3 after benchmarking
+opt-level = 3        # full vectorization and inlining for workspace hot paths
 lto = "fat"          # cross-crate dead-code stripping
 codegen-units = 1    # best inlining (required for fat LTO)
 panic = "abort"      # drop unwinding tables (~100 KB); panic hook still restores TTY
 strip = "symbols"    # strip debug symbols from the shipped binary
+
+[profile.release.package."*"]
+opt-level = "s"      # keep cold dependency crates compact
+
+[profile.release.package.ratatui]
+opt-level = 3
+
+[profile.release.package.ratatui-core]
+opt-level = 3
+
+[profile.release.package.ratatui-widgets]
+opt-level = 3
+
+[profile.release.package.ratatui-crossterm]
+opt-level = 3

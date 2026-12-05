@@ -124,7 +124,13 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
             )),
         ]
     } else if matches!(st.current_field(), Some(Field::LocalCrossfade))
-        && !crate::crossfade::overlap_support().is_available()
+        && !match app.audio.overlap_support {
+            crate::crossfade::OverlapSupport::Available => true,
+            crate::crossfade::OverlapSupport::Unavailable(_) => false,
+            crate::crossfade::OverlapSupport::Untried => {
+                crate::crossfade::overlap_support().is_available()
+            }
+        }
     {
         vec![
             fixed(t!(

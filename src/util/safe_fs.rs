@@ -683,7 +683,9 @@ trait AtomicWriteOps {
     fn sync_parent(&self, path: &Path) -> io::Result<()>;
 }
 
-struct RealAtomicWriteOps;
+struct RealAtomicWriteOps {
+    durable: bool,
+}
 
 #[cfg(windows)]
 fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
@@ -786,7 +788,11 @@ impl AtomicWriteOps for RealAtomicWriteOps {
     }
 
     fn sync_file(&self, file: &File) -> io::Result<()> {
-        file.sync_all()
+        if self.durable {
+            file.sync_all()
+        } else {
+            Ok(())
+        }
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -794,7 +800,11 @@ impl AtomicWriteOps for RealAtomicWriteOps {
     }
 
     fn sync_parent(&self, path: &Path) -> io::Result<()> {
-        sync_parent_dir(path)
+        if self.durable {
+            sync_parent_dir(path)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -836,7 +846,7 @@ fn open_private_append(path: &Path) -> io::Result<File> {
 /// returns an error even though the new contents may already be visible; their durability is
 /// uncertain and callers should retry according to their persistence policy.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_private_atomic_with_ops(path, bytes, &RealAtomicWriteOps)
+    write_private_atomic_with_ops(path, bytes, &RealAtomicWriteOps { durable: true })
 }
 
 fn write_private_atomic_with_ops<O: AtomicWriteOps>(
@@ -883,6 +893,12 @@ fn write_private_atomic_with_ops<O: AtomicWriteOps>(
 pub fn write_private_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     write_private_atomic(path, &json)
+}
+
+/// Atomically replace an ephemeral runtime JSON file without platter fsync barriers.
+pub fn write_private_atomic_ephemeral_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    write_private_atomic_with_ops(path, &json, &RealAtomicWriteOps { durable: false })
 }
 
 #[cfg(unix)]

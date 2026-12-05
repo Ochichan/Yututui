@@ -40,7 +40,7 @@ impl AtlasField {
         }
     }
 
-    pub fn label(self) -> String {
+    pub fn label_str(self) -> &'static str {
         match self {
             AtlasField::Renderer => t!("Atlas renderer", "아틀라스 렌더러", "アトラス描画"),
             AtlasField::StationLimit => t!("Atlas stations", "아틀라스 방송국 수", "アトラス局数"),
@@ -56,7 +56,20 @@ impl AtlasField {
                 t!("Atlas autorotate", "아틀라스 자동 회전", "アトラス自動回転")
             }
         }
-        .to_owned()
+    }
+
+    pub fn label(self) -> String {
+        self.label_str().to_owned()
+    }
+
+    pub fn toggle_value(self, cfg: &AtlasConfig) -> Option<bool> {
+        match self {
+            AtlasField::Coast => Some(cfg.coast),
+            AtlasField::Grid => Some(cfg.grid),
+            AtlasField::FollowPlaying => Some(cfg.follow_playing),
+            AtlasField::Autorotate => Some(cfg.autorotate),
+            AtlasField::Renderer | AtlasField::StationLimit | AtlasField::Panel => None,
+        }
     }
 
     pub fn value_display(self, cfg: &AtlasConfig) -> String {

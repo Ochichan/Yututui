@@ -46,7 +46,7 @@ mod element_ext;
 pub use canvas::render_canvas_composite;
 pub use element_ext::{
     border_chase_overlay, pause_flash_overlay, progress_sparkle_overlay, time_glow_gauge_style,
-    time_glow_label,
+    time_glow_label, time_glow_label_style,
 };
 
 /// One-shot effect windows, in wall-clock milliseconds. `App::detect_fx` arms the clock with

@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::keymap::{Action, KeyContext, format_chord_for_display};
+use crate::keymap::{Action, KeyContext, write_chord_for_display};
 use crate::queue::Repeat;
 
 /// The current track's tri-state rating glyph: 👍 liked, 👎 disliked, 🤔 neither. Language-neutral
@@ -25,11 +25,18 @@ pub(super) fn shuffle_glyph(on: bool, retro: bool) -> &'static str {
     }
 }
 
-pub(super) fn player_action_key_label(app: &App, action: Action, retro: bool) -> String {
-    app.keymap
-        .chord(KeyContext::Player, action)
-        .map(|chord| format_chord_for_display(chord, retro))
-        .unwrap_or_else(|| "—".to_owned())
+pub(super) fn write_player_action_key_label(
+    app: &App,
+    action: Action,
+    retro: bool,
+    out: &mut impl std::fmt::Write,
+) {
+    match app.keymap.chord(KeyContext::Player, action) {
+        Some(chord) => write_chord_for_display(chord, retro, out),
+        None => {
+            let _ = out.write_str("—");
+        }
+    }
 }
 
 /// Repeat-all, repeat-one, and off use equal-width glyphs within each display mode.

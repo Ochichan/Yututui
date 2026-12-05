@@ -6,13 +6,28 @@ use std::time::Instant;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, MouseTarget};
 use crate::t;
 use crate::theme::ThemeRole as R;
+use crate::ui::text::{
+    StackStr, paragraph_line_offset, paragraph_truncated_width, write_paragraph_text,
+};
+
+fn draw_centered_line(buf: &mut ratatui::buffer::Buffer, area: Rect, text: &str, style: Style) {
+    if area.width == 0 || area.height == 0 || text.is_empty() {
+        return;
+    }
+    let width = UnicodeWidthStr::width(text).min(usize::from(u16::MAX)) as u16;
+    let fitted = if width <= area.width {
+        width
+    } else {
+        paragraph_truncated_width([text], area.width)
+    };
+    let x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
+    write_paragraph_text(buf, x, area.y, area.right(), text, style);
+}
 
 pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
     let dim = app.theme.style(R::LyricsDim);
@@ -38,6 +53,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
             .add_modifier(Modifier::BOLD),
     );
 
+    let buf = frame.buffer_mut();
     for (row, (line_index, lyric)) in track
         .lines
         .iter()
@@ -53,7 +69,7 @@ pub(super) fn render(frame: &mut Frame, app: &App, area: Rect) {
             let distance = current.map_or(0, |index| index.abs_diff(line_index));
             crate::ui::anim::lyrics_dim_style(app, dim, distance)
         };
-        frame.render_widget(Paragraph::new(centered(&lyric.text, style)), rect);
+        draw_centered_line(buf, rect, &lyric.text, style);
         app.register_mouse_button(
             rect,
             MouseTarget::LyricsLine {
@@ -78,14 +94,19 @@ fn render_empty(frame: &mut Frame, app: &App, area: Rect, dim: Style) {
     } else {
         t!("Fetching lyrics", "가사 가져오는 중", "歌詞を取得中")
     };
-    let message = if app.lyrics.track.is_some() && !app.lyrics.loading {
-        base.to_owned()
-    } else if let Some(dots) = crate::ui::anim::activity_dots(app) {
-        format!("{base}{dots}")
+    let buf = frame.buffer_mut();
+    if app.lyrics.track.is_some() && !app.lyrics.loading {
+        draw_centered_line(buf, area, base, dim);
     } else {
-        format!("{base}…")
-    };
-    frame.render_widget(Paragraph::new(centered(&message, dim)), area);
+        let mut msg = StackStr::<96>::new();
+        msg.push_str(base);
+        if let Some(dots) = crate::ui::anim::activity_dots(app) {
+            msg.push_str(dots);
+        } else {
+            msg.push_str("…");
+        }
+        draw_centered_line(buf, area, msg.as_str(), dim);
+    }
 }
 
 fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str>) {
@@ -100,13 +121,6 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         return render_handle(frame, app, area, video_id);
     }
     let value = delay_label(app);
-    let expanded_label = format!("[ − {value} + ]");
-    if expanded_label.width() > usize::from(area.width) {
-        return render_handle(frame, app, area, video_id);
-    }
-
-    let width = expanded_label.width() as u16;
-    let rect = Rect::new(area.right() - width, area.bottom() - 1, width, 1);
     let base = Style::default()
         .fg(app.theme.color(R::TextMuted))
         .bg(app.theme.color(R::Background));
@@ -114,16 +128,31 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         .fg(app.theme.color(R::Accent))
         .bg(app.theme.color(R::Background))
         .add_modifier(Modifier::BOLD);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("[ ", base),
-            Span::styled("−", accent),
-            Span::styled(format!(" {value} "), base),
-            Span::styled("+", accent),
-            Span::styled(" ]", base),
-        ])),
-        rect,
-    );
+    let segments = [
+        ("[ ", base),
+        ("−", accent),
+        (" ", base),
+        (value.as_str(), base),
+        (" ", base),
+        ("+", accent),
+        (" ]", base),
+    ];
+    let expanded_w: usize = segments.iter().map(|(text, _)| text.width()).sum();
+    if expanded_w > usize::from(area.width) {
+        return render_handle(frame, app, area, video_id);
+    }
+
+    let width = expanded_w as u16;
+    let rect = Rect::new(area.right() - width, area.bottom() - 1, width, 1);
+    let buf = frame.buffer_mut();
+    let mut x = rect.x;
+    for (text, style) in segments {
+        let (next_x, truncated) = write_paragraph_text(buf, x, rect.y, rect.right(), text, style);
+        x = next_x;
+        if truncated {
+            break;
+        }
+    }
 
     // Rows were registered first. This full blocker consumes the value and padding, and the
     // two one-cell action targets are registered last so only the visible buttons win.
@@ -148,7 +177,14 @@ fn render_handle(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str>) 
         .fg(app.theme.color(R::Accent))
         .bg(app.theme.color(R::Background))
         .add_modifier(Modifier::BOLD);
-    frame.render_widget(Paragraph::new(Line::styled("[±]", style)), rect);
+    write_paragraph_text(
+        frame.buffer_mut(),
+        rect.x,
+        rect.y,
+        rect.right(),
+        "[±]",
+        style,
+    );
     app.register_mouse_button(
         rect,
         MouseTarget::LyricsDelayHandle {
@@ -157,17 +193,16 @@ fn render_handle(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str>) 
     );
 }
 
-fn delay_label(app: &App) -> String {
+fn delay_label(app: &App) -> StackStr<16> {
+    use std::fmt::Write as _;
+    let mut out = StackStr::<16>::new();
     let seconds = app.lyrics.delay.seconds();
     if app.lyrics.delay.steps() == 0 {
-        "0.0s".to_owned()
+        out.push_str("0.0s");
     } else if seconds.is_sign_negative() {
-        format!("−{:.1}s", seconds.abs())
+        let _ = write!(out, "−{:.1}s", seconds.abs());
     } else {
-        format!("+{seconds:.1}s")
+        let _ = write!(out, "+{seconds:.1}s");
     }
-}
-
-fn centered(text: &str, style: Style) -> Line<'_> {
-    Line::from(text).style(style).alignment(Alignment::Center)
+    out
 }

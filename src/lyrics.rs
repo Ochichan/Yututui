@@ -363,11 +363,9 @@ async fn run_actor<F>(
 ) where
     F: Fn(LyricsEvent) + Send + Sync + 'static,
 {
-    let client = reqwest::Client::builder()
-        .user_agent("yututui/0.1 (https://github.com/Ochichan/Yututui)")
-        .timeout(LYRICS_TIMEOUT)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    // Lazily build the HTTP/TLS client on the first cache miss so idle sessions never initialize
+    // an OpenSSL SSL_CTX or parse system CA certificates until lyrics are actually fetched.
+    let mut client: Option<reqwest::Client> = None;
     let mut cache = LyricsCache::default();
 
     while wake_rx.recv().await.is_some() {
@@ -388,7 +386,14 @@ async fn run_actor<F>(
         let lines = if let Some(lines) = cached {
             lines
         } else {
-            match fetch(&client, &request).await {
+            let client = client.get_or_insert_with(|| {
+                reqwest::Client::builder()
+                    .user_agent("yututui/0.1 (https://github.com/Ochichan/Yututui)")
+                    .timeout(LYRICS_TIMEOUT)
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new())
+            });
+            match fetch(client, &request).await {
                 Ok(fetched) => {
                     let fetched: Arc<[LyricLine]> = fetched.into();
                     cache.insert_found(video_id.clone(), Arc::clone(&fetched));

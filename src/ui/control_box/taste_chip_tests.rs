@@ -2,10 +2,7 @@ use super::*;
 use crate::api::Song;
 use crate::app::MouseTarget;
 
-fn text_for<'a>(
-    parts: &'a [(Option<MouseTarget>, std::borrow::Cow<'static, str>)],
-    target: &MouseTarget,
-) -> &'a str {
+fn text_for<'a>(parts: &'a [StatusLinePart], target: &MouseTarget) -> &'a str {
     parts
         .iter()
         .find(|(candidate, _)| candidate.as_ref() == Some(target))

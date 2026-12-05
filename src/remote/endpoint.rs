@@ -155,7 +155,7 @@ fn legacy_instance_path() -> PathBuf {
 /// descriptor never observes a half-written file — rename is atomic within one filesystem,
 /// and the temp file is always beside the target, so it is.
 pub fn write_instance(file: &InstanceFile) -> io::Result<()> {
-    safe_fs::write_private_atomic_json(&instance_path()?, file)
+    safe_fs::write_private_atomic_ephemeral_json(&instance_path()?, file)
 }
 
 /// Read the published descriptor, if any (absent / corrupt → `None`).

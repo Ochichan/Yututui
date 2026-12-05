@@ -10,7 +10,7 @@ pub(super) fn draw_app_frame(
     perf: &mut PerfStats,
     output_deadline: Option<Instant>,
 ) -> std::io::Result<bool> {
-    let size = terminal.size()?;
+    let size = terminal.backend().prefetch_size()?;
     let tier = crate::ui::layout::tier(ratatui::layout::Rect::new(0, 0, size.width, size.height));
     app.prepare_ui_tier_for_render(tier);
     let start = perf.enabled.then(Instant::now);
@@ -24,6 +24,7 @@ pub(super) fn draw_app_frame(
         }
         None => tui::draw_frame(terminal, synchronized, clear_before, |f| ui::render(f, app)),
     };
+    terminal.backend().clear_prefetched_size();
     match res {
         Ok(()) => {
             app.mark_local_rows_rendered();

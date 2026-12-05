@@ -161,7 +161,7 @@ pub(super) fn reset_scratch_vec<T>(values: &mut Vec<T>, needed: usize) {
 /// Resize a scratch vector while retaining the same overlapping prefix as [`Vec::resize`]. This
 /// is required for the donut's historical first frame after geometry changes; only capacity may
 /// change when the old allocation is far larger than the new grid.
-fn resize_scratch_vec_preserving<T: Clone>(values: &mut Vec<T>, needed: usize, fill: T) {
+pub(super) fn resize_scratch_vec_preserving<T: Clone>(values: &mut Vec<T>, needed: usize, fill: T) {
     let element_bytes = size_of::<T>();
     let capacity_bytes = values.capacity().saturating_mul(element_bytes);
     let needed_bytes = needed.saturating_mul(element_bytes);
@@ -605,7 +605,7 @@ pub fn render_canvas_composite(
         activity.heavy = true;
     }
     if let Some(zone) = donut_rect {
-        donut(&mut canvas, app, zone, f);
+        super::canvas_sim::donut(&mut canvas, app, zone, f);
         activity.active = true;
         activity.heavy = true;
     }
@@ -823,104 +823,6 @@ fn visualizer(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
             );
         }
     }
-}
-
-const DONUT_LUM: &[u8; 12] = b".,-~:;=!*#$@";
-
-#[derive(Default)]
-struct DonutScratch {
-    zbuf: Vec<f64>,
-    out: Vec<u8>,
-}
-
-thread_local! {
-    static DONUT_SCRATCH: RefCell<DonutScratch> = RefCell::new(DonutScratch::default());
-}
-
-fn donut_trig_steps() -> &'static [(f64, f64)] {
-    static STEPS: OnceLock<Vec<(f64, f64)>> = OnceLock::new();
-    STEPS.get_or_init(|| {
-        let mut steps = Vec::new();
-        let mut angle = 0.0f64;
-        while angle < std::f64::consts::TAU {
-            steps.push(angle.sin_cos());
-            angle += 0.06;
-        }
-        steps
-    })
-}
-
-/// The classic spinning ASCII torus (Andy Sloane's donut), z-buffered into the centre of the zone.
-/// Two rotation angles advance with the frame counter. Luminance picks a glyph and a colour ramp
-/// from accent to alt-accent.
-fn donut(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
-    let w = i32::from(zone.width);
-    let h = i32::from(zone.height);
-    if w < 8 || h < 5 {
-        return;
-    }
-    let (sa, ca) = (f as f64 * 0.04).sin_cos();
-    let (sb, cb) = (f as f64 * 0.02).sin_cos();
-    let cells = (w * h) as usize;
-    let k1 = (f64::from(w) * 0.32).min(f64::from(h) * 0.62);
-    let k2 = 5.0;
-    let steps = donut_trig_steps();
-    let base = app.theme.color(R::Accent);
-    let bright = app.theme.color(R::AccentAlt);
-    let colors: [Color; 12] = std::array::from_fn(|ci| {
-        let t = ci as f64 / (DONUT_LUM.len() - 1) as f64;
-        lerp_color(base, bright, t)
-    });
-
-    DONUT_SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        if scratch.zbuf.len() != cells {
-            resize_scratch_vec_preserving(&mut scratch.zbuf, cells, 0.0);
-            resize_scratch_vec_preserving(&mut scratch.out, cells, 0);
-        } else {
-            scratch.zbuf.fill(0.0);
-            scratch.out.fill(0);
-        }
-
-        for &(st, ct) in steps {
-            for &(sp, cp) in steps {
-                let circle_x = 2.0 + ct; // R2 + R1*cos(theta), R1 = 1, R2 = 2
-                let circle_y = st;
-                let x = circle_x * (cb * cp + sa * sb * sp) - circle_y * ca * sb;
-                let y = circle_x * (sb * cp - sa * cb * sp) + circle_y * ca * cb;
-                let z = k2 + ca * circle_x * sp + circle_y * sa;
-                let ooz = 1.0 / z;
-                let xp = (f64::from(w) / 2.0 + k1 * ooz * x) as i32;
-                let yp = (f64::from(h) / 2.0 - k1 * ooz * y * 0.5) as i32;
-                if xp >= 0 && xp < w && yp >= 0 && yp < h {
-                    let idx = (xp + yp * w) as usize;
-                    if ooz > scratch.zbuf[idx] {
-                        let lum =
-                            cp * ct * sb - ca * ct * sp - sa * st + cb * (ca * st - ct * sa * sp);
-                        scratch.zbuf[idx] = ooz;
-                        let li = if lum > 0.0 { (lum * 8.0) as usize } else { 0 };
-                        scratch.out[idx] = (li.min(DONUT_LUM.len() - 1) + 1) as u8;
-                    }
-                }
-            }
-        }
-
-        for yy in 0..h {
-            for xx in 0..w {
-                let v = scratch.out[(xx + yy * w) as usize];
-                if v == 0 {
-                    continue;
-                }
-                let ci = (v as usize - 1).min(DONUT_LUM.len() - 1);
-                canvas.put_fg(
-                    zone.left() + xx as u16,
-                    zone.top() + yy as u16,
-                    DONUT_LUM[ci] as char,
-                    colors[ci],
-                );
-            }
-        }
-    });
 }
 
 /// DVD-style bouncing logo: an ASCII tag ricochets around the zone on a triangle-wave path, its

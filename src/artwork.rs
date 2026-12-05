@@ -85,17 +85,9 @@ async fn run_actor<F>(mut rx: watch::Receiver<Option<ArtworkCmd>>, emit: F)
 where
     F: Fn(ArtworkEvent) + Send + Sync + 'static,
 {
-    let client = match http::build_no_redirect_client(
-        "yututui/1 (https://github.com/Ochichan/Yututui)",
-        // Bound connect/response time so a hung thumbnail host can't stall the actor.
-        std::time::Duration::from_secs(8),
-    ) {
-        Ok(client) => Some(client),
-        Err(error) => {
-            tracing::warn!(%error, "remote artwork disabled: could not build bounded HTTP client");
-            None
-        }
-    };
+    // Lazily build the HTTP/TLS client only when remote artwork is actually requested (zero
+    // OpenSSL/CA-store overhead when album art is disabled or only local art is shown).
+    let mut client: Option<Option<reqwest::Client>> = None;
 
     // Sequential + latest-only: rapid track-skips replace the pending watch value, so the
     // actor pays network+decode only for the newest unseen request after any in-flight work
@@ -109,14 +101,29 @@ where
             ArtSource::Remote {
                 video_id: id,
                 quality,
-            } => (
-                match client.as_ref() {
-                    Some(client) => fetch_remote(client, &id, quality).await,
-                    None => None,
-                },
-                remote_max_dimension(quality),
-                Some(quality),
-            ),
+            } => {
+                let client = client.get_or_insert_with(|| {
+                    match http::build_no_redirect_client(
+                        "yututui/1 (https://github.com/Ochichan/Yututui)",
+                        // Bound connect/response time so a hung thumbnail host can't stall the actor.
+                        std::time::Duration::from_secs(8),
+                    ) {
+                        Ok(client) => Some(client),
+                        Err(error) => {
+                            tracing::warn!(%error, "remote artwork disabled: could not build bounded HTTP client");
+                            None
+                        }
+                    }
+                });
+                (
+                    match client.as_ref() {
+                        Some(client) => fetch_remote(client, &id, quality).await,
+                        None => None,
+                    },
+                    remote_max_dimension(quality),
+                    Some(quality),
+                )
+            }
             ArtSource::OpenSubsonic {
                 item,
                 cover_art_id,

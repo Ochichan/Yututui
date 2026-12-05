@@ -474,29 +474,35 @@ impl App {
     /// before the id-in-filename scheme), a best-effort normalized-title match against remote
     /// favorites/history entries. Files with no recoverable origin stay local-only (correct).
     pub fn enrich_downloads(&self, scanned: Vec<Song>) -> Vec<Song> {
-        self.download_store
-            .enrich(scanned)
-            .into_iter()
-            .map(|song| match self.legacy_youtube_id_for(&song) {
-                Some(id) => song.with_yt_id(id),
-                None => song,
-            })
-            .collect()
-    }
-
-    /// Best-effort recovery of a YouTube id for an id-less local `song` by matching its
-    /// normalized title against a *remote* favorite/history entry (one that actually has a
-    /// YouTube origin). Returns `None` when the song already has an id or nothing matches.
-    fn legacy_youtube_id_for(&self, song: &Song) -> Option<String> {
-        if song.youtube_id().is_some() {
-            return None;
+        let mut enriched = self.download_store.enrich(scanned);
+        if !enriched.iter().any(|song| song.youtube_id().is_none()) {
+            return enriched;
         }
-        let key = song.title.trim().to_lowercase();
-        self.library
+        // Build the normalized-title index once instead of scanning favorites + history per file.
+        let mut title_to_yt_id = std::collections::HashMap::new();
+        for entry in self
+            .library
             .favorites
             .iter()
             .chain(self.library.history.iter())
-            .find(|e| e.youtube_id().is_some() && e.title.trim().to_lowercase() == key)
-            .and_then(|e| e.youtube_id().map(str::to_owned))
+        {
+            if let Some(id) = entry.youtube_id() {
+                title_to_yt_id
+                    .entry(entry.title.trim().to_lowercase())
+                    .or_insert_with(|| id.to_owned());
+            }
+        }
+        if title_to_yt_id.is_empty() {
+            return enriched;
+        }
+        for song in &mut enriched {
+            if song.youtube_id().is_none()
+                && let Some(id) = title_to_yt_id.get(&song.title.trim().to_lowercase())
+            {
+                *song =
+                    std::mem::replace(song, Song::remote("", "", "", "")).with_yt_id(id.clone());
+            }
+        }
+        enriched
     }
 }
