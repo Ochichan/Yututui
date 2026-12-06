@@ -586,15 +586,12 @@ impl App {
                         self.dirty = true;
                         return Some(Vec::new());
                     }
-                    let transition =
-                        PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-                            .transition(PlaybackModeAction::SetStreaming(!self.autoplay_streaming));
-                    let Ok(transition) = transition else {
-                        self.show_streaming_repeat_conflict();
+                    let Some(transition) = self.apply_playback_mode(
+                        PlaybackModeAction::SetStreaming(!self.autoplay_streaming),
+                    ) else {
                         return Some(Vec::new());
                     };
                     let enabling = transition.state.autoplay_streaming;
-                    self.set_autoplay_streaming(enabling);
                     self.status.text = format!(
                         "{}: {}",
                         t!("Autoplay", "자동재생", "自動再生"),

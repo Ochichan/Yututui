@@ -196,6 +196,38 @@ impl App {
         (!title.is_empty()).then_some(title)
     }
 
+    /// Apply a repeat/autoplay request to the live modes through the core rule. A rejection
+    /// shows the matching conflict toast and changes nothing. Callers add their own status
+    /// text, persistence, and refill work.
+    pub(in crate::app) fn apply_playback_mode(
+        &mut self,
+        action: PlaybackModeAction,
+    ) -> Option<PlaybackModeTransition> {
+        let Ok(transition) =
+            PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming).transition(action)
+        else {
+            match action {
+                PlaybackModeAction::SetStreaming(_) => self.show_streaming_repeat_conflict(),
+                PlaybackModeAction::CycleRepeat | PlaybackModeAction::SetRepeat(_) => {
+                    self.show_repeat_streaming_conflict();
+                }
+            }
+            return None;
+        };
+        match action {
+            // Unconditional: turning autoplay off also cancels a pending recommendation.
+            PlaybackModeAction::SetStreaming(_) => {
+                self.set_autoplay_streaming(transition.state.autoplay_streaming);
+            }
+            PlaybackModeAction::CycleRepeat | PlaybackModeAction::SetRepeat(_) => {
+                if transition.changed {
+                    self.queue.repeat = transition.state.repeat;
+                }
+            }
+        }
+        Some(transition)
+    }
+
     /// Show the shared music-mode rejection used when a local or media-session
     /// control tries to enable repeat while autoplay streaming is active.
     pub(in crate::app) fn show_repeat_streaming_conflict(&mut self) {
@@ -875,13 +907,12 @@ impl App {
                 vec![self.save_playback_modes_cmd()]
             }
             Action::CycleRepeat => {
-                let transition = PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-                    .transition(PlaybackModeAction::CycleRepeat);
-                let Ok(transition) = transition else {
-                    self.show_repeat_streaming_conflict();
+                if self
+                    .apply_playback_mode(PlaybackModeAction::CycleRepeat)
+                    .is_none()
+                {
                     return Vec::new();
-                };
-                self.queue.repeat = transition.state.repeat;
+                }
                 self.dirty = true;
                 vec![self.save_playback_modes_cmd()]
             }

@@ -230,7 +230,7 @@ pub(crate) use sync_ui::{
 /// owner-neutral [`crate::streaming::plan_autoplay_refill`] planner.
 pub(crate) use crate::playback_policy::{
     AUTOPLAY_MAX_FAILURES, MAX_CONSECUTIVE_PLAY_ERRORS, PlaybackModeAction, PlaybackModeState,
-    STREAMING_FALLBACK_COUNT,
+    PlaybackModeTransition, STREAMING_FALLBACK_COUNT,
 };
 
 pub(in crate::app) use yututui_core::clock::Discontinuity;

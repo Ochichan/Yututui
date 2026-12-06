@@ -199,22 +199,15 @@ impl App {
                 )
             }
             RemoteCommand::CycleRepeat => {
-                let transition = PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-                    .transition(PlaybackModeAction::CycleRepeat);
-                let Ok(transition) = transition else {
-                    self.status.text = t!(
-                        "Can't use repeat while autoplay is on",
-                        "자동재생 중에는 반복을 켤 수 없어요",
-                        "自動再生中はリピートを使えません"
-                    )
-                    .to_owned();
-                    self.dirty = true;
+                if self
+                    .apply_playback_mode(PlaybackModeAction::CycleRepeat)
+                    .is_none()
+                {
                     return (
                         RemoteResponse::err("incompatible_playback_modes"),
                         Vec::new(),
                     );
-                };
-                self.queue.repeat = transition.state.repeat;
+                }
                 self.dirty = true;
                 (
                     RemoteResponse::status(self.status_snapshot()),
@@ -352,16 +345,15 @@ impl App {
             );
         }
         let on = state.resolve(self.autoplay_streaming);
-        let transition = PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-            .transition(PlaybackModeAction::SetStreaming(on));
-        let Ok(transition) = transition else {
-            self.show_streaming_repeat_conflict();
+        if self
+            .apply_playback_mode(PlaybackModeAction::SetStreaming(on))
+            .is_none()
+        {
             return (
                 RemoteResponse::err("incompatible_playback_modes"),
                 Vec::new(),
             );
-        };
-        self.set_autoplay_streaming(transition.state.autoplay_streaming);
+        }
         self.status.text = format!(
             "{}: {}",
             t!("Autoplay", "자동재생", "自動再生"),
@@ -851,7 +843,9 @@ mod tests {
         assert_eq!(app.streaming.consecutive_failures, 2);
         assert!(matches!(
             app.status.text.as_str(),
-            "Can't use repeat while autoplay is on" | "자동재생 중에는 반복을 켤 수 없어요"
+            "Can't use repeat while autoplay is on"
+                | "자동재생 중에는 반복을 켤 수 없어요"
+                | "自動再生中はリピートをオンにできません"
         ));
         assert!(app.dirty, "the localized rejection notice must redraw");
     }

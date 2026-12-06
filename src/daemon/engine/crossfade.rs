@@ -1,3 +1,5 @@
+use yututui_core::crossfade::OverlapPreGate;
+
 use super::transport::LoadCurrentIntent;
 use super::*;
 
@@ -90,7 +92,13 @@ impl DaemonEngine {
 
     pub(super) async fn advance_crossfade_if_due(&mut self, position: f64) -> Vec<EngineEffect> {
         let local_crossfade = self.crossfade.local_crossfade;
-        if self.playback.paused || local_crossfade.is_off() || self.playback.ab_loop.is_active() {
+        let gate = OverlapPreGate {
+            paused: self.playback.paused,
+            setting_off: local_crossfade.is_off(),
+            ab_loop_active: self.playback.ab_loop.is_active(),
+            video_overlay: false,
+        };
+        if !gate.open() {
             return Vec::new();
         }
         if !crate::crossfade::remaining_in_overlap_window(
