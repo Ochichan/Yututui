@@ -18,7 +18,7 @@ impl DaemonEngine {
         if self.loaded_video_id.is_none() {
             return RemoteResponse::err("nothing_playing");
         }
-        let position = self.playback.time_pos.unwrap_or(0.0);
+        let position = self.playback.time_pos().unwrap_or(0.0);
         let starts = self
             .loaded_chapters()
             .iter()

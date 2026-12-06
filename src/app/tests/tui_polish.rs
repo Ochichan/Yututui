@@ -546,8 +546,8 @@ fn seekbar_scrub_preview_shows_delta_chapter_and_sponsorblock_spans() {
     crate::i18n::set_language(crate::i18n::Language::English);
     let mut app = app_playing(2, 0);
     app.playback.duration = Some(300.0);
-    app.playback.time_pos = Some(40.0);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(40.0));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.playback.chapters = vec![
         crate::player::Chapter {
             title: "Intro".into(),
@@ -601,8 +601,8 @@ fn cjk_chapter_tag_truncates_by_display_width_not_char_count() {
     crate::i18n::set_language(crate::i18n::Language::Korean);
     let mut app = app_playing(2, 0);
     app.playback.duration = Some(300.0);
-    app.playback.time_pos = Some(10.0);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(10.0));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     // 20 Hangul syllables = 20 chars (< 24) but 40 terminal cells (> 24).
     let long_ko = "가나다라마바사아자차카타파하가나다라마바";
     app.playback.chapters = vec![crate::player::Chapter {

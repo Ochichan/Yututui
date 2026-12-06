@@ -94,7 +94,7 @@ fn chapter_jump_via_palette_seeks_and_bumps_position_epoch() {
         },
     ])));
 
-    let epoch_before = app.playback.position_epoch;
+    let epoch_before = app.playback.position_epoch();
     app.update(Msg::Key(ctrl_k()));
     // Empty query puts current-track chapters first.
     let top_category = app
@@ -118,8 +118,8 @@ fn chapter_jump_via_palette_seeks_and_bumps_position_epoch() {
         )
     }));
     admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(app.playback.position_epoch, epoch_before + 1);
-    assert_eq!(app.playback.time_pos, Some(1845.0));
+    assert_eq!(app.playback.position_epoch(), epoch_before + 1);
+    assert_eq!(app.playback.time_pos(), Some(1845.0));
 }
 
 #[test]

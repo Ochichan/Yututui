@@ -285,7 +285,7 @@ async fn shared_transport_commands_pin_position_epoch_cadence() {
 async fn accepted_seek_uses_fast_precision_and_one_epoch_in_both_owners() {
     let (mut app, mut engine) = hermetic_pair();
     app.install_seek_parity_state("b", 10.0, 180.0);
-    let app_epoch = app.playback.position_epoch;
+    let app_epoch = app.playback.position_epoch();
     let mut engine_player = engine.install_seek_parity_player("b", 10.0, 180.0);
     let (_, engine_epoch) = engine.seek_parity_projection();
 
@@ -322,10 +322,10 @@ async fn accepted_seek_uses_fast_precision_and_one_epoch_in_both_owners() {
         })
     ));
 
-    assert_eq!(app.playback.time_pos, Some(90.0));
+    assert_eq!(app.playback.time_pos(), Some(90.0));
     let (engine_position, engine_position_epoch) = engine.seek_parity_projection();
     assert_eq!(engine_position, Some(90.0));
-    assert_eq!(app.playback.position_epoch, app_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), app_epoch + 1);
     assert_eq!(engine_position_epoch, engine_epoch + 1);
     assert_parity("accepted fast seek", &app, &engine);
 }
@@ -422,7 +422,7 @@ async fn midtrack_source_recovery_trace_and_epoch_match_in_both_owners() {
     let (mut app, mut engine) = hermetic_pair();
     app.install_seek_parity_state("b", 90.5, 225.0);
     app.playback.paused = true;
-    let app_epoch = app.playback.position_epoch;
+    let app_epoch = app.playback.position_epoch();
     let mut engine_player = engine.install_seek_parity_player("b", 90.5, 225.0);
     assert!(
         engine
@@ -462,12 +462,12 @@ async fn midtrack_source_recovery_trace_and_epoch_match_in_both_owners() {
         app_request.transport_epoch.get(),
         engine_request.transport_epoch.get()
     );
-    assert_eq!(app.playback.time_pos, Some(90.5));
+    assert_eq!(app.playback.time_pos(), Some(90.5));
     let (engine_position, engine_position_epoch) = engine.seek_parity_projection();
     assert_eq!(engine_position, Some(90.5));
     assert!(app.playback.paused);
     assert!(engine_request.paused);
-    assert_eq!(app.playback.position_epoch, app_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), app_epoch + 1);
     assert_eq!(engine_position_epoch, engine_epoch + 1);
 }
 
@@ -495,7 +495,7 @@ async fn loaded_transport_loss_has_the_same_restore_trace_and_projection_in_both
     let (mut app, mut engine) = hermetic_pair();
     app.install_seek_parity_state("b", 42.0, 225.0);
     app.playback.paused = true;
-    let app_epoch = app.playback.position_epoch;
+    let app_epoch = app.playback.position_epoch();
 
     let old_engine_player = engine.install_seek_parity_player("b", 42.0, 225.0);
     assert!(
@@ -550,11 +550,11 @@ async fn loaded_transport_loss_has_the_same_restore_trace_and_projection_in_both
         "daemon recovery emitted an unexpected command after CyclePause"
     );
 
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     let (engine_position, engine_position_epoch) = engine.seek_parity_projection();
     assert_eq!(engine_position, None);
     assert!(app.playback.paused);
-    assert_eq!(app.playback.position_epoch, app_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), app_epoch + 1);
     assert_eq!(engine_position_epoch, engine_epoch + 1);
     assert_parity("loaded transport recovery", &app, &engine);
 }
@@ -564,7 +564,7 @@ async fn stopped_current_item_is_not_resurrected_by_late_transport_loss_in_eithe
     let (mut app, mut engine) = hermetic_pair();
     app.install_seek_parity_state("b", 42.0, 225.0);
     app.playback.paused = false;
-    let app_epoch = app.playback.position_epoch;
+    let app_epoch = app.playback.position_epoch();
 
     let mut engine_player = engine.install_seek_parity_player("b", 42.0, 225.0);
     assert!(
@@ -593,11 +593,11 @@ async fn stopped_current_item_is_not_resurrected_by_late_transport_loss_in_eithe
     ));
     assert!(engine_player.is_closed());
 
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     let (engine_position, engine_position_epoch) = engine.seek_parity_projection();
     assert_eq!(engine_position, None);
     assert!(app.playback.paused);
-    assert_eq!(app.playback.position_epoch, app_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), app_epoch + 1);
     assert_eq!(engine_position_epoch, engine_epoch + 1);
 
     let app_restore = app_transport_restore(&mut app, "late close after Stop");

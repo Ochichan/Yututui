@@ -255,7 +255,7 @@ fn radio_mode_busy_and_closed_preserve_the_complete_switch_for_retry() {
 
         let before_queue = serde_json::to_vec(&app.queue.snapshot()).unwrap();
         let before_rev = app.queue.rev();
-        let before_epoch = app.playback.position_epoch;
+        let before_epoch = app.playback.position_epoch();
         let before_theme = serde_json::to_vec(&app.theme).unwrap();
         let before_art_clear = app.art.force_clear_next_frame;
 
@@ -272,7 +272,7 @@ fn radio_mode_busy_and_closed_preserve_the_complete_switch_for_retry() {
             before_queue
         );
         assert_eq!(app.queue.rev(), before_rev);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert!(!app.playback.paused);
         assert!(app.streaming.pending);
         assert!(app.streaming.pending_rerank.is_some());
@@ -291,7 +291,7 @@ fn radio_mode_busy_and_closed_preserve_the_complete_switch_for_retry() {
             before_queue
         );
         assert_eq!(app.queue.rev(), before_rev);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert!(!app.playback.paused);
         assert!(app.streaming.pending);
         assert!(app.streaming.pending_rerank.is_some());
@@ -306,7 +306,7 @@ fn radio_mode_busy_and_closed_preserve_the_complete_switch_for_retry() {
         assert!(app.radio_mode.pending_radio_mode_confirm.is_none());
         assert!(app.queue.is_empty());
         assert!(app.playback.paused);
-        assert_eq!(app.playback.position_epoch, before_epoch + 1);
+        assert_eq!(app.playback.position_epoch(), before_epoch + 1);
         assert!(!app.streaming.pending);
         assert!(app.streaming.pending_rerank.is_none());
         assert_eq!(app.theme.preset, "dario");

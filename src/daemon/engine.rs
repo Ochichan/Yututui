@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use yututui_core::clock::{Discontinuity, PositionClock};
 
 use crate::api::ytmusic::YtMusicApi;
 use crate::api::{ApiEvent, Song};
@@ -228,13 +229,9 @@ struct PlayerRuntime {
 struct DaemonPlayback {
     paused: bool,
     volume: i64,
-    time_pos: Option<f64>,
-    /// When `time_pos` was last (re)based — the OS media session interpolates the live
-    /// position from this anchor while playing (rebased on pause/resume/seek too).
-    time_pos_at: Option<Instant>,
-    /// Bumped on every position discontinuity (seek / track (re)start) so the media
-    /// session re-announces the position; playback progress never bumps it.
-    position_epoch: u64,
+    /// Playhead, interpolation anchor, and media-session discontinuity epoch (see
+    /// [`yututui_core::clock::PositionClock`]).
+    clock: PositionClock,
     duration: Option<f64>,
     /// Live playback speed (session-scoped, seeded from config; MPRIS `Rate` writes it).
     speed: f64,
@@ -243,13 +240,32 @@ struct DaemonPlayback {
     ab_loop: yututui_core::ab_loop::AbLoopState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PositionEpochReason {
-    Seek,
-    TrackRestart,
-    SourceRecovery,
-    TransportRecovery,
-    IdleReset,
+impl DaemonPlayback {
+    fn time_pos(&self) -> Option<f64> {
+        self.clock.time_pos()
+    }
+
+    fn time_pos_at(&self) -> Option<Instant> {
+        self.clock.time_pos_at()
+    }
+
+    fn position_epoch(&self) -> u64 {
+        self.clock.epoch()
+    }
+
+    #[cfg(test)]
+    fn seed_time_pos(&mut self, time_pos: Option<f64>) {
+        let clock = self.clock;
+        self.clock
+            .set_raw(time_pos, clock.time_pos_at(), clock.epoch());
+    }
+
+    #[cfg(test)]
+    fn seed_time_pos_at(&mut self, time_pos_at: Option<Instant>) {
+        let clock = self.clock;
+        self.clock
+            .set_raw(clock.time_pos(), time_pos_at, clock.epoch());
+    }
 }
 
 impl DaemonEngine {
@@ -344,9 +360,7 @@ impl DaemonEngine {
             playback: DaemonPlayback {
                 paused: true,
                 volume: config.volume.clamp(0, VOLUME_MAX),
-                time_pos: None,
-                time_pos_at: None,
-                position_epoch: 0,
+                clock: PositionClock::default(),
                 duration: None,
                 speed: config.effective_speed(),
                 ab_loop: yututui_core::ab_loop::AbLoopState::Off,
@@ -453,7 +467,7 @@ impl DaemonEngine {
             _guard: None,
         });
         self.loaded_video_id = Some(video_id.to_owned());
-        self.playback.time_pos = Some(position);
+        self.playback.seed_time_pos(Some(position));
         self.playback.duration = Some(duration);
         rx
     }
@@ -472,7 +486,7 @@ impl DaemonEngine {
 
     #[cfg(test)]
     pub(crate) fn seek_parity_projection(&self) -> (Option<f64>, u64) {
-        (self.playback.time_pos, self.playback.position_epoch)
+        (self.playback.time_pos(), self.playback.position_epoch())
     }
 
     pub fn api_cookie(&self) -> Option<String> {
@@ -512,13 +526,10 @@ impl DaemonEngine {
             PlayerEvent::TimePos(t) => {
                 // Normalize at the mpv trust boundary (parity with the TUI reducer): a
                 // NaN/inf/negative time-pos must not reach the position clock or media session.
-                let prev_pos = self.playback.time_pos;
                 let t = crate::playback_policy::norm_position(t);
-                self.playback.time_pos = Some(t);
-                self.playback.time_pos_at = Some(Instant::now());
-                if self.playback.ab_loop.is_loop_wrap(prev_pos, t) {
-                    self.bump_position_epoch(PositionEpochReason::Seek);
-                }
+                self.playback
+                    .clock
+                    .observe_progress(t, Instant::now(), self.playback.ab_loop);
                 if t > 0.0 {
                     self.consecutive_play_errors = 0;
                     if let Some(song) = self.queue.current() {
@@ -544,7 +555,7 @@ impl DaemonEngine {
                 if self.playback.paused != paused {
                     // Rebase the position clock on pause/resume so a long pause never
                     // reads as elapsed progress to the OS media session.
-                    self.playback.time_pos_at = Some(Instant::now());
+                    self.playback.clock.rebase(Instant::now());
                 }
                 self.playback.paused = paused;
                 self.observe_listening_paused(paused);
@@ -613,7 +624,7 @@ impl DaemonEngine {
                     // generation, preserve the authoritative owner projection and use the actor
                     // position only before the owner has observed one.
                     self.handle_cache_emergency(
-                        self.playback.time_pos.unwrap_or(position_secs),
+                        self.playback.time_pos().unwrap_or(position_secs),
                         self.playback.paused,
                         reason,
                     )
@@ -704,12 +715,12 @@ impl DaemonEngine {
                 .collect(),
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
-            elapsed_ms: current.and(self.playback.time_pos).map(|pos| {
+            elapsed_ms: current.and(self.playback.time_pos()).map(|pos| {
                 // Interpolated to "now", mirroring the OS media-session clock, so the
                 // mini player's progress bar is fresh at every poll.
                 let mut pos = pos;
                 if !self.playback.paused
-                    && let Some(at) = self.playback.time_pos_at
+                    && let Some(at) = self.playback.time_pos_at()
                 {
                     pos += at.elapsed().as_secs_f64() * self.playback.speed;
                 }
@@ -724,7 +735,7 @@ impl DaemonEngine {
             is_live: current.is_some_and(|song| song.is_radio_station()),
             queue_rev: Some(self.queue.rev()),
             track_id: current.map(|song| crate::api::sanitize_provider_id(&song.video_id)),
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
             // Same current-track gate as the media snapshot below: stale art from the
             // previous track never rides a status reply.
             artwork: current.and_then(|song| {
@@ -773,9 +784,9 @@ impl DaemonEngine {
             paused: self.playback.paused,
             volume: self.playback.volume,
             speed_tenths: (self.playback.speed * 10.0).round() as u16,
-            elapsed_ms: cur.and(self.playback.time_pos).map(|mut pos| {
+            elapsed_ms: cur.and(self.playback.time_pos()).map(|mut pos| {
                 if !self.playback.paused
-                    && let Some(at) = self.playback.time_pos_at
+                    && let Some(at) = self.playback.time_pos_at()
                 {
                     pos += at.elapsed().as_secs_f64() * self.playback.speed;
                 }
@@ -787,14 +798,14 @@ impl DaemonEngine {
             duration_ms: cur
                 .and(self.playback.duration)
                 .map(|duration| (duration.max(0.0) * 1000.0) as u64),
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
             streaming: self.streaming_active(),
             radio_mode: self.last_mode == LastMode::Radio,
             stream_now_playing: None,
             chapter: cur.and_then(|_| {
                 crate::remote::publish::CoreChapter::at(
                     self.loaded_chapters(),
-                    self.playback.time_pos,
+                    self.playback.time_pos(),
                 )
             }),
             ab_loop: crate::remote::proto::AbLoopModel::from_state(self.playback.ab_loop),
@@ -1133,7 +1144,7 @@ impl DaemonEngine {
         }
         // Optimistic position + epoch bump so the OS media session re-announces the
         // discontinuity immediately; mpv confirms via its next time-pos report.
-        let mut target = (self.playback.time_pos.unwrap_or(0.0) + seconds).max(0.0);
+        let mut target = (self.playback.time_pos().unwrap_or(0.0) + seconds).max(0.0);
         if let Some(d) = self.playback.duration {
             target = target.min(d);
         }
@@ -1163,9 +1174,9 @@ impl DaemonEngine {
     /// Record a position discontinuity at `pos` (seek applied / track restarted).
     fn note_seek(&mut self, pos: f64) {
         self.source_recovery.supersede_transport();
-        self.playback.time_pos = Some(pos);
-        self.playback.time_pos_at = Some(Instant::now());
-        self.bump_position_epoch(PositionEpochReason::Seek);
+        self.playback
+            .clock
+            .jump(Discontinuity::Seek, Some(pos), Some(Instant::now()));
     }
 
     fn set_streaming(&mut self, state: ToggleState) -> (RemoteResponse, Vec<EngineEffect>) {
@@ -1417,16 +1428,11 @@ impl DaemonEngine {
 
     fn reset_idle_playback(&mut self) {
         self.playback.paused = true;
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::IdleReset);
+        self.playback
+            .clock
+            .jump(Discontinuity::IdleReset, None, None);
         self.playback.duration = None;
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
-    }
-
-    // INVARIANT(PLAY-EPOCH-001): every daemon position discontinuity bumps through this helper.
-    fn bump_position_epoch(&mut self, _reason: PositionEpochReason) {
-        self.playback.position_epoch = self.playback.position_epoch.wrapping_add(1);
     }
 
     /// Every caller is about to load a track, so this is where a pending heal re-pin respawns

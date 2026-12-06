@@ -161,9 +161,9 @@ impl App {
         let effects = self.snapshot_listening_progress();
         self.clear_listening_track();
         self.supersede_source_recovery();
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::PlaybackCleared);
+        self.playback
+            .clock
+            .jump(Discontinuity::PlaybackCleared, None, None);
         self.playback.duration = None;
         self.playback.paused = true;
         self.playback.stream_now_playing = None;

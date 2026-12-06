@@ -381,7 +381,7 @@ fn detected_selection_persists_only_after_correlated_success_without_position_ch
     app.config.audio.mpv.output = Some("coreaudio".to_owned());
     app.audio_devices.devices = vec![device("coreaudio/42", "Speakers")];
     open_audio_output_picker(&mut app);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
 
     let mut commands = app.request_audio_output_selection(
         Some("coreaudio/42".to_owned()),
@@ -400,7 +400,7 @@ fn detected_selection_persists_only_after_correlated_success_without_position_ch
     assert!(app.config.audio.mpv.output.is_none());
     assert!(app.config.audio.mpv.device_is_detected());
     assert!(app.overlays.audio_output_picker.is_none());
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert!(
         commands
             .iter()

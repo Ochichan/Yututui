@@ -208,8 +208,8 @@ fn tick_is_inert_without_an_armed_timer() {
 fn chapter_tag_and_seekbar_ticks_render_for_chaptered_tracks() {
     let mut app = App::new(100);
     app.playback.duration = Some(600.0);
-    app.playback.time_pos = Some(400.0);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(400.0));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.playback.chapters = vec![
         crate::player::Chapter {
             title: "Chapter One".into(),
@@ -253,7 +253,7 @@ fn sleep_countdown_renders_in_the_status_line() {
 fn chapter_jump_seeks_to_the_next_boundary_through_the_intent_path() {
     let mut app = App::new(100);
     app.playback.duration = Some(600.0);
-    app.playback.time_pos = Some(10.0);
+    app.playback.seed_time_pos(Some(10.0));
     app.playback.chapters = vec![
         crate::player::Chapter {
             title: "One".into(),
@@ -268,7 +268,7 @@ fn chapter_jump_seeks_to_the_next_boundary_through_the_intent_path() {
             start_secs: 300.0,
         },
     ];
-    let epoch_before = app.playback.position_epoch;
+    let epoch_before = app.playback.position_epoch();
     let mut cmds = app.jump_chapter(true);
     let intents = player_intent_commands(&cmds);
     assert_eq!(
@@ -283,7 +283,7 @@ fn chapter_jump_seeks_to_the_next_boundary_through_the_intent_path() {
     ));
     admit_player_transition(&mut app, &mut cmds);
     assert!(
-        app.playback.position_epoch > epoch_before,
+        app.playback.position_epoch() > epoch_before,
         "chapter seek bumps position_epoch through the central path"
     );
 

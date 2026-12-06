@@ -11,12 +11,12 @@ impl DaemonEngine {
 
     /// Latest normalized mpv clock without constructing the owned OS-media projection.
     pub fn media_position_update(&self) -> Option<(f64, Instant)> {
-        Some((self.playback.time_pos?, self.playback.time_pos_at?))
+        Some((self.playback.time_pos()?, self.playback.time_pos_at()?))
     }
 
     /// Monotonic discontinuity counter bumped on seeks (including SponsorBlock skips) and reloads.
     pub fn media_position_epoch(&self) -> u64 {
-        self.playback.position_epoch
+        self.playback.position_epoch()
     }
 
     /// Allocation-free fingerprint of every daemon field projected by [`Self::media_snapshot`],
@@ -30,7 +30,7 @@ impl DaemonEngine {
         self.loaded_video_id.is_some().hash(&mut hash);
         self.playback.volume.hash(&mut hash);
         self.playback.speed.to_bits().hash(&mut hash);
-        self.playback.position_epoch.hash(&mut hash);
+        self.playback.position_epoch().hash(&mut hash);
         self.playback.duration.map(f64::to_bits).hash(&mut hash);
         self.queue.shuffle.hash(&mut hash);
         match self.queue.repeat {

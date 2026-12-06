@@ -48,14 +48,14 @@ fn entering_a_segment_skips_once_and_reports_it() {
     }
     let mut cmds = app.update(PlayerMsg::TimePos(60.4));
     assert!(has_skip_intent(&cmds));
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(
         app.status.text,
         "Skipped a non-music segment (SponsorBlock)"
     );
-    assert_eq!(app.playback.time_pos, Some(90.0));
+    assert_eq!(app.playback.time_pos(), Some(90.0));
 
     assert!(!has_skip_intent(&app.update(PlayerMsg::TimePos(61.4))));
 }
@@ -93,7 +93,9 @@ fn a_seek_into_a_segment_plays_it() {
     app.install_sponsorblock_parity_state(&[(60.0, 90.0)]);
     assert!(!has_skip_intent(&app.update(PlayerMsg::TimePos(10.0))));
 
-    app.bump_position_epoch(PositionEpochReason::Seek);
+    app.playback
+        .clock
+        .mark_discontinuity(yututui_core::clock::Discontinuity::Seek);
     assert!(!has_skip_intent(&app.update(PlayerMsg::TimePos(70.0))));
     assert!(!has_skip_intent(&app.update(PlayerMsg::TimePos(71.0))));
 }

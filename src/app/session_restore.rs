@@ -110,9 +110,9 @@ impl App {
     }
 
     fn seed_restored_playback_state(&mut self) {
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::RestoreSession);
+        self.playback
+            .clock
+            .jump(Discontinuity::RestoreSession, None, None);
         self.playback.duration = None;
         self.playback.paused = true;
         self.playback.stream_now_playing = None;

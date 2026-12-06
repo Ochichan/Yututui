@@ -24,7 +24,7 @@ fn stale_radio_live_seek_is_rejected_before_resume_or_seek_reaches_player() {
     app.update(PlayerMsg::CacheTime(Some(200.0)));
     app.playback.paused = true;
     app.video.paused_audio = true;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
 
     app.queue.toggle_shuffle();
@@ -33,7 +33,7 @@ fn stale_radio_live_seek_is_rejected_before_resume_or_seek_reaches_player() {
     assert!(app.playback.paused);
     assert!(app.video.paused_audio);
     assert!(app.radio_resync_at.is_none());
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn stale_recorder_plan_is_rejected_before_stream_record_reaches_player() {
 fn stale_media_stop_is_rejected_before_stop_reaches_player() {
     let mut app = app_playing(2, 0);
     let loaded = app.prefetch.loaded_video_id.clone();
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let cmds = app.update(Msg::Media(crate::media::MediaCommand::Stop));
 
     app.queue.toggle_shuffle();
@@ -63,7 +63,7 @@ fn stale_media_stop_is_rejected_before_stop_reaches_player() {
 
     assert!(!app.playback.paused);
     assert_eq!(app.prefetch.loaded_video_id, loaded);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
 }
 
 #[test]

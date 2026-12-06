@@ -274,7 +274,7 @@ fn transport_restore_batch_is_ordered_and_rejected_without_a_visible_prefix() {
 #[test]
 fn rejected_player_intent_keeps_state_and_replies_with_correlated_busy() {
     let mut app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
     let intent = crate::app::PlayerIntent {
         commands: vec![PlayerCmd::interactive_seek(42.0)],
@@ -289,8 +289,8 @@ fn rejected_player_intent_keeps_state_and_replies_with_correlated_busy() {
     };
 
     assert!(settle_player_intent(&mut app, intent, Err(DeliveryError::Busy)).is_empty());
-    assert_eq!(app.playback.time_pos, None);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.time_pos(), None);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert!(app.status_visible(), "rejection status must arm its expiry");
     assert_eq!(app.status.kind, crate::app::StatusKind::Error);
     assert!(!app.status.text.is_empty());
@@ -465,7 +465,7 @@ fn rejected_mouse_seek_intent_clears_preview_without_committing_position() {
     };
 
     assert!(settle_player_intent(&mut app, *intent, Err(DeliveryError::Busy)).is_empty());
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     assert_eq!(app.seekbar_preview_target(), None);
     assert!(
         app.update(crate::app::Msg::MouseDrag { col: 25, row: 9 })
@@ -476,7 +476,7 @@ fn rejected_mouse_seek_intent_clears_preview_without_committing_position() {
 #[test]
 fn accepted_player_intent_commits_position_through_central_epoch_path() {
     let mut app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let intent = crate::app::PlayerIntent {
         commands: vec![PlayerCmd::interactive_seek(42.0)],
         commit: crate::app::PlayerCommit::Seek {
@@ -487,8 +487,8 @@ fn accepted_player_intent_commits_position_through_central_epoch_path() {
     };
 
     assert!(settle_player_intent(&mut app, intent, Ok(DeliveryReceipt::Deferred)).is_empty());
-    assert_eq!(app.playback.time_pos, Some(42.0));
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.time_pos(), Some(42.0));
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
 }
 
 #[test]

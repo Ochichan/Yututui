@@ -38,7 +38,7 @@ impl App {
     pub(in crate::app) fn sponsorblock_on_load(&mut self, song: &Song) -> Vec<Cmd> {
         self.playback
             .skip_policy
-            .on_load(self.playback.position_epoch);
+            .on_load(self.playback.position_epoch());
         if !self.sponsorblock_enabled() {
             return Vec::new();
         }
@@ -79,7 +79,7 @@ impl App {
         let Some(target) = self.playback.skip_policy.observe(Observation {
             position,
             duration: self.playback.duration,
-            epoch: self.playback.position_epoch,
+            epoch: self.playback.position_epoch(),
             track_id: track_id.as_deref(),
             blocked,
         }) else {
@@ -92,13 +92,14 @@ impl App {
         )
     }
 
-    /// Runs inside the admitted-intent turn; `update` bumps the epoch once right after, which
-    /// the policy must not read as a foreign discontinuity.
+    /// Runs inside the admitted-intent turn. The skip's own epoch bump is announced to the
+    /// policy first, so it is not read as a foreign discontinuity.
     pub(in crate::app) fn commit_sponsorblock_skip(&mut self, target: f64) {
         self.supersede_source_recovery();
-        self.playback.time_pos = Some(target);
-        self.playback.time_pos_at = Some(Instant::now());
         self.playback.skip_policy.skip_committed();
+        self.playback
+            .clock
+            .jump(Discontinuity::Seek, Some(target), Some(Instant::now()));
         self.set_status_info(t!(
             "Skipped a non-music segment (SponsorBlock)",
             "음악이 아닌 구간을 건너뛰었습니다 (SponsorBlock)",
@@ -119,7 +120,7 @@ impl App {
             .expect("eligible loaded track");
         self.playback
             .skip_policy
-            .on_load(self.playback.position_epoch);
+            .on_load(self.playback.position_epoch());
         self.playback
             .skip_policy
             .set_segments(id, crate::sponsorblock::sanitize(segments, None));

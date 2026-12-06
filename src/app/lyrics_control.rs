@@ -114,12 +114,12 @@ impl App {
     /// Interpolate the transport position from its last mpv report without consulting animation
     /// settings. Paused playback uses the reported base exactly.
     pub(in crate::app) fn interpolated_lyrics_position_at(&self, now: Instant) -> Option<f64> {
-        let mut position = self.playback.time_pos?;
+        let mut position = self.playback.time_pos()?;
         if !position.is_finite() {
             return None;
         }
         if !self.playback.paused {
-            let anchor = self.playback.time_pos_at?;
+            let anchor = self.playback.time_pos_at()?;
             let speed = self.playback.speed;
             if !speed.is_finite() || speed < 0.0 {
                 return None;
@@ -178,8 +178,8 @@ impl App {
             && !self.playback.paused
             && self.playback.speed.is_finite()
             && self.playback.speed > 0.0
-            && self.playback.time_pos.is_some_and(f64::is_finite)
-            && self.playback.time_pos_at.is_some()
+            && self.playback.time_pos().is_some_and(f64::is_finite)
+            && self.playback.time_pos_at().is_some()
             && self
                 .playback
                 .duration
@@ -289,8 +289,8 @@ mod tests {
         app.prefetch.loaded_video_id = Some("vid-1".to_owned());
         app.playback.paused = false;
         app.playback.speed = speed;
-        app.playback.time_pos = Some(pos);
-        app.playback.time_pos_at = Some(now);
+        app.playback.seed_time_pos(Some(pos));
+        app.playback.seed_time_pos_at(Some(now));
         app.playback.duration = Some(180.0);
         app.lyrics.visible = true;
         app.lyrics.track = Some(TrackLyrics {
@@ -348,8 +348,8 @@ mod tests {
 
         // Seeking onto duplicate timestamp 10.0s advances active_index to the last duplicate (2)
         // and schedules the 20.0s line (10.0s away), never spinning on duplicates.
-        app.playback.time_pos = Some(10.0);
-        app.playback.time_pos_at = Some(t0);
+        app.playback.seed_time_pos(Some(10.0));
+        app.playback.seed_time_pos_at(Some(t0));
         app.refresh_lyrics_active_at(t0);
         assert_eq!(app.lyrics.active_index, Some(2));
         let d_dup = app
@@ -367,8 +367,8 @@ mod tests {
         assert_eq!(app.next_lyrics_deadline_at(t_late), None);
 
         // Pausing parks immediately even before the final line.
-        app.playback.time_pos = Some(6.0);
-        app.playback.time_pos_at = Some(t0);
+        app.playback.seed_time_pos(Some(6.0));
+        app.playback.seed_time_pos_at(Some(t0));
         app.refresh_lyrics_active_at(t0);
         app.playback.paused = true;
         assert_eq!(app.next_lyrics_deadline_at(t0), None);

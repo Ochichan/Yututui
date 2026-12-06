@@ -214,7 +214,7 @@ pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, an
     };
     let (ratio, label_width) = if app.current_is_radio_stream() {
         let (ratio, label) = format::radio_seekbar(
-            app.playback.time_pos,
+            app.playback.time_pos(),
             app.radio_behind_secs(),
             app.radio_live_synced(),
         );
@@ -229,7 +229,7 @@ pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, an
         (ratio, w)
     } else {
         let preview = app.seekbar_preview_target();
-        let shown_position = preview.or(app.playback.time_pos);
+        let shown_position = preview.or(app.playback.time_pos());
         let raw = format::seekbar_ratio(shown_position, app.playback.duration);
         let ratio = if animated && preview.is_none() {
             crate::ui::anim::smooth_seek_ratio(app, raw)
@@ -238,7 +238,7 @@ pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, an
         };
         let w = if preview.is_none() {
             let mut label = StackStr::<32>::new();
-            format::write_seekbar_label(app.playback.time_pos, app.playback.duration, &mut label);
+            format::write_seekbar_label(app.playback.time_pos(), app.playback.duration, &mut label);
             render_seekbar_gauge(
                 frame.buffer_mut(),
                 area,
@@ -910,7 +910,7 @@ mod tests {
                 (Some(100.0), Some(300.0)),
                 (None, None),
             ] {
-                app.playback.time_pos = pos;
+                app.playback.seed_time_pos(pos);
                 app.playback.cache_time = edge;
                 app.playback.cache_time_at = edge.map(|_| std::time::Instant::now());
                 let total: usize = status_line_parts(&app, "    ", false, true)

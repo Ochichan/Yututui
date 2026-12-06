@@ -80,15 +80,10 @@ impl App {
             // Text unchanged this turn — keep the color the still-showing message already had.
             self.status.kind = kind_before;
         }
-        // Media-session position clock, kept centrally so no seek/pause site can forget it:
-        // any seek command emitted this turn is a position discontinuity (bump the epoch so
-        // the OS session re-announces the position), and any pause/resume flip rebases the
-        // interpolation anchor so a long pause never reads as elapsed progress.
-        if admitted_seek {
-            self.bump_position_epoch(PositionEpochReason::Seek);
-        }
+        // Any pause/resume flip this turn rebases the interpolation anchor so a long pause never
+        // reads as elapsed progress. Seek commits announce their own discontinuity.
         if self.playback.paused != paused_before {
-            self.playback.time_pos_at = Some(Instant::now());
+            self.playback.clock.rebase(Instant::now());
         }
         // Reconcile after admission and navigation, but before animation diffing so the renderer
         // and lyric flash observe the same stored row. This is also the first point where a real
@@ -221,14 +216,10 @@ impl App {
             PlayerMsg::TimePos(t) => {
                 // Normalize at the mpv trust boundary: a NaN/inf/negative time-pos must not
                 // reach the interpolation clock, the OS media session, or the seekbar gauge.
-                let prev_pos = self.playback.time_pos;
                 let t = crate::playback_policy::norm_position(t);
-                let now = Instant::now();
-                self.playback.time_pos = Some(t);
-                self.playback.time_pos_at = Some(now);
-                if self.playback.ab_loop.is_loop_wrap(prev_pos, t) {
-                    self.bump_position_epoch(PositionEpochReason::Seek);
-                }
+                self.playback
+                    .clock
+                    .observe_progress(t, Instant::now(), self.playback.ab_loop);
                 // Real progress means the current track opened and is playing, so the
                 // auto-skip streak is broken — clear it.
                 if t > 0.0 {

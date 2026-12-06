@@ -106,6 +106,30 @@ impl AbLoopState {
             && prev - next_pos >= LOOP_WRAP_BACKWARD_EPSILON_SECS
     }
 
+    /// Admit `action` against the owner's playback facts. `Ok(None)` means a `Clear` while the
+    /// loop is already off: nothing to send. `Clear` never needs a loaded track, so owners can
+    /// always turn a stale loop off.
+    pub fn plan(
+        self,
+        action: AbLoopAction,
+        ctx: AbLoopContext,
+    ) -> Result<Option<AbLoopTransition>, AbLoopRefusal> {
+        if matches!(action, AbLoopAction::Clear) {
+            return Ok(self.is_set().then_some(AbLoopTransition {
+                state: Self::Off,
+                seek_to: None,
+            }));
+        }
+        if !ctx.track_loaded {
+            return Err(AbLoopRefusal::NothingPlaying);
+        }
+        if ctx.live_radio {
+            return Err(AbLoopRefusal::NotSeekable);
+        }
+        self.transition(action, ctx.position, ctx.duration)
+            .map(Some)
+    }
+
     /// Compute the next loop state and whether the owner should also seek back to A.
     pub fn transition(
         self,
@@ -161,6 +185,18 @@ impl AbLoopState {
             }
         }
     }
+}
+
+/// Owner playback facts an A–B loop action is admitted against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AbLoopContext {
+    /// A current queue entry exists and its media is loaded into the player.
+    pub track_loaded: bool,
+    /// The current entry is a live radio station, which has no stable timeline.
+    pub live_radio: bool,
+    /// Last reported playhead (0.0 when unknown).
+    pub position: f64,
+    pub duration: Option<f64>,
 }
 
 /// Pure result of an accepted A–B loop action.
@@ -230,6 +266,67 @@ fn secs_to_ms(secs: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ctx(position: f64) -> AbLoopContext {
+        AbLoopContext {
+            track_loaded: true,
+            live_radio: false,
+            position,
+            duration: Some(180.0),
+        }
+    }
+
+    #[test]
+    fn plan_clear_skips_preconditions_and_is_idempotent() {
+        let unloaded = AbLoopContext {
+            track_loaded: false,
+            live_radio: true,
+            ..ctx(0.0)
+        };
+        assert_eq!(
+            AbLoopState::Off.plan(AbLoopAction::Clear, unloaded),
+            Ok(None)
+        );
+        let active = AbLoopState::Active {
+            a_secs: 1.0,
+            b_secs: 5.0,
+        };
+        assert_eq!(
+            active.plan(AbLoopAction::Clear, unloaded),
+            Ok(Some(AbLoopTransition {
+                state: AbLoopState::Off,
+                seek_to: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn plan_refuses_unloaded_before_live_radio() {
+        let neither = AbLoopContext {
+            track_loaded: false,
+            live_radio: true,
+            ..ctx(3.0)
+        };
+        assert_eq!(
+            AbLoopState::Off.plan(AbLoopAction::Cycle, neither),
+            Err(AbLoopRefusal::NothingPlaying)
+        );
+        let radio = AbLoopContext {
+            live_radio: true,
+            ..ctx(3.0)
+        };
+        assert_eq!(
+            AbLoopState::Off.plan(AbLoopAction::Cycle, radio),
+            Err(AbLoopRefusal::NotSeekable)
+        );
+        assert_eq!(
+            AbLoopState::Off.plan(AbLoopAction::Cycle, ctx(3.0)),
+            Ok(Some(AbLoopTransition {
+                state: AbLoopState::PointA { a_secs: 3.0 },
+                seek_to: None,
+            }))
+        );
+    }
 
     #[test]
     fn cycle_progresses_off_to_a_to_active_to_off() {

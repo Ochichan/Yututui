@@ -69,9 +69,7 @@ pub(in crate::daemon) fn engine_with_queue(ids: &[&str]) -> DaemonEngine {
         playback: DaemonPlayback {
             paused: true,
             volume: 50,
-            time_pos: None,
-            time_pos_at: None,
-            position_epoch: 0,
+            clock: yututui_core::clock::PositionClock::default(),
             duration: None,
             speed: 1.0,
             ab_loop: yututui_core::ab_loop::AbLoopState::Off,
@@ -184,7 +182,7 @@ fn status_distinguishes_unknown_duration_from_genuine_live_stream() {
     assert!(!unknown.is_live);
     assert_eq!(unknown.queue_rev, Some(engine.queue.rev()));
     assert_eq!(unknown.track_id.as_deref(), Some("loading"));
-    assert_eq!(unknown.position_epoch, engine.playback.position_epoch);
+    assert_eq!(unknown.position_epoch, engine.playback.position_epoch());
 
     let mut live_engine = engine_with_queue(&[]);
     live_engine.queue.set(vec![radio_station("station")], 0);
@@ -193,7 +191,7 @@ fn status_distinguishes_unknown_duration_from_genuine_live_stream() {
     assert!(live.is_live);
     assert_eq!(live.queue_rev, Some(live_engine.queue.rev()));
     assert_eq!(live.track_id.as_deref(), Some("station"));
-    assert_eq!(live.position_epoch, live_engine.playback.position_epoch);
+    assert_eq!(live.position_epoch, live_engine.playback.position_epoch());
 }
 
 #[tokio::test]
@@ -286,7 +284,7 @@ fn one_shot_status_exposes_only_privacy_safe_daemon_cache_runtime_diagnostics() 
 #[tokio::test]
 async fn player_events_normalize_transport_state_without_player_runtime() {
     let mut engine = engine_with_queue(&["seed"]);
-    let epoch = engine.playback.position_epoch;
+    let epoch = engine.playback.position_epoch();
 
     assert!(
         engine
@@ -294,9 +292,10 @@ async fn player_events_normalize_transport_state_without_player_runtime() {
             .await
             .is_empty()
     );
-    assert_eq!(engine.playback.time_pos, Some(0.0));
+    assert_eq!(engine.playback.time_pos(), Some(0.0));
     assert_eq!(
-        engine.playback.position_epoch, epoch,
+        engine.playback.position_epoch(),
+        epoch,
         "ordinary progress must not masquerade as a seek discontinuity"
     );
     engine
@@ -305,7 +304,7 @@ async fn player_events_normalize_transport_state_without_player_runtime() {
     assert_eq!(engine.playback.duration, Some(0.0));
     engine.handle_player_event(PlayerEvent::Paused(false)).await;
     assert!(!engine.playback.paused);
-    assert!(engine.playback.time_pos_at.is_some());
+    assert!(engine.playback.time_pos_at().is_some());
     engine
         .handle_player_event(PlayerEvent::Volume(f64::INFINITY))
         .await;
@@ -318,7 +317,7 @@ async fn player_events_normalize_transport_state_without_player_runtime() {
     engine
         .handle_player_event(PlayerEvent::CacheTime(None))
         .await;
-    assert_eq!(engine.playback.position_epoch, epoch);
+    assert_eq!(engine.playback.position_epoch(), epoch);
     engine
         .handle_player_event(PlayerEvent::AudioCodec(Some("aac".to_owned())))
         .await;
@@ -333,7 +332,7 @@ async fn terminal_eof_stops_the_player_without_discarding_selected_metadata() {
     let mut player_rx = install_accepting_player(&mut engine);
     engine.loaded_video_id = Some("seed".to_owned());
     engine.playback.paused = false;
-    engine.playback.time_pos = Some(180.0);
+    engine.playback.seed_time_pos(Some(180.0));
     engine.playback.duration = Some(180.0);
 
     let effects = engine.handle_player_event(PlayerEvent::Eof).await;
@@ -348,7 +347,7 @@ async fn terminal_eof_stops_the_player_without_discarding_selected_metadata() {
     );
     assert_eq!(engine.status().title.as_deref(), Some("title-seed"));
     assert!(engine.playback.paused);
-    assert_eq!(engine.playback.time_pos, None);
+    assert_eq!(engine.playback.time_pos(), None);
 }
 
 #[tokio::test]
@@ -357,8 +356,8 @@ async fn media_commands_and_snapshot_mutate_only_supported_headless_state() {
     let _player_rx = install_accepting_player(&mut engine);
     engine.loaded_video_id = Some("seed".to_owned());
     engine.playback.paused = false;
-    engine.playback.time_pos = Some(10.0);
-    engine.playback.time_pos_at = Some(Instant::now());
+    engine.playback.seed_time_pos(Some(10.0));
+    engine.playback.seed_time_pos_at(Some(Instant::now()));
     engine.playback.duration = Some(100.0);
     engine.set_media_art(crate::media::artwork::MediaArtworkReady {
         key: "seed".to_owned(),
@@ -383,15 +382,15 @@ async fn media_commands_and_snapshot_mutate_only_supported_headless_state() {
         .handle_media(crate::media::MediaCommand::SeekBy(5.0))
         .await;
     assert!(effects.is_empty());
-    assert_eq!(engine.playback.time_pos, Some(15.0));
-    let epoch_after_seek = engine.playback.position_epoch;
+    assert_eq!(engine.playback.time_pos(), Some(15.0));
+    let epoch_after_seek = engine.playback.position_epoch();
 
     let (_, effects) = engine
         .handle_media(crate::media::MediaCommand::SeekTo(150.0))
         .await;
     assert!(effects.is_empty());
-    assert_eq!(engine.playback.position_epoch, epoch_after_seek);
-    assert_eq!(engine.playback.time_pos, Some(15.0));
+    assert_eq!(engine.playback.position_epoch(), epoch_after_seek);
+    assert_eq!(engine.playback.time_pos(), Some(15.0));
 
     let (_, effects) = engine
         .handle_media(crate::media::MediaCommand::SetVolume(0.37))
@@ -435,12 +434,17 @@ fn status_core_view_and_media_snapshot_share_current_track_projection() {
     engine.loaded_video_id = Some("seed".to_owned());
     engine.playback.paused = false;
     engine.playback.volume = 73;
-    engine.playback.time_pos = Some(4.0);
-    engine.playback.time_pos_at = Some(Instant::now() - Duration::from_millis(5));
+    engine.playback.seed_time_pos(Some(4.0));
+    engine
+        .playback
+        .seed_time_pos_at(Some(Instant::now() - Duration::from_millis(5)));
     engine.playback.duration = Some(123.0);
     engine.playback.speed = 1.5;
     for _ in 0..7 {
-        engine.bump_position_epoch(PositionEpochReason::Seek);
+        engine
+            .playback
+            .clock
+            .mark_discontinuity(yututui_core::clock::Discontinuity::Seek);
     }
     engine.streaming = true;
     engine.queue.set_shuffle(true);
@@ -623,7 +627,7 @@ async fn media_commands_ignore_invalid_or_disabled_operations() {
     let _player_rx = install_accepting_player(&mut engine);
     engine.loaded_video_id = Some("seed".to_owned());
     engine.playback.paused = false;
-    engine.playback.time_pos = Some(5.0);
+    engine.playback.seed_time_pos(Some(5.0));
     engine.playback.duration = Some(60.0);
 
     for cmd in [
@@ -636,8 +640,8 @@ async fn media_commands_ignore_invalid_or_disabled_operations() {
         assert!(!shutdown);
         assert!(effects.is_empty());
     }
-    assert_eq!(engine.playback.time_pos, Some(5.0));
-    let epoch = engine.playback.position_epoch;
+    assert_eq!(engine.playback.time_pos(), Some(5.0));
+    let epoch = engine.playback.position_epoch();
 
     let (shutdown, effects) = engine
         .handle_media(crate::media::MediaCommand::SetRate(0.0))
@@ -645,7 +649,7 @@ async fn media_commands_ignore_invalid_or_disabled_operations() {
     assert!(!shutdown);
     assert!(effects.is_empty());
     assert!(engine.playback.paused);
-    assert_eq!(engine.playback.position_epoch, epoch);
+    assert_eq!(engine.playback.position_epoch(), epoch);
 
     let generation = engine
         .handle_transport_closed("queued before media quit".to_owned())
@@ -701,7 +705,7 @@ fn session_event_bias_caps_and_classifies_recent_skips() {
     assert!(bias.get("skip-a").copied().unwrap_or_default() < 0.0);
     assert!(bias.get("skip-b").copied().unwrap_or_default() < 0.0);
 
-    engine.playback.time_pos = Some(15.0);
+    engine.playback.seed_time_pos(Some(15.0));
     engine.playback.duration = Some(60.0);
     assert!((engine.playback_completion() - 0.25).abs() < f32::EPSILON);
     engine.playback.duration = None;
@@ -776,7 +780,7 @@ async fn remote_seek_to_is_clamped_when_duration_unknown() {
     assert!(resp.ok);
     // The absurd target is capped at the day ceiling, not passed through to mpv.
     assert_eq!(
-        engine.playback.time_pos,
+        engine.playback.time_pos(),
         Some(crate::playback_policy::MAX_SEEK_SECONDS)
     );
 }
@@ -1248,7 +1252,7 @@ async fn load_retry_guard_resets_once_the_track_plays_and_skips_midtrack_failure
     engine.handle_player_event(PlayerEvent::TimePos(1.0)).await;
     assert!(engine.load_retry.attempted.is_empty());
 
-    engine.playback.time_pos = Some(30.0);
+    engine.playback.seed_time_pos(Some(30.0));
     engine.loaded_video_id = None; // keep source recovery out of the way
     let effects = engine.handle_player_event(generic_load_failure()).await;
     assert!(

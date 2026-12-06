@@ -233,16 +233,7 @@ pub(crate) use crate::playback_policy::{
     STREAMING_FALLBACK_COUNT,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum PositionEpochReason {
-    RestoreSession,
-    Seek,
-    TrackRestart,
-    SourceRecovery,
-    TransportRecovery,
-    PlaybackCleared,
-    Stop,
-}
+pub(in crate::app) use yututui_core::clock::Discontinuity;
 /// How many ordered session outcomes (plays/skips/likes/dislikes) to retain for the DJ Gem
 /// reranker's recovery context. Small: the model only needs the recent arc.
 const SESSION_EVENTS_CAP: usize = 20;
@@ -520,13 +511,6 @@ pub struct App {
     /// the mechanism detected at startup; when that is `None` the zoom actions explain
     /// themselves in a toast instead of silently doing nothing.
     pub zoom: crate::zoom::ZoomHandle,
-}
-
-impl App {
-    // INVARIANT(PLAY-EPOCH-001): every position discontinuity bumps through this helper.
-    pub(in crate::app) fn bump_position_epoch(&mut self, _reason: PositionEpochReason) {
-        self.playback.position_epoch = self.playback.position_epoch.wrapping_add(1);
-    }
 }
 
 #[cfg(test)]

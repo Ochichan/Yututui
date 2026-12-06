@@ -33,7 +33,7 @@ fn player_b_key_cycles_ab_loop_and_renders_status_and_seekbar_markers() {
     );
 
     // Move to 2:20 (140s, outside the centered timestamp label) and press `b` again -> Active [30s, 140s].
-    app.playback.time_pos = Some(140.0);
+    app.playback.seed_time_pos(Some(140.0));
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(
@@ -83,7 +83,7 @@ fn track_change_clears_active_ab_loop_and_emits_mpv_reset() {
 
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
-    app.playback.time_pos = Some(60.0);
+    app.playback.seed_time_pos(Some(60.0));
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
     assert!(app.ab_loop().is_active());
@@ -121,7 +121,7 @@ fn ab_loop_markers_win_over_chapter_ticks_and_reapply_on_transport_recovery() {
 
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
-    app.playback.time_pos = Some(140.0);
+    app.playback.seed_time_pos(Some(140.0));
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
 

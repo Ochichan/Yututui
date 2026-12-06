@@ -730,7 +730,7 @@ fn media_stop_clears_radio_recording_and_video_pause_latch() {
     app.playback.paused = false;
     app.video.paused_audio = true;
 
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let mut cmds = app.update(Msg::Media(crate::media::MediaCommand::Stop));
 
     assert!(!app.playback.paused, "Stop waits for player admission");
@@ -757,7 +757,7 @@ fn media_stop_clears_radio_recording_and_video_pause_latch() {
 
     admit_player_transition(&mut app, &mut cmds);
     assert!(app.playback.paused);
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert!(app.prefetch.loaded_video_id.is_none());
     assert!(!app.video.paused_audio);
     assert!(app.recorder.current.is_none());
@@ -774,10 +774,11 @@ fn rejected_media_stop_preserves_playback_video_and_recorder_state() {
         feed_title(&mut app, "B - Two");
         backdate_current(&mut app, 60);
         app.playback.paused = false;
-        app.playback.time_pos = Some(23.0);
-        app.playback.time_pos_at = Some(std::time::Instant::now());
+        app.playback.seed_time_pos(Some(23.0));
+        app.playback
+            .seed_time_pos_at(Some(std::time::Instant::now()));
         app.video.paused_audio = true;
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let loaded = app.prefetch.loaded_video_id.clone();
         let current_id = app.recorder.current.as_ref().expect("segment open").id;
         let temp_seq = app.recorder.temp_seq;
@@ -787,8 +788,8 @@ fn rejected_media_stop_preserves_playback_video_and_recorder_state() {
         assert!(reject_player_transition(&mut app, cmds, error).is_empty());
 
         assert!(!app.playback.paused);
-        assert_eq!(app.playback.time_pos, Some(23.0));
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.time_pos(), Some(23.0));
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert_eq!(app.prefetch.loaded_video_id, loaded);
         assert!(app.video.paused_audio);
         assert_eq!(

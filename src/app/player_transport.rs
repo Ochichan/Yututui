@@ -35,7 +35,7 @@ impl App {
             })];
         }
         self.recover_cache_emergency(
-            self.playback.time_pos.unwrap_or(0.0),
+            self.playback.time_pos().unwrap_or(0.0),
             self.playback.paused,
             reason,
         )
@@ -60,14 +60,14 @@ impl App {
         // the narrow startup window in which the owner has not observed any position yet.
         let position_secs = self
             .playback
-            .time_pos
+            .time_pos()
             .map(crate::playback_policy::norm_position)
             .unwrap_or_else(|| crate::playback_policy::norm_position(position_secs));
         let paused = self.playback.paused;
 
-        self.playback.time_pos = Some(position_secs);
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::TransportRecovery);
+        self.playback
+            .clock
+            .jump(Discontinuity::TransportRecovery, Some(position_secs), None);
         self.playback.duration = None;
         self.playback.paused = paused;
         self.playback.stream_now_playing = None;
@@ -140,9 +140,9 @@ impl App {
         let reason = crate::util::sanitize::sanitize_error_text(reason);
         let was_paused = self.playback.paused;
 
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::TransportRecovery);
+        self.playback
+            .clock
+            .jump(Discontinuity::TransportRecovery, None, None);
         self.playback.duration = None;
         self.playback.paused = was_paused;
         self.playback.stream_now_playing = None;

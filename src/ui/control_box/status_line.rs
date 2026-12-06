@@ -843,11 +843,11 @@ fn push_ab_loop_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, m
 /// (`+0:15` / `-0:22`) and the destination chapter name whenever they fit inside `width`.
 pub(super) fn seekbar_label(app: &App, preview: Option<f64>, width: u16) -> String {
     let Some(target) = preview else {
-        return crate::util::format::seekbar_label(app.playback.time_pos, app.playback.duration);
+        return crate::util::format::seekbar_label(app.playback.time_pos(), app.playback.duration);
     };
     let mut label = crate::util::format::seekbar_label(Some(target), app.playback.duration);
     let budget = usize::from(width.saturating_sub(2));
-    if let Some(current) = app.playback.time_pos {
+    if let Some(current) = app.playback.time_pos() {
         let delta_secs = (target - current).round() as i64;
         if delta_secs != 0 {
             let sign = if delta_secs > 0 { '+' } else { '-' };

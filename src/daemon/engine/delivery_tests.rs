@@ -15,9 +15,9 @@ async fn rejected_transport_commands_do_not_commit_optimistic_state() {
     engine.loaded_video_id = Some("seed".to_owned());
     engine.playback.paused = false;
     engine.playback.volume = 40;
-    engine.playback.time_pos = Some(12.0);
+    engine.playback.seed_time_pos(Some(12.0));
     engine.playback.duration = Some(90.0);
-    let epoch = engine.playback.position_epoch;
+    let epoch = engine.playback.position_epoch();
     install_closed_player(&mut engine);
 
     for command in [
@@ -34,8 +34,8 @@ async fn rejected_transport_commands_do_not_commit_optimistic_state() {
 
     assert!(!engine.playback.paused);
     assert_eq!(engine.playback.volume, 40);
-    assert_eq!(engine.playback.time_pos, Some(12.0));
-    assert_eq!(engine.playback.position_epoch, epoch);
+    assert_eq!(engine.playback.time_pos(), Some(12.0));
+    assert_eq!(engine.playback.position_epoch(), epoch);
 }
 
 #[tokio::test]
@@ -61,12 +61,12 @@ async fn rejected_next_restores_queue_and_does_not_record_outgoing_side_effects(
     let mut engine = super::tests::engine_with_queue(&["current", "next"]);
     engine.loaded_video_id = Some("current".to_owned());
     engine.playback.paused = false;
-    engine.playback.time_pos = Some(5.0);
+    engine.playback.seed_time_pos(Some(5.0));
     engine.playback.duration = Some(100.0);
     install_closed_player(&mut engine);
 
     let before_queue = engine.queue.snapshot();
-    let before_epoch = engine.playback.position_epoch;
+    let before_epoch = engine.playback.position_epoch();
     let before_history = engine.library.history.len();
     let before_sessions = engine.session_events.len();
     let before_play_count = engine.signals.play_count("current");
@@ -88,7 +88,7 @@ async fn rejected_next_restores_queue_and_does_not_record_outgoing_side_effects(
     assert_eq!(after_queue.shuffle, before_queue.shuffle);
     assert_eq!(after_queue.repeat, before_queue.repeat);
     assert_eq!(engine.loaded_video_id.as_deref(), Some("current"));
-    assert_eq!(engine.playback.position_epoch, before_epoch);
+    assert_eq!(engine.playback.position_epoch(), before_epoch);
     assert_eq!(engine.library.history.len(), before_history);
     assert_eq!(engine.session_events.len(), before_sessions);
     assert_eq!(engine.signals.play_count("current"), before_play_count);
@@ -98,14 +98,14 @@ async fn rejected_next_restores_queue_and_does_not_record_outgoing_side_effects(
 #[test]
 fn rejected_load_does_not_advance_epoch_history_or_loaded_track() {
     let mut engine = super::tests::engine_with_queue(&["seed"]);
-    let epoch = engine.playback.position_epoch;
+    let epoch = engine.playback.position_epoch();
     let history_len = engine.library.history.len();
     install_closed_player(&mut engine);
 
     assert!(engine.load_current_loaded().is_err());
     assert_eq!(engine.loaded_video_id, None);
     assert!(engine.playback.paused);
-    assert_eq!(engine.playback.position_epoch, epoch);
+    assert_eq!(engine.playback.position_epoch(), epoch);
     assert_eq!(engine.library.history.len(), history_len);
 }
 

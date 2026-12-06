@@ -29,7 +29,7 @@ impl DaemonEngine {
     pub(super) fn sponsorblock_on_load(&mut self, song: &Song) {
         self.sponsorblock
             .policy
-            .on_load(self.playback.position_epoch);
+            .on_load(self.playback.position_epoch());
         self.sponsorblock.request = None;
         if self.sponsorblock_enabled()
             && let Some(id) = eligible_id(song)
@@ -68,7 +68,7 @@ impl DaemonEngine {
         let Some(target) = self.sponsorblock.policy.observe(Observation {
             position,
             duration: self.playback.duration,
-            epoch: self.playback.position_epoch,
+            epoch: self.playback.position_epoch(),
             track_id: track_id.as_deref(),
             blocked,
         }) else {
@@ -98,7 +98,7 @@ impl DaemonEngine {
             .expect("eligible loaded track");
         self.sponsorblock
             .policy
-            .on_load(self.playback.position_epoch);
+            .on_load(self.playback.position_epoch());
         self.sponsorblock
             .policy
             .set_segments(id, crate::sponsorblock::sanitize(segments, None));

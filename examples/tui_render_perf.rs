@@ -753,7 +753,7 @@ fn player_app() -> App {
     app.queue.set(songs(20), 7);
     app.mode = Mode::Player;
     app.playback.duration = Some(245.0);
-    app.playback.time_pos = Some(73.0);
+    app.playback.seed_time_pos(Some(73.0));
     app.playback.volume = 67;
     app
 }
@@ -1088,7 +1088,7 @@ fn local_filter_interaction(app: &mut App, step: usize) {
 fn mutate_for_interaction(app: &mut App, step: usize) {
     match app.mode {
         Mode::Player => {
-            app.playback.time_pos = Some((step % 244) as f64);
+            app.playback.seed_time_pos(Some((step % 244) as f64));
         }
         Mode::Search => {
             if !app.search.results.is_empty() {
@@ -1112,7 +1112,7 @@ fn mutate_for_interaction(app: &mut App, step: usize) {
 
 fn canvas_interaction(app: &mut App, step: usize) {
     app.update(Msg::AnimTick);
-    app.playback.time_pos = Some((step % 244) as f64);
+    app.playback.seed_time_pos(Some((step % 244) as f64));
 }
 
 #[cfg(test)]

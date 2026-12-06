@@ -125,7 +125,7 @@ impl App {
         &mut self,
         direction: ChapterDirection,
     ) -> Result<Vec<Cmd>, ChapterJumpRefusal> {
-        let position = self.playback.time_pos.unwrap_or(0.0);
+        let position = self.playback.time_pos().unwrap_or(0.0);
         let starts = self
             .loaded_chapters()
             .iter()
@@ -173,7 +173,7 @@ impl App {
     /// The chapter the playhead currently sits in, when the loaded media has chapters and a
     /// known position.
     pub(crate) fn current_chapter(&self) -> Option<(usize, &crate::player::Chapter)> {
-        let position = self.playback.time_pos?;
+        let position = self.playback.time_pos()?;
         let list = self.loaded_chapters();
         let index =
             chapters::current_index(list.iter().map(|chapter| chapter.start_secs), position)?;
@@ -228,7 +228,7 @@ impl App {
         let midtrack_recoverable = recoverable_source.is_some()
             && self
                 .playback
-                .time_pos
+                .time_pos()
                 .is_some_and(|position| position.is_finite() && position > 0.0);
         // Log *which* track failed and whether it came from a (possibly stale)
         // prefetched URL. `e` already carries mpv's own reason (its `file_error`
@@ -1168,7 +1168,7 @@ impl App {
     /// `0.5`, a weak negative: the user may have skipped before playback even started, so it
     /// mustn't read as a strong dislike.
     pub(in crate::app) fn playback_completion(&self) -> f32 {
-        match (self.playback.time_pos, self.playback.duration) {
+        match (self.playback.time_pos(), self.playback.duration) {
             (Some(t), Some(d)) if d > 0.0 => (t / d).clamp(0.0, 1.0) as f32,
             _ => 0.5,
         }
@@ -1276,7 +1276,7 @@ impl App {
         }
         let edge = self.playback.cache_time?;
         let at = self.playback.cache_time_at?;
-        let behind = (edge - self.playback.time_pos?).max(0.0);
+        let behind = (edge - self.playback.time_pos()?).max(0.0);
         let stale = !self.playback.paused && at.elapsed().as_secs_f64() > CACHE_TIME_STALE_SECS;
         if stale && behind <= LIVE_SYNC_THRESHOLD_SECS {
             return None;
@@ -1377,12 +1377,12 @@ impl App {
 
     /// Clear per-track playback state before loading a new track.
     pub(in crate::app) fn reset_progress(&mut self) {
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
         // A track (re)start is a position discontinuity — the media session must
         // re-announce position 0 (repeat-one restarts included, where the track key
         // alone wouldn't change).
-        self.bump_position_epoch(PositionEpochReason::TrackRestart);
+        self.playback
+            .clock
+            .jump(Discontinuity::TrackRestart, None, None);
         self.playback.duration = None;
         self.playback.paused = false;
         self.playback.stream_now_playing = None;

@@ -25,7 +25,7 @@ impl DaemonEngine {
     pub(super) fn begin_load_retry(&mut self, error: &str) -> Option<EngineEffect> {
         let initial_load = self
             .playback
-            .time_pos
+            .time_pos()
             .is_none_or(|position| !position.is_finite() || position <= 0.0);
         if !initial_load
             || crate::player::recovery::classify_source_failure(error)

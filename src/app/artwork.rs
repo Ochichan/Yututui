@@ -487,7 +487,7 @@ impl App {
             if on(a.pause_flash)
                 && !track_changed
                 && self.queue.current().is_some()
-                && self.playback.time_pos.is_some()
+                && self.playback.time_pos().is_some()
             {
                 self.fx.pause = Some(self.fx_arm(w::PAUSE_MS));
             }

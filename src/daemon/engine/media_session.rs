@@ -287,14 +287,14 @@ impl DaemonEngine {
         MediaSnapshot {
             track,
             status,
-            position: self.playback.time_pos.unwrap_or(0.0),
-            captured_at: self.playback.time_pos_at.unwrap_or_else(Instant::now),
+            position: self.playback.time_pos().unwrap_or(0.0),
+            captured_at: self.playback.time_pos_at().unwrap_or_else(Instant::now),
             rate: self.playback.speed,
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
             volume: (self.playback.volume as f64 / 100.0).clamp(0.0, 1.0),
             caps,
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
         }
     }
 }

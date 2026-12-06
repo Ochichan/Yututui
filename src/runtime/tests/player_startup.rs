@@ -126,7 +126,7 @@ fn shutdown_retires_events_from_the_ended_player_generation() {
 #[test]
 fn pre_ready_intent_does_not_commit_or_reply() {
     let app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
     let mut pending = PendingPlayerIntents::default();
 
@@ -141,8 +141,8 @@ fn pre_ready_intent_does_not_commit_or_reply() {
         Ok(DeliveryReceipt::Deferred)
     ));
 
-    assert_eq!(app.playback.time_pos, None);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.time_pos(), None);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert!(matches!(
         reply_rx.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
@@ -156,7 +156,7 @@ async fn ready_player_admission_commits_and_replies_once() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let player = PlayerHandle::test_handle(tx);
     let mut app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
     let mut pending = PendingPlayerIntents::default();
     assert!(
@@ -182,8 +182,8 @@ async fn ready_player_admission_commits_and_replies_once() {
         })
             if (position - 42.0).abs() < f64::EPSILON
     ));
-    assert_eq!(app.playback.time_pos, Some(42.0));
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.time_pos(), Some(42.0));
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert!(reply_rx.try_recv().expect("remote success").ok);
     assert!(matches!(
         reply_rx.try_recv(),
@@ -194,7 +194,7 @@ async fn ready_player_admission_commits_and_replies_once() {
 #[test]
 fn startup_failure_rejects_the_deferred_intent_without_state_commit() {
     let mut app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let (first_reply, mut first_rx) = tokio::sync::oneshot::channel();
     let mut pending = PendingPlayerIntents::default();
     assert!(
@@ -210,8 +210,8 @@ fn startup_failure_rejects_the_deferred_intent_without_state_commit() {
     );
     assert!(reject_pending_player_intents(&mut pending, &mut app).is_empty());
 
-    assert_eq!(app.playback.time_pos, None);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.time_pos(), None);
+    assert_eq!(app.playback.position_epoch(), epoch);
     let response = first_rx.try_recv().expect("terminal reply");
     assert!(!response.ok);
     assert_eq!(response.reason.as_deref(), Some("player_unavailable"));
@@ -520,7 +520,7 @@ fn pending_intent_slot_rejects_a_second_snapshot_without_evicting_the_first() {
     ));
 
     let mut app = App::new(50);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
     let Err((error, rejected)) = pending.push(seek_intent(
         2.0,
@@ -540,8 +540,8 @@ fn pending_intent_slot_rejects_a_second_snapshot_without_evicting_the_first() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending.command_count(), 1);
     assert!(settle_player_intent(&mut app, *rejected, Err(error)).is_empty());
-    assert_eq!(app.playback.time_pos, None);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.time_pos(), None);
+    assert_eq!(app.playback.position_epoch(), epoch);
     let response = reply_rx.try_recv().expect("capacity rejection reply");
     assert!(!response.ok);
     assert_eq!(response.reason.as_deref(), Some("player_busy"));

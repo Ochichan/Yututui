@@ -85,8 +85,8 @@ fn all_animations_on_render_every_view_without_panic() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_playing(3, 0);
     app.playback.paused = false;
-    app.playback.time_pos = Some(30.0);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(30.0));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.playback.duration = Some(120.0);
 
     let a = &mut app.config.animations;
@@ -233,7 +233,7 @@ fn pause_toggle_arms_the_pause_flash_but_track_changes_do_not() {
     let mut app = app_playing(2, 0);
     app.config.animations.master = true;
     app.config.animations.pause_flash = true;
-    app.playback.time_pos = Some(42.0); // mid-track: a user toggle always has a position
+    app.playback.seed_time_pos(Some(42.0)); // mid-track: a user toggle always has a position
     app.update(Msg::Resize); // seed the diff anchors from launch state
     assert!(app.fx.pause.is_none(), "no phantom flash at startup");
 
@@ -246,7 +246,7 @@ fn pause_toggle_arms_the_pause_flash_but_track_changes_do_not() {
     // user pause, so the wave stays quiet.
     app.fx.cancel();
     app.queue.next(false);
-    app.playback.time_pos = None; // `reset_progress` clears the position with the flip
+    app.playback.seed_time_pos(None); // `reset_progress` clears the position with the flip
     app.playback.paused = false;
     app.update(Msg::Resize);
     assert!(
@@ -265,7 +265,7 @@ fn pause_toggle_arms_the_pause_flash_but_track_changes_do_not() {
     );
 
     // Once the track is actually progressing, a real toggle arms again.
-    app.playback.time_pos = Some(1.5);
+    app.playback.seed_time_pos(Some(1.5));
     app.update(Msg::Resize);
     app.playback.paused = false;
     app.update(Msg::Resize);

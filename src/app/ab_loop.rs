@@ -1,7 +1,7 @@
 //! App owner for track-scoped A–B loop control. The daemon mirrors this in
 //! `daemon/engine/ab_loop.rs`; both evaluate transitions via `yututui_core::ab_loop`.
 
-use yututui_core::ab_loop::{AbLoopAction, AbLoopRefusal, AbLoopState};
+use yututui_core::ab_loop::{AbLoopAction, AbLoopContext, AbLoopRefusal, AbLoopState};
 
 use super::*;
 
@@ -40,45 +40,28 @@ impl App {
         action: AbLoopAction,
         announce: bool,
     ) -> Result<Vec<Cmd>, AbLoopRefusal> {
-        if matches!(action, AbLoopAction::Clear) {
-            if !self.playback.ab_loop.is_set() {
-                return Ok(Vec::new());
-            }
-            return Ok(vec![Cmd::PlayerControl(PlayerControl::Intent(Box::new(
-                PlayerIntent::batch(
-                    "ab_loop_clear",
-                    crate::player::ab_loop_commands(AbLoopState::Off),
-                    PlayerCommit::AbLoop {
-                        state: AbLoopState::Off,
-                        seek_to: None,
-                        announce,
-                    },
-                ),
-            )))]);
-        }
-
-        let Some(song) = self.queue.current() else {
-            return Err(AbLoopRefusal::NothingPlaying);
+        let current = self.queue.current();
+        let ctx = AbLoopContext {
+            track_loaded: current.is_some() && self.prefetch.loaded_video_id.is_some(),
+            live_radio: current.is_some_and(|song| song.is_radio_station()),
+            position: self.playback.time_pos().unwrap_or(0.0),
+            duration: self.playback.duration,
         };
-        if self.prefetch.loaded_video_id.is_none() {
-            return Err(AbLoopRefusal::NothingPlaying);
-        }
-        if song.is_radio_station() {
-            return Err(AbLoopRefusal::NotSeekable);
-        }
-
-        let current_pos = self.playback.time_pos.unwrap_or(0.0);
-        let transition =
-            self.playback
-                .ab_loop
-                .transition(action, current_pos, self.playback.duration)?;
+        let Some(transition) = self.playback.ab_loop.plan(action, ctx)? else {
+            return Ok(Vec::new());
+        };
         let mut commands = crate::player::ab_loop_commands(transition.state);
         if let Some(target) = transition.seek_to {
             commands.push(PlayerCmd::exact_seek(target));
         }
+        let label = if matches!(action, AbLoopAction::Clear) {
+            "ab_loop_clear"
+        } else {
+            "ab_loop"
+        };
         Ok(vec![Cmd::PlayerControl(PlayerControl::Intent(Box::new(
             PlayerIntent::batch(
-                "ab_loop",
+                label,
                 commands,
                 PlayerCommit::AbLoop {
                     state: transition.state,
@@ -117,8 +100,9 @@ impl App {
         self.playback.ab_loop = state;
         if let Some(target) = seek_to {
             self.supersede_source_recovery();
-            self.playback.time_pos = Some(target);
-            self.playback.time_pos_at = Some(Instant::now());
+            self.playback
+                .clock
+                .jump(Discontinuity::Seek, Some(target), Some(Instant::now()));
         }
         if announce {
             self.set_status_info(self.ab_loop_status_message(state));
