@@ -70,7 +70,8 @@ use transport::TransportRecoveryState;
 #[cfg(test)]
 use crate::playback_policy::{AUTOPLAY_MAX_FAILURES, AUTOPLAY_THRESHOLD, STREAMING_POOL_COUNT};
 use crate::playback_policy::{
-    MAX_CONSECUTIVE_PLAY_ERRORS, PlaybackModeAction, PlaybackModeState, VOLUME_MAX, VOLUME_STEP,
+    MAX_CONSECUTIVE_PLAY_ERRORS, PlaybackModeAction, PlaybackModeState, PlaybackModeTransition,
+    PlaybackModeTransitionError, VOLUME_MAX, VOLUME_STEP,
 };
 #[cfg(test)]
 use crate::streaming::CandidateSource;
@@ -1179,6 +1180,35 @@ impl DaemonEngine {
             .jump(Discontinuity::Seek, Some(pos), Some(Instant::now()));
     }
 
+    /// Apply a repeat/autoplay request to the live modes and their config mirror through the
+    /// core rule. A rejection changes nothing. Callers own the response and persistence.
+    pub(super) fn apply_playback_mode(
+        &mut self,
+        action: PlaybackModeAction,
+    ) -> Result<PlaybackModeTransition, PlaybackModeTransitionError> {
+        let transition =
+            PlaybackModeState::new(self.queue.repeat, self.streaming).transition(action)?;
+        match action {
+            // Unconditional: turning streaming off also cancels a pending request.
+            PlaybackModeAction::SetStreaming(_) => {
+                self.streaming = transition.state.autoplay_streaming;
+                self.config.autoplay_streaming = Some(self.streaming);
+                if self.streaming {
+                    self.consecutive_streaming_failures = 0;
+                } else {
+                    self.cancel_pending_streaming_request();
+                }
+            }
+            PlaybackModeAction::CycleRepeat | PlaybackModeAction::SetRepeat(_) => {
+                if transition.changed {
+                    self.queue.repeat = transition.state.repeat;
+                    self.config.repeat = transition.state.repeat;
+                }
+            }
+        }
+        Ok(transition)
+    }
+
     fn set_streaming(&mut self, state: ToggleState) -> (RemoteResponse, Vec<EngineEffect>) {
         if self.last_mode == LastMode::Local {
             return (
@@ -1187,20 +1217,14 @@ impl DaemonEngine {
             );
         }
         let on = state.resolve(self.streaming);
-        let transition = PlaybackModeState::new(self.queue.repeat, self.streaming)
-            .transition(PlaybackModeAction::SetStreaming(on));
-        let Ok(transition) = transition else {
+        if self
+            .apply_playback_mode(PlaybackModeAction::SetStreaming(on))
+            .is_err()
+        {
             return (
                 RemoteResponse::err("incompatible_playback_modes"),
                 Vec::new(),
             );
-        };
-        self.streaming = transition.state.autoplay_streaming;
-        self.config.autoplay_streaming = Some(self.streaming);
-        if self.streaming {
-            self.consecutive_streaming_failures = 0;
-        } else {
-            self.cancel_pending_streaming_request();
         }
         self.save_config("daemon autoplay streaming setting");
         let effects = if self.streaming {

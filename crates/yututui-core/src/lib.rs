@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub mod ab_loop;
 pub mod chapters;
 pub mod clock;
+pub mod crossfade;
 pub mod playback;
 pub mod sleep_timer;
 pub mod sponsorblock;

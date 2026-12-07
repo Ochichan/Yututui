@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{DaemonEngine, EngineEffect};
 use crate::api::Song;
 use crate::config::clamp_speed;
-use crate::playback_policy::{PlaybackModeAction, PlaybackModeState};
+use crate::playback_policy::PlaybackModeAction;
 use crate::player::PlayerCmd;
 use crate::signals;
 
@@ -105,17 +105,13 @@ impl DaemonEngine {
                 // Live-radio parity with the TUI: these UI slots are reinterpreted as live-sync
                 // controls, so OS widgets must not mutate shuffle/repeat while a station plays.
                 // Music-mode invariant: an OS widget can't enable repeat while streaming is on.
-                if !self.current_is_radio_stream() {
-                    let transition = PlaybackModeState::new(self.queue.repeat, self.streaming)
-                        .transition(PlaybackModeAction::SetRepeat(mode));
-                    if let Ok(transition) = transition
-                        && transition.changed
-                    {
-                        self.queue.repeat = transition.state.repeat;
-                        self.config.repeat = transition.state.repeat;
-                        self.save_config("daemon repeat setting");
-                        self.save_session();
-                    }
+                if !self.current_is_radio_stream()
+                    && let Ok(transition) =
+                        self.apply_playback_mode(PlaybackModeAction::SetRepeat(mode))
+                    && transition.changed
+                {
+                    self.save_config("daemon repeat setting");
+                    self.save_session();
                 }
             }
             MediaCommand::SetVolume(v) => {

@@ -92,12 +92,8 @@ impl DaemonEngine {
                 RemoteResponse::status(self.status())
             }
             RemoteCommand::CycleRepeat => {
-                let transition = PlaybackModeState::new(self.queue.repeat, self.streaming)
-                    .transition(PlaybackModeAction::CycleRepeat);
-                match transition {
-                    Ok(transition) => {
-                        self.queue.repeat = transition.state.repeat;
-                        self.config.repeat = self.queue.repeat;
+                match self.apply_playback_mode(PlaybackModeAction::CycleRepeat) {
+                    Ok(_) => {
                         self.save_config("daemon repeat setting");
                         self.save_session();
                         RemoteResponse::status(self.status())

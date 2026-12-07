@@ -898,14 +898,12 @@ impl App {
                 // Revalidate the actor's context snapshot on the owner lane: repeat may have
                 // changed while the AI tool was resolving. Reject visibly and emit no
                 // persistence/refill work; never silently coerce the requested enable to off.
-                let transition = PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-                    .transition(PlaybackModeAction::SetStreaming(on));
-                let Ok(transition) = transition else {
-                    self.show_streaming_repeat_conflict();
+                let Some(transition) =
+                    self.apply_playback_mode(PlaybackModeAction::SetStreaming(on))
+                else {
                     return Vec::new();
                 };
                 let on = transition.state.autoplay_streaming;
-                self.set_autoplay_streaming(on);
                 self.dirty = true;
                 let mut cmds = vec![self.save_playback_modes_cmd()];
                 if on {

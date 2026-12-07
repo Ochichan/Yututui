@@ -1,7 +1,7 @@
 //! App owner for non-music segment skipping. The daemon mirrors this in
 //! `daemon/engine/sponsorblock.rs`; both feed `yututui_core::sponsorblock::SkipPolicy`.
 
-use yututui_core::sponsorblock::Observation;
+use yututui_core::sponsorblock::{Observation, SkipGate};
 
 use super::*;
 use crate::sponsorblock::{SponsorBlockEvent, SponsorBlockRequest, eligible_id};
@@ -71,17 +71,19 @@ impl App {
             return Vec::new();
         }
         let track_id = self.sponsorblock_loaded_id();
-        let blocked = self.personal_state.listening.has_pending_seek()
-            || self.interaction.seekbar_scrub.is_some()
-            || self.prefetch.source_recovery.active_ticket().is_some()
-            || self.recorder.transport_recovery_active
-            || self.playback.ab_loop.is_active();
+        let gate = SkipGate {
+            pending_seek: self.personal_state.listening.has_pending_seek(),
+            source_recovery: self.prefetch.source_recovery.active_ticket().is_some(),
+            transport_recovery: self.recorder.transport_recovery_active,
+            ab_loop_active: self.playback.ab_loop.is_active(),
+            scrubbing: self.interaction.seekbar_scrub.is_some(),
+        };
         let Some(target) = self.playback.skip_policy.observe(Observation {
             position,
             duration: self.playback.duration,
             epoch: self.playback.position_epoch(),
             track_id: track_id.as_deref(),
-            blocked,
+            gate,
         }) else {
             return Vec::new();
         };

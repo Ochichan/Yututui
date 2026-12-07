@@ -193,16 +193,14 @@ impl App {
                 if self.current_is_radio_stream() {
                     return Vec::new();
                 }
-                let transition = PlaybackModeState::new(self.queue.repeat, self.autoplay_streaming)
-                    .transition(PlaybackModeAction::SetRepeat(mode));
-                let Ok(transition) = transition else {
-                    self.show_repeat_streaming_conflict();
+                let Some(transition) =
+                    self.apply_playback_mode(PlaybackModeAction::SetRepeat(mode))
+                else {
                     return Vec::new();
                 };
                 if !transition.changed {
                     return Vec::new();
                 }
-                self.queue.repeat = transition.state.repeat;
                 self.dirty = true;
                 vec![self.save_playback_modes_cmd()]
             }

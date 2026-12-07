@@ -78,8 +78,33 @@ pub struct Observation<'a> {
     pub epoch: u64,
     /// YouTube id of the loaded track, or `None` when the track is not eligible.
     pub track_id: Option<&'a str>,
-    /// A listening seek is pending, a scrub drag is active, or a recovery is in progress.
-    pub blocked: bool,
+    pub gate: SkipGate,
+}
+
+/// Owner conditions under which a report still tracks the run but must not trigger a skip.
+///
+/// Both owners fill every field, so a condition added here cannot be forgotten on one side.
+#[derive(Debug, Clone, Copy)]
+pub struct SkipGate {
+    /// A listening (resume) seek has been sent and has not landed yet.
+    pub pending_seek: bool,
+    /// A source recovery ticket owns the playhead.
+    pub source_recovery: bool,
+    /// The player transport is being respawned or reloaded.
+    pub transport_recovery: bool,
+    pub ab_loop_active: bool,
+    /// A seekbar drag is in progress. Only the App has a seekbar; the daemon passes `false`.
+    pub scrubbing: bool,
+}
+
+impl SkipGate {
+    pub fn blocked(self) -> bool {
+        self.pending_seek
+            || self.source_recovery
+            || self.transport_recovery
+            || self.ab_loop_active
+            || self.scrubbing
+    }
 }
 
 /// Skip decisions for the loaded track.
@@ -174,7 +199,7 @@ impl SkipPolicy {
         // The earlier report of the pair can predate a seek, so the run starts at the later
         // one. A fresh load keeps the origin it was given.
         self.run_origin.get_or_insert(obs.position);
-        if obs.blocked {
+        if obs.gate.blocked() {
             return None;
         }
         let origin = self.run_origin?;
@@ -223,9 +248,17 @@ mod tests {
             duration: Some(200.0),
             epoch,
             track_id: Some("vid"),
-            blocked: false,
+            gate: OPEN,
         }
     }
+
+    const OPEN: SkipGate = SkipGate {
+        pending_seek: false,
+        source_recovery: false,
+        transport_recovery: false,
+        ab_loop_active: false,
+        scrubbing: false,
+    };
 
     #[test]
     fn sanitize_drops_invalid_short_and_oversized_segments() {
@@ -444,11 +477,44 @@ mod tests {
         let mut policy = policy_with("vid", &[(60.0, 90.0)]);
         play(&mut policy, 0, 59, 1);
         let blocked = Observation {
-            blocked: true,
+            gate: SkipGate {
+                pending_seek: true,
+                ..OPEN
+            },
             ..obs(60.0, 1)
         };
         assert_eq!(policy.observe(blocked), None);
         assert_eq!(policy.observe(obs(61.0, 1)), Some(90.0));
+    }
+
+    #[test]
+    fn every_gate_condition_blocks_on_its_own() {
+        assert!(!OPEN.blocked());
+        let one_set = [
+            SkipGate {
+                pending_seek: true,
+                ..OPEN
+            },
+            SkipGate {
+                source_recovery: true,
+                ..OPEN
+            },
+            SkipGate {
+                transport_recovery: true,
+                ..OPEN
+            },
+            SkipGate {
+                ab_loop_active: true,
+                ..OPEN
+            },
+            SkipGate {
+                scrubbing: true,
+                ..OPEN
+            },
+        ];
+        for gate in one_set {
+            assert!(gate.blocked(), "{gate:?}");
+        }
     }
 
     #[test]
