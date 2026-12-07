@@ -167,30 +167,6 @@ async fn chapter_prev_and_boundary_refusals_match_in_both_owners() {
 }
 
 #[tokio::test]
-async fn no_chapters_is_refused_with_the_same_reason_and_no_seek_in_both_owners() {
-    let (mut app, mut engine) = hermetic_pair();
-    app.install_seek_parity_state("b", 10.0, 240.0);
-    let mut engine_player = engine.install_seek_parity_player("b", 10.0, 240.0);
-    let epochs = PositionEpochs::capture(&app, &engine);
-
-    for direction in [ChapterDirection::Next, ChapterDirection::Prev] {
-        let outcome = jump(&mut app, &mut engine, &mut engine_player, direction).await;
-        for reply in [&outcome.app_reply, &outcome.engine_reply] {
-            assert!(!reply.ok);
-            assert_eq!(reply.reason.as_deref(), Some("no_chapters"));
-        }
-        assert!(outcome.app_seeks.is_empty() && outcome.engine_seeks.is_empty());
-    }
-    epochs.assert_delta("no chapters", PositionEpochs::capture(&app, &engine), 0);
-    assert_parity("no chapters", &app, &engine);
-    assert!(
-        crate::remote::publish::player_model(&engine.core_view())
-            .chapter
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn nothing_loaded_is_refused_with_the_same_reason_in_both_owners() {
     let (mut app, mut engine) = hermetic_pair();
     let (_unused_tx, mut engine_player) = tokio::sync::mpsc::channel(1);
@@ -218,6 +194,7 @@ async fn a_chapter_list_left_from_another_track_reads_as_empty_in_both_owners() 
     // The next track has no chapters, so mpv reports no change and the old list stays stored.
     app.install_seek_parity_state("c", 10.0, 240.0);
     let mut engine_player_c = engine.install_seek_parity_player("c", 10.0, 240.0);
+    let epochs = PositionEpochs::capture(&app, &engine);
 
     let outcome = jump(
         &mut app,
@@ -235,5 +212,10 @@ async fn a_chapter_list_left_from_another_track_reads_as_empty_in_both_owners() 
     assert!(engine_player.try_recv().is_err());
     assert!(app.core_view().chapter.is_none());
     assert!(engine.core_view().chapter.is_none());
+    epochs.assert_delta(
+        "stale chapter list",
+        PositionEpochs::capture(&app, &engine),
+        0,
+    );
     assert_parity("stale chapter list", &app, &engine);
 }

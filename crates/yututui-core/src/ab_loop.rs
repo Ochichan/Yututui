@@ -428,6 +428,19 @@ mod tests {
     }
 
     #[test]
+    fn refusal_reasons_are_stable() {
+        for (refusal, reason) in [
+            (AbLoopRefusal::NothingPlaying, "nothing_playing"),
+            (AbLoopRefusal::NotSeekable, "not_seekable"),
+            (AbLoopRefusal::InvalidPosition, "invalid_position"),
+            (AbLoopRefusal::MissingPointA, "ab_loop_missing_a"),
+            (AbLoopRefusal::SpanTooShort, "ab_loop_too_short"),
+        ] {
+            assert_eq!(refusal.reason(), reason);
+        }
+    }
+
+    #[test]
     fn clear_is_idempotent_and_invalid_points_refuse() {
         assert_eq!(
             AbLoopState::Off
