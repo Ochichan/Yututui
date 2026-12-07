@@ -42,7 +42,7 @@ impl App {
         self.playback.paused.hash(&mut h);
         self.playback.speed.to_bits().hash(&mut h);
         self.playback.volume.hash(&mut h);
-        self.playback.position_epoch.hash(&mut h);
+        self.playback.position_epoch().hash(&mut h);
         self.queue.shuffle.hash(&mut h);
         match self.queue.repeat {
             crate::queue::Repeat::Off => 0u8,
@@ -142,7 +142,7 @@ impl App {
                 if !self.media_can_seek() || !secs.is_finite() {
                     return Vec::new();
                 }
-                let from = self.playback.time_pos.unwrap_or(0.0);
+                let from = self.playback.time_pos().unwrap_or(0.0);
                 let mut target = (from + secs).max(0.0);
                 if let Some(d) = self.playback.duration {
                     target = target.min(d);
@@ -275,7 +275,7 @@ impl App {
         duration: f64,
     ) {
         self.prefetch.loaded_video_id = Some(video_id.to_owned());
-        self.playback.time_pos = Some(position);
+        self.playback.seed_time_pos(Some(position));
         self.playback.duration = Some(duration);
     }
 
@@ -337,9 +337,7 @@ impl App {
         let effects = self.commit_recorder_transition(recorder);
         self.playback.paused = true;
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::Stop);
+        self.playback.clock.jump(Discontinuity::Stop, None, None);
         self.playback.stream_now_playing = None;
         self.anim.last_shown_sec = -1;
         // Dropping both loaded markers makes the next play action reload from the start
@@ -514,14 +512,14 @@ impl App {
         MediaSnapshot {
             track,
             status,
-            position: self.playback.time_pos.unwrap_or(0.0),
-            captured_at: self.playback.time_pos_at.unwrap_or_else(Instant::now),
+            position: self.playback.time_pos().unwrap_or(0.0),
+            captured_at: self.playback.time_pos_at().unwrap_or_else(Instant::now),
             rate: self.playback.speed,
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
             volume: (self.playback.volume as f64 / 100.0).clamp(0.0, 1.0),
             caps,
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
         }
     }
 }
@@ -549,7 +547,7 @@ mod tests {
         let id = app.queue.current().unwrap().video_id.clone();
         app.prefetch.loaded_video_id = Some(id);
         app.playback.duration = Some(180.0);
-        app.playback.time_pos = Some(10.0);
+        app.playback.seed_time_pos(Some(10.0));
         app.playback.paused = false;
     }
 
@@ -573,11 +571,13 @@ mod tests {
         mark_loaded(&mut app);
         let before = app.media_fingerprint();
 
-        app.playback.time_pos = Some(11.0);
-        app.playback.time_pos_at = Some(Instant::now());
+        app.playback.seed_time_pos(Some(11.0));
+        app.playback.seed_time_pos_at(Some(Instant::now()));
         assert_eq!(app.media_fingerprint(), before);
 
-        app.bump_position_epoch(PositionEpochReason::Seek);
+        app.playback
+            .clock
+            .mark_discontinuity(yututui_core::clock::Discontinuity::Seek);
         assert_ne!(app.media_fingerprint(), before);
     }
 
@@ -694,7 +694,7 @@ mod tests {
     fn seek_to_updates_position_and_bumps_epoch() {
         let mut app = app_with_queue(1);
         mark_loaded(&mut app);
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let cmds = app.update(Msg::Media(MediaCommand::SeekTo(42.0)));
         assert!(cmds.iter().any(|cmd| matches!(
             cmd.player_command(),
@@ -703,14 +703,15 @@ mod tests {
                 precision: crate::player::SeekPrecision::InteractiveFast,
             }) if (*pos - 42.0).abs() < 1e-9
         )));
-        assert_eq!(app.playback.time_pos, Some(10.0));
+        assert_eq!(app.playback.time_pos(), Some(10.0));
         assert_eq!(
-            app.playback.position_epoch, epoch,
+            app.playback.position_epoch(),
+            epoch,
             "seek state and epoch wait for player admission"
         );
         app.admit_player_intents_for_test(&cmds);
-        assert_eq!(app.playback.time_pos, Some(42.0));
-        assert_eq!(app.playback.position_epoch, epoch + 1);
+        assert_eq!(app.playback.time_pos(), Some(42.0));
+        assert_eq!(app.playback.position_epoch(), epoch + 1);
     }
 
     #[test]
@@ -721,14 +722,14 @@ mod tests {
             app.update(Msg::Media(MediaCommand::SeekTo(500.0)))
                 .is_empty()
         );
-        assert_eq!(app.playback.time_pos, Some(10.0));
+        assert_eq!(app.playback.time_pos(), Some(10.0));
     }
 
     #[test]
     fn non_finite_rate_and_seek_do_not_poison_playback_state() {
         let mut app = app_with_queue(1);
         mark_loaded(&mut app);
-        let pos_before = app.playback.time_pos;
+        let pos_before = app.playback.time_pos();
 
         // A NaN Rate normalizes to a finite speed (via clamp_speed) instead of NaN.
         let _ = app.update(Msg::Media(MediaCommand::SetRate(f64::NAN)));
@@ -743,7 +744,7 @@ mod tests {
             app.update(Msg::Media(MediaCommand::SeekBy(f64::INFINITY)))
                 .is_empty()
         );
-        assert_eq!(app.playback.time_pos, pos_before);
+        assert_eq!(app.playback.time_pos(), pos_before);
     }
 
     #[test]
@@ -938,20 +939,20 @@ mod tests {
     fn stop_keeps_queue_but_unloads() {
         let mut app = app_with_queue(2);
         mark_loaded(&mut app);
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let cmds = app.update(Msg::Media(MediaCommand::Stop));
         assert!(
             cmds.iter()
                 .any(|cmd| matches!(cmd.player_command(), Some(PlayerCmd::Stop)))
         );
         assert!(!app.playback.paused, "Stop waits for player admission");
-        assert_eq!(app.playback.time_pos, Some(10.0));
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.time_pos(), Some(10.0));
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert!(!app.current_needs_load());
         app.admit_player_intents_for_test(&cmds);
         assert!(app.playback.paused);
-        assert_eq!(app.playback.time_pos, None);
-        assert_eq!(app.playback.position_epoch, epoch.wrapping_add(1));
+        assert_eq!(app.playback.time_pos(), None);
+        assert_eq!(app.playback.position_epoch(), epoch.wrapping_add(1));
         assert_eq!(app.queue.len(), 2);
         assert!(app.current_needs_load());
         // Play after Stop reloads from the start.
@@ -1094,10 +1095,10 @@ mod tests {
     fn pause_flip_rebases_position_clock() {
         let mut app = app_with_queue(1);
         mark_loaded(&mut app);
-        app.playback.time_pos_at = None;
+        app.playback.seed_time_pos_at(None);
         app.update(PlayerMsg::Paused(true));
         assert!(
-            app.playback.time_pos_at.is_some(),
+            app.playback.time_pos_at().is_some(),
             "pause flip rebases the clock"
         );
     }

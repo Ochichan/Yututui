@@ -164,8 +164,8 @@ fn rejected_prefetched_watch_retry_does_not_consume_retry_or_cooldown() {
             "https://cdn.example/stale-id0.m4a".to_owned(),
         );
         app.prefetch.last_load_prefetched = true;
-        app.playback.time_pos = Some(42.0);
-        let epoch = app.playback.position_epoch;
+        app.playback.seed_time_pos(Some(42.0));
+        let epoch = app.playback.position_epoch();
         let loaded = app.prefetch.loaded_video_id.clone();
 
         let cmds = app.update(PlayerMsg::Error(
@@ -180,8 +180,8 @@ fn rejected_prefetched_watch_retry_does_not_consume_retry_or_cooldown() {
         assert!(app.prefetch.recent_failures.is_empty());
         assert!(app.prefetch.disabled_until.is_none());
         assert_eq!(app.prefetch.loaded_video_id, loaded);
-        assert_eq!(app.playback.time_pos, Some(42.0));
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.time_pos(), Some(42.0));
+        assert_eq!(app.playback.position_epoch(), epoch);
 
         let mut retry = app.update(PlayerMsg::Error(
             "mpv could not play this track (HTTP error 403 Forbidden)".to_owned(),
@@ -190,8 +190,8 @@ fn rejected_prefetched_watch_retry_does_not_consume_retry_or_cooldown() {
         admit_player_transition(&mut app, &mut retry);
         assert!(app.prefetch.watch_retry_attempted.contains("id0"));
         assert!(!app.prefetch.last_load_prefetched);
-        assert_eq!(app.playback.time_pos, Some(42.0));
-        assert_eq!(app.playback.position_epoch, epoch.wrapping_add(1));
+        assert_eq!(app.playback.time_pos(), Some(42.0));
+        assert_eq!(app.playback.position_epoch(), epoch.wrapping_add(1));
     }
 }
 
@@ -449,7 +449,7 @@ fn heal_success_resolves_and_reloads_the_same_track() {
     assert_no_load(&stale_cmds);
     assert_eq!(app.heal.pending_video_id.as_deref(), Some("id0"));
     // The fresh binary's direct CDN URL arrives → the SAME track reloads from it.
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let mut cmds = app.update(StreamingMsg::Resolved {
         video_id: "id0".to_owned(),
         stream_url: "https://cdn.example/id0".to_owned(),
@@ -458,10 +458,10 @@ fn heal_success_resolves_and_reloads_the_same_track() {
     assert_eq!(load_url(&cmds), Some("https://cdn.example/id0"));
     assert_eq!(app.heal.pending_video_id.as_deref(), Some("id0"));
     assert_eq!(current(&app), "id0");
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(app.heal.pending_video_id, None);
-    assert_eq!(app.playback.position_epoch, epoch.wrapping_add(1));
+    assert_eq!(app.playback.position_epoch(), epoch.wrapping_add(1));
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn rejected_heal_reload_preserves_pending_state_and_can_retry() {
             video_id: "id0".to_owned(),
             updated: true,
         });
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let loaded = app.prefetch.loaded_video_id.clone();
         let history_len = app.library.history.len();
         let session_plays = app.session.plays;
@@ -493,7 +493,7 @@ fn rejected_heal_reload_preserves_pending_state_and_can_retry() {
         assert_eq!(app.heal.pending_video_id.as_deref(), Some("id0"));
         assert!(app.prefetch.resolved.contains_fresh("id0"));
         assert_eq!(app.prefetch.loaded_video_id, loaded);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert_eq!(app.library.history.len(), history_len);
         assert_eq!(app.session.plays, session_plays);
         assert_eq!(app.queue.rev(), queue_rev);
@@ -506,7 +506,7 @@ fn rejected_heal_reload_preserves_pending_state_and_can_retry() {
         });
         admit_player_transition(&mut app, &mut retry);
         assert_eq!(app.heal.pending_video_id, None);
-        assert_eq!(app.playback.position_epoch, epoch.wrapping_add(1));
+        assert_eq!(app.playback.position_epoch(), epoch.wrapping_add(1));
     }
 }
 

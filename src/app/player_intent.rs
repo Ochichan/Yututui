@@ -129,6 +129,8 @@ pub enum PlayerCommit {
 }
 
 impl PlayerCommit {
+    /// Seek-like commits that show the seek flash. Each one announces its own discontinuity
+    /// through the position clock when it commits.
     pub(in crate::app) fn is_seek(&self) -> bool {
         matches!(
             self,
@@ -285,9 +287,14 @@ impl App {
                 optimistic_position,
             } => {
                 self.supersede_source_recovery();
-                if let Some(position) = optimistic_position {
-                    self.playback.time_pos = Some(position);
-                    self.playback.time_pos_at = Some(Instant::now());
+                match optimistic_position {
+                    Some(position) => self.playback.clock.jump(
+                        Discontinuity::Seek,
+                        Some(position),
+                        Some(Instant::now()),
+                    ),
+                    // A relative seek lands where mpv says; keep the last report until then.
+                    None => self.playback.clock.mark_discontinuity(Discontinuity::Seek),
                 }
             }
             PlayerCommit::SponsorBlockSkip { target } => {
@@ -307,8 +314,9 @@ impl App {
                 self.supersede_source_recovery();
                 self.personal_state.listening.cancel_pending_seek();
                 let position = position_ms as f64 / 1_000.0;
-                self.playback.time_pos = Some(position);
-                self.playback.time_pos_at = Some(Instant::now());
+                self.playback
+                    .clock
+                    .jump(Discontinuity::Seek, Some(position), Some(Instant::now()));
                 self.personal_state
                     .listening
                     .note_restored_position(position_ms);

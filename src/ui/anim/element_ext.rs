@@ -25,7 +25,7 @@ fn second_glow(app: &App) -> Option<f64> {
     {
         return None;
     }
-    let (pos, at) = (app.playback.time_pos?, app.playback.time_pos_at?);
+    let (pos, at) = (app.playback.time_pos()?, app.playback.time_pos_at()?);
     let live = pos + at.elapsed().as_secs_f64() * app.playback.speed.max(0.0);
     if !live.is_finite() || live < 0.0 {
         return None;

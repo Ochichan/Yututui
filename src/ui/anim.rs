@@ -482,8 +482,8 @@ pub fn smooth_seek_ratio(app: &App, base: f64) -> f64 {
         return base;
     }
     let (Some(pos), Some(at), Some(dur)) = (
-        app.playback.time_pos,
-        app.playback.time_pos_at,
+        app.playback.time_pos(),
+        app.playback.time_pos_at(),
         app.playback.duration,
     ) else {
         return base;
@@ -1495,13 +1495,14 @@ mod tests {
         assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
 
         app.playback.paused = true;
-        app.playback.time_pos = Some(10.0);
-        app.playback.time_pos_at = Some(Instant::now() - Duration::from_secs(2));
+        app.playback.seed_time_pos(Some(10.0));
+        app.playback
+            .seed_time_pos_at(Some(Instant::now() - Duration::from_secs(2)));
         app.playback.duration = Some(100.0);
         assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
 
         app.playback.paused = false;
-        app.playback.time_pos = Some(f64::NAN);
+        app.playback.seed_time_pos(Some(f64::NAN));
         assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
     }
 }

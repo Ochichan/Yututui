@@ -65,7 +65,7 @@ impl App {
             return Vec::new();
         }
         let fade_secs = self.audio.local_crossfade.as_secs_f64();
-        let position = self.playback.time_pos.unwrap_or(0.0);
+        let position = self.playback.time_pos().unwrap_or(0.0);
         if !crate::crossfade::remaining_in_overlap_window(
             self.playback.duration,
             position,

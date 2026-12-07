@@ -31,11 +31,11 @@ fn offscreen_progress_updates_state_without_redrawing_or_bumping_epoch() {
         let mut app = radio_playing("groove");
         app.mode = mode;
         app.dirty = false;
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
 
         app.update(PlayerMsg::TimePos(75.4));
-        assert_eq!(app.playback.time_pos, Some(75.4), "mode={mode:?}");
-        assert!(app.playback.time_pos_at.is_some(), "mode={mode:?}");
+        assert_eq!(app.playback.time_pos(), Some(75.4), "mode={mode:?}");
+        assert!(app.playback.time_pos_at().is_some(), "mode={mode:?}");
         assert!(!app.dirty, "offscreen time-pos redrew mode={mode:?}");
 
         app.update(PlayerMsg::CacheTime(Some(135.9)));
@@ -61,7 +61,7 @@ fn offscreen_progress_updates_state_without_redrawing_or_bumping_epoch() {
         assert!(app.playback.cache_time_at.is_none(), "mode={mode:?}");
         assert_eq!(app.radio_live_synced(), None, "mode={mode:?}");
         assert!(!app.dirty, "offscreen cache Some→None redrew mode={mode:?}");
-        assert_eq!(app.playback.position_epoch, epoch, "mode={mode:?}");
+        assert_eq!(app.playback.position_epoch(), epoch, "mode={mode:?}");
     }
 }
 
@@ -156,7 +156,7 @@ fn radio_repeat_key_resyncs_with_a_seek_to_the_live_edge() {
     app.update(PlayerMsg::CacheTime(Some(200.0)));
     app.playback.paused = true;
     app.video.paused_audio = true;
-    let epoch_before = app.playback.position_epoch;
+    let epoch_before = app.playback.position_epoch();
 
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
 
@@ -164,7 +164,7 @@ fn radio_repeat_key_resyncs_with_a_seek_to_the_live_edge() {
     assert!(app.playback.paused);
     assert!(app.video.paused_audio);
     assert!(app.radio_resync_at.is_none());
-    assert_eq!(app.playback.position_epoch, epoch_before);
+    assert_eq!(app.playback.position_epoch(), epoch_before);
     assert!(
         cmds.iter()
             .flat_map(Cmd::player_commands)
@@ -185,8 +185,8 @@ fn radio_repeat_key_resyncs_with_a_seek_to_the_live_edge() {
     admit_player_transition(&mut app, &mut cmds);
     assert!(!app.playback.paused);
     assert!(!app.video.paused_audio);
-    assert_eq!(app.playback.time_pos, Some(100.0));
-    assert_eq!(app.playback.position_epoch, epoch_before.wrapping_add(1));
+    assert_eq!(app.playback.time_pos(), Some(100.0));
+    assert_eq!(app.playback.position_epoch(), epoch_before.wrapping_add(1));
     // The queue's repeat mode is untouched and nothing is persisted.
     assert!(save_config(&cmds).is_none());
     assert_eq!(app.queue.repeat, crate::queue::Repeat::Off);
@@ -202,9 +202,9 @@ fn radio_repeat_key_reconnects_when_no_cache_info() {
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
 
     assert_eq!(load_url(&cmds), Some("https://example.com/groove.mp3"));
-    assert_eq!(app.playback.time_pos, Some(100.0));
+    assert_eq!(app.playback.time_pos(), Some(100.0));
     admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     assert!(app.status.text.contains("Reconnected") || app.status.text.contains("다시 연결"));
     assert_eq!(app.queue.repeat, crate::queue::Repeat::Off);
 }
@@ -237,8 +237,8 @@ fn rejected_radio_live_seek_keeps_state_and_does_not_escalate_retry() {
         app.update(PlayerMsg::CacheTime(Some(200.0)));
         app.playback.paused = true;
         app.video.paused_audio = true;
-        let epoch = app.playback.position_epoch;
-        let position_at = app.playback.time_pos_at;
+        let epoch = app.playback.position_epoch();
+        let position_at = app.playback.time_pos_at();
         let loaded = app.prefetch.loaded_video_id.clone();
 
         let cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
@@ -246,9 +246,9 @@ fn rejected_radio_live_seek_keeps_state_and_does_not_escalate_retry() {
 
         assert!(app.playback.paused);
         assert!(app.video.paused_audio);
-        assert_eq!(app.playback.time_pos, Some(100.0));
-        assert_eq!(app.playback.time_pos_at, position_at);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.time_pos(), Some(100.0));
+        assert_eq!(app.playback.time_pos_at(), position_at);
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert!(app.radio_resync_at.is_none());
         assert_eq!(app.prefetch.loaded_video_id, loaded);
 

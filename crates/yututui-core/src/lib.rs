@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 //! Pure domain policy shared by yututui's interactive and headless playback owners.
 //!
-//! This crate deliberately contains no I/O, runtime, UI, or owner state. It is an internal
-//! workspace boundary, not a separately published API.
+//! This crate deliberately contains no I/O, runtime, or UI. It holds the pure state machines both
+//! owners embed (position clock, skip policy, sleep timer); callers inject the current time. It is an
+//! internal workspace boundary, not a separately published API.
 
 use serde::{Deserialize, Serialize};
 
 pub mod ab_loop;
 pub mod chapters;
+pub mod clock;
 pub mod playback;
 pub mod sleep_timer;
 pub mod sponsorblock;

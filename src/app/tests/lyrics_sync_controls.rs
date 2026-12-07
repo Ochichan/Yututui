@@ -16,8 +16,8 @@ fn synced_app(times: &[f64], position: f64, duration: f64) -> App {
     let mut app = app_playing(2, 0);
     app.lyrics.visible = true;
     app.playback.duration = Some(duration);
-    app.playback.time_pos = Some(position);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(position));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.playback.paused = false;
     app.playback.speed = 1.0;
     app.update(Msg::LyricsResult {
@@ -52,11 +52,11 @@ fn seek_position(cmds: &[Cmd]) -> Option<f64> {
 #[test]
 fn keyboard_mouse_and_repeat_share_exact_100ms_steps() {
     let mut app = synced_app(&[0.0, 5.0], 2.0, 10.0);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
 
     assert!(app.update(Msg::Key(key(KeyCode::Char('z')))).is_empty());
     assert_eq!(app.lyrics.delay.steps(), -1);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
 
     assert!(
         app.on_mouse_target(MouseTarget::LyricsDelayLater {
@@ -229,30 +229,30 @@ fn lyric_click_mutates_position_only_after_admission_and_bumps_epoch_once() {
     let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
     app.playback.paused = true;
     app.lyrics.delay = crate::lyrics::LyricDelay::from_steps(1);
-    let before_position = app.playback.time_pos;
-    let before_epoch = app.playback.position_epoch;
+    let before_position = app.playback.time_pos();
+    let before_epoch = app.playback.position_epoch();
     let cmds = app.on_mouse_target(MouseTarget::LyricsLine {
         video_id: "id0".into(),
         line_index: 1,
     });
     assert_eq!(seek_position(&cmds), Some(5.1));
-    assert_eq!(app.playback.time_pos, before_position);
-    assert_eq!(app.playback.position_epoch, before_epoch);
+    assert_eq!(app.playback.time_pos(), before_position);
+    assert_eq!(app.playback.position_epoch(), before_epoch);
 
     let mut admitted = cmds;
     admit_player_transition(&mut app, &mut admitted);
-    assert_eq!(app.playback.time_pos, Some(5.1));
+    assert_eq!(app.playback.time_pos(), Some(5.1));
     assert_eq!(
         app.lyrics.active_index,
         Some(1),
         "an admitted paused seek repairs the stored highlight"
     );
     assert!(app.dirty, "the repaired paused highlight requests a redraw");
-    assert_eq!(app.playback.position_epoch, before_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), before_epoch + 1);
 
     let mut rejected = synced_app(&[0.0, 5.0], 1.0, 10.0);
-    let epoch = rejected.playback.position_epoch;
-    let position = rejected.playback.time_pos;
+    let epoch = rejected.playback.position_epoch();
+    let position = rejected.playback.time_pos();
     let cmds = rejected.on_mouse_target(MouseTarget::LyricsLine {
         video_id: "id0".into(),
         line_index: 1,
@@ -262,8 +262,8 @@ fn lyric_click_mutates_position_only_after_admission_and_bumps_epoch_once() {
         cmds,
         crate::util::delivery::DeliveryError::Busy,
     );
-    assert_eq!(rejected.playback.time_pos, position);
-    assert_eq!(rejected.playback.position_epoch, epoch);
+    assert_eq!(rejected.playback.time_pos(), position);
+    assert_eq!(rejected.playback.position_epoch(), epoch);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn pre_render_tier_sync_repairs_zoom_only_mini_exit_on_the_first_full_frame() {
         lines: timed_lines(&[0.0, 5.0]),
     });
     app.playback.paused = true;
-    app.playback.time_pos = Some(6.0);
+    app.playback.seed_time_pos(Some(6.0));
     app.lyrics.active_index = Some(0);
 
     app.prepare_ui_tier_for_render(crate::ui::layout::UiTier::Full);
@@ -497,15 +497,15 @@ fn rendered_lyric_targets_share_the_track_video_id_allocation() {
 fn lyric_clock_redraws_only_at_boundaries_and_parks_outside_active_player() {
     let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
     let anchor = Instant::now();
-    app.playback.time_pos_at = Some(anchor);
+    app.playback.seed_time_pos_at(Some(anchor));
     app.lyrics.active_index = Some(0);
     assert!(app.lyrics_clock_active());
 
     app.dirty = false;
     app.update(Msg::LyricsTick);
     assert!(!app.dirty, "same active row does not redraw");
-    app.playback.time_pos = Some(4.95);
-    app.playback.time_pos_at = Some(anchor);
+    app.playback.seed_time_pos(Some(4.95));
+    app.playback.seed_time_pos_at(Some(anchor));
     assert!(app.lyrics_tick_at(anchor + Duration::from_millis(100)));
     assert_eq!(app.lyrics.active_index, Some(1));
 
@@ -530,8 +530,8 @@ fn animation_tick_reconciles_the_lyric_row_before_arming_its_flash() {
     let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
     app.config.animations.master = true;
     app.config.animations.lyrics = true;
-    app.playback.time_pos = Some(5.1);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(5.1));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.lyrics.active_index = Some(0);
     app.fx.last_lyric_index = Some(0);
     app.fx.lyric = None;

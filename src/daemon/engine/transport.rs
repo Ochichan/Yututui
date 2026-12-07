@@ -116,7 +116,7 @@ impl DaemonEngine {
         };
         let Some(position_secs) = self
             .playback
-            .time_pos
+            .time_pos()
             .filter(|position| position.is_finite() && *position > 0.0)
         else {
             return false;
@@ -168,9 +168,11 @@ impl DaemonEngine {
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionAccepted,
         );
         self.source_file_generation = self.source_file_generation.wrapping_add(1);
-        self.playback.time_pos = Some(position_secs);
-        self.playback.time_pos_at = Some(Instant::now());
-        self.bump_position_epoch(PositionEpochReason::SourceRecovery);
+        self.playback.clock.jump(
+            Discontinuity::SourceRecovery,
+            Some(position_secs),
+            Some(Instant::now()),
+        );
         self.last_error = None;
         true
     }
@@ -225,10 +227,10 @@ impl DaemonEngine {
                 "suppressed repeated daemon player restart before playback became stable"
             );
         }
-        self.playback.time_pos = None;
-        self.playback.time_pos_at = None;
+        self.playback
+            .clock
+            .jump(Discontinuity::TransportRecovery, None, None);
         self.playback.duration = None;
-        self.bump_position_epoch(PositionEpochReason::TransportRecovery);
         // Pause is user intent, not a report owned by the dead transport.
         self.playback.paused = paused;
         self.last_error = Some(format!("mpv transport closed: {reason}"));
@@ -253,7 +255,7 @@ impl DaemonEngine {
         &mut self,
         reason: crate::player::long_form_seek::CacheReason,
     ) -> Option<u64> {
-        self.handle_cache_safety_recycle(self.playback.time_pos, self.playback.paused, reason)
+        self.handle_cache_safety_recycle(self.playback.time_pos(), self.playback.paused, reason)
     }
 
     fn handle_cache_safety_recycle(
@@ -284,9 +286,9 @@ impl DaemonEngine {
                 generation,
                 attempts: 0,
             }));
-        self.playback.time_pos = position_secs;
-        self.playback.time_pos_at = None;
-        self.bump_position_epoch(PositionEpochReason::TransportRecovery);
+        self.playback
+            .clock
+            .jump(Discontinuity::TransportRecovery, position_secs, None);
         self.playback.duration = None;
         self.playback.paused = paused;
         self.last_error = Some(format!(
@@ -465,11 +467,10 @@ impl DaemonEngine {
         );
 
         self.playback.paused = recovery_paused.unwrap_or(false);
-        self.playback.time_pos = recovery_position;
-        self.playback.time_pos_at = None;
         if matches!(intent, LoadCurrentIntent::Ordinary) {
-            self.bump_position_epoch(PositionEpochReason::TrackRestart);
-            self.on_ordinary_track_loaded(&song);
+            self.on_ordinary_track_loaded(&song, recovery_position);
+        } else {
+            self.playback.clock.reposition_quietly(recovery_position);
         }
         self.playback.duration = None;
         self.loaded_video_id = Some(song.video_id.clone());

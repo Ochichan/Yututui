@@ -532,7 +532,7 @@ impl DaemonEngine {
     }
 
     pub(super) fn playback_completion(&self) -> f32 {
-        match (self.playback.time_pos, self.playback.duration) {
+        match (self.playback.time_pos(), self.playback.duration) {
             (Some(t), Some(d)) if d > 0.0 => (t / d).clamp(0.0, 1.0) as f32,
             _ => 0.5,
         }

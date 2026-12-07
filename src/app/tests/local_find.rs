@@ -989,7 +989,7 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
     let snapshot = submit_and_apply(&mut app, "fallback");
     assert_eq!(snapshot.total_hits, 1);
     app.local_mode.find.focus = LocalFindFocus::Results;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let mut play = app.update(Msg::Key(key(KeyCode::Enter)));
     assert_no_remote_search(&play);
     assert!(
@@ -998,7 +998,7 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
             .any(|command| matches!(command, PlayerCmd::Load(_)))
     );
     admit_player_transition(&mut app, &mut play);
-    assert!(app.playback.position_epoch > epoch);
+    assert!(app.playback.position_epoch() > epoch);
     assert_eq!(
         app.queue
             .current()

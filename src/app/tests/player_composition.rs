@@ -12,8 +12,8 @@ fn bottom_player_with_art_and_lyrics() -> App {
     let mut app = app_playing(2, 0);
     app.config.player_bar_position = Some(PlayerBarPosition::Bottom);
     make_test_art_active(&mut app, ProtocolType::Halfblocks);
-    app.playback.time_pos = Some(0.0);
-    app.playback.time_pos_at = None;
+    app.playback.seed_time_pos(Some(0.0));
+    app.playback.seed_time_pos_at(None);
     app.lyrics.visible = true;
     app.lyrics.track = Some(TrackLyrics {
         video_id: app
@@ -268,8 +268,8 @@ fn animations_off_frames_are_stable_across_animation_phase_changes() {
         app.config.player_bar_position = Some(position);
         app.config.animations.master = false;
         app.playback.paused = true;
-        app.playback.time_pos = Some(15.0);
-        app.playback.time_pos_at = None;
+        app.playback.seed_time_pos(Some(15.0));
+        app.playback.seed_time_pos_at(None);
         app.playback.duration = Some(120.0);
 
         app.anim.anim_frame = 0;

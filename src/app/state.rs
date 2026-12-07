@@ -332,16 +332,10 @@ pub struct Video {
 /// These mirror mpv's current state (distinct from the persisted defaults in [`Config`]).
 #[derive(Default)]
 pub struct Playback {
-    /// Playback position in seconds, if known.
-    pub time_pos: Option<f64>,
-    /// When `time_pos` was last (re)based, so the OS media session can interpolate the
-    /// live position between mpv reports (`time_pos + elapsed × speed` while playing).
-    /// Rebasing also happens on pause/resume so a long pause never reads as progress.
-    pub time_pos_at: Option<Instant>,
-    /// Bumped on every position discontinuity — a seek or a track (re)start — so the
-    /// media session knows to re-announce the position (MPRIS `Seeked`, SMTC timeline
-    /// reset, macOS elapsed update). Ordinary playback progress never bumps it.
-    pub position_epoch: u64,
+    /// Playhead, interpolation anchor, and media-session discontinuity epoch. Writes go through
+    /// the clock's methods, so moving the playhead forces a choice between a discontinuity
+    /// (bumps the epoch) and a progress or anchor update (does not).
+    pub(crate) clock: yututui_core::clock::PositionClock,
     /// Track duration in seconds, if known.
     pub duration: Option<f64>,
     /// Whether playback is currently paused.
@@ -382,6 +376,40 @@ pub struct Playback {
     pub chapters_track: Option<String>,
     pub loaded: Option<crate::player::PlaybackLoad>,
     pub overlap_fired: bool,
+}
+
+impl Playback {
+    /// Playback position in seconds, if known.
+    pub fn time_pos(&self) -> Option<f64> {
+        self.clock.time_pos()
+    }
+
+    /// When `time_pos` was last (re)based; rebased on pause/resume too.
+    pub fn time_pos_at(&self) -> Option<Instant> {
+        self.clock.time_pos_at()
+    }
+
+    /// Bumped on every position discontinuity (seek, track (re)start, recovery, stop) so the
+    /// media session re-announces the position. Ordinary progress never bumps it.
+    pub fn position_epoch(&self) -> u64 {
+        self.clock.epoch()
+    }
+
+    /// Fixture seam for tests and the render perf example. `scripts/check-app-boundaries.sh`
+    /// keeps production code off the `seed_*` methods.
+    #[doc(hidden)]
+    pub fn seed_time_pos(&mut self, time_pos: Option<f64>) {
+        let clock = self.clock;
+        self.clock
+            .set_raw(time_pos, clock.time_pos_at(), clock.epoch());
+    }
+
+    #[doc(hidden)]
+    pub fn seed_time_pos_at(&mut self, time_pos_at: Option<Instant>) {
+        let clock = self.clock;
+        self.clock
+            .set_raw(clock.time_pos(), time_pos_at, clock.epoch());
+    }
 }
 
 /// Prefetch / load tracking: the pre-resolved stream-URL cache, whether the current track

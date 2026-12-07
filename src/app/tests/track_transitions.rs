@@ -70,7 +70,7 @@ fn busy_and_closed_next_leave_transition_state_unchanged() {
             .collect();
         let signal_count = app.signals.play_count("id0");
         let session_events = app.streaming.session_events.len();
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let loaded = app.prefetch.loaded_video_id.clone();
         let session_plays = app.session.plays;
         let art = app.art.video_id.clone();
@@ -104,7 +104,7 @@ fn busy_and_closed_next_leave_transition_state_unchanged() {
         );
         assert_eq!(app.signals.play_count("id0"), signal_count);
         assert_eq!(app.streaming.session_events.len(), session_events);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert_eq!(app.prefetch.loaded_video_id, loaded);
         assert_eq!(app.session.plays, session_plays);
         assert_eq!(app.art.video_id, art);
@@ -138,7 +138,7 @@ fn next_preparation_leaves_all_transition_state_unchanged() {
         .collect();
     let signal_count = app.signals.play_count("id0");
     let session_events = app.streaming.session_events.len();
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let loaded = app.prefetch.loaded_video_id.clone();
     let session_plays = app.session.plays;
     let art = app.art.video_id.clone();
@@ -163,7 +163,7 @@ fn next_preparation_leaves_all_transition_state_unchanged() {
     );
     assert_eq!(app.signals.play_count("id0"), signal_count);
     assert_eq!(app.streaming.session_events.len(), session_events);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert_eq!(app.prefetch.loaded_video_id, loaded);
     assert_eq!(app.session.plays, session_plays);
     assert_eq!(app.art.video_id, art);
@@ -183,7 +183,7 @@ fn next_preparation_leaves_all_transition_state_unchanged() {
 #[test]
 fn accepted_next_commits_state_and_effects_exactly_once() {
     let mut app = app_playing(3, 0);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let history_len = app.library.history.len();
     let signal_count = app.signals.play_count("id0");
     let session_events = app.streaming.session_events.len();
@@ -195,7 +195,7 @@ fn accepted_next_commits_state_and_effects_exactly_once() {
 
     assert_eq!(current(&app), "id1");
     assert_eq!(app.prefetch.loaded_video_id.as_deref(), Some("id1"));
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.signals.play_count("id0"), signal_count + 1);
     assert_eq!(app.streaming.session_events.len(), session_events + 1);
     assert_eq!(app.session.plays, session_plays + 1);
@@ -314,15 +314,15 @@ fn local_load_arm_unpauses_after_load() {
 fn repeat_one_eof_reloads_once_and_bumps_epoch_once() {
     let mut app = app_playing(2, 0);
     app.queue.repeat = crate::queue::Repeat::One;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let mut cmds = app.update(PlayerMsg::Eof);
 
     assert_eq!(current(&app), "id0");
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert_eq!(load_watch_video_id(&cmds).as_deref(), Some("id0"));
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(current(&app), "id0");
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(
         player_batch(&cmds)
             .iter()
@@ -336,25 +336,25 @@ fn repeat_one_eof_reloads_once_and_bumps_epoch_once() {
 fn repeat_all_eof_wraps_only_after_admission() {
     let mut app = app_playing(2, 1);
     app.queue.repeat = crate::queue::Repeat::All;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let mut cmds = app.update(PlayerMsg::Eof);
 
     assert_eq!(current(&app), "id1");
     assert_loads_video(&cmds, "id0");
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(current(&app), "id0");
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
 }
 
 #[test]
 fn repeat_off_queue_end_admits_stop_without_a_fake_load() {
     let mut app = app_playing(2, 1);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let cmds = app.on_player_action(Action::NextTrack);
 
     assert_no_load(&cmds);
     assert!(has_stop(&cmds));
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert_eq!(app.prefetch.loaded_video_id.as_deref(), Some("id1"));
     let follow_ups = app.admit_player_intents_with_followups_for_test(&cmds);
     assert!(
@@ -362,7 +362,7 @@ fn repeat_off_queue_end_admits_stop_without_a_fake_load() {
             .iter()
             .all(|cmd| cmd.player_commands().next().is_none())
     );
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert!(app.prefetch.loaded_video_id.is_none());
     assert_eq!(current(&app), "id1", "queue cursor stays at its final item");
 }
@@ -375,7 +375,7 @@ fn queue_play_success_commits_cursor_popup_and_load_exactly_once() {
     app.open_queue_popup();
     app.queue_popup.cursor = 1;
     app.queue_popup.anchor = 1;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let history_len = app.library.history.len();
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
 
@@ -388,7 +388,7 @@ fn queue_play_success_commits_cursor_popup_and_load_exactly_once() {
     assert!(app.queue_popup.open);
     assert_eq!(app.queue_popup.cursor, 1);
     assert_eq!(app.library.history.len(), history_len);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     let intent = take_player_intent(cmds);
     assert_eq!(
         intent
@@ -409,7 +409,7 @@ fn queue_play_success_commits_cursor_popup_and_load_exactly_once() {
     assert!(!app.queue_popup.open);
     assert_eq!(app.queue_popup.cursor, 1);
     assert_eq!(app.queue_popup.anchor, 1);
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.library.history.len(), history_len + 1);
     assert_eq!(
         app.library
@@ -513,7 +513,7 @@ fn queue_play_busy_and_closed_leave_cursor_popup_and_load_state_unchanged() {
         app.open_queue_popup();
         app.queue_popup.cursor = 1;
         app.queue_popup.anchor = 1;
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let history_len = app.library.history.len();
         let loaded = app.prefetch.loaded_video_id.clone();
         let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
@@ -535,7 +535,7 @@ fn queue_play_busy_and_closed_leave_cursor_popup_and_load_state_unchanged() {
         assert_eq!(app.queue_popup.anchor, 1);
         assert_eq!(app.prefetch.loaded_video_id, loaded);
         assert_eq!(app.library.history.len(), history_len);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.position_epoch(), epoch);
         let response = reply_rx.try_recv().expect("correlated rejection response");
         assert!(!response.ok);
         assert_eq!(response.reason.as_deref(), Some(reason));
@@ -549,7 +549,7 @@ fn resume_success_loads_current_track_and_replies_exactly_once() {
     let mut app = App::new(100);
     app.queue.set(songs(2), 1);
     app.playback.paused = true;
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let session_plays = app.session.plays;
     let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
     let cmds = app.update(Msg::Remote(
@@ -561,7 +561,7 @@ fn resume_success_loads_current_track_and_replies_exactly_once() {
     assert!(app.playback.paused);
     assert!(app.prefetch.loaded_video_id.is_none());
     assert!(app.library.history.is_empty());
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     let intent = take_player_intent(cmds);
     assert_eq!(
         intent
@@ -581,7 +581,7 @@ fn resume_success_loads_current_track_and_replies_exactly_once() {
     assert_eq!(current(&app), "id1");
     assert!(!app.playback.paused);
     assert_eq!(app.prefetch.loaded_video_id.as_deref(), Some("id1"));
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.session.plays, session_plays + 1);
     assert_eq!(
         app.library
@@ -620,7 +620,7 @@ fn resume_busy_and_closed_leave_current_track_state_unchanged() {
         let mut app = App::new(100);
         app.queue.set(songs(2), 1);
         app.playback.paused = true;
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let session_plays = app.session.plays;
         let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
         let cmds = app.update(Msg::Remote(
@@ -640,7 +640,7 @@ fn resume_busy_and_closed_leave_current_track_state_unchanged() {
         assert!(app.prefetch.loaded_video_id.is_none());
         assert!(app.library.history.is_empty());
         assert_eq!(app.session.plays, session_plays);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.position_epoch(), epoch);
         let response = reply_rx.try_recv().expect("correlated rejection response");
         assert!(!response.ok);
         assert_eq!(response.reason.as_deref(), Some(reason));
@@ -702,7 +702,7 @@ fn rejected_empty_queue_resume_keeps_history_seed_uncommitted() {
             .record_play(&Song::remote("history", "History", "A", "3:00"));
         let history_len = app.library.history.len();
         let rev = app.queue.rev();
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
         let cmds = app.update(Msg::Remote(
             crate::remote::proto::RemoteCommand::ResumeSession,
@@ -718,7 +718,7 @@ fn rejected_empty_queue_resume_keeps_history_seed_uncommitted() {
         assert!(effects.is_empty());
         assert!(app.queue.is_empty());
         assert_eq!(app.queue.rev(), rev);
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.position_epoch(), epoch);
         assert_eq!(app.library.history.len(), history_len);
         assert!(app.prefetch.loaded_video_id.is_none());
         let response = reply_rx.try_recv().expect("correlated rejection response");
@@ -734,12 +734,12 @@ fn cold_toggle_pause_and_startup_autoplay_wait_for_load_admission() {
     let mut cold = App::new(100);
     cold.queue.set(songs(1), 0);
     cold.playback.paused = true;
-    let cold_epoch = cold.playback.position_epoch;
+    let cold_epoch = cold.playback.position_epoch();
     let cmds = cold.on_player_action(Action::TogglePause);
     assert_loads_video(&cmds, "id0");
     assert!(cold.playback.paused);
     assert!(cold.prefetch.loaded_video_id.is_none());
-    assert_eq!(cold.playback.position_epoch, cold_epoch);
+    assert_eq!(cold.playback.position_epoch(), cold_epoch);
     let effects = crate::runtime::player_delivery::settle_player_intent(
         &mut cold,
         take_player_intent(cmds),
@@ -748,18 +748,18 @@ fn cold_toggle_pause_and_startup_autoplay_wait_for_load_admission() {
     assert!(effects.is_empty());
     assert!(cold.playback.paused);
     assert!(cold.prefetch.loaded_video_id.is_none());
-    assert_eq!(cold.playback.position_epoch, cold_epoch);
+    assert_eq!(cold.playback.position_epoch(), cold_epoch);
 
     let mut startup = App::new(100);
     startup.queue.set(songs(1), 0);
     startup.playback.paused = true;
     startup.config.autoplay_on_start = Some(true);
-    let startup_epoch = startup.playback.position_epoch;
+    let startup_epoch = startup.playback.position_epoch();
     let cmds = startup.update(Msg::Autoplay);
     assert_loads_video(&cmds, "id0");
     assert!(startup.playback.paused);
     assert!(startup.prefetch.loaded_video_id.is_none());
-    assert_eq!(startup.playback.position_epoch, startup_epoch);
+    assert_eq!(startup.playback.position_epoch(), startup_epoch);
     let effects = crate::runtime::player_delivery::settle_player_intent(
         &mut startup,
         take_player_intent(cmds),
@@ -767,7 +767,7 @@ fn cold_toggle_pause_and_startup_autoplay_wait_for_load_admission() {
     );
     assert!(!startup.playback.paused);
     assert_eq!(startup.prefetch.loaded_video_id.as_deref(), Some("id0"));
-    assert_eq!(startup.playback.position_epoch, startup_epoch + 1);
+    assert_eq!(startup.playback.position_epoch(), startup_epoch + 1);
     assert_eq!(
         effects
             .iter()

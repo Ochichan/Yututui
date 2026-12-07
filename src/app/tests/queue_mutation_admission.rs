@@ -36,7 +36,7 @@ fn play_now_busy_and_closed_leave_state_retryable_and_commit_once() {
         app.status.text = "keep until admission".to_owned();
         let before_order = ordered_ids(&app.queue);
         let before_rev = app.queue.rev();
-        let before_epoch = app.playback.position_epoch;
+        let before_epoch = app.playback.position_epoch();
         let before_history = app.library.history.len();
         let inserted = Song::remote("retry000001", "Retry", "Artist", "3:00");
 
@@ -47,14 +47,14 @@ fn play_now_busy_and_closed_leave_state_retryable_and_commit_once() {
         assert_eq!(app.queue.rev(), before_rev);
         assert_eq!(app.mode, Mode::Search);
         assert_eq!(app.status.text, "keep until admission");
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert_eq!(app.library.history.len(), before_history);
 
         assert!(reject_player_transition(&mut app, cmds, error).is_empty());
         assert_eq!(ordered_ids(&app.queue), before_order);
         assert_eq!(app.queue.rev(), before_rev);
         assert_eq!(app.mode, Mode::Search);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert_eq!(app.library.history.len(), before_history);
 
         let mut retry = app.play_now_many(vec![inserted.clone()]);
@@ -67,7 +67,7 @@ fn play_now_busy_and_closed_leave_state_retryable_and_commit_once() {
         assert_ne!(app.queue.rev(), before_rev);
         assert_eq!(app.mode, Mode::Player);
         assert!(app.status.text.is_empty());
-        assert_eq!(app.playback.position_epoch, before_epoch + 1);
+        assert_eq!(app.playback.position_epoch(), before_epoch + 1);
         assert_eq!(app.library.history.len(), before_history + 1);
         assert_eq!(history_count(&app, "retry000001"), 1);
     }
@@ -84,7 +84,7 @@ fn idle_enqueue_busy_and_closed_leave_append_retryable_and_commit_once() {
         app.status.text = "idle".to_owned();
         let before_order = ordered_ids(&app.queue);
         let before_rev = app.queue.rev();
-        let before_epoch = app.playback.position_epoch;
+        let before_epoch = app.playback.position_epoch();
         let appended = Song::remote("idle0000001", "Idle", "Artist", "3:00");
 
         let cmds = app.enqueue_many(vec![appended.clone()]);
@@ -94,7 +94,7 @@ fn idle_enqueue_busy_and_closed_leave_append_retryable_and_commit_once() {
         assert_eq!(app.queue.rev(), before_rev);
         assert_eq!(app.mode, Mode::Library);
         assert_eq!(app.status.text, "idle");
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
 
         assert!(reject_player_transition(&mut app, cmds, error).is_empty());
         assert_eq!(ordered_ids(&app.queue), before_order);
@@ -109,7 +109,7 @@ fn idle_enqueue_busy_and_closed_leave_append_retryable_and_commit_once() {
         assert_eq!(app.queue.len(), 3, "the rejected append was not retained");
         assert_ne!(app.queue.rev(), before_rev);
         assert_eq!(app.mode, Mode::Player);
-        assert_eq!(app.playback.position_epoch, before_epoch + 1);
+        assert_eq!(app.playback.position_epoch(), before_epoch + 1);
         assert_eq!(history_count(&app, "idle0000001"), 1);
     }
 }
@@ -128,13 +128,13 @@ fn play_now_partial_capacity_and_romanization_commit_only_after_admission() {
         Song::remote("cap00000003", "세 번째", "가수", "3:00"),
     ];
     let before_rev = app.queue.rev();
-    let before_epoch = app.playback.position_epoch;
+    let before_epoch = app.playback.position_epoch();
 
     let mut cmds = app.play_now_many(requested.clone());
 
     assert_eq!(app.queue.len(), 998);
     assert_eq!(app.queue.rev(), before_rev);
-    assert_eq!(app.playback.position_epoch, before_epoch);
+    assert_eq!(app.playback.position_epoch(), before_epoch);
     assert!(
         requested
             .iter()
@@ -156,7 +156,7 @@ fn play_now_partial_capacity_and_romanization_commit_only_after_admission() {
         "a cap-rejected duplicate must not erase the existing queue row's provenance"
     );
     assert_ne!(app.queue.rev(), before_rev);
-    assert_eq!(app.playback.position_epoch, before_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), before_epoch + 1);
     assert!(
         requested
             .iter()
@@ -267,7 +267,7 @@ fn non_current_range_removal_commits_immediately_without_player_work() {
     let mut app = app_playing(5, 0);
     app.open_queue_popup();
     let loaded = app.prefetch.loaded_video_id.clone();
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let before_bumps = app.queue.revision_bumps();
 
     let cmds = app.remove_queue_range(2, 4);
@@ -277,7 +277,7 @@ fn non_current_range_removal_commits_immediately_without_player_work() {
     assert_eq!(current(&app), "id0");
     assert_eq!(app.queue.revision_bumps(), before_bumps + 1);
     assert_eq!(app.prefetch.loaded_video_id, loaded);
-    assert_eq!(app.playback.position_epoch, epoch);
+    assert_eq!(app.playback.position_epoch(), epoch);
     assert!(app.queue_popup.open);
     assert_eq!((app.queue_popup.cursor, app.queue_popup.anchor), (1, 1));
 }
@@ -299,7 +299,7 @@ fn current_range_busy_and_closed_preserve_queue_popup_and_playback_until_retry()
         let before_ids = ordered_ids(&app.queue);
         let before_rev = app.queue.rev();
         let before_bumps = app.queue.revision_bumps();
-        let before_epoch = app.playback.position_epoch;
+        let before_epoch = app.playback.position_epoch();
         let before_loaded = app.prefetch.loaded_video_id.clone();
         let before_history = app.library.history.len();
 
@@ -311,7 +311,7 @@ fn current_range_busy_and_closed_preserve_queue_popup_and_playback_until_retry()
         assert_eq!(app.queue.revision_bumps(), before_bumps);
         assert_eq!((app.queue_popup.cursor, app.queue_popup.anchor), (3, 1));
         assert_eq!(app.prefetch.loaded_video_id, before_loaded);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert_eq!(app.art.video_id.as_deref(), Some("art-id1"));
         assert_eq!(
             app.lyrics
@@ -327,7 +327,7 @@ fn current_range_busy_and_closed_preserve_queue_popup_and_playback_until_retry()
         assert_eq!(app.queue.revision_bumps(), before_bumps);
         assert_eq!((app.queue_popup.cursor, app.queue_popup.anchor), (3, 1));
         assert_eq!(app.prefetch.loaded_video_id, before_loaded);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert_eq!(app.library.history.len(), before_history);
         assert_eq!(app.art.video_id.as_deref(), Some("art-id1"));
 
@@ -338,7 +338,7 @@ fn current_range_busy_and_closed_preserve_queue_popup_and_playback_until_retry()
         assert_eq!(app.queue.revision_bumps(), before_bumps + 1);
         assert_eq!((app.queue_popup.cursor, app.queue_popup.anchor), (1, 1));
         assert!(app.queue_popup.open);
-        assert_eq!(app.playback.position_epoch, before_epoch + 1);
+        assert_eq!(app.playback.position_epoch(), before_epoch + 1);
         assert_eq!(app.prefetch.loaded_video_id.as_deref(), Some("id4"));
     }
 }
@@ -350,14 +350,14 @@ fn full_queue_delete_waits_for_stop_admission_and_commits_once() {
     app.queue_popup.anchor = 0;
     app.queue_popup.cursor = 2;
     let before_bumps = app.queue.revision_bumps();
-    let before_epoch = app.playback.position_epoch;
+    let before_epoch = app.playback.position_epoch();
 
     let mut cmds = app.remove_queue_range(0, usize::MAX);
 
     assert!(has_stop(&cmds));
     assert_eq!(app.queue.len(), 3);
     assert!(app.queue_popup.open);
-    assert_eq!(app.playback.position_epoch, before_epoch);
+    assert_eq!(app.playback.position_epoch(), before_epoch);
     admit_player_transition(&mut app, &mut cmds);
     assert!(app.queue.is_empty());
     assert_eq!(app.queue.revision_bumps(), before_bumps + 1);
@@ -365,7 +365,7 @@ fn full_queue_delete_waits_for_stop_admission_and_commits_once() {
     assert_eq!((app.queue_popup.cursor, app.queue_popup.anchor), (0, 0));
     assert!(app.playback.paused);
     assert!(app.prefetch.loaded_video_id.is_none());
-    assert_eq!(app.playback.position_epoch, before_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), before_epoch + 1);
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn remote_current_remove_busy_and_closed_reply_with_error_and_preserve_state() {
         let before_ids = ordered_ids(&app.queue);
         let before_rev = app.queue.rev();
         let before_bumps = app.queue.revision_bumps();
-        let before_epoch = app.playback.position_epoch;
+        let before_epoch = app.playback.position_epoch();
         let before_loaded = app.prefetch.loaded_video_id.clone();
         let (reply, mut reply_rx) = tokio::sync::oneshot::channel();
         let cmds = app.update(Msg::Remote(
@@ -436,7 +436,7 @@ fn remote_current_remove_busy_and_closed_reply_with_error_and_preserve_state() {
         assert_eq!(ordered_ids(&app.queue), before_ids);
         assert_eq!(app.queue.rev(), before_rev);
         assert_eq!(app.queue.revision_bumps(), before_bumps);
-        assert_eq!(app.playback.position_epoch, before_epoch);
+        assert_eq!(app.playback.position_epoch(), before_epoch);
         assert_eq!(app.prefetch.loaded_video_id, before_loaded);
         assert!(app.queue_popup.open);
         let response = reply_rx.try_recv().expect("correlated rejection response");

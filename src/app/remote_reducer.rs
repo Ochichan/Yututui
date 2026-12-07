@@ -575,12 +575,12 @@ impl App {
                 .collect(),
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
-            elapsed_ms: cur.and(self.playback.time_pos).map(|pos| {
+            elapsed_ms: cur.and(self.playback.time_pos()).map(|pos| {
                 // Interpolate to "now" like the OS media session does, so the mini
                 // player's progress bar starts from a fresh value between polls.
                 let mut pos = pos;
                 if !self.playback.paused
-                    && let Some(at) = self.playback.time_pos_at
+                    && let Some(at) = self.playback.time_pos_at()
                 {
                     pos += at.elapsed().as_secs_f64() * self.playback.speed;
                 }
@@ -595,7 +595,7 @@ impl App {
             is_live: cur.is_some_and(|song| song.is_radio_station()),
             queue_rev: Some(self.queue.rev()),
             track_id: cur.map(|song| crate::api::sanitize_provider_id(&song.video_id)),
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
             // The armed sleep timer's remaining whole seconds, so `ytt -r status --json`
             // and the daemon's watch feed can show the same countdown as the docked box.
             sleep_remaining_secs: self
@@ -634,9 +634,9 @@ impl App {
             paused: self.playback.paused,
             volume: self.playback.volume,
             speed_tenths: (self.playback.speed * 10.0).round() as u16,
-            elapsed_ms: cur.and(self.playback.time_pos).map(|mut pos| {
+            elapsed_ms: cur.and(self.playback.time_pos()).map(|mut pos| {
                 if !self.playback.paused
-                    && let Some(at) = self.playback.time_pos_at
+                    && let Some(at) = self.playback.time_pos_at()
                 {
                     pos += at.elapsed().as_secs_f64() * self.playback.speed;
                 }
@@ -648,7 +648,7 @@ impl App {
             duration_ms: cur
                 .and(self.playback.duration)
                 .map(|duration| (duration.max(0.0) * 1000.0) as u64),
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
             streaming: self.streaming_active(),
             radio_mode: self.radio_dedicated_mode,
             stream_now_playing: self
@@ -659,7 +659,7 @@ impl App {
             chapter: cur.and_then(|_| {
                 crate::remote::publish::CoreChapter::at(
                     self.loaded_chapters(),
-                    self.playback.time_pos,
+                    self.playback.time_pos(),
                 )
             }),
             ab_loop: crate::remote::proto::AbLoopModel::from_state(self.playback.ab_loop),
@@ -734,7 +734,7 @@ mod tests {
         assert!(!unknown.is_live);
         assert_eq!(unknown.queue_rev, Some(app.queue.rev()));
         assert_eq!(unknown.track_id.as_deref(), Some("loading"));
-        assert_eq!(unknown.position_epoch, app.playback.position_epoch);
+        assert_eq!(unknown.position_epoch, app.playback.position_epoch());
 
         app.queue.set(vec![live_radio("station")], 0);
         let (live_response, _) = app.apply_remote(RemoteCommand::Status);
@@ -743,7 +743,7 @@ mod tests {
         assert!(live.is_live);
         assert_eq!(live.queue_rev, Some(app.queue.rev()));
         assert_eq!(live.track_id.as_deref(), Some("station"));
-        assert_eq!(live.position_epoch, app.playback.position_epoch);
+        assert_eq!(live.position_epoch, app.playback.position_epoch());
     }
 
     #[test]
@@ -1113,7 +1113,7 @@ mod tests {
         app.library_mut()
             .record_play(&Song::remote("id0", "Zero", "A", "3:00"));
         let rev_before = app.queue.rev();
-        let epoch_before = app.playback.position_epoch;
+        let epoch_before = app.playback.position_epoch();
         let history_before = app.library.history.len();
 
         let (_resp, cmds) = app.apply_remote(RemoteCommand::ResumeSession);
@@ -1133,7 +1133,7 @@ mod tests {
         assert!(effects.is_empty());
         assert!(app.queue.is_empty());
         assert_eq!(app.queue.rev(), rev_before);
-        assert_eq!(app.playback.position_epoch, epoch_before);
+        assert_eq!(app.playback.position_epoch(), epoch_before);
         assert_eq!(app.prefetch.loaded_video_id, None);
         assert_eq!(app.library.history.len(), history_before);
     }
@@ -1263,9 +1263,9 @@ mod tests {
 
         let mut app = two_track_app();
         app.prefetch.loaded_video_id = Some("id0".to_string());
-        app.playback.time_pos = Some(1.0);
+        app.playback.seed_time_pos(Some(1.0));
         app.playback.duration = Some(180.0);
-        let epoch = app.playback.position_epoch;
+        let epoch = app.playback.position_epoch();
         let (_pre_admission_resp, cmds) = app.apply_remote(RemoteCommand::SeekTo { ms: 90_000 });
         assert!(cmds.iter().any(|cmd| matches!(
             cmd.player_command(),
@@ -1274,11 +1274,11 @@ mod tests {
                 precision: crate::player::SeekPrecision::InteractiveFast,
             }) if (*pos - 90.0).abs() < 1e-9
         )));
-        assert_eq!(app.playback.time_pos, Some(1.0));
-        assert_eq!(app.playback.position_epoch, epoch);
+        assert_eq!(app.playback.time_pos(), Some(1.0));
+        assert_eq!(app.playback.position_epoch(), epoch);
         app.admit_player_intents_for_test(&cmds);
-        assert_eq!(app.playback.time_pos, Some(90.0));
-        assert_eq!(app.playback.position_epoch, epoch + 1);
+        assert_eq!(app.playback.time_pos(), Some(90.0));
+        assert_eq!(app.playback.position_epoch(), epoch + 1);
         let resp = app.resolve_remote_reply(RemoteReplyPlan::Status);
         let snapshot = resp.status.expect("post-admission status snapshot");
         assert_eq!(snapshot.duration_ms, Some(180_000));
@@ -1294,11 +1294,11 @@ mod tests {
                 precision: crate::player::SeekPrecision::InteractiveFast,
             }) if (*pos - 180.0).abs() < 1e-9
         )));
-        assert_eq!(app.playback.time_pos, Some(90.0));
-        assert_eq!(app.playback.position_epoch, epoch + 1);
+        assert_eq!(app.playback.time_pos(), Some(90.0));
+        assert_eq!(app.playback.position_epoch(), epoch + 1);
         app.admit_player_intents_for_test(&cmds);
-        assert_eq!(app.playback.time_pos, Some(180.0));
-        assert_eq!(app.playback.position_epoch, epoch + 2);
+        assert_eq!(app.playback.time_pos(), Some(180.0));
+        assert_eq!(app.playback.position_epoch(), epoch + 2);
         let resp = app.resolve_remote_reply(RemoteReplyPlan::Status);
         assert_eq!(
             resp.status.and_then(|snapshot| snapshot.elapsed_ms),

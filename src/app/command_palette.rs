@@ -686,7 +686,7 @@ impl App {
 
         // 1. Current track chapters (top priority on empty query when present).
         let chapters = self.loaded_chapters();
-        let current_ch_idx = self.playback.time_pos.and_then(|pos| {
+        let current_ch_idx = self.playback.time_pos().and_then(|pos| {
             yututui_core::chapters::current_index(chapters.iter().map(|c| c.start_secs), pos)
         });
         for (idx, chapter) in chapters.iter().enumerate() {

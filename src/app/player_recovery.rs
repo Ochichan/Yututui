@@ -65,7 +65,7 @@ impl App {
         let failure = crate::player::recovery::classify_source_failure(error)?;
         let position_secs = self
             .playback
-            .time_pos
+            .time_pos()
             .filter(|position| position.is_finite() && *position > 0.0)?;
         let song = self.queue.current()?;
         if song.is_radio_station()
@@ -151,10 +151,12 @@ impl App {
 
         // The retry is the same logical play: keep queue/history/duration intact and publish the
         // saved position directly, with one central epoch bump and no transient zero projection.
-        self.playback.time_pos = Some(plan.position_secs);
-        self.playback.time_pos_at = Some(Instant::now());
+        self.playback.clock.jump(
+            Discontinuity::SourceRecovery,
+            Some(plan.position_secs),
+            Some(Instant::now()),
+        );
         self.playback.paused = plan.paused;
-        self.bump_position_epoch(PositionEpochReason::SourceRecovery);
         self.playback.cache_time = None;
         self.playback.cache_time_at = None;
 
@@ -330,8 +332,9 @@ impl App {
         self.playback.paused = false;
         self.video.paused_audio = false;
         // Admission is not an mpv acknowledgement. Keep the last reported playhead so a second
-        // press can detect an unseekable live cache and escalate to reconnect; the central
-        // admitted-seek path still bumps the position epoch.
+        // press can detect an unseekable live cache and escalate to reconnect, but still
+        // announce the discontinuity.
+        self.playback.clock.mark_discontinuity(Discontinuity::Seek);
         self.radio_resync_at = Some(plan.attempted_at);
         self.status.kind = StatusKind::Info;
         self.status.text = t!(

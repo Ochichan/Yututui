@@ -53,7 +53,7 @@ fn mode_switch_projection(app: &App) -> ModeSwitchProjection {
         cursor: app.queue.cursor_pos(),
         loaded: app.prefetch.loaded_video_id.clone(),
         paused: app.playback.paused,
-        position_epoch: app.playback.position_epoch,
+        position_epoch: app.playback.position_epoch(),
         streaming_pending: app.streaming.pending,
         rerank_pending: app.streaming.pending_rerank.is_some(),
         theme: serde_json::to_vec(&app.theme).expect("theme serializes"),

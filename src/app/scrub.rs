@@ -10,7 +10,7 @@ impl App {
         self.interaction.seekbar_scrub = Some(SeekbarScrub {
             queue_revision: self.queue.rev(),
             track_id: self.queue.current().map(|song| song.video_id.clone()),
-            position_epoch: self.playback.position_epoch,
+            position_epoch: self.playback.position_epoch(),
             duration,
             area,
             column,
@@ -117,7 +117,7 @@ impl App {
             && self.hits.seekbar_rect() == Some(scrub.area)
             && self.queue.rev() == scrub.queue_revision
             && self.queue.current().map(|song| song.video_id.as_str()) == scrub.track_id.as_deref()
-            && self.playback.position_epoch.eq(&scrub.position_epoch)
+            && self.playback.position_epoch().eq(&scrub.position_epoch)
             && self
                 .playback
                 .duration

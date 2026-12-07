@@ -4,8 +4,8 @@ use super::*;
 fn transport_recovery_reloads_current_without_duplicate_history_or_signals() {
     let mut app = app_playing(2, 0);
     app.playback.paused = true;
-    app.playback.time_pos = Some(42.0);
-    app.playback.time_pos_at = Some(Instant::now());
+    app.playback.seed_time_pos(Some(42.0));
+    app.playback.seed_time_pos_at(Some(Instant::now()));
     app.playback.duration = Some(180.0);
     app.playback.cache_time = Some(50.0);
     app.playback.cache_time_at = Some(Instant::now());
@@ -16,7 +16,7 @@ fn transport_recovery_reloads_current_without_duplicate_history_or_signals() {
     let session_plays = app.session.plays;
     let signal_play_count = app.signals.play_count("id0");
     let artist_weight = app.signals.artist_weight("a");
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
 
     let cmds = app.update(PlayerMsg::TransportClosed(
         "read failed: access_token=secret1".to_owned(),
@@ -39,12 +39,12 @@ fn transport_recovery_reloads_current_without_duplicate_history_or_signals() {
 
     assert_eq!(current(&app), "id0");
     assert!(app.playback.paused);
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     assert_eq!(app.playback.duration, None);
     assert_eq!(app.playback.cache_time, None);
     assert_eq!(app.playback.audio_codec, None);
     assert_eq!(app.playback.file_format, None);
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.library.history.len(), history_len);
     assert_eq!(app.session.plays, session_plays);
     assert_eq!(app.signals.play_count("id0"), signal_play_count);
@@ -107,9 +107,9 @@ fn stopped_current_item_is_not_resurrected_by_a_late_transport_close() {
 fn cache_emergency_preserves_position_once_and_requests_a_forced_ram_resume() {
     let mut app = app_playing(1, 0);
     app.playback.paused = true;
-    app.playback.time_pos = Some(3_600.25);
+    app.playback.seed_time_pos(Some(3_600.25));
     app.playback.duration = Some(7_200.0);
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let history_len = app.library.history.len();
 
     let cmds = app.update(PlayerMsg::CacheEmergency {
@@ -137,8 +137,8 @@ fn cache_emergency_preserves_position_once_and_requests_a_forced_ram_resume() {
         request.source_context,
         crate::player::MediaSourceContext::OnDemand
     );
-    assert_eq!(app.playback.time_pos, Some(3_600.25));
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.time_pos(), Some(3_600.25));
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.library.history.len(), history_len);
     assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::Persist(_))));
 }
@@ -148,11 +148,13 @@ fn cache_emergency_cannot_overwrite_a_newer_same_generation_seek_or_pause() {
     let mut app = app_playing(1, 0);
     // Model an intent which the runtime admitted and committed while the actor's cache
     // emergency was already queued ahead of that command.
-    let original_epoch = app.playback.position_epoch;
-    app.playback.time_pos = Some(3_630.0);
+    let original_epoch = app.playback.position_epoch();
+    app.playback.seed_time_pos(Some(3_630.0));
     app.playback.paused = true;
-    app.bump_position_epoch(PositionEpochReason::Seek);
-    let admitted_epoch = app.playback.position_epoch;
+    app.playback
+        .clock
+        .mark_discontinuity(yututui_core::clock::Discontinuity::Seek);
+    let admitted_epoch = app.playback.position_epoch();
     assert_eq!(admitted_epoch, original_epoch + 1);
 
     let cmds = app.update(PlayerMsg::CacheEmergency {
@@ -176,16 +178,16 @@ fn cache_emergency_cannot_overwrite_a_newer_same_generation_seek_or_pause() {
     assert!((request.position_secs - 3_630.0).abs() < f64::EPSILON);
     assert!(request.paused);
     assert!(request.forces_ram_only());
-    assert_eq!(app.playback.time_pos, Some(3_630.0));
+    assert_eq!(app.playback.time_pos(), Some(3_630.0));
     assert!(app.playback.paused);
-    assert_eq!(app.playback.position_epoch, admitted_epoch + 1);
-    assert_eq!(app.playback.position_epoch, original_epoch + 2);
+    assert_eq!(app.playback.position_epoch(), admitted_epoch + 1);
+    assert_eq!(app.playback.position_epoch(), original_epoch + 2);
 }
 
 #[test]
 fn replacement_cache_emergency_replays_new_item_ram_only_without_old_position() {
     let mut app = app_playing(2, 1);
-    app.playback.time_pos = None;
+    app.playback.seed_time_pos(None);
     app.playback.paused = false;
 
     let cmds = app.update(PlayerMsg::CacheReplacementEmergency {
@@ -231,6 +233,6 @@ fn stop_cache_emergency_retires_actor_without_replaying_queue_current() {
         [Cmd::PlayerControl(PlayerControl::Restart { restore })] if restore.is_empty()
     ));
     assert_no_load(&cmds);
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     assert_eq!(app.prefetch.loaded_video_id, None);
 }

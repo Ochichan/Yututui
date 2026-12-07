@@ -1,7 +1,7 @@
 //! Daemon owner for track-scoped A–B loop control. The App mirrors this in `app/ab_loop.rs`;
 //! both evaluate transitions via `yututui_core::ab_loop`.
 
-use yututui_core::ab_loop::{AbLoopAction, AbLoopRefusal, AbLoopState};
+use yututui_core::ab_loop::{AbLoopAction, AbLoopContext, AbLoopState};
 
 use super::*;
 
@@ -29,7 +29,12 @@ impl DaemonEngine {
         }
     }
 
-    pub(super) fn on_ordinary_track_loaded(&mut self, song: &Song) {
+    /// The skip policy captures the epoch after the restart bump, so the first progress report
+    /// is not read as a foreign discontinuity.
+    pub(super) fn on_ordinary_track_loaded(&mut self, song: &Song, position: Option<f64>) {
+        self.playback
+            .clock
+            .jump(Discontinuity::TrackRestart, position, None);
         self.playback.ab_loop = AbLoopState::Off;
         self.sponsorblock_on_load(song);
     }
@@ -44,46 +49,29 @@ impl DaemonEngine {
     }
 
     pub(super) fn apply_ab_loop(&mut self, action: AbLoopAction) -> RemoteResponse {
-        if matches!(action, AbLoopAction::Clear) {
-            if !self.playback.ab_loop.is_set() {
-                return RemoteResponse::status(self.status());
-            }
-            if let Err(error) = self.send_active_player_batch(
-                "ab_loop_clear",
-                crate::player::ab_loop_commands(AbLoopState::Off),
-            ) {
-                return self.reject_player_command(error);
-            }
-            self.playback.ab_loop = AbLoopState::Off;
-            return RemoteResponse::status(self.status());
-        }
-
-        let Some(song) = self.queue.current() else {
-            return RemoteResponse::err(AbLoopRefusal::NothingPlaying.reason());
+        let current = self.queue.current();
+        let ctx = AbLoopContext {
+            track_loaded: current.is_some() && self.loaded_video_id.is_some(),
+            live_radio: current.is_some_and(|song| song.is_radio_station()),
+            position: self.playback.time_pos().unwrap_or(0.0),
+            duration: self.playback.duration,
         };
-        if self.loaded_video_id.is_none() {
-            return RemoteResponse::err(AbLoopRefusal::NothingPlaying.reason());
-        }
-        if song.is_radio_station() {
-            return RemoteResponse::err(AbLoopRefusal::NotSeekable.reason());
-        }
-
-        let current_pos = self.playback.time_pos.unwrap_or(0.0);
-        let transition =
-            match self
-                .playback
-                .ab_loop
-                .transition(action, current_pos, self.playback.duration)
-            {
-                Ok(transition) => transition,
-                Err(refusal) => return RemoteResponse::err(refusal.reason()),
-            };
+        let transition = match self.playback.ab_loop.plan(action, ctx) {
+            Ok(Some(transition)) => transition,
+            Ok(None) => return RemoteResponse::status(self.status()),
+            Err(refusal) => return RemoteResponse::err(refusal.reason()),
+        };
 
         let mut commands = crate::player::ab_loop_commands(transition.state);
         if let Some(target) = transition.seek_to {
             commands.push(PlayerCmd::exact_seek(target));
         }
-        if let Err(error) = self.send_active_player_batch("ab_loop", commands) {
+        let label = if matches!(action, AbLoopAction::Clear) {
+            "ab_loop_clear"
+        } else {
+            "ab_loop"
+        };
+        if let Err(error) = self.send_active_player_batch(label, commands) {
             return self.reject_player_command(error);
         }
         self.playback.ab_loop = transition.state;
@@ -95,7 +83,7 @@ impl DaemonEngine {
 
     #[cfg(test)]
     pub(crate) fn set_seek_parity_position(&mut self, position: f64) {
-        self.playback.time_pos = Some(position);
+        self.playback.seed_time_pos(Some(position));
     }
 }
 
@@ -201,7 +189,7 @@ mod tests {
         let mut engine = super::super::tests::engine_with_queue(&["seed"]);
         engine.loaded_video_id = Some("seed".to_owned());
         engine.playback.paused = true;
-        engine.playback.time_pos = Some(30.0);
+        engine.playback.seed_time_pos(Some(30.0));
         engine.playback.duration = Some(180.0);
         engine.playback.ab_loop = stored;
         let old_rx = install_test_player(&mut engine);
@@ -220,7 +208,7 @@ mod tests {
         );
         assert!(old_rx.is_closed());
         assert_eq!(engine.playback.ab_loop, stored);
-        assert_eq!(engine.playback.time_pos, Some(30.0));
+        assert_eq!(engine.playback.time_pos(), Some(30.0));
         assert_eq!(engine.status().ab_loop, expected);
         assert_recovery_writes_stored_ab_loop(&mut replacement_rx, true).await;
     }

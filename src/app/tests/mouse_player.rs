@@ -15,7 +15,7 @@ fn click_on_seekbar_previews_then_seeks_once_on_release() {
         height: 1,
     });
     // Column 50 of a 100-wide bar → 50% of 200 s → ~100 s.
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let press = app.update(Msg::MouseClick {
         col: 50,
         row: 5,
@@ -27,7 +27,8 @@ fn click_on_seekbar_previews_then_seeks_once_on_release() {
             .is_some_and(|target| (target - 100.0).abs() < 1.0)
     );
     assert_eq!(
-        app.playback.time_pos, None,
+        app.playback.time_pos(),
+        None,
         "seek position must wait for player admission"
     );
     let cmds = app.update(Msg::MouseLeftUp);
@@ -44,10 +45,10 @@ fn click_on_seekbar_previews_then_seeks_once_on_release() {
     admit_mouse_seek(&mut app, &cmds);
     assert!(
         app.playback
-            .time_pos
+            .time_pos()
             .is_some_and(|position| (position - 100.0).abs() < 1.0)
     );
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert_eq!(app.seekbar_preview_target(), None);
 }
 
@@ -114,7 +115,7 @@ fn drag_on_seekbar_updates_preview_and_commits_only_the_final_cell() {
         width: 100,
         height: 1,
     });
-    let epoch = app.playback.position_epoch;
+    let epoch = app.playback.position_epoch();
     let press = app.update(Msg::MouseClick {
         col: 25,
         row: 5,
@@ -140,7 +141,7 @@ fn drag_on_seekbar_updates_preview_and_commits_only_the_final_cell() {
         _ => panic!("expected a clamped SeekAbsolute"),
     }
     admit_mouse_seek(&mut app, &cmds);
-    assert_eq!(app.playback.position_epoch, epoch + 1);
+    assert_eq!(app.playback.position_epoch(), epoch + 1);
     assert!(
         app.update(Msg::MouseDrag { col: 10, row: 5 }).is_empty(),
         "no scrub after release"
@@ -174,7 +175,7 @@ fn rejected_seekbar_release_clears_preview_without_false_position() {
 
     app.settle_mouse_seek_admission(false);
     assert_eq!(app.seekbar_preview_target(), None);
-    assert_eq!(app.playback.time_pos, None);
+    assert_eq!(app.playback.time_pos(), None);
     assert!(app.update(Msg::MouseDrag { col: 25, row: 9 }).is_empty());
 }
 
