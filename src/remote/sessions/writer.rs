@@ -25,8 +25,6 @@ pub(crate) enum SessionLine {
     },
     Event {
         #[cfg(test)]
-        seq: u64,
-        #[cfg(test)]
         topic: Topic,
         /// Exact serialized envelope prefix, built at admission so byte accounting and the
         /// bytes written to the socket cannot drift apart as sequence/topic widths change.

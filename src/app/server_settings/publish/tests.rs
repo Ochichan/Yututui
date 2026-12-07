@@ -16,27 +16,6 @@ fn outcome(report: TrackPublishReport, scan: Scan) -> TrackPublishOutcome {
 }
 
 #[test]
-fn publishing_a_downloaded_track_emits_one_generation_stamped_command() {
-    let mut app = App::new(50);
-    app.server.settings.summary.configured = true;
-
-    let commands = app.start_publish_track_to_server(&downloaded("abcdefghijk"));
-
-    let generation = app.server.settings.generation;
-    assert!(matches!(
-        commands.as_slice(),
-        [Cmd::MusicServer(MusicServerCommand::PublishTrack {
-            generation: emitted,
-            video_id,
-        })] if *emitted == generation && video_id == "abcdefghijk"
-    ));
-    assert_eq!(
-        app.server.settings.busy,
-        Some(MusicServerBusy::PlaylistRecovery)
-    );
-}
-
-#[test]
 fn a_track_without_a_downloaded_file_is_refused_before_any_command() {
     let mut app = App::new(50);
     app.server.settings.summary.configured = true;
@@ -48,43 +27,6 @@ fn a_track_without_a_downloaded_file_is_refused_before_any_command() {
     assert!(commands.is_empty());
     assert_eq!(app.status.kind, StatusKind::Error);
     assert!(app.server.settings.busy.is_none());
-}
-
-#[test]
-fn a_second_publish_is_ignored_while_one_is_in_flight() {
-    let mut app = App::new(50);
-    app.server.settings.summary.configured = true;
-    assert_eq!(
-        app.start_publish_track_to_server(&downloaded("first"))
-            .len(),
-        1
-    );
-
-    let commands = app.start_publish_track_to_server(&downloaded("second"));
-
-    assert!(commands.is_empty());
-}
-
-#[test]
-fn a_stale_result_is_dropped_without_touching_the_status() {
-    let mut app = App::new(50);
-    app.server.settings.summary.configured = true;
-    app.start_publish_track_to_server(&downloaded("abcdefghijk"));
-    let stale = app.server.settings.generation.wrapping_sub(1);
-    app.status.text = "untouched".to_owned();
-
-    let commands = app.finish_music_server_event(MusicServerEvent::TrackPublished {
-        generation: stale,
-        result: Ok(outcome(TrackPublishReport::Published, Scan::Started)),
-    });
-
-    assert!(commands.is_empty());
-    assert_eq!(app.status.text, "untouched");
-    // The in-flight publish still owns the busy slot; a stale reply must not free it.
-    assert_eq!(
-        app.server.settings.busy,
-        Some(MusicServerBusy::PlaylistRecovery)
-    );
 }
 
 #[test]

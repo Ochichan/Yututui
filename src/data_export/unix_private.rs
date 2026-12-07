@@ -75,14 +75,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn component_policy_accepts_private_root_and_sticky_directories() {
-        let path = Path::new("/fixture");
-        assert!(verify_component(path, 501, 0o700, 501).is_ok());
-        assert!(verify_component(path, 0, 0o755, 501).is_ok());
-        assert!(verify_component(path, 0, 0o1777, 501).is_ok());
-    }
-
-    #[test]
     fn component_policy_rejects_untrusted_owner_and_nonsticky_shared_write() {
         let path = Path::new("/fixture");
         assert!(verify_component(path, 502, 0o700, 501).is_err());

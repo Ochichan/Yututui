@@ -20,13 +20,6 @@ pub(crate) struct PendingAggregateRange {
 }
 
 impl OpenSubsonicBridgeState {
-    #[cfg(test)]
-    pub(crate) fn pending_aggregate_ranges(
-        &self,
-    ) -> &std::collections::VecDeque<PendingAggregateRange> {
-        &self.pending_aggregate_ranges
-    }
-
     pub(crate) fn queue_aggregate_range(
         &mut self,
         pending: PendingAggregateRange,

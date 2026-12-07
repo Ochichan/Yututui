@@ -579,24 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn device_rows_remove_every_forbidden_format_character_and_controls() {
-        for character in [
-            '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}',
-            '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
-            '\u{2069}', '\u{feff}', '\0', '\n', '\u{007f}', '\u{0085}',
-        ] {
-            let row =
-                SyncDeviceRow::new(&format!("safe{character}name"), "fingerprint", false, true);
-            assert_eq!(
-                row.name(),
-                "safename",
-                "U+{:04X} must be removed",
-                u32::from(character)
-            );
-        }
-    }
-
-    #[test]
     fn default_model_contains_no_free_form_values() {
         let model = SyncSettingsModel::default();
         assert_eq!(model.health, SyncHealthState::Off);

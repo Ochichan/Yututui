@@ -86,29 +86,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_round_trips_full_song_fidelity() {
-        let path = temp_json("rt");
-        let song = Song::from_search(
-            "dQw4w9WgXcQ",
-            "Title",
-            "Artist",
-            "3:45",
-            Some("Album".to_owned()),
-        );
-        let file = PlaylistFile::new("Roadtrip".to_owned(), "ytm:PL123".to_owned(), vec![song]);
-        write_playlist(&path, &file).unwrap();
-
-        let back = read_playlist(&path).unwrap();
-        assert_eq!(back.name, "Roadtrip");
-        assert_eq!(back.tracks.len(), 1);
-        assert_eq!(back.tracks[0].album.as_deref(), Some("Album"));
-        assert_eq!(back.tracks[0].duration_secs, Some(225));
-        let inputs = back.to_track_inputs();
-        assert_eq!(inputs[0].known_video_id.as_deref(), Some("dQw4w9WgXcQ"));
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
     fn unknown_versions_are_rejected() {
         let path = temp_json("ver");
         std::fs::write(

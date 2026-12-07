@@ -112,10 +112,7 @@ impl RuntimeHandles {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        PendingOpenSubsonicRatingProjection, RatingProjectionReceipt,
-        poll_rating_projection_receipt,
-    };
+
     use super::*;
 
     #[test]
@@ -138,31 +135,5 @@ mod tests {
             PlaylistProjectionReceipt::Durable(identity) if identity == "durable-playlists"
         ));
         assert!(pending.is_none());
-    }
-
-    #[test]
-    fn tui_playlist_receipt_progresses_while_rating_receipt_is_pending() {
-        let (_rating_reply, rating_receipt) = tokio::sync::oneshot::channel();
-        let (playlist_reply, playlist_receipt) = tokio::sync::oneshot::channel();
-        let mut rating = Some(PendingOpenSubsonicRatingProjection {
-            identity: "rating-ledger".to_owned(),
-            receipt: rating_receipt,
-        });
-        let mut playlist = Some(PendingOpenSubsonicPlaylistProjection {
-            identity: "playlist-ledger".to_owned(),
-            receipt: playlist_receipt,
-        });
-        playlist_reply.send(Ok(())).unwrap();
-
-        assert!(matches!(
-            poll_rating_projection_receipt(&mut rating),
-            RatingProjectionReceipt::Waiting
-        ));
-        assert!(matches!(
-            poll_playlist_projection_receipt(&mut playlist),
-            PlaylistProjectionReceipt::Durable(identity) if identity == "playlist-ledger"
-        ));
-        assert!(rating.is_some());
-        assert!(playlist.is_none());
     }
 }

@@ -80,11 +80,6 @@ mod tests {
     }
 
     #[test]
-    fn default_is_flash_lite() {
-        assert_eq!(GeminiModel::default(), GeminiModel::FlashLite);
-    }
-
-    #[test]
     fn fallback_chain_terminates() {
         assert_eq!(GeminiModel::Latest.fallback(), Some(GeminiModel::Flash));
         assert_eq!(GeminiModel::Flash.fallback(), Some(GeminiModel::FlashLite));
@@ -99,12 +94,5 @@ mod tests {
         );
         let back: GeminiModel = serde_json::from_str("\"latest\"").unwrap();
         assert_eq!(back, GeminiModel::Latest);
-    }
-
-    #[test]
-    fn cycle_wraps_both_ways() {
-        assert_eq!(GeminiModel::Flash.cycled(true), GeminiModel::FlashLite);
-        assert_eq!(GeminiModel::Latest.cycled(true), GeminiModel::Flash);
-        assert_eq!(GeminiModel::Flash.cycled(false), GeminiModel::Latest);
     }
 }

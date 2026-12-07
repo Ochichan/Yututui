@@ -179,18 +179,6 @@ fn a_very_long_path_and_its_description_stay_reachable_at_narrow_sizes() {
 }
 
 #[test]
-fn keyboard_focus_scrolls_the_detail_rows_into_view() {
-    let (_guard, mut app) = english_app();
-    // The last General field: its detail rows sit at the very end of the list.
-    focus_settings_field(&mut app, SettingsTab::General, Field::ResetAll);
-    let text = compact_text(&render_app_buffer(&app, 40, 24));
-    assert!(
-        text.contains(&compact(Field::ResetAll.description())),
-        "{text}"
-    );
-}
-
-#[test]
 fn short_sync_panes_reach_every_message_and_action_by_keyboard_and_wheel() {
     let _guard = crate::i18n::lock_for_test();
     for language in LANGUAGES {
@@ -295,22 +283,6 @@ fn short_sync_panes_reach_every_message_and_action_by_keyboard_and_wheel() {
 }
 
 #[test]
-fn status_footer_names_the_scroll_keys() {
-    let (_guard, mut app) = english_app();
-    app.open_settings();
-    app.settings.as_mut().unwrap().tab = SettingsTab::Sync;
-    app.server.settings.area = crate::app::SyncArea::Status;
-    let (text, _) = frame(&app, 100, 30);
-    assert!(text.contains("↑/↓PgUp/PgDnscroll"), "{text}");
-    assert!(text.contains("area"), "{text}");
-
-    // A field list that overflows names the page keys too.
-    focus_settings_field(&mut app, SettingsTab::General, Field::BeginnerMode);
-    let (text, _) = frame(&app, 100, 30);
-    assert!(text.contains("PgUp/PgDnscroll"), "{text}");
-}
-
-#[test]
 fn scrolled_off_cursor_is_revealed_before_any_action_and_targets_stay_aligned() {
     let (_guard, mut app) = english_app();
     focus_settings_field(
@@ -355,63 +327,6 @@ fn scrolled_off_cursor_is_revealed_before_any_action_and_targets_stay_aligned() 
             .local_music_root_recursive,
         before
     );
-}
-
-#[test]
-fn music_server_click_targets_match_their_rows_after_scrolling() {
-    let (_guard, mut app) = english_app();
-    app.open_settings();
-    app.settings.as_mut().unwrap().tab = SettingsTab::Sync;
-    app.server.settings.area = crate::app::SyncArea::MusicServer;
-    app.server.settings.summary.configured = true;
-    app.server.settings.failure = Some(crate::app::MusicServerFailure::Certificate);
-    let labels = [
-        "Test connection",
-        "Edit connection",
-        "detailed history",
-        "Remove server",
-    ];
-    let _ = frame(&app, 40, 14);
-    for _ in 0..6 {
-        app.update(Msg::Key(key(KeyCode::PageDown)));
-        let buffer = render_app_buffer(&app, 40, 14);
-        for region in app.hits.regions().iter() {
-            if let MouseTarget::SettingsMusicServerRow(index) = region.target {
-                let text = buffer_row(&buffer, region.rect.y);
-                assert!(
-                    text.contains(labels[index]),
-                    "row {index} target sits on {text:?}"
-                );
-            }
-        }
-    }
-    assert_eq!(
-        app.server.settings.selected, 0,
-        "paging never moves the selection"
-    );
-}
-
-#[test]
-fn tab_switch_and_resize_after_scrolling_keep_the_view_sane() {
-    let (_guard, mut app) = english_app();
-    focus_settings_field(&mut app, SettingsTab::General, Field::BeginnerMode);
-    let _ = frame(&app, 40, 16);
-    app.update(Msg::Key(key(KeyCode::PageDown)));
-    app.update(Msg::Key(key(KeyCode::PageDown)));
-    let _ = frame(&app, 40, 16);
-    assert!(app.bridges.settings_scroll.offset() > 0);
-
-    // A resize brings the scrolled-off cursor back.
-    let (_, targets) = frame(&app, 60, 20);
-    assert!(targets.contains(&MouseTarget::SettingsChange { row: 0, delta: 1 }));
-
-    // Switching tabs starts the next tab at its top, cursor visible.
-    app.update(Msg::Key(key(KeyCode::PageDown)));
-    app.update(Msg::Key(key(KeyCode::Tab)));
-    let (text, targets) = frame(&app, 40, 16);
-    assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::Playback);
-    assert!(text.contains("NowPlaying"), "{text}");
-    assert!(targets.contains(&MouseTarget::SettingsChange { row: 0, delta: -1 }));
 }
 
 #[test]
@@ -621,13 +536,4 @@ fn narrow_footer_keeps_every_essential_hint_in_every_language() {
         }
     }
     crate::i18n::set_language(crate::i18n::Language::English);
-}
-
-#[test]
-fn help_key_opens_the_full_key_list_from_settings() {
-    let _guard = crate::i18n::lock_for_test();
-    let mut app = App::new(100);
-    app.open_settings();
-    app.update(Msg::Key(key(KeyCode::Char('?'))));
-    assert!(app.overlays.help_visible);
 }

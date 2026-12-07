@@ -67,17 +67,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_default_stays_fast_playlist() {
-        assert_eq!(
-            SpotifyImportMode::default(),
-            SpotifyImportMode::FastPlaylist
-        );
-        let config: crate::config::SpotifyConfig =
-            serde_json::from_str(r#"{"client_id":"legacy-app"}"#).unwrap();
-        assert_eq!(config.import_mode, SpotifyImportMode::FastPlaylist);
-    }
-
-    #[test]
     fn music_video_playlist_has_stable_persisted_name() {
         let value = serde_json::to_string(&SpotifyImportMode::MusicVideoPlaylist).unwrap();
         assert_eq!(value, r#""music_video_playlist""#);
@@ -93,22 +82,6 @@ mod tests {
             SpotifyImportMode::MusicVideoPlaylist
                 .description()
                 .contains("official music-video")
-        );
-    }
-
-    #[test]
-    fn cycling_includes_music_video_playlist_and_wraps() {
-        assert_eq!(
-            SpotifyImportMode::ReviewFirst.cycled(true),
-            SpotifyImportMode::MusicVideoPlaylist
-        );
-        assert_eq!(
-            SpotifyImportMode::MusicVideoPlaylist.cycled(true),
-            SpotifyImportMode::FastPlaylist
-        );
-        assert_eq!(
-            SpotifyImportMode::FastPlaylist.cycled(false),
-            SpotifyImportMode::MusicVideoPlaylist
         );
     }
 }

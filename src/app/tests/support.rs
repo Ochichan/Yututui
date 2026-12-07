@@ -57,16 +57,6 @@ pub(super) fn load_url(cmds: &[Cmd]) -> Option<&str> {
         })
 }
 
-pub(super) fn load_source_context(cmds: &[Cmd]) -> Option<crate::player::MediaSourceContext> {
-    cmds.iter()
-        .flat_map(Cmd::player_commands)
-        .find_map(|command| match command {
-            PlayerCmd::Load(load) => Some(load.source_context()),
-            PlayerCmd::LoadWithResume(request) => Some(request.source_context),
-            _ => None,
-        })
-}
-
 pub(super) fn resume_load(cmds: &[Cmd]) -> Option<&crate::player::recovery::LoadWithResume> {
     cmds.iter()
         .flat_map(Cmd::player_commands)
@@ -159,18 +149,6 @@ pub(super) fn has_stop(cmds: &[Cmd]) -> bool {
     cmds.iter()
         .flat_map(Cmd::player_commands)
         .any(|command| matches!(command, PlayerCmd::Stop))
-}
-
-pub(super) fn confirm_on_f5_keymap() -> KeyMap {
-    let mut keymap = KeyMap::default();
-    keymap
-        .rebind(
-            KeyContext::Common,
-            Action::Confirm,
-            crate::keymap::parse_chord("f5").unwrap(),
-        )
-        .unwrap();
-    keymap
 }
 
 pub(super) fn app_with_three_favorites() -> App {
@@ -382,29 +360,6 @@ pub(super) fn ask_ai(cmds: &[Cmd]) -> Option<&str> {
     })
 }
 
-pub(super) fn streaming_fallback(cmds: &[Cmd]) -> Option<(&str, &str, &[String])> {
-    cmds.iter().find_map(|c| match c {
-        Cmd::StreamingFallback {
-            seed,
-            seed_video_id,
-            exclude_ids,
-            ..
-        } => Some((
-            seed.as_str(),
-            seed_video_id.as_str(),
-            exclude_ids.as_slice(),
-        )),
-        _ => None,
-    })
-}
-
-pub(super) fn streaming_fallback_request_id(cmds: &[Cmd]) -> Option<u64> {
-    cmds.iter().find_map(|cmd| match cmd {
-        Cmd::StreamingFallback { request_id, .. } => Some(*request_id),
-        _ => None,
-    })
-}
-
 /// The `(seed_video_id, prompt)` of the `AiRerank` command among `cmds`, if any.
 pub(super) fn ai_rerank(cmds: &[Cmd]) -> Option<(&str, &str)> {
     cmds.iter().find_map(|c| match c {
@@ -544,70 +499,6 @@ pub(super) fn resolve_cmd<'a>(cmds: &'a [Cmd], id: &str) -> Option<&'a str> {
     })
 }
 
-pub(super) fn rendered_help_cluster(app: &App, width: u16, height: u16) -> Rect {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| crate::ui::render(f, app)).unwrap();
-
-    let buttons = app.hits.regions();
-    let key = buttons
-        .iter()
-        .find(|b| b.target == MouseTarget::Global(Action::ToggleHelp))
-        .map(|b| b.rect)
-        .expect("rendered key help button");
-    let mouse = buttons
-        .iter()
-        .find(|b| b.target == MouseTarget::MouseHelp)
-        .map(|b| b.rect)
-        .expect("rendered mouse help button");
-    // The footer may carry the docked-bar ▼/▲ toggle right of the mouse hint — the
-    // centering contract covers the whole rendered cluster.
-    let collapse = buttons
-        .iter()
-        .find(|b| b.target == MouseTarget::Global(Action::ToggleControlBox))
-        .map(|b| b.rect);
-    let left = key.left().min(mouse.left());
-    let top = key.top().min(mouse.top());
-    let mut right = key.right().max(mouse.right());
-    let mut bottom = key.bottom().max(mouse.bottom());
-    if let Some(c) = collapse {
-        right = right.max(c.right());
-        bottom = bottom.max(c.bottom());
-    }
-    if let Some(records) = buttons
-        .iter()
-        .find(|button| button.target == MouseTarget::Global(Action::OpenBookmarks))
-    {
-        right = right.max(records.rect.right());
-        bottom = bottom.max(records.rect.bottom());
-    }
-    if let Some(palette) = buttons
-        .iter()
-        .find(|button| button.target == MouseTarget::Global(Action::OpenCommandPalette))
-    {
-        right = right.max(palette.rect.right());
-        bottom = bottom.max(palette.rect.bottom());
-    }
-    Rect {
-        x: left,
-        y: top,
-        width: right.saturating_sub(left),
-        height: bottom.saturating_sub(top),
-    }
-}
-
-pub(super) fn assert_centered_in(rect: Rect, container: Rect) {
-    let left = rect.x.saturating_sub(container.x);
-    let right = container
-        .x
-        .saturating_add(container.width)
-        .saturating_sub(rect.x.saturating_add(rect.width));
-    assert_eq!(
-        left, right,
-        "help button should be centered in {container:?}"
-    );
-}
-
 pub(super) fn configure_test_art_picker(
     app: &mut App,
     protocol: ratatui_image::picker::ProtocolType,
@@ -679,16 +570,6 @@ pub(super) fn assert_opaque_rect(buffer: &ratatui::buffer::Buffer, rect: ratatui
             );
         }
     }
-}
-
-pub(super) fn assert_rgb_at_least(color: ratatui::style::Color, min: (u8, u8, u8)) {
-    let ratatui::style::Color::Rgb(r, g, b) = color else {
-        panic!("expected RGB color, got {color:?}");
-    };
-    assert!(
-        r >= min.0 && g >= min.1 && b >= min.2,
-        "expected color channels at least {min:?}, got ({r},{g},{b})"
-    );
 }
 
 pub(super) fn dropdown_popup_rect(

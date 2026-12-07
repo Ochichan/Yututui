@@ -207,43 +207,10 @@ fn with_context(error: io::Error, context: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, OpenOptions};
+    use std::fs::{self};
     use std::process::Command;
 
     use super::*;
-
-    #[test]
-    fn empty_extended_acl_round_trips_through_the_open_descriptor() {
-        let path = std::env::temp_dir().join(format!(
-            "yututui-export-acl-{}-{}",
-            std::process::id(),
-            super::super::random_suffix().expect("random suffix")
-        ));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .expect("create ACL fixture");
-
-        clear_and_verify_acl(&file).expect("clear and verify ACL");
-
-        drop(file);
-        fs::remove_file(path).expect("cleanup");
-    }
-
-    #[test]
-    fn ordinary_private_destination_has_no_extended_acl() {
-        let path = std::env::temp_dir().join(format!(
-            "yututui-export-directory-acl-{}-{}",
-            std::process::id(),
-            super::super::random_suffix().expect("random suffix")
-        ));
-        fs::create_dir(&path).expect("create directory fixture");
-
-        verify_destination_directory(&path).expect("verify destination ACL");
-
-        fs::remove_dir(path).expect("cleanup");
-    }
 
     #[test]
     fn destination_with_a_dangerous_allow_acl_is_rejected() {

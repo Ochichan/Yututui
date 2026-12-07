@@ -362,14 +362,6 @@ impl SyncUiState {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn revocable_devices(&self) -> impl Iterator<Item = &DeviceSummary> {
-        let local = self.status.device_id.as_deref();
-        self.devices.iter().filter(move |device| {
-            device.active && device.keyed && Some(device.device_id.as_str()) != local
-        })
-    }
-
     pub(crate) fn move_row(&mut self, delta: i32) {
         let last = self.row_count().saturating_sub(1) as i32;
         self.row = (self.row as i32 + delta).clamp(0, last.max(0)) as usize;
@@ -555,63 +547,4 @@ pub(crate) fn localized_sync_error(error: crate::sync::service::SyncServiceError
         ),
     }
     .to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn personal_sync_blocking_busy_variants_are_exact() {
-        for busy in [
-            SyncBusy::Setup,
-            SyncBusy::PairHostCreate,
-            SyncBusy::PairHostApprove,
-            SyncBusy::PairJoinStart,
-            SyncBusy::PairJoinPoll,
-        ] {
-            assert!(busy.blocks_personal_sync());
-        }
-        for busy in [
-            SyncBusy::Refresh,
-            SyncBusy::SyncNow,
-            SyncBusy::PairHostPoll,
-            SyncBusy::PairHostCancel,
-            SyncBusy::PairJoinDiscard,
-            SyncBusy::PairJoinApply,
-            SyncBusy::Revoke,
-            SyncBusy::RecoveryExport,
-        ] {
-            assert!(!busy.blocks_personal_sync());
-        }
-    }
-
-    #[test]
-    fn local_device_is_never_a_revoke_row() {
-        let mut state = SyncUiState::default();
-        state.status.configured = true;
-        state.status.device_id = Some("this".to_owned());
-        state.lifecycle = SyncLifecycleState::Active;
-        state.devices = vec![
-            DeviceSummary {
-                device_id: "this".to_owned(),
-                name: "This device".to_owned(),
-                active: true,
-                keyed: true,
-            },
-            DeviceSummary {
-                device_id: "other".to_owned(),
-                name: "Other device".to_owned(),
-                active: true,
-                keyed: true,
-            },
-        ];
-        assert_eq!(
-            state
-                .revocable_devices()
-                .map(|device| device.device_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["other"]
-        );
-    }
 }

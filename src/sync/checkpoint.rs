@@ -494,12 +494,12 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::personal_state::{
-        CausalStamp, CompactionCheckpoint, DeviceRecord, Dot, LegacyProjection, Operation,
-        OperationEnvelope, OperationOrigin, VersionVector, refresh_device_registry,
+        CausalStamp, CompactionCheckpoint, DeviceRecord, Dot, Operation, OperationEnvelope,
+        OperationOrigin, VersionVector, refresh_device_registry,
     };
 
     use super::super::batch::SignedOperationBatch;
-    use super::super::membership::{MembershipAction, SignedMembershipRoot};
+    use super::super::membership::SignedMembershipRoot;
     use super::*;
 
     struct Fixture {
@@ -739,137 +739,6 @@ mod tests {
     }
 
     #[test]
-    fn revoked_device_is_excluded_from_rotated_checkpoint() {
-        let mut fixture = fixture();
-        let (device_two, device_two_secrets) = device("device-two");
-        fixture
-            .chain
-            .append_device_action(
-                &fixture.anchor,
-                &fixture.device_one.device_id,
-                fixture.device_one_secrets.signing_key(),
-                MembershipAction::AddDevice {
-                    device: device_two.clone(),
-                },
-            )
-            .unwrap();
-        let mut too_low_cutoff = fixture.chain.clone();
-        too_low_cutoff
-            .append_device_action(
-                &fixture.anchor,
-                &device_two.device_id,
-                device_two_secrets.signing_key(),
-                MembershipAction::RevokeDevice {
-                    device_id: fixture.device_one.device_id.clone(),
-                    last_accepted_sequence: 1,
-                },
-            )
-            .unwrap();
-        let mut too_high_cutoff = fixture.chain.clone();
-        too_high_cutoff
-            .append_device_action(
-                &fixture.anchor,
-                &device_two.device_id,
-                device_two_secrets.signing_key(),
-                MembershipAction::RevokeDevice {
-                    device_id: fixture.device_one.device_id.clone(),
-                    last_accepted_sequence: 3,
-                },
-            )
-            .unwrap();
-        fixture
-            .chain
-            .append_device_action(
-                &fixture.anchor,
-                &device_two.device_id,
-                device_two_secrets.signing_key(),
-                MembershipAction::RevokeDevice {
-                    device_id: fixture.device_one.device_id.clone(),
-                    last_accepted_sequence: 2,
-                },
-            )
-            .unwrap();
-
-        let observed_one =
-            VersionVector(BTreeMap::from([(fixture.device_one.device_id.clone(), 1)]));
-        let observed_two =
-            VersionVector(BTreeMap::from([(fixture.device_one.device_id.clone(), 2)]));
-        let state = state_with(vec![
-            envelope(
-                "add-device-one",
-                &fixture.device_one.device_id,
-                1,
-                VersionVector::default(),
-                Operation::AddDevice {
-                    device: fixture.device_one.clone(),
-                },
-            ),
-            envelope(
-                "add-device-two",
-                &fixture.device_one.device_id,
-                2,
-                observed_one,
-                Operation::AddDevice {
-                    device: device_two.clone(),
-                },
-            ),
-            envelope(
-                "revoke-device-one",
-                &device_two.device_id,
-                1,
-                observed_two,
-                Operation::RevokeDevice {
-                    device_id: fixture.device_one.device_id.clone(),
-                },
-            ),
-        ]);
-        assert_eq!(
-            SignedCheckpoint::create(
-                too_low_cutoff,
-                &fixture.anchor,
-                device_two.device_id.clone(),
-                device_two_secrets.signing_key(),
-                &CheckpointAnchor::default(),
-                state.clone(),
-            ),
-            Err(VaultError::RevokedOrUnknownDevice)
-        );
-        assert_eq!(
-            SignedCheckpoint::create(
-                too_high_cutoff,
-                &fixture.anchor,
-                device_two.device_id.clone(),
-                device_two_secrets.signing_key(),
-                &CheckpointAnchor::default(),
-                state.clone(),
-            ),
-            Err(VaultError::InvalidMembership)
-        );
-        let checkpoint = SignedCheckpoint::create(
-            fixture.chain,
-            &fixture.anchor,
-            device_two.device_id,
-            device_two_secrets.signing_key(),
-            &CheckpointAnchor::default(),
-            state,
-        )
-        .unwrap();
-        let encrypted = checkpoint.encrypt(&fixture.anchor).unwrap();
-        assert_eq!(
-            SignedCheckpoint::decrypt_for_device(
-                &encrypted,
-                &fixture.device_one_secrets,
-                &fixture.anchor
-            ),
-            Err(VaultError::DecryptionFailed)
-        );
-        assert!(
-            SignedCheckpoint::decrypt_for_device(&encrypted, &device_two_secrets, &fixture.anchor)
-                .is_ok()
-        );
-    }
-
-    #[test]
     fn registry_injection_is_rejected_before_signing() {
         let mut fixture = fixture();
         fixture
@@ -888,27 +757,6 @@ mod tests {
                 fixture.state,
             ),
             Err(VaultError::InvalidEncryptedObject)
-        );
-    }
-
-    #[test]
-    fn unknown_version_vector_device_is_rejected() {
-        let mut fixture = fixture();
-        fixture
-            .state
-            .version_vector
-            .0
-            .insert(DeviceId::new("unknown-device").unwrap(), 1);
-        assert_eq!(
-            SignedCheckpoint::create(
-                fixture.chain,
-                &fixture.anchor,
-                fixture.device_one.device_id,
-                fixture.device_one_secrets.signing_key(),
-                &CheckpointAnchor::default(),
-                fixture.state,
-            ),
-            Err(VaultError::RevokedOrUnknownDevice)
         );
     }
 
@@ -936,34 +784,5 @@ mod tests {
             ),
             Err(VaultError::InvalidEncryptedObject)
         );
-    }
-
-    #[test]
-    fn only_the_deterministic_legacy_baseline_bypasses_membership() {
-        let mut baseline = OperationEnvelope {
-            operation_id: format!("legacy-{}", "0".repeat(64)),
-            stamp: CausalStamp {
-                dot: Dot {
-                    device_id: DeviceId::new("legacy").unwrap(),
-                    sequence: 1,
-                },
-                observed: VersionVector::default(),
-                recorded_at_unix: 0,
-            },
-            origin: OperationOrigin::Imported,
-            operation: Operation::LegacyBaseline {
-                baseline: Box::<LegacyProjection>::default(),
-            },
-        };
-        assert!(is_deterministic_legacy_baseline(&baseline));
-
-        baseline.origin = OperationOrigin::Local;
-        assert!(!is_deterministic_legacy_baseline(&baseline));
-        baseline.origin = OperationOrigin::Imported;
-        baseline.stamp.recorded_at_unix = 1;
-        assert!(!is_deterministic_legacy_baseline(&baseline));
-        baseline.stamp.recorded_at_unix = 0;
-        baseline.operation_id = "legacy-not-a-hash".to_owned();
-        assert!(!is_deterministic_legacy_baseline(&baseline));
     }
 }

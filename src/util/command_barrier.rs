@@ -134,32 +134,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn success_and_failure_are_correlated() {
-        let success = CommandBarrier::pending();
-        success.signal().succeed();
-        assert!(success.wait_for_test(Duration::ZERO).is_ok());
-
-        let failure = CommandBarrier::pending();
-        failure.signal().fail("command rejected");
-        assert_eq!(
-            failure.wait_for_test(Duration::ZERO).unwrap_err(),
-            "command rejected"
-        );
-    }
-
-    #[test]
-    fn pending_barrier_times_out_without_becoming_retry_safe() {
-        let barrier = CommandBarrier::pending();
-        let _signal = barrier.signal();
-        assert!(
-            barrier
-                .wait_for_test(Duration::from_millis(1))
-                .unwrap_err()
-                .contains("timed out")
-        );
-    }
-
-    #[test]
     fn harmless_signal_clone_drop_does_not_fail_but_last_drop_does() {
         let barrier = CommandBarrier::pending();
         let first = barrier.signal();

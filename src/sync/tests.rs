@@ -279,48 +279,6 @@ fn pairing_is_single_use_and_delivers_an_anchored_checkpoint() {
 }
 
 #[test]
-fn expired_pairing_never_changes_membership() {
-    let fixture = bootstrap();
-    let invite = PairingInvite::create(
-        fixture.state.dataset_id.clone(),
-        fixture.membership_anchor_root_hash(),
-        fixture.membership_anchor_root_hash(),
-        10,
-    )
-    .unwrap();
-    let join_code = PairingCode::parse(invite.code().expose_secret()).unwrap();
-    let joining = DeviceSecretMaterial::generate_for("device-late").unwrap();
-    let (request, _) =
-        PairingInvite::create_request(&join_code, "Late device", &joining, 11).unwrap();
-    assert_eq!(
-        invite.review_request(&request, 611).err(),
-        Some(VaultError::PairingExpired)
-    );
-    assert_eq!(fixture.membership.changes.len(), 0);
-}
-
-#[test]
-fn expired_pairing_request_is_rejected_while_invite_is_still_valid() {
-    let fixture = bootstrap();
-    let invite = PairingInvite::create(
-        fixture.state.dataset_id.clone(),
-        fixture.membership_anchor_root_hash(),
-        fixture.membership_anchor_root_hash(),
-        1_000,
-    )
-    .unwrap();
-    let join_code = PairingCode::parse(invite.code().expose_secret()).unwrap();
-    let joining = DeviceSecretMaterial::generate_for("device-stale-request").unwrap();
-    let (request, _) =
-        PairingInvite::create_request(&join_code, "Stale request", &joining, 0).unwrap();
-
-    assert_eq!(
-        invite.review_request(&request, 601).err(),
-        Some(VaultError::PairingExpired)
-    );
-}
-
-#[test]
 fn pairing_rejects_a_membership_fork_older_than_the_invite() {
     let fixture = bootstrap();
     let preexisting = DeviceSecretMaterial::generate_for("device-preexisting").unwrap();

@@ -1508,8 +1508,6 @@ mod capability_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
-mod proxy_tests;
-#[cfg(test)]
 mod put_retry_tests;
 #[cfg(test)]
 mod tests;

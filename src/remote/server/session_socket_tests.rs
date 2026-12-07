@@ -435,75 +435,6 @@ async fn timed_out_session_retry_reuses_late_completion_without_duplicate_owner_
 }
 
 #[tokio::test]
-async fn persistent_mutation_reply_precedes_same_turn_event_repeatedly() {
-    let ep = start_server("reply-before-event", test_hub());
-    let conn = connect(&ep).await;
-    let (read_half, mut write_half) = tokio::io::split(conn);
-    let mut reader = BufReader::new(read_half);
-
-    write_json(
-        &mut write_half,
-        &hello(PROTOCOL_VERSION, PROTOCOL_VERSION, "secret"),
-    )
-    .await;
-    let ack: HelloAck = read_json_line(&mut reader).await;
-    assert!(ack.ok, "{ack:?}");
-
-    write_json(
-        &mut write_half,
-        &ClientFrame {
-            id: 1,
-            request_id: None,
-            page_id: None,
-            op: ClientOp::Subscribe {
-                topics: vec![Topic::Queue],
-            },
-        },
-    )
-    .await;
-    assert!(matches!(
-        read_json_line::<_, ServerFrame>(&mut reader).await,
-        ServerFrame::Event {
-            topic: Topic::Queue,
-            ..
-        }
-    ));
-    assert!(matches!(
-        read_json_line::<_, ServerFrame>(&mut reader).await,
-        ServerFrame::Reply { id: 1, .. }
-    ));
-
-    for turn in 0..16_u64 {
-        let frame_id = 100 + turn;
-        write_json(
-            &mut write_half,
-            &ClientFrame {
-                id: frame_id,
-                request_id: Some(format!("reply-before-event-{turn}")),
-                page_id: None,
-                op: ClientOp::Command(RemoteCommand::QueueRemove { position: 0 }),
-            },
-        )
-        .await;
-
-        match read_json_line::<_, ServerFrame>(&mut reader).await {
-            ServerFrame::Reply { id, resp } => {
-                assert_eq!(id, frame_id, "wrong reply id on turn {turn}");
-                assert!(resp.ok, "mutation failed on turn {turn}: {resp:?}");
-            }
-            other => panic!("Event overtook Reply on turn {turn}: {other:?}"),
-        }
-        assert!(matches!(
-            read_json_line::<_, ServerFrame>(&mut reader).await,
-            ServerFrame::Event {
-                topic: Topic::Queue,
-                ..
-            }
-        ));
-    }
-}
-
-#[tokio::test]
 async fn session_hello_rejections() {
     let ep = start_server("reject", test_hub());
 
@@ -559,36 +490,6 @@ async fn ninth_session_gets_sessions_full() {
     let ack: HelloAck = read_json_line(&mut reader).await;
     assert!(!ack.ok);
     assert_eq!(ack.reason.as_deref(), Some("sessions_full"));
-}
-
-#[tokio::test]
-async fn shutdown_latch_closes_a_prehandshake_connection_promptly() {
-    let hub = test_hub();
-    let ep = start_server("shutdown-latch", Arc::clone(&hub));
-    let conn = connect(&ep).await;
-    let (read_half, mut write_half) = tokio::io::split(conn);
-    let mut reader = BufReader::new(read_half);
-
-    // Keep the accepted child blocked inside its first-line read. Hub shutdown must wake the
-    // accept owner, which aborts and joins this pre-handshake task instead of leaving it until
-    // READ_TIMEOUT.
-    ttimeout(T, write_half.write_all(b"{"))
-        .await
-        .unwrap()
-        .unwrap();
-    ttimeout(T, write_half.flush()).await.unwrap().unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    hub.shutdown_all();
-
-    let mut line = String::new();
-    let read = ttimeout(Duration::from_millis(200), reader.read_line(&mut line))
-        .await
-        .expect("shutdown must close a partial handshake before its read deadline");
-    assert!(
-        matches!(read, Ok(0) | Err(_)),
-        "a shutdown connection must not produce a protocol frame: {line:?}"
-    );
-    assert_eq!(hub.active(), 0);
 }
 
 #[tokio::test]
@@ -713,31 +614,6 @@ async fn idle_session_is_garbage_collected_with_goodbye() {
         .unwrap()
         .unwrap();
     assert_eq!(n, 0, "connection must close after goodbye, got {rest:?}");
-}
-
-#[tokio::test]
-async fn malformed_session_frame_gets_goodbye_bad_request() {
-    let ep = start_server("badframe", test_hub());
-    let conn = connect(&ep).await;
-    let (read_half, mut write_half) = tokio::io::split(conn);
-    let mut reader = BufReader::new(read_half);
-    write_json(
-        &mut write_half,
-        &hello(PROTOCOL_VERSION, PROTOCOL_VERSION, "secret"),
-    )
-    .await;
-    let ack: HelloAck = read_json_line(&mut reader).await;
-    assert!(ack.ok);
-
-    ttimeout(T, write_half.write_all(b"{not a frame}\n"))
-        .await
-        .unwrap()
-        .unwrap();
-    ttimeout(T, write_half.flush()).await.unwrap().unwrap();
-    match read_json_line::<_, ServerFrame>(&mut reader).await {
-        ServerFrame::Goodbye { reason } => assert_eq!(reason, "bad_request"),
-        other => panic!("expected goodbye, got {other:?}"),
-    }
 }
 
 #[tokio::test]

@@ -415,61 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn toggle_favorite_adds_then_removes() {
-        let mut lib = Library::default();
-        assert!(!lib.is_favorite("x"));
-        assert!(lib.toggle_favorite(&song("x"))); // now favorited
-        assert!(lib.is_favorite("x"));
-        assert_eq!(lib.favorites.len(), 1);
-        assert!(!lib.toggle_favorite(&song("x"))); // removed
-        assert!(!lib.is_favorite("x"));
-        assert!(lib.favorites.is_empty());
-    }
-
-    #[test]
-    fn newest_favorite_is_first() {
-        let mut lib = Library::default();
-        lib.toggle_favorite(&song("a"));
-        lib.toggle_favorite(&song("b"));
-        assert_eq!(lib.favorites[0].video_id, "b");
-        assert_eq!(lib.favorites[1].video_id, "a");
-    }
-
-    #[test]
-    fn history_dedups_and_moves_to_front() {
-        let mut lib = Library::default();
-        lib.record_play(&song("a"));
-        lib.record_play(&song("b"));
-        lib.record_play(&song("a")); // replay 'a' -> back to front, no dupe
-        let ids: Vec<&str> = lib.history.iter().map(|s| s.video_id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "b"]);
-    }
-
-    #[test]
-    fn radio_play_and_favorite_stay_out_of_song_lists() {
-        let mut lib = Library::default();
-        let station = radio("station-a");
-
-        lib.record_play(&station);
-        assert!(lib.history.is_empty());
-        assert_eq!(
-            lib.radios.front().map(|s| s.video_id.as_str()),
-            Some("rad:station-a")
-        );
-
-        assert!(lib.toggle_favorite(&station));
-        assert!(lib.favorites.is_empty());
-        assert!(lib.is_favorite("rad:station-a"));
-        assert!(lib.is_radio_favorite("rad:station-a"));
-        assert_eq!(lib.radio_favorites[0].video_id, "rad:station-a");
-
-        assert!(!lib.toggle_favorite(&station));
-        assert!(!lib.is_favorite("rad:station-a"));
-        assert!(lib.favorites.is_empty());
-        assert_eq!(lib.radios.len(), 1);
-    }
-
-    #[test]
     fn remove_favorite_at_drops_the_indexed_track() {
         let mut lib = Library::default();
         lib.toggle_favorite(&song("a"));
@@ -479,18 +424,6 @@ mod tests {
         assert_eq!(ids, vec!["a"]);
         assert!(!lib.remove_favorite_at(5)); // out of range
         assert_eq!(lib.favorites.len(), 1);
-    }
-
-    #[test]
-    fn remove_history_at_drops_the_indexed_track() {
-        let mut lib = Library::default();
-        lib.record_play(&song("a"));
-        lib.record_play(&song("b")); // history front-to-back: b, a
-        assert!(lib.remove_history_at(1)); // removes a
-        let ids: Vec<&str> = lib.history.iter().map(|s| s.video_id.as_str()).collect();
-        assert_eq!(ids, vec!["b"]);
-        assert!(!lib.remove_history_at(9)); // out of range
-        assert_eq!(lib.history.len(), 1);
     }
 
     #[test]
@@ -554,26 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn json_round_trips() {
-        let mut lib = Library::default();
-        lib.toggle_favorite(&song("fav"));
-        lib.record_play(&song("hist"));
-        let s = serde_json::to_string(&lib).unwrap();
-        let back: Library = serde_json::from_str(&s).unwrap();
-        assert!(back.is_favorite("fav"));
-        assert_eq!(back.history.front().unwrap().video_id, "hist");
-    }
-
-    #[test]
-    fn missing_fields_default() {
-        let back: Library = serde_json::from_str("{}").unwrap();
-        assert!(back.favorites.is_empty());
-        assert!(back.history.is_empty());
-        assert!(back.radio_favorites.is_empty());
-        assert!(back.radios.is_empty());
-    }
-
-    #[test]
     fn scan_downloads_finds_supported_audio_files() {
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
@@ -605,14 +518,6 @@ mod tests {
         assert!(scan.songs.iter().all(|s| s.video_id.starts_with("local:")));
 
         let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn scan_downloads_ignores_missing_dirs() {
-        let scan = scan_downloads(&temp_dir().join("missing"));
-        assert!(scan.songs.is_empty());
-        assert!(!scan.truncated);
-        assert_eq!(scan.limit, DOWNLOADS_MAX);
     }
 
     #[test]

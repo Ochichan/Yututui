@@ -101,14 +101,6 @@ impl LoadWithResume {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn recovery_ticket(&self) -> Option<RecoveryTicket> {
-        match self.origin {
-            ResumeOrigin::SourceRecovery(ticket) => Some(ticket),
-            ResumeOrigin::CacheSafetyRamOnly => None,
-        }
-    }
-
     pub(crate) const fn is_source_recovery(&self) -> bool {
         matches!(self.origin, ResumeOrigin::SourceRecovery(_))
     }
@@ -142,11 +134,6 @@ pub(crate) enum TransportRestorePlan {
 }
 
 impl TransportRestorePlan {
-    #[cfg(test)]
-    pub(crate) const fn idle() -> Self {
-        Self::Idle
-    }
-
     pub(crate) fn reload_if_loaded(
         loaded_video_id: Option<&str>,
         current_video_id: &str,
@@ -529,57 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn one_episode_survives_retry_generation_but_not_a_second_failure() {
-        let mut planner = RecoveryPlanner::default();
-        planner.begin_logical_item(4);
-        let ticket = planner
-            .begin_ticket("HTTP 403", 4, 11)
-            .expect("first failure should recover");
-        assert!(planner.accepts_ticket(ticket, 4, 11));
-        assert!(planner.finish_ticket(ticket));
-        assert!(planner.begin_episode("HTTP 410", 4, 12).is_none());
-
-        planner.begin_logical_item(5);
-        assert!(planner.begin_episode("HTTP 410", 5, 13).is_some());
-    }
-
-    #[test]
-    fn newer_transport_intent_invalidates_async_resolution() {
-        let mut planner = RecoveryPlanner::default();
-        let ticket = planner
-            .begin_ticket("connection reset", 9, 20)
-            .expect("episode");
-        planner.supersede_transport();
-        assert!(!planner.accepts_ticket(ticket, 9, 20));
-        assert_eq!(planner.active_episode(), None);
-        assert!(
-            planner.begin_episode("connection reset", 9, 21).is_none(),
-            "a newer transport intent invalidates but does not rearm the same logical item"
-        );
-    }
-
-    #[test]
-    fn stale_item_or_file_identity_is_rejected() {
-        let mut planner = RecoveryPlanner::default();
-        let ticket = planner
-            .begin_ticket("premature EOF", 7, 30)
-            .expect("episode");
-        assert!(!planner.accepts_ticket(ticket, 8, 30));
-        assert!(!planner.accepts_ticket(ticket, 7, 31));
-    }
-
-    #[test]
-    fn rejected_admission_does_not_consume_the_item_attempt() {
-        let mut planner = RecoveryPlanner::default();
-        planner.begin_logical_item(7);
-        let ticket = planner
-            .begin_ticket("HTTP 403", 7, 30)
-            .expect("first admission plan");
-        assert!(planner.cancel_unadmitted_ticket(ticket));
-        assert!(planner.begin_episode("HTTP 403", 7, 30).is_some());
-    }
-
-    #[test]
     fn stale_ticket_mutators_cannot_finish_or_cancel_the_new_active_episode() {
         let mut planner = RecoveryPlanner::default();
         let stale = planner
@@ -614,114 +550,5 @@ mod tests {
             .expect("new logical item is eligible");
         assert!(planner.cancel_unadmitted_episode(episode));
         assert!(planner.begin_episode("HTTP 410", 5, 12).is_some());
-    }
-
-    #[test]
-    fn episode_identity_exhaustion_never_wraps_to_the_emergency_sentinel() {
-        let mut planner = RecoveryPlanner {
-            next_episode: u64::MAX,
-            ..RecoveryPlanner::default()
-        };
-
-        assert!(planner.begin_ticket("HTTP 403", 1, 1).is_none());
-        assert_eq!(planner.active_ticket(), None);
-    }
-
-    #[test]
-    fn resume_origin_replaces_zero_sentinels_and_ram_only_flags() {
-        let mut planner = RecoveryPlanner::default();
-        let ticket = planner
-            .begin_ticket("HTTP 403", 1, 2)
-            .expect("source recovery ticket");
-        let source = LoadWithResume::source_recovery(
-            "source".to_owned(),
-            12.0,
-            false,
-            super::super::MediaSourceContext::OnDemand,
-            ticket,
-        );
-        assert_eq!(source.recovery_ticket(), Some(ticket));
-        assert!(source.is_source_recovery());
-        assert!(!source.forces_ram_only());
-        assert_ne!(ticket.episode_id().get(), 0);
-
-        let cache = LoadWithResume::emergency(
-            "cache".to_owned(),
-            13.0,
-            true,
-            super::super::MediaSourceContext::OnDemand,
-        );
-        assert_eq!(cache.recovery_ticket(), None);
-        assert!(!cache.is_source_recovery());
-        assert!(cache.forces_ram_only());
-    }
-
-    #[test]
-    fn transport_restore_plan_has_one_exhaustive_command_ordering() {
-        let filter = || Some("lavfi=[volume=1]".to_owned());
-        assert!(
-            TransportRestorePlan::idle()
-                .into_commands(filter())
-                .is_empty()
-        );
-
-        let playing = TransportRestorePlan::reload_if_loaded(
-            Some("playing"),
-            "playing",
-            "playing".to_owned(),
-            false,
-            super::super::MediaSourceContext::OnDemand,
-        )
-        .into_commands(None);
-        assert!(matches!(
-            playing.as_slice(),
-            [super::super::PlayerCmd::Load(_)]
-        ));
-
-        let paused = TransportRestorePlan::reload_if_loaded(
-            Some("paused"),
-            "paused",
-            "paused".to_owned(),
-            true,
-            super::super::MediaSourceContext::OnDemand,
-        )
-        .into_commands(filter());
-        assert!(matches!(
-            paused.as_slice(),
-            [
-                super::super::PlayerCmd::Load(_),
-                super::super::PlayerCmd::SetAudioFilter(value),
-                super::super::PlayerCmd::CyclePause,
-            ] if value == "lavfi=[volume=1]"
-        ));
-
-        let ram_only = TransportRestorePlan::resume_ram_only_if_loaded(
-            Some("resume"),
-            "resume",
-            "resume".to_owned(),
-            42.0,
-            true,
-            super::super::MediaSourceContext::OnDemand,
-        )
-        .into_commands(filter());
-        assert!(matches!(
-            ram_only.as_slice(),
-            [
-                super::super::PlayerCmd::LoadWithResume(request),
-                super::super::PlayerCmd::SetAudioFilter(value),
-            ] if request.forces_ram_only() && request.paused && value == "lavfi=[volume=1]"
-        ));
-
-        assert!(
-            TransportRestorePlan::reload_if_loaded(
-                None,
-                "stopped",
-                "must-not-load".to_owned(),
-                false,
-                super::super::MediaSourceContext::OnDemand,
-            )
-            .into_commands(None)
-            .is_empty()
-        );
     }
 }

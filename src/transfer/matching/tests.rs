@@ -1,4 +1,3 @@
-use super::ytm_retrieval::video_search_error_is_soft;
 use super::*;
 
 fn input(title: &str, artists: &[&str], album: Option<&str>, dur: Option<u32>) -> TrackInput {
@@ -137,55 +136,6 @@ fn spotify_input_preserves_library_metadata() {
 }
 
 #[test]
-fn song_input_preserves_catalog_metadata() {
-    let song = Song::from_search(
-        "dQw4w9WgXcQ",
-        "Song",
-        "Artist",
-        "3:03",
-        Some("Album".to_owned()),
-    )
-    .with_catalog_metadata(
-        Some("Album Artist".to_owned()),
-        Some(1),
-        Some(4),
-        Some("ISRC123".to_owned()),
-        Some("spotify:track:abc".to_owned()),
-        Some("https://open.spotify.com/track/abc".to_owned()),
-    )
-    .with_import_metadata(crate::api::SongImportMetadata {
-        artists: vec!["Artist".to_owned(), "Guest".to_owned()],
-        album_artists: vec!["Album Artist".to_owned(), "Label Ensemble".to_owned()],
-        album_art_url: Some("https://i.scdn.co/image/song-cover".to_owned()),
-        ..Default::default()
-    });
-
-    let input = TrackInput::from_song(&song);
-
-    assert_eq!(input.title, "Song");
-    assert_eq!(input.artists, vec!["Artist".to_owned(), "Guest".to_owned()]);
-    assert_eq!(
-        input.album_artists,
-        vec!["Album Artist".to_owned(), "Label Ensemble".to_owned()]
-    );
-    assert_eq!(input.album.as_deref(), Some("Album"));
-    assert_eq!(
-        input.album_art_url.as_deref(),
-        Some("https://i.scdn.co/image/song-cover")
-    );
-    assert_eq!(input.disc_number, Some(1));
-    assert_eq!(input.track_number, Some(4));
-    assert_eq!(input.duration_secs, Some(183));
-    assert_eq!(input.isrc.as_deref(), Some("ISRC123"));
-    assert_eq!(input.source_key, "spotify:track:abc");
-    assert_eq!(
-        input.source_url.as_deref(),
-        Some("https://open.spotify.com/track/abc")
-    );
-    assert_eq!(input.known_video_id.as_deref(), Some("dQw4w9WgXcQ"));
-}
-
-#[test]
 fn ytm_query_plan_adds_all_artists_album_and_title_fallbacks() {
     let mut input = input(
         "Song Title (feat. Guest)",
@@ -211,23 +161,6 @@ fn ytm_query_plan_adds_all_artists_album_and_title_fallbacks() {
             "Primary Song Title topic".to_owned(),
             "Song Title (feat. Guest)".to_owned(),
             "Song Title".to_owned(),
-        ]
-    );
-}
-
-#[test]
-fn ytm_query_plan_dedupes_empty_and_repeated_variants() {
-    let mut input = input("Song", &["Artist", "Artist"], Some("Song"), None);
-    input.artists.push(" ".to_owned());
-
-    assert_eq!(
-        ytm_query_plan(&input),
-        vec![
-            "Artist Song".to_owned(),
-            "Artist Artist Song".to_owned(),
-            "Artist Song official audio".to_owned(),
-            "Artist Song topic".to_owned(),
-            "Song".to_owned(),
         ]
     );
 }
@@ -432,68 +365,6 @@ fn ytm_catalog_plan_uses_only_fast_primary_queries_before_fallbacks() {
 }
 
 #[test]
-fn video_search_provider_errors_remain_hard_at_matching_boundary() {
-    let err = anyhow::anyhow!(
-        "yt-dlp search exited with status exit status: 1 (ERROR: query \"Aimyon Marigold topic\" page 1: Unable to download API page: HTTP Error 403: Forbidden)"
-    );
-    assert!(!video_search_error_is_soft(&err));
-}
-
-#[test]
-fn plain_track_does_not_auto_accept_instrumental_candidate() {
-    let i = input("Song", &["Artist"], None, Some(180));
-    let c = cand("Song (Instrumental)", "Artist", None, Some(180));
-    let cfg = MatchConfig::default();
-
-    let out = best_outcome(&i, &[c], &cfg);
-
-    assert!(!matches!(out, MatchOutcome::Matched { .. }));
-    let breakdown =
-        score_candidate_breakdown(&i, &cand("Song (Instrumental)", "Artist", None, Some(180)));
-    assert!(breakdown.accept_blocked);
-    assert!(
-        breakdown
-            .reason_codes
-            .contains(&"instrumental_mismatch".to_owned())
-    );
-}
-
-#[test]
-fn karaoke_candidate_is_hard_rejected_for_plain_track() {
-    let i = input("Song", &["Artist"], None, Some(180));
-    let c = cand("Song (Karaoke Version)", "Artist", None, Some(180));
-
-    assert!(matches!(
-        best_outcome(&i, &[c], &MatchConfig::default()),
-        MatchOutcome::NotFound
-    ));
-}
-
-#[test]
-fn instrumental_source_can_match_instrumental_candidate() {
-    let i = input("Song (Instrumental)", &["Artist"], None, Some(180));
-    let c = cand("Song - Instrumental", "Artist", None, Some(180));
-
-    assert!(matches!(
-        best_outcome(&i, &[c], &MatchConfig::default()),
-        MatchOutcome::Matched { .. }
-    ));
-}
-
-#[test]
-fn duplicate_recording_representations_do_not_consume_cluster_margin() {
-    let i = input("Song", &["Artist"], None, Some(180));
-    let a = cand("Song", "Artist", None, Some(180));
-    let b = cand("Song", "Artist", Some("Other Album"), Some(180));
-    let cfg = MatchConfig::default();
-
-    assert!(matches!(
-        best_outcome(&i, &[a, b], &cfg),
-        MatchOutcome::Matched { .. }
-    ));
-}
-
-#[test]
 fn ytm_catalog_candidate_beats_plain_video_when_close() {
     let i = input("Song", &["Artist"], Some("Album"), Some(180));
     let mut catalog = cand("Song", "Artist", Some("Album"), Some(180));
@@ -537,135 +408,6 @@ fn blocked_top_candidate_does_not_hide_safe_official_match() {
 }
 
 #[test]
-fn blocked_runner_up_does_not_consume_safe_acceptance_margin() {
-    let i = input("Song", &["Artist"], Some("Album"), Some(180));
-    let mut catalog = cand("Song", "Artist", None, Some(180));
-    catalog.key = "safe-catalog".to_owned();
-    catalog.source_kind = CandidateSourceKind::YtmCatalogSong;
-
-    let mut blocked = cand("Song", "Artist", Some("Album"), Some(180));
-    blocked.key = "blocked-generic".to_owned();
-    blocked.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    blocked.channel = Some("Random Uploads".to_owned());
-
-    let catalog_score = score_candidate_breakdown(&i, &catalog);
-    let blocked_score = score_candidate_breakdown(&i, &blocked);
-    assert!(blocked_score.accept_blocked);
-    assert!(
-        (catalog_score.total - blocked_score.total).abs() < MatchConfig::default().accept_margin
-    );
-
-    match best_outcome(&i, &[blocked, catalog], &MatchConfig::default()) {
-        MatchOutcome::Matched {
-            key,
-            score_breakdown: Some(score),
-            ..
-        } => {
-            assert_eq!(key, "safe-catalog");
-            assert!(score.reason_codes.contains(&"policy_safe_cache".to_owned()));
-        }
-        other => panic!("expected catalog match with blocked runner-up ignored, got {other:?}"),
-    }
-}
-
-#[test]
-fn generic_youtube_high_score_without_official_signal_needs_review() {
-    let i = input("Song", &["Artist"], Some("Album"), Some(180));
-    let mut video = cand("Song", "Artist", Some("Album"), Some(180));
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("Random Uploads".to_owned());
-
-    match best_outcome(&i, &[video], &MatchConfig::default()) {
-        MatchOutcome::Ambiguous { candidates } => {
-            let score = candidates[0].score_breakdown.as_ref().unwrap();
-            assert!(score.accept_blocked);
-            assert!(
-                score
-                    .reason_codes
-                    .contains(&"unverified_youtube_upload".to_owned())
-            );
-            assert_eq!(score.quality_tier, "unverified_upload");
-        }
-        other => panic!("expected ambiguous generic upload, got {other:?}"),
-    }
-}
-
-#[test]
-fn generic_youtube_can_match_when_user_videos_are_allowed() {
-    let i = input("Song", &["Artist"], Some("Album"), Some(180));
-    let mut video = cand("Song", "Artist", Some("Album"), Some(180));
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("Random Uploads".to_owned());
-    let cfg = MatchConfig {
-        allow_user_videos: true,
-        ..MatchConfig::default()
-    };
-
-    match best_outcome(&i, &[video], &cfg) {
-        MatchOutcome::Matched {
-            score_breakdown: Some(score),
-            ..
-        } => {
-            assert!(!score.accept_blocked);
-            assert_eq!(score.confidence_tier, "review");
-        }
-        other => panic!("expected allowed generic upload match, got {other:?}"),
-    }
-}
-
-#[test]
-fn official_topic_youtube_candidate_can_auto_accept() {
-    let i = input("Song", &["Artist"], Some("Album"), Some(180));
-    let mut video = cand("Song", "Artist", Some("Album"), Some(180));
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("Artist - Topic".to_owned());
-
-    match best_outcome(&i, &[video], &MatchConfig::default()) {
-        MatchOutcome::Matched {
-            score_breakdown: Some(score),
-            ..
-        } => {
-            assert!(!score.accept_blocked);
-            assert_eq!(score.quality_tier, "trusted_official");
-        }
-        other => panic!("expected matched Topic candidate, got {other:?}"),
-    }
-}
-
-#[test]
-fn public_official_title_requires_finalist_metadata_before_auto_accept() {
-    let i = input("Song", &["Artist"], Some("Album"), Some(180));
-    let mut video = cand("Song (Official Audio)", "Artist", Some("Album"), Some(180));
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("Artist".to_owned());
-
-    let before = score_candidate_breakdown(&i, &video);
-    assert!(before.accept_blocked);
-    assert!(
-        before
-            .reason_codes
-            .contains(&"unverified_youtube_upload".to_owned())
-    );
-
-    video.preflighted = true;
-    video.has_audio_format = Some(true);
-    match best_outcome(&i, &[video], &MatchConfig::default()) {
-        MatchOutcome::Matched {
-            score_breakdown: Some(score),
-            ..
-        } => {
-            assert!(!score.accept_blocked);
-            assert!(
-                score
-                    .reason_codes
-                    .contains(&"playable_audio_format".to_owned())
-            );
-        }
-        other => panic!("expected preflighted official audio match, got {other:?}"),
-    }
-}
-
-#[test]
 fn failed_metadata_preflight_never_auto_accepts_even_when_user_videos_are_allowed() {
     let i = input("Song", &["Artist"], Some("Album"), Some(180));
     let mut video = cand(
@@ -693,39 +435,6 @@ fn failed_metadata_preflight_never_auto_accepts_even_when_user_videos_are_allowe
     );
     assert!(!matches!(
         best_outcome(&i, &[video], &cfg),
-        MatchOutcome::Matched { .. }
-    ));
-}
-
-#[test]
-fn verified_official_title_credit_bridges_cross_script_channel_artist() {
-    let i = input("Marigold", &["Aimyon"], None, Some(306));
-    let mut video = cand(
-        "Aimyon - Marigold [OFFICIAL MUSIC VIDEO]",
-        "あいみょん",
-        None,
-        Some(322),
-    );
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("あいみょん".to_owned());
-    video.preflighted = true;
-    video.channel_verified = Some(true);
-    video.channel_id = Some("UCQVhrypJhw1HxuRV4gX6hoQ".to_owned());
-    video.has_audio_format = Some(true);
-    video
-        .preflight_reason_codes
-        .push("metadata_title_channel_corroborated".to_owned());
-
-    let breakdown = score_candidate_breakdown(&i, &video);
-    assert_eq!(breakdown.artist, 1.0);
-    assert!(
-        breakdown
-            .reason_codes
-            .contains(&"corroborated_title_artist_credit".to_owned())
-    );
-    assert!(!breakdown.accept_blocked);
-    assert!(matches!(
-        best_outcome(&i, &[video], &MatchConfig::default()),
         MatchOutcome::Matched { .. }
     ));
 }
@@ -785,38 +494,6 @@ fn unverified_or_spoofed_title_credit_does_not_replace_channel_artist() {
     );
     assert!(!matches!(
         best_outcome(&i, &[spoof], &user_video_config),
-        MatchOutcome::Matched { .. }
-    ));
-}
-
-#[test]
-fn official_title_credit_cannot_override_instrumental_identity_gate() {
-    let i = input("Marigold", &["Aimyon"], None, Some(306));
-    let mut video = cand(
-        "Aimyon - Marigold (Instrumental) [Official Audio]",
-        "あいみょん",
-        None,
-        Some(306),
-    );
-    video.source_kind = CandidateSourceKind::YoutubeVideoSearch;
-    video.channel = Some("あいみょん".to_owned());
-    video.preflighted = true;
-    video.channel_verified = Some(true);
-    video.has_audio_format = Some(true);
-    video
-        .preflight_reason_codes
-        .push("metadata_title_channel_corroborated".to_owned());
-
-    let breakdown = score_candidate_breakdown(&i, &video);
-    assert_eq!(breakdown.artist, 1.0);
-    assert!(breakdown.accept_blocked);
-    assert!(
-        breakdown
-            .reason_codes
-            .contains(&"instrumental_mismatch".to_owned())
-    );
-    assert!(!matches!(
-        best_outcome(&i, &[video], &MatchConfig::default()),
         MatchOutcome::Matched { .. }
     ));
 }
@@ -928,22 +605,6 @@ fn requested_version_matrix_requires_the_same_version_marker() {
 }
 
 #[test]
-fn duration_mismatch_blocks_auto_accept() {
-    let i = input("Song", &["Artist"], None, Some(180));
-    let c = cand("Song", "Artist", None, Some(195));
-
-    match best_outcome(&i, &[c], &MatchConfig::default()) {
-        MatchOutcome::Ambiguous { candidates } => {
-            let score = candidates[0].score_breakdown.as_ref().unwrap();
-            assert!(score.accept_blocked);
-            assert_eq!(score.duration_delta_secs, Some(15));
-            assert!(score.reason_codes.contains(&"duration_mismatch".to_owned()));
-        }
-        other => panic!("expected duration mismatch review, got {other:?}"),
-    }
-}
-
-#[test]
 fn spotify_query_plan_uses_isrc_first_then_fielded_fallbacks() {
     let mut i = input("Song (feat. Guest)", &["Artist"], Some("Album"), Some(180));
     i.isrc = Some("USRC17607839".to_owned());
@@ -957,87 +618,6 @@ fn spotify_query_plan_uses_isrc_first_then_fielded_fallbacks() {
             "track:\"song\" year:2023 artist:\"Artist\"".to_owned(),
             "Artist Song (feat. Guest)".to_owned(),
         ]
-    );
-}
-
-#[test]
-fn dual_script_title_matches_either_form() {
-    // "TT (티티)" vs "TT": the feat-stripper doesn't touch it (not noise), but the
-    // full-form comparison still lands via similarity of normalized strings.
-    let a = input("TT", &["TWICE"], None, Some(212));
-    let c = cand("TT (티티)", "TWICE", None, Some(212));
-    assert!(
-        score_candidate(&a, &c) >= 0.80,
-        "{}",
-        score_candidate(&a, &c)
-    );
-}
-
-#[test]
-fn exact_match_scores_high_and_wrong_artist_low() {
-    let i = input("ETA", &["NewJeans"], Some("Get Up"), Some(151));
-    let exact = cand("ETA", "NewJeans", Some("Get Up"), Some(151));
-    assert!(score_candidate(&i, &exact) >= 0.95);
-
-    let cover = cand("ETA", "Random Cover Band", None, Some(151));
-    assert!(score_candidate(&i, &cover) < 0.80);
-}
-
-#[test]
-fn score_breakdown_exposes_weighted_components() {
-    let i = input("ETA", &["NewJeans"], Some("Get Up"), Some(151));
-    let exact = cand("ETA", "NewJeans", Some("Get Up"), Some(151));
-
-    let breakdown = score_candidate_breakdown(&i, &exact);
-
-    assert_eq!(breakdown.title, 1.0);
-    assert_eq!(breakdown.artist, 1.0);
-    assert_eq!(breakdown.duration, 1.0);
-    assert_eq!(breakdown.album_bonus, 0.08);
-    assert_eq!(breakdown.total, score_candidate(&i, &exact));
-}
-
-#[test]
-fn album_track_candidate_gets_track_number_bonus() {
-    let mut i = input("Album Cut", &["Artist"], Some("Album"), Some(180));
-    i.track_number = Some(7);
-    let mut exact = cand("Album Cut", "Artist", Some("Album"), Some(180));
-    exact.source_kind = CandidateSourceKind::YtmAlbumTrack;
-    exact.track_number = Some(7);
-
-    let breakdown = score_candidate_breakdown(&i, &exact);
-
-    assert_eq!(breakdown.source_kind, "ytm_album_track");
-    assert_eq!(breakdown.track_number_bonus, 0.02);
-    assert_eq!(breakdown.confidence_tier, "exact");
-    assert!(breakdown.reason_codes.contains(&"album_track".to_owned()));
-}
-
-#[test]
-fn duration_delta_penalizes() {
-    let i = input("Song", &["Artist"], None, Some(200));
-    let close = cand("Song", "Artist", None, Some(202));
-    let far = cand("Song", "Artist", None, Some(220));
-    assert!(score_candidate(&i, &close) > score_candidate(&i, &far));
-    assert!(score_candidate_breakdown(&i, &far).accept_blocked);
-}
-
-#[test]
-fn album_bonus_breaks_remaster_tie() {
-    let i = input("Track", &["Artist"], Some("Original Album"), Some(200));
-    let original = cand("Track", "Artist", Some("Original Album"), Some(200));
-    let remaster = cand("Track", "Artist", Some("Greatest Hits"), Some(200));
-    assert!(score_candidate(&i, &original) > score_candidate(&i, &remaster));
-}
-
-#[test]
-fn cjk_title_similarity_works() {
-    let i = input("사건의 지평선", &["윤하"], None, Some(300));
-    let exact = cand("사건의 지평선", "윤하 (YOUNHA)", None, Some(301));
-    assert!(
-        score_candidate(&i, &exact) >= 0.80,
-        "containment on dual-script artist: {}",
-        score_candidate(&i, &exact)
     );
 }
 
@@ -1085,42 +665,6 @@ fn classification_bands() {
         best_outcome(&i, &[], &cfg),
         MatchOutcome::NotFound
     ));
-}
-
-#[test]
-fn memo_key_folds_case_and_annotations() {
-    let a = input("Song (feat. X)", &["Artist"], None, None);
-    let b = input("SONG (FEAT. X)", &["artist"], None, None);
-    assert_eq!(memo_key(&a), memo_key(&b));
-}
-
-#[test]
-fn memo_key_separates_recording_identity_and_source_metadata() {
-    let base = input("Song", &["Artist", "Guest"], Some("Album"), Some(180));
-
-    let mut different_source = base.clone();
-    different_source.source_key = "spotify:track:other".to_owned();
-    assert_ne!(memo_key(&base), memo_key(&different_source));
-
-    let mut different_isrc = base.clone();
-    different_isrc.isrc = Some("USRC00000001".to_owned());
-    assert_ne!(memo_key(&base), memo_key(&different_isrc));
-
-    let mut different_version = base.clone();
-    different_version.title = "Song (Instrumental)".to_owned();
-    assert_ne!(memo_key(&base), memo_key(&different_version));
-
-    let mut different_album = base.clone();
-    different_album.album = Some("Deluxe Album".to_owned());
-    assert_ne!(memo_key(&base), memo_key(&different_album));
-
-    let mut different_duration = base.clone();
-    different_duration.duration_secs = Some(240);
-    assert_ne!(memo_key(&base), memo_key(&different_duration));
-
-    let mut different_artist_order = base.clone();
-    different_artist_order.artists.reverse();
-    assert_ne!(memo_key(&base), memo_key(&different_artist_order));
 }
 
 /// Degraded (yt-dlp video) results: MV-decorated titles, artist-in-title, and

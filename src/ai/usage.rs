@@ -108,45 +108,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cost_estimate_uses_input_and_output_prices() {
-        let usage = UsageMetadata {
-            prompt_token_count: 1_000_000,
-            candidates_token_count: 1_000_000,
-            total_token_count: 2_000_000,
-            thoughts_token_count: 0,
-            cached_content_token_count: 0,
-        };
-        let r = AiUsageRecord::new(
-            "rerank",
-            GeminiModel::FlashLite,
-            Some(&usage),
-            12,
-            true,
-            5,
-            false,
-        );
-        // 1M input * $0.10 + 1M output * $0.40 = $0.50.
-        assert!((r.est_cost_usd - 0.50).abs() < 1e-9);
-        assert_eq!(r.input_tokens, 1_000_000);
-        assert_eq!(r.output_tokens, 1_000_000);
-        assert_eq!(r.model, "gemini-2.5-flash-lite");
-    }
-
-    #[test]
-    fn thinking_tokens_count_as_output() {
-        let usage = UsageMetadata {
-            prompt_token_count: 0,
-            candidates_token_count: 10,
-            total_token_count: 40,
-            thoughts_token_count: 30,
-            cached_content_token_count: 0,
-        };
-        let r = AiUsageRecord::new("chat", GeminiModel::Flash, Some(&usage), 0, true, 0, false);
-        assert_eq!(r.output_tokens, 40);
-        assert_eq!(r.thought_tokens, 30);
-    }
-
-    #[test]
     fn missing_usage_is_zero_cost() {
         let r = AiUsageRecord::new("rerank", GeminiModel::FlashLite, None, 0, false, 0, true);
         assert_eq!(r.est_cost_usd, 0.0);

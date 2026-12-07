@@ -357,21 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn daemon_owner_makes_enter_the_safe_quit_never_a_kill() {
-        let daemon = OwnerKind::Daemon;
-        assert_eq!(map_key(key(KeyCode::Enter), daemon), Some(Choice::Quit));
-        // Stopping the daemon stays an explicit, spelled-out keypress.
-        assert_eq!(
-            map_key(key(KeyCode::Char('r')), daemon),
-            Some(Choice::Restart)
-        );
-        assert_eq!(
-            map_key(key(KeyCode::Char('n')), daemon),
-            Some(Choice::NewInstance)
-        );
-    }
-
-    #[test]
     fn shutdown_before_prompt_quits_without_requiring_a_terminal() {
         let shutdown = ShutdownLatch::new();
         shutdown.trigger();

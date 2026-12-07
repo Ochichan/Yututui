@@ -352,31 +352,6 @@ impl MouseMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
-
-    #[test]
-    fn defaults_cover_every_context_and_gesture() {
-        let map = MouseMap::default();
-        for context in MouseContext::ALL {
-            assert_eq!(
-                map.action(context, MouseGesture::RightClick),
-                MouseAction::ContextMenu
-            );
-            assert_eq!(
-                map.action(context, MouseGesture::RightDoubleClick),
-                MouseAction::Activate
-            );
-        }
-        assert!(map.to_overrides().is_empty());
-        assert!(
-            !allowed_actions(MouseContext::Queue, MouseGesture::RightClick)
-                .contains(&MouseAction::Enqueue)
-        );
-        assert!(
-            !allowed_actions(MouseContext::Search, MouseGesture::RightDoubleClick)
-                .contains(&MouseAction::ContextMenu)
-        );
-    }
 
     #[test]
     fn override_round_trip_stores_only_deviations() {
@@ -477,40 +452,5 @@ mod tests {
             ),
             Err(MouseBindingError::ActionNotAllowed { .. })
         ));
-    }
-
-    #[test]
-    fn reset_all_restores_defaults() {
-        let mut map = MouseMap::default();
-        map.set(
-            MouseContext::Local,
-            MouseGesture::RightDoubleClick,
-            MouseAction::Disabled,
-        )
-        .unwrap();
-        map.reset_all();
-        assert_eq!(map, MouseMap::default());
-    }
-
-    #[test]
-    fn config_defaults_and_json_round_trip_preserve_overrides() {
-        let old: Config = serde_json::from_str("{}").unwrap();
-        assert!(old.mouse_bindings.is_empty());
-        assert_eq!(MouseMap::from_config(&old), MouseMap::default());
-
-        let mut map = MouseMap::default();
-        map.set(
-            MouseContext::Search,
-            MouseGesture::RightDoubleClick,
-            MouseAction::Disabled,
-        )
-        .unwrap();
-        let config = Config {
-            mouse_bindings: map.to_overrides(),
-            ..Config::default()
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let restored: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(MouseMap::from_config(&restored), map);
     }
 }

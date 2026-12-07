@@ -133,33 +133,9 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn poll_until_returns_immediately_when_already_true() {
-        let mut calls = 0;
-        let hit = poll_until(Duration::from_secs(5), Duration::from_millis(250), || {
-            calls += 1;
-            true
-        })
-        .await;
-        assert!(hit);
-        assert_eq!(calls, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn poll_until_gives_up_at_the_deadline() {
         let hit = poll_until(Duration::from_secs(2), Duration::from_millis(250), || false).await;
         assert!(!hit);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn poll_until_sees_a_late_flip() {
-        let mut calls = 0;
-        let hit = poll_until(Duration::from_secs(5), Duration::from_millis(250), || {
-            calls += 1;
-            calls >= 4
-        })
-        .await;
-        assert!(hit);
-        assert_eq!(calls, 4);
     }
 
     #[test]

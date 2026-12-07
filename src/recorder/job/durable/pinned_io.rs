@@ -194,23 +194,6 @@ fn rebuild_stage(intent: &SaveIntent, stage: &mut PendingStage) -> io::Result<()
     stage.generation.sync_durable()
 }
 
-#[cfg(test)]
-pub(super) fn prepare_stage(intent: &SaveIntent) -> io::Result<PendingStage> {
-    let work_parent =
-        pin_private_absolute_dir(&work_dir(&intent.final_dir), intent.work_parent_identity)?;
-    let path = stage_path(intent);
-    let basename = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "recording stage has no basename",
-        )
-    })?;
-    let generation = work_parent.create_new(basename)?;
-    let mut stage = PendingStage::new(path, generation);
-    rebuild_stage(intent, &mut stage)?;
-    Ok(stage)
-}
-
 pub(super) fn pinned_name_occupied(parent: &safe_fs::PinnedDir, path: &Path) -> io::Result<bool> {
     let basename = path.file_name().ok_or_else(|| {
         io::Error::new(

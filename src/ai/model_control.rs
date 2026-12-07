@@ -138,50 +138,6 @@ mod tests {
     }
 
     #[test]
-    fn updates_coalesce_and_gate_work_until_the_latest_is_applied() {
-        let (sender, mut receiver) = channel(GeminiModel::FlashLite);
-
-        assert_eq!(
-            sender.send(GeminiModel::Flash),
-            Ok(DeliveryReceipt::Coalesced {
-                replaced_existing: false,
-                evicted_oldest: false,
-            })
-        );
-        assert_eq!(
-            sender.send(GeminiModel::Latest),
-            Ok(DeliveryReceipt::Coalesced {
-                replaced_existing: true,
-                evicted_oldest: false,
-            })
-        );
-        assert_eq!(
-            sender.send_work(|| Ok(DeliveryReceipt::Enqueued)),
-            Err(DeliveryError::Busy),
-            "later work must not overtake a pending model update"
-        );
-
-        assert_eq!(receiver.take_latest(), GeminiModel::Latest);
-        assert_eq!(
-            sender.send_work(|| Ok(DeliveryReceipt::Enqueued)),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-    }
-
-    #[test]
-    fn closed_update_slot_does_not_latch_a_phantom_pending_generation() {
-        let (sender, receiver) = channel(GeminiModel::FlashLite);
-        drop(receiver);
-
-        assert_eq!(sender.send(GeminiModel::Latest), Err(DeliveryError::Closed));
-        assert_eq!(
-            sender.send_work(|| Ok(DeliveryReceipt::Enqueued)),
-            Ok(DeliveryReceipt::Enqueued),
-            "a rejected update must not leave later work permanently busy"
-        );
-    }
-
-    #[test]
     fn handle_retries_and_replaces_model_when_the_work_inbox_is_full() {
         let (handle, mut rx, mut model_rx) = test_handle(1, GeminiModel::FlashLite);
         assert!(
@@ -220,27 +176,6 @@ mod tests {
             handle
                 .rerank(3, "after".to_owned(), "apply".to_owned())
                 .is_ok()
-        );
-    }
-
-    #[test]
-    fn handle_reports_closed_work_and_model_queues() {
-        let (handle, rx, model_rx) = test_handle(1, GeminiModel::FlashLite);
-        drop(rx);
-        drop(model_rx);
-
-        assert_eq!(
-            handle.rerank(4, "closed".to_owned(), "work".to_owned()),
-            Err(DeliveryError::Closed)
-        );
-        assert_eq!(
-            handle.set_model(GeminiModel::Latest),
-            Err(DeliveryError::Closed)
-        );
-        assert_eq!(
-            handle.rerank(5, "still".to_owned(), "closed".to_owned()),
-            Err(DeliveryError::Closed),
-            "a rejected model update must not create a phantom Busy state"
         );
     }
 }

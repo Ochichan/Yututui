@@ -31,8 +31,6 @@ mod import_inbox;
 mod metadata;
 mod ownership;
 mod terminal_outbox;
-#[cfg(test)]
-use import_inbox::import_inbox_dirs;
 use import_inbox::{
     ensure_retained_import_capacity, find_retryable_audio, prepare_import_inbox_dirs,
     reclaim_import_file, retained_import_inventory, validate_downloaded_path,
@@ -672,7 +670,7 @@ where
 struct DownloadCancellation(Option<watch::Receiver<bool>>);
 
 impl DownloadCancellation {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn never() -> Self {
         Self(None)
     }

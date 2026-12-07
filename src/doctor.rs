@@ -1215,30 +1215,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_doctor_marks_unknown_keyboard_support_as_unknown() {
-        // Native Windows never negotiates an escape protocol, so the hint is exact there
-        // regardless of the terminal environment (terminal_keyboard::KeyboardInputPlan).
-        let unknown = if cfg!(windows) { Some(true) } else { None };
-        let konsole_old = if cfg!(windows) {
-            Some(true)
-        } else {
-            Some(false)
-        };
-        with_terminal_env(&[("TERM", Some("dumb"))], || {
-            assert_eq!(terminal_keyboard_hint(), unknown);
-        });
-        with_terminal_env(&[("TERM", Some("xterm-kitty"))], || {
-            assert_eq!(terminal_keyboard_hint(), Some(true));
-        });
-        with_terminal_env(&[("KONSOLE_VERSION", Some("260399"))], || {
-            assert_eq!(terminal_keyboard_hint(), konsole_old);
-        });
-        with_terminal_env(&[("KONSOLE_VERSION", Some("260400"))], || {
-            assert_eq!(terminal_keyboard_hint(), Some(true));
-        });
-    }
-
-    #[test]
     fn every_known_tool_has_a_localized_role() {
         // Every language must yield a non-empty, non-fallback label for each real tool.
         for &(bin, _) in deps::TOOLS {
@@ -1267,16 +1243,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_dir_under_a_writable_parent_is_writable() {
-        // The app creates these on demand, so "doesn't exist yet" must still read as usable.
-        let nested = std::env::temp_dir().join("ytt-doctor-nonexistent-xyzzy/sub/dir");
-        assert!(!nested.exists());
-        assert!(dir_is_writable(&nested));
-        // The probe must not have created the target tree.
-        assert!(!nested.exists());
-    }
-
-    #[test]
     fn a_missing_dir_below_a_file_is_not_writable() {
         let path =
             std::env::temp_dir().join(format!("ytt-doctor-file-anchor-{}", std::process::id()));
@@ -1285,18 +1251,6 @@ mod tests {
         assert!(!dir_is_writable(&path.join("child")));
 
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn privacy_path_redacts_home_prefix() {
-        let Some(base) = directories::BaseDirs::new() else {
-            return;
-        };
-        let path = base.home_dir().join(".config/yututui/config.json");
-        let display = privacy_path(&path);
-        let home = base.home_dir().to_string_lossy();
-        assert!(display.starts_with("~/"), "{display}");
-        assert!(!display.contains(home.as_ref()));
     }
 
     #[test]

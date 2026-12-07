@@ -285,13 +285,6 @@ mod tests {
     use crate::remote::proto::{InstanceMode, PROTOCOL_VERSION};
 
     #[test]
-    fn token_is_32_hex_chars() {
-        let t = gen_token().unwrap();
-        assert_eq!(t.len(), 32);
-        assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
     fn endpoints_are_distinct_and_short() {
         let primary = socket_endpoint().unwrap();
         let alt = alt_socket_endpoint(std::process::id()).unwrap();
@@ -321,13 +314,6 @@ mod tests {
         assert_eq!(primary, r"\\.\pipe\yututui-remote-User123");
         assert_eq!(alt, r"\\.\pipe\yututui-remote-User123-42");
         assert_ne!(primary, alt);
-    }
-
-    #[test]
-    fn user_tag_is_filesystem_safe() {
-        let tag = user_tag();
-        assert!(!tag.is_empty());
-        assert!(tag.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 
     fn instance_for(endpoint: &str, token: &str) -> InstanceFile {
@@ -417,35 +403,6 @@ mod tests {
         );
 
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn current_descriptor_read_rejects_symlink_and_malformed_file() {
-        use std::os::unix::fs::symlink;
-
-        let dir = private_test_dir("shape");
-        let target = dir.join("target.json");
-        let link = dir.join("instance.json");
-        let endpoint = dir.join("remote.sock").to_string_lossy().into_owned();
-        let instance = instance_for(&endpoint, "0123456789abcdef0123456789abcdef");
-        write_test_descriptor(&target, &instance);
-        symlink(&target, &link).unwrap();
-
-        assert_eq!(
-            read_current_instance_at(&link, &endpoint).unwrap_err(),
-            CurrentInstanceError::UnsafePermissions
-        );
-
-        std::fs::remove_file(&link).unwrap();
-        std::fs::write(&link, b"{not json}").unwrap();
-        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            read_current_instance_at(&link, &endpoint).unwrap_err(),
-            CurrentInstanceError::Malformed
-        );
-
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

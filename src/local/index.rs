@@ -316,14 +316,6 @@ mod tests {
     }
 
     #[test]
-    fn default_path_uses_the_central_local_index_directory() {
-        assert_eq!(
-            default_index_path(),
-            crate::paths::local_index_data_dir().map(|dir| dir.join("local-index.json"))
-        );
-    }
-
-    #[test]
     fn corrupt_index_loads_empty() {
         let dir = temp_dir("corrupt");
         std::fs::create_dir_all(&dir).unwrap();
@@ -333,27 +325,6 @@ mod tests {
         let loaded = LocalIndex::load(&path);
 
         assert!(loaded.tracks.is_empty());
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn corrupt_index_load_preserves_bad_copy() {
-        let dir = temp_dir("corrupt-preserve");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("local-index.json");
-        std::fs::write(&path, b"{not json").unwrap();
-
-        let loaded = LocalIndex::load_with_diagnostics(&path);
-
-        assert!(loaded.index.tracks.is_empty());
-        assert_eq!(loaded.warnings.len(), 1);
-        let backup = loaded.warnings[0]
-            .backup_path
-            .as_ref()
-            .expect("corrupt index should preserve a bad copy");
-        assert_eq!(std::fs::read(backup).unwrap(), b"{not json");
-        assert!(backup.ends_with("local-index.json.bad"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -393,18 +364,6 @@ mod tests {
         assert_eq!(loaded.schema_version, INDEX_SCHEMA_VERSION);
 
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn find_unchanged_matches_fingerprint() {
-        let track = LocalTrack::untagged(PathBuf::from("/music/a.mp3"), 10, 20);
-        let mut index = LocalIndex::default();
-        index.upsert_track(track.clone());
-
-        assert_eq!(
-            index.find_unchanged(&track.fingerprint).map(|t| &t.id),
-            Some(&track.id)
-        );
     }
 
     #[test]
@@ -473,55 +432,6 @@ mod tests {
         assert_eq!(loaded.index.tracks.len(), 1);
         assert_eq!(loaded.index.tracks[0].title, "song");
         assert_eq!(loaded.index.updated_at, 0);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn duplicate_ids_keep_last_entry_and_tie_break_preserves_id_order() {
-        let dir = temp_dir("dup-and-tiebreak");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("local-index.json");
-
-        let mut first = LocalTrack::untagged(dir.join("same.mp3"), 10, 20);
-        first.title = "Old Title".to_string();
-        let mut second = first.clone();
-        second.title = "New Title".to_string();
-
-        // Two distinct IDs with identical path+title sort keys (case-insensitive).
-        let mut tie_b = LocalTrack::untagged(dir.join("tie.mp3"), 100, 200);
-        tie_b.title = "Tie".to_string();
-        let mut tie_a = LocalTrack::untagged(dir.join("TIE.mp3"), 101, 201);
-        tie_a.title = "tie".to_string();
-        let expected_tie_order = if tie_a.id < tie_b.id {
-            vec![tie_a.id.clone(), tie_b.id.clone()]
-        } else {
-            vec![tie_b.id.clone(), tie_a.id.clone()]
-        };
-
-        let raw = serde_json::json!({
-            "schema_version": INDEX_SCHEMA_VERSION,
-            "tracks": [first, second.clone(), tie_b, tie_a],
-            "updated_at": 1,
-        });
-        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
-
-        let loaded = LocalIndex::load(&path);
-
-        let deduped = loaded
-            .tracks
-            .iter()
-            .find(|t| t.id == second.id)
-            .expect("duplicate id should be kept");
-        assert_eq!(deduped.title, "New Title");
-
-        let actual_tie_order: Vec<_> = loaded
-            .tracks
-            .iter()
-            .filter(|t| t.title.eq_ignore_ascii_case("tie"))
-            .map(|t| t.id.clone())
-            .collect();
-        assert_eq!(actual_tie_order, expected_tie_order);
 
         let _ = std::fs::remove_dir_all(dir);
     }

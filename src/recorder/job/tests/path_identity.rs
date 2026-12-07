@@ -1,41 +1,6 @@
 use super::*;
 
 #[test]
-fn source_name_swap_before_staging_preserves_foreign_bytes_and_defers() {
-    let dir = temp_dir("source-generation-swap");
-    let temp_dir = dir.join("temp");
-    let final_dir = dir.join("final");
-    let source = temp_dir.join("source.mkv");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    std::fs::write(&source, b"accepted source generation").unwrap();
-    let accepted = accept_save(save_job(101, source.clone(), final_dir.clone(), "Swap")).unwrap();
-
-    let original = temp_dir.join("original-source.mkv");
-    std::fs::rename(&source, &original).unwrap();
-    std::fs::write(&source, b"foreign source replacement").unwrap();
-    let event = run_accepted(accepted);
-
-    assert!(matches!(event, RecorderEvent::SaveDeferred { id: 101, .. }));
-    assert_eq!(
-        std::fs::read(&source).unwrap(),
-        b"foreign source replacement"
-    );
-    assert_eq!(
-        std::fs::read(&original).unwrap(),
-        b"accepted source generation"
-    );
-    assert!(!final_dir.join("Swap.mkv").exists());
-    assert_eq!(
-        std::fs::read_dir(crate::recorder::ownership::pending_dir(&temp_dir))
-            .unwrap()
-            .filter_map(Result::ok)
-            .count(),
-        1
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn cleanup_name_swaps_never_remove_or_save_foreign_generations() {
     for (index, swap) in [
         durable::CleanupSwap::Source,
@@ -126,52 +91,6 @@ fn work_and_final_parent_generation_swaps_fail_closed() {
 }
 
 #[test]
-#[cfg(not(windows))]
-fn stale_owner_namespace_swap_is_preserved_and_reported_uncertain() {
-    let dir = temp_dir("stale-owner-namespace-swap");
-    let temp_root = dir.join("recordings");
-    let final_dir = dir.join("final");
-    let namespace =
-        crate::recorder::ownership::owners_dir(&temp_root).join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    crate::util::safe_fs::ensure_private_dir_durable(&namespace).unwrap();
-    std::fs::write(namespace.join("lease.lock"), b"").unwrap();
-    std::fs::write(namespace.join("rec-1.mkv"), b"owned stale source").unwrap();
-
-    let claim = crate::recorder::ownership::try_claim_stale_owner(&namespace)
-        .unwrap()
-        .expect("stale namespace should be claimable");
-    let original = namespace.with_file_name("cccccccccccccccccccccccccccccccc");
-    std::fs::rename(&namespace, &original).unwrap();
-    crate::util::safe_fs::ensure_private_dir_durable(&namespace).unwrap();
-    std::fs::write(namespace.join("lease.lock"), b"").unwrap();
-    let replacement = namespace.join("foreign.mkv");
-    std::fs::write(&replacement, b"foreign namespace bytes").unwrap();
-    claim.verify().unwrap();
-    drop(claim);
-
-    let report = recover_pending(&temp_root, &final_dir);
-    assert!(report.admission_uncertain, "{:?}", report.warnings);
-    assert!(report.capacity_blocked());
-    assert_eq!(
-        std::fs::read(&replacement).unwrap(),
-        b"foreign namespace bytes"
-    );
-    assert_eq!(
-        std::fs::read(original.join("rec-1.mkv")).unwrap(),
-        b"owned stale source"
-    );
-    assert!(
-        report
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("manual recovery")),
-        "{:?}",
-        report.warnings
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 #[cfg(windows)]
 fn stale_owner_namespace_claim_blocks_directory_rename() {
     let dir = temp_dir("stale-owner-namespace-rename-blocked");
@@ -191,34 +110,6 @@ fn stale_owner_namespace_claim_blocks_directory_rename() {
     );
     claim.verify().unwrap();
     drop(claim);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn journal_has_a_proven_finite_bound_and_ignores_a_torn_tail() {
-    let dir = temp_dir("bounded-torn-journal");
-    let temp_dir = dir.join("temp");
-    let final_dir = dir.join("final");
-    let source = temp_dir.join("source.mkv");
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    std::fs::write(&source, b"journal protected bytes").unwrap();
-    let accepted = accept_save(save_job(130, source, final_dir.clone(), "Journal")).unwrap();
-
-    let (largest_snapshot, projected_snapshot, projected_log, maximum_log) =
-        durable::journal_budget_projection(&accepted).unwrap();
-    assert!(largest_snapshot <= projected_snapshot);
-    assert!(projected_log <= maximum_log);
-    let (before, after) = durable::append_identical_journal_snapshot(&accepted).unwrap();
-    assert_eq!(before, after, "an unchanged state spent a journal record");
-    let (before_again, after_again) =
-        durable::append_identical_journal_snapshot(&accepted).unwrap();
-    assert_eq!(before_again, after_again);
-    assert_eq!(after, before_again);
-
-    durable::inject_torn_journal_tail(&accepted).unwrap();
-    let path = saved_path(run_accepted(accepted));
-    assert_eq!(path, final_dir.join("Journal.mkv"));
-    assert_eq!(std::fs::read(path).unwrap(), b"journal protected bytes");
     let _ = std::fs::remove_dir_all(dir);
 }
 

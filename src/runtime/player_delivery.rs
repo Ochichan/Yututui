@@ -104,11 +104,6 @@ impl PendingPlayerIntents {
     pub(super) fn len(&self) -> usize {
         self.intents.len()
     }
-
-    #[cfg(test)]
-    pub(super) fn command_count(&self) -> usize {
-        self.command_count
-    }
 }
 
 pub(super) fn report_player_delivery(app: &mut App, command: &'static str, result: DeliveryResult) {

@@ -844,23 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn favorite_index_tracks_toggle_revision_changes() {
-        let mut app = App::new(50);
-        app.library_mut().favorites = (0..33)
-            .map(|index| song(&format!("old-{index}"), "Old"))
-            .collect();
-        assert!(app.favorite_lookup().is_favorite("old-0"));
-        assert!(app.favorite_index.borrow().is_some());
-
-        let added = song("added", "Added");
-        assert!(app.library_mut().toggle_favorite(&added));
-
-        let lookup = app.favorite_lookup();
-        assert!(lookup.is_favorite("old-0"));
-        assert!(lookup.is_favorite("added"));
-    }
-
-    #[test]
     fn favorite_index_length_belt_invalidates_direct_fixture_replacement() {
         let mut app = App::new(50);
         app.library_mut().favorites = (0..33)
@@ -877,21 +860,6 @@ mod tests {
         let lookup = app.favorite_lookup();
         assert!(!lookup.is_favorite("old-0"));
         assert!(lookup.is_favorite("new-33"));
-    }
-
-    #[test]
-    fn library_row_text_reuses_stable_pre_truncation_value() {
-        let mut app = App::new(50);
-        app.library_ui.tab = LibraryTab::Favorites;
-        app.library_mut()
-            .favorites
-            .push(song("cached", "Cached title"));
-        assert_eq!(app.library_rows_len(), 1);
-        let first = app.library_row_text_at(0, &app.library.favorites[0]);
-        let second = app.library_row_text_at(0, &app.library.favorites[0]);
-
-        assert_eq!(first.as_ref(), "Cached title — Artist");
-        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]

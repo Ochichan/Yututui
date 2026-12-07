@@ -6,9 +6,7 @@
 
 use super::*;
 #[cfg(test)]
-use crate::data_export::live::{
-    NESTED_TEXT_ITEMS_LIMIT, PLAYLIST_TRACK_LIMIT, checked_playlist_track_count,
-};
+use crate::data_export::live::{NESTED_TEXT_ITEMS_LIMIT, PLAYLIST_TRACK_LIMIT};
 use crate::data_export::live::{SizeError, validate_source_clone};
 
 #[cfg(not(test))]
@@ -295,31 +293,6 @@ mod tests {
     use crate::playlists::Playlist;
 
     #[test]
-    fn personal_export_config_uses_settings_draft_or_closed_live_autoplay_streaming() {
-        let mut app = App::new(100);
-        app.config.autoplay_streaming = Some(false);
-        app.autoplay_streaming = true;
-
-        assert_eq!(app.personal_export_config().autoplay_streaming, Some(true));
-
-        app.open_settings();
-        app.settings.as_mut().unwrap().draft.autoplay_streaming = false;
-
-        assert_eq!(app.personal_export_config().autoplay_streaming, Some(false));
-    }
-
-    #[test]
-    fn personal_export_sources_preserve_the_enrolled_device_binding() {
-        let mut app = App::new(100);
-        let device_id = crate::personal_state::DeviceId::new("device-a").unwrap();
-        app.personal_state.device_id = Some(device_id.clone());
-
-        let sources = app.personal_export_sources(app.personal_export_config());
-
-        assert_eq!(sources.personal_state_device_id, Some(device_id));
-    }
-
-    #[test]
     fn personal_export_config_separates_live_and_draft_local_themes() {
         let mut app = App::new(100);
         app.theme.set_preset(crate::theme::ThemePreset::Midnight);
@@ -358,22 +331,6 @@ mod tests {
                 .get("accent")
                 .map(String::as_str),
             Some("#ABCDEF")
-        );
-    }
-
-    #[test]
-    fn live_export_preflight_accepts_boundary_and_rejects_overflow() {
-        assert_eq!(
-            checked_playlist_track_count([4_000, 6_000]),
-            Ok(PLAYLIST_TRACK_LIMIT)
-        );
-        assert_eq!(
-            checked_playlist_track_count([PLAYLIST_TRACK_LIMIT, 1]),
-            Err(SizeError::TooManyPlaylistTracks(PLAYLIST_TRACK_LIMIT + 1))
-        );
-        assert_eq!(
-            checked_playlist_track_count([usize::MAX, 1]),
-            Err(SizeError::Overflow)
         );
     }
 

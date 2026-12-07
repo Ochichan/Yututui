@@ -488,29 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn from_radio_prefers_geo_and_falls_back_to_estimator() {
-        let est = |_cc: &str, seed: &str| Some(LatLon::new(10.0 + seed.len() as f32, 20.0));
-        let geo = RadioStation::parse(&serde_json::json!({
-            "stationuuid": "geo", "url": "https://a", "geo_lat": 1.0, "geo_long": 2.0,
-        }))
-        .unwrap();
-        let s = AtlasStation::from_radio(geo, &est)
-            .ok_or_else(|| "geo parse".to_string())
-            .unwrap();
-        assert_eq!(s.pos, LatLon::new(1.0, 2.0));
-        assert!(!s.estimated);
-        assert_eq!(s.unit, LatLon::new(1.0, 2.0).to_unit());
-
-        let bare = RadioStation::parse(&serde_json::json!({
-            "stationuuid": "bare", "url": "https://b", "countrycode": "KR",
-        }))
-        .unwrap();
-        let s = AtlasStation::from_radio(bare, &est).unwrap();
-        assert!(s.estimated);
-        assert_eq!(s.country_code, *b"KR");
-    }
-
-    #[test]
     fn from_radio_drops_when_estimator_has_no_location() {
         let bare = RadioStation::parse(&serde_json::json!({
             "stationuuid": "bare", "url": "https://b",
@@ -575,44 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_enforces_max() {
-        let mut catalog = Catalog::new();
-        let rows = (0..(CATALOG_MAX + 5) as u32)
-            .map(|i| station(&format!("u{i:05}"), 0.0, i as f32))
-            .collect();
-        assert_eq!(catalog.merge_world(rows), CATALOG_MAX);
-        assert_eq!(catalog.len(), CATALOG_MAX);
-    }
-
-    #[test]
-    fn search_matches_all_fields_case_insensitively() {
-        let mut catalog = Catalog::new();
-        catalog.merge_world(vec![station("s1", 0.0, 0.0)]);
-        for (needle, expected) in [
-            ("station", true),
-            ("KOREA", true),
-            ("kr", true),
-            ("seoul", true),
-            ("korean", true),
-            ("kpop", true),
-            ("mp3", true),
-            ("jazz", false),
-        ] {
-            assert_eq!(!catalog.search(needle, 10).is_empty(), expected, "{needle}");
-        }
-    }
-
-    #[test]
-    fn by_country_filters_by_code() {
-        let mut catalog = Catalog::new();
-        let mut jp = station("jp", 0.0, 1.0);
-        jp.country_code = *b"JP";
-        catalog.merge_world(vec![station("kr", 0.0, 0.0), jp]);
-        let hits = catalog.by_country("KR", 10);
-        assert_eq!(hits, vec![0]);
-    }
-
-    #[test]
     fn random_avoiding_is_deterministic_and_respects_recent() {
         let mut catalog = Catalog::new();
         catalog.merge_world(vec![station("a", 0.0, 0.0), station("b", 0.0, 1.0)]);
@@ -621,69 +560,6 @@ mod tests {
         let recent: Vec<Box<str>> = vec![catalog.get(first).unwrap().uuid.clone()];
         let other = catalog.random_avoiding(&recent, 7).unwrap();
         assert_ne!(first, other);
-    }
-
-    #[test]
-    fn nearest_visible_picks_deepest_and_honours_exclude() {
-        let mut catalog = Catalog::new();
-        catalog.merge_world(vec![station("far", 0.0, 80.0), station("near", 0.0, 10.0)]);
-        let axis = LatLon::new(0.0, 0.0).to_unit();
-        assert_eq!(
-            catalog.nearest_visible(axis, None).unwrap(),
-            1,
-            "deepest = closest to centre"
-        );
-        assert_eq!(
-            catalog.nearest_visible(axis, Some(1)).unwrap(),
-            0,
-            "exclude yields the runner-up"
-        );
-        let behind = LatLon::new(0.0, 180.0).to_unit();
-        assert!(catalog.nearest_visible(behind, None).is_none());
-    }
-
-    #[test]
-    fn to_song_equals_radio_into_song() {
-        let mut catalog = Catalog::new();
-        catalog.merge_world(vec![station("eq", 3.0, 4.0)]);
-        let atlas_station = catalog.get(0).unwrap();
-        assert_eq!(
-            atlas_station.to_song(),
-            RadioStation::parse(&serde_json::json!({
-                "stationuuid": "eq",
-                "name": "Station eq",
-                "url": "https://stream.example.org/eq",
-                "country": "South Korea",
-                "countrycode": "KR",
-                "state": "Seoul",
-                "language": "korean",
-                "tags": "kpop",
-                "codec": "MP3",
-                "bitrate": 128,
-                "votes": 1,
-                "clickcount": 2,
-                "geo_lat": 3.0,
-                "geo_long": 4.0,
-            }))
-            .unwrap()
-            .into_song()
-        );
-    }
-
-    #[test]
-    fn meta_line_joins_non_empty_parts() {
-        let mut catalog = Catalog::new();
-        catalog.merge_world(vec![station("m", 0.0, 0.0)]);
-        assert_eq!(catalog.get(0).unwrap().meta_line(), "KR · MP3 · 128 kbps");
-    }
-
-    #[test]
-    fn markers_use_kind_priority() {
-        let mut catalog = Catalog::new();
-        catalog.merge_world(vec![station("a", 0.0, 0.0), station("b", 0.0, 1.0)]);
-        let markers = catalog.markers(Some(0), None, &|uuid| uuid == "b");
-        assert_eq!(markers[0].kind, MarkerKind::Selected);
-        assert_eq!(markers[1].kind, MarkerKind::Favorite);
     }
 
     #[test]

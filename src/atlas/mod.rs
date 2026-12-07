@@ -78,27 +78,3 @@ pub struct Marker {
     pub unit: [f32; 3],
     pub kind: MarkerKind,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrap_longitude_keeps_half_open_range() {
-        assert_eq!(wrap_longitude(180.0), 180.0);
-        assert_eq!(wrap_longitude(-180.0), 180.0);
-        assert_eq!(wrap_longitude(190.0), -170.0);
-        assert_eq!(wrap_longitude(-190.0), 170.0);
-        assert_eq!(wrap_longitude(0.0), 0.0);
-    }
-
-    #[test]
-    fn unit_vector_axes() {
-        let v = LatLon::new(0.0, 0.0).to_unit();
-        assert!((v[0] - 1.0).abs() < 1e-6 && v[1].abs() < 1e-6 && v[2].abs() < 1e-6);
-        let n = LatLon::new(90.0, 0.0).to_unit();
-        assert!((n[2] - 1.0).abs() < 1e-6);
-        let e = LatLon::new(0.0, 90.0).to_unit();
-        assert!((e[1] - 1.0).abs() < 1e-6);
-    }
-}

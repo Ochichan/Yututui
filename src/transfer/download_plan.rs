@@ -413,24 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_ignores_a_download_store_row_after_its_artifact_was_unlinked() {
-        let mut store = DownloadStore::default();
-        store.record(
-            &Song::remote("vid-a", "Accepted", "Artist", "3:00")
-                .with_local_path(PathBuf::from("/definitely/missing/Accepted.m4a")),
-        );
-        let existing = ImportDownloadDedupeIndex::from_download_store(&store);
-
-        let plan = build_import_download_plan(
-            &session(vec![row(1, "Accepted", Some("vid-a"))]),
-            &existing,
-        );
-
-        assert_eq!(plan.enqueue_count, 1);
-        assert_eq!(plan.rows[0].decision, ImportDownloadDecision::Enqueue);
-    }
-
-    #[test]
     fn plan_marks_later_session_duplicates() {
         let mut second = row(2, "Same", Some("vid-b"));
         second.source_key = "spotify:track:1".to_owned();

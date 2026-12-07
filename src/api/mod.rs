@@ -30,8 +30,6 @@ pub use protocol::{
 #[cfg(test)]
 use std::collections::HashMap;
 #[cfg(test)]
-use std::path::PathBuf;
-#[cfg(test)]
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -46,10 +44,6 @@ use crate::streaming::{StreamingConfig, StreamingMode};
 
 #[cfg(test)]
 use actor::{STREAMING_YTDLP_CACHE_MAX, enforce_streaming_cache_cap};
-#[cfg(test)]
-use domain::is_forbidden_metadata_char;
-#[cfg(test)]
-use protocol::ApiLane;
 
 #[cfg(test)]
 mod tests;

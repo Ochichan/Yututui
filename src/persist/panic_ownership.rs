@@ -1,8 +1,6 @@
 use super::*;
 
 #[cfg(test)]
-type PanicReplaceWriter = Arc<dyn Fn(&Path, &[u8]) -> std::io::Result<()> + Send + Sync>;
-#[cfg(test)]
 type PanicDeleteRemover = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 impl PendingOperation {
@@ -74,12 +72,6 @@ enum PanicAction {
         path: PathBuf,
         bytes: Vec<u8>,
     },
-    #[cfg(test)]
-    ReplaceWithWriter {
-        path: PathBuf,
-        bytes: Vec<u8>,
-        writer: PanicReplaceWriter,
-    },
     Delete {
         path: PathBuf,
     },
@@ -103,25 +95,6 @@ pub(super) struct PanicOperation {
 
 #[cfg(test)]
 impl PanicOperation {
-    pub(super) fn replace_with_writer_for_test(
-        order: JournalOrder,
-        kind: StoreKind,
-        path: PathBuf,
-        bytes: Vec<u8>,
-        writer: PanicReplaceWriter,
-    ) -> Self {
-        Self {
-            order,
-            kind,
-            label: "fault-injected panic replace",
-            action: PanicAction::ReplaceWithWriter {
-                path,
-                bytes,
-                writer,
-            },
-        }
-    }
-
     pub(super) fn delete_with_remover_for_test(
         order: JournalOrder,
         path: PathBuf,
@@ -251,12 +224,6 @@ pub(super) fn write_panic_operation(operation: &PanicOperation) -> std::io::Resu
             bytes,
             crate::util::safe_fs::write_private_atomic,
         ),
-        #[cfg(test)]
-        PanicAction::ReplaceWithWriter {
-            path,
-            bytes,
-            writer,
-        } => write_panic_replace(operation, path, bytes, |path, bytes| writer(path, bytes)),
         PanicAction::Delete { path } => write_panic_delete(operation, path, |path| {
             // Do not publish a committed delete frontier until the parent directory has crossed
             // the same durability boundary as an ordinary actor deletion.

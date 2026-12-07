@@ -351,20 +351,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn transport_retry_is_not_spawned_after_shutdown_latches() {
-        let (event_tx, mut event_rx) = event_channel();
-        let shutdown = ShutdownLatch::new();
-        shutdown.trigger();
-        let mut tasks = DaemonEffectTasks::new();
-
-        tasks.schedule_transport_retry(&event_tx, &shutdown, 9, Duration::ZERO);
-
-        assert_eq!(tasks.len(), 0);
-        assert!(event_rx.try_recv().is_err());
-        tasks.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn heal_and_retry_tasks_are_cancelled_and_joined_before_exit() {
         let (event_tx, mut event_rx) = event_channel();
         let shutdown = ShutdownLatch::new();

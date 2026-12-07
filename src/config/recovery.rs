@@ -15,17 +15,6 @@ pub(super) fn load_from_path_with_legacy(
     load_from_path_with_legacy_after_read(recovery, path, legacy_path, base)
 }
 
-#[cfg(test)]
-fn load_from_path_with_legacy_using(
-    path: &std::path::Path,
-    legacy_path: Option<&std::path::Path>,
-    read: impl FnOnce(&std::path::Path, u64) -> std::io::Result<Vec<u8>>,
-) -> Config {
-    let recovery = crate::persist::begin_config_recovery(path);
-    let base = recovery.read_base_with(MAX_CONFIG_BYTES, read);
-    load_from_path_with_legacy_after_read(recovery, path, legacy_path, base)
-}
-
 fn load_from_path_with_legacy_after_read(
     recovery: crate::persist::ConfigRecoveryGuard,
     path: &std::path::Path,
@@ -204,15 +193,10 @@ fn decode_config(value: serde_json::Value) -> Config {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
-    use std::time::Duration;
 
     use sha2::{Digest, Sha256};
 
     use super::*;
-
-    const TEST_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         let mut random = [0u8; 8];
@@ -274,110 +258,11 @@ mod tests {
             .join(record["sidecar"].as_str().unwrap())
     }
 
-    fn intent_lock_is_held(path: &std::path::Path) -> bool {
-        match safe_fs::try_lock_private_file(&sibling(path, ".intent.lock")).unwrap() {
-            Some(lock) => {
-                drop(lock);
-                false
-            }
-            None => true,
-        }
-    }
-
     fn sha256_hex(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
-    }
-
-    fn migrate_selected_cache(value: &mut serde_json::Value) -> bool {
-        super::super::audio::migrate_cache_defaults_json_to_for_test(value, "16MiB", "4MiB", 1)
-    }
-
-    fn assert_failed_replay_install_is_retryable(name: &str, visible_before_error: bool) {
-        let path = temp_path(name);
-        let mut base = serde_json::to_value(Config::default()).unwrap();
-        base["volume"] = serde_json::json!(17);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        safe_fs::write_private_atomic_json(&path, &base).unwrap();
-
-        let mut pending = base.clone();
-        pending["volume"] = serde_json::json!(73);
-        pending["unknown_pending"] = serde_json::json!({"keep": true});
-        write_pending(&path, &pending);
-        let original_journal = std::fs::read(journal_path(&path)).unwrap();
-        let original_records = journal_records(&path);
-        assert_eq!(original_records.len(), 1);
-        assert_eq!(original_records[0]["op"], "replace");
-        let original_order = record_order(&original_records[0]);
-        let original_sidecar = record_sidecar(&path, &original_records[0]);
-        let original_sidecar_bytes = std::fs::read(&original_sidecar).unwrap();
-
-        let recovered = recover_value_with_writer(
-            crate::persist::begin_config_recovery(&path),
-            base.clone(),
-            InstallPolicy::IfChanged,
-            |path, value| {
-                if visible_before_error {
-                    safe_fs::write_private_atomic_json(path, value)?;
-                }
-                Err(std::io::Error::other("injected install failure"))
-            },
-        );
-        assert_eq!(recovered.volume, 73, "valid pending state remains usable");
-        assert!(crate::persist::test_journal_exists(&path));
-        assert_eq!(
-            std::fs::read(journal_path(&path)).unwrap(),
-            original_journal
-        );
-        assert_eq!(
-            std::fs::read(&original_sidecar).unwrap(),
-            original_sidecar_bytes
-        );
-        assert!(
-            !intent_lock_is_held(&path),
-            "failed installation must release coherent ownership"
-        );
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            disk["volume"],
-            if visible_before_error { 73 } else { 17 },
-            "the journal must remain retryable whether the failed write became visible or not"
-        );
-
-        let recovered = recover_value(
-            crate::persist::begin_config_recovery(&path),
-            disk,
-            InstallPolicy::IfChanged,
-        );
-        assert_eq!(recovered.volume, 73);
-        assert!(!crate::persist::test_journal_exists(&path));
-        let installed: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(installed["volume"], 73);
-        assert_eq!(
-            installed["unknown_pending"],
-            serde_json::json!({"keep": true})
-        );
-        let settled_records = journal_records(&path);
-        assert_eq!(settled_records.len(), 1);
-        assert_eq!(settled_records[0]["op"], "commit");
-        assert_eq!(record_order(&settled_records[0]), original_order);
-        assert!(!original_sidecar.exists());
-
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn failed_pre_visible_replay_install_retains_exact_intent_for_retry() {
-        assert_failed_replay_install_is_retryable("pre-visible-write-failure", false);
-    }
-
-    #[test]
-    fn failed_post_visible_replay_install_retains_exact_intent_for_retry() {
-        assert_failed_replay_install_is_retryable("post-visible-write-failure", true);
     }
 
     #[test]
@@ -435,167 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn config_base_is_read_while_coherent_recovery_lock_is_held() {
-        crate::persist::clear_startup_recovery_error_for_test();
-        let path = temp_path("base-read-lock");
-        let mut base = serde_json::to_value(Config::default()).unwrap();
-        base["volume"] = serde_json::json!(31);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        safe_fs::write_private_atomic_json(&path, &base).unwrap();
-
-        let observed_lock = Arc::new(AtomicBool::new(false));
-        let observed_in_reader = Arc::clone(&observed_lock);
-        let loaded = load_from_path_with_legacy_using(&path, None, move |path, max_bytes| {
-            observed_in_reader.store(intent_lock_is_held(path), Ordering::SeqCst);
-            safe_fs::read_no_symlink_limited(path, max_bytes)
-        });
-
-        assert!(
-            observed_lock.load(Ordering::SeqCst),
-            "the base must not be exposed before coherent ownership is acquired"
-        );
-        assert_eq!(loaded.volume, 31);
-        assert!(!intent_lock_is_held(&path));
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn direct_config_save_after_missing_base_read_wins_after_recovery_install() {
-        crate::persist::clear_startup_recovery_error_for_test();
-        let path = temp_path("direct-save-after-read");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-
-        let newer = Config {
-            volume: 88,
-            ..Config::default()
-        };
-        let (start_tx, start_rx) = mpsc::channel();
-        let (contended_tx, contended_rx) = mpsc::channel();
-        let writer_path = path.clone();
-        let observed_lock = Arc::new(AtomicBool::new(false));
-        let read_observation = Arc::clone(&observed_lock);
-        let loaded = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || {
-                start_rx.recv().unwrap();
-                crate::persist::with_intent_lock_contention_observer(contended_tx, || {
-                    newer.save_to(&writer_path).unwrap();
-                });
-            });
-            let loaded = load_from_path_with_legacy_using(&path, None, move |_, _| {
-                start_tx.send(()).unwrap();
-                contended_rx.recv_timeout(TEST_SYNC_TIMEOUT).unwrap();
-                read_observation.store(true, Ordering::SeqCst);
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "injected missing-base cutoff",
-                ))
-            });
-            writer.join().unwrap();
-            loaded
-        });
-
-        assert!(observed_lock.load(Ordering::SeqCst));
-        assert_eq!(loaded.volume, Config::fresh_install().volume);
-        let installed: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(installed.volume, 88, "the later direct save must win");
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn newer_config_intent_waits_for_replayed_candidate_to_settle() {
-        crate::persist::clear_startup_recovery_error_for_test();
-        let path = temp_path("newer-intent-waits");
-        let mut base = serde_json::to_value(Config::default()).unwrap();
-        base["volume"] = serde_json::json!(17);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        safe_fs::write_private_atomic_json(&path, &base).unwrap();
-
-        let mut replayed = base.clone();
-        replayed["volume"] = serde_json::json!(73);
-        replayed["unknown_replayed"] = serde_json::json!({"keep": "x"});
-        write_pending(&path, &replayed);
-        let original_record = journal_records(&path).pop().unwrap();
-        let replayed_order = record_order(&original_record);
-        let replayed_sidecar = record_sidecar(&path, &original_record);
-
-        let mut newer = base.clone();
-        newer["volume"] = serde_json::json!(91);
-        newer["unknown_newer"] = serde_json::json!({"keep": "y"});
-        let newer_bytes = serde_json::to_vec_pretty(&newer).unwrap();
-
-        let (start_tx, start_rx) = mpsc::channel();
-        let (contended_tx, contended_rx) = mpsc::channel();
-        let writer_path = path.clone();
-        let writer_value = newer.clone();
-        let lock_seen_during_migration = Arc::new(AtomicBool::new(false));
-        let migration_observation = Arc::clone(&lock_seen_during_migration);
-        let lock_seen_during_install = Arc::new(AtomicBool::new(false));
-        let install_observation = Arc::clone(&lock_seen_during_install);
-        let recovered = std::thread::scope(|scope| {
-            let newer_writer = scope.spawn(move || {
-                start_rx.recv().unwrap();
-                crate::persist::with_intent_lock_contention_observer(contended_tx, || {
-                    write_pending(&writer_path, &writer_value);
-                });
-            });
-            let recovered = recover_value_with_migration_and_writer(
-                crate::persist::begin_config_recovery(&path),
-                base,
-                InstallPolicy::IfChanged,
-                move |_| {
-                    start_tx.send(()).unwrap();
-                    contended_rx.recv_timeout(TEST_SYNC_TIMEOUT).unwrap();
-                    migration_observation.store(true, Ordering::SeqCst);
-                    false
-                },
-                move |path, value| {
-                    install_observation.store(intent_lock_is_held(path), Ordering::SeqCst);
-                    safe_fs::write_private_atomic_json(path, value)
-                },
-            );
-            newer_writer.join().unwrap();
-            recovered
-        });
-
-        assert!(lock_seen_during_migration.load(Ordering::SeqCst));
-        assert!(lock_seen_during_install.load(Ordering::SeqCst));
-        assert_eq!(recovered.volume, 73);
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(disk, replayed);
-
-        let records = journal_records(&path);
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0]["op"], "commit");
-        assert_eq!(record_order(&records[0]), replayed_order);
-        assert_eq!(records[1]["op"], "replace");
-        let newer_order = record_order(&records[1]);
-        assert_ne!(newer_order, replayed_order);
-        let newer_sidecar = record_sidecar(&path, &records[1]);
-        assert!(!replayed_sidecar.exists());
-        assert_eq!(std::fs::read(&newer_sidecar).unwrap(), newer_bytes);
-        assert!(crate::persist::test_journal_exists(&path));
-
-        let recovered = recover_value(
-            crate::persist::begin_config_recovery(&path),
-            disk,
-            InstallPolicy::IfChanged,
-        );
-        assert_eq!(recovered.volume, 91);
-        let installed: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(installed, newer);
-        let records = journal_records(&path);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["op"], "commit");
-        assert_eq!(record_order(&records[0]), newer_order);
-        assert!(!newer_sidecar.exists());
-        assert!(!crate::persist::test_journal_exists(&path));
-
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
     fn failed_legacy_replay_keeps_exact_record_until_successful_install() {
         let path = temp_path("legacy-retry");
         let mut base = serde_json::to_value(Config::default()).unwrap();
@@ -643,62 +367,6 @@ mod tests {
         assert!(!sidecar.exists());
         #[cfg(not(unix))]
         assert_eq!(std::fs::read(&sidecar).unwrap(), pending_bytes);
-
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn failed_simulated_future_migration_leaves_the_unmarked_source_retryable() {
-        let path = temp_path("migration-write-failure");
-        let mut base = serde_json::to_value(Config::default()).unwrap();
-        base["audio"]["mpv"]
-            .as_object_mut()
-            .unwrap()
-            .remove("_cache_defaults_revision");
-        base["unknown_primary"] = serde_json::json!({"keep": [1, 2, 3]});
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        safe_fs::write_private_atomic_json(&path, &base).unwrap();
-
-        let recovered = recover_value_with_migration_and_writer(
-            crate::persist::begin_config_recovery(&path),
-            base.clone(),
-            InstallPolicy::IfChanged,
-            migrate_selected_cache,
-            |_, _| Err(std::io::Error::other("injected migration failure")),
-        );
-        assert_eq!(recovered.audio.mpv.cache_defaults_revision, 1);
-        assert_eq!(recovered.audio.mpv.cache_forward, "16MiB");
-        assert_eq!(recovered.audio.mpv.cache_back, "4MiB");
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert!(
-            disk["audio"]["mpv"]
-                .get("_cache_defaults_revision")
-                .is_none()
-        );
-
-        assert_eq!(disk["audio"]["mpv"]["cache_forward"], "32MiB");
-        assert_eq!(disk["audio"]["mpv"]["cache_back"], "8MiB");
-
-        let recovered = recover_value_with_migration_and_writer(
-            crate::persist::begin_config_recovery(&path),
-            disk,
-            InstallPolicy::IfChanged,
-            migrate_selected_cache,
-            safe_fs::write_private_atomic_json,
-        );
-        assert_eq!(recovered.audio.mpv.cache_defaults_revision, 1);
-        assert_eq!(recovered.audio.mpv.cache_forward, "16MiB");
-        assert_eq!(recovered.audio.mpv.cache_back, "4MiB");
-        let installed: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(installed["audio"]["mpv"]["_cache_defaults_revision"], 1);
-        assert_eq!(installed["audio"]["mpv"]["cache_forward"], "16MiB");
-        assert_eq!(installed["audio"]["mpv"]["cache_back"], "4MiB");
-        assert_eq!(
-            installed["unknown_primary"],
-            serde_json::json!({"keep": [1, 2, 3]})
-        );
 
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

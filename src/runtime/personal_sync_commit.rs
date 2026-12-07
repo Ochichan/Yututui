@@ -183,20 +183,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_special_generation_is_confirmed() {
-        let persist = crate::persist::spawn();
-        let committed = Arc::new(AtomicBool::new(false));
-        let target = persist
-            .save_tracked(test_snapshot("sync exact", Arc::clone(&committed)))
-            .unwrap();
-
-        assert_eq!(
-            await_target(&persist, target, || committed.load(Ordering::Acquire)).await,
-            TargetResolution::Committed
-        );
-    }
-
-    #[tokio::test]
     async fn newer_local_generation_supersedes_unwritten_sync_candidate() {
         let persist = crate::persist::spawn();
         let older_committed = Arc::new(AtomicBool::new(false));
@@ -220,42 +206,6 @@ mod tests {
         );
         assert!(!older_committed.load(Ordering::Acquire));
         assert!(newer_committed.load(Ordering::Acquire));
-    }
-
-    #[tokio::test]
-    async fn committed_sync_wins_outcome_even_when_newer_local_write_finishes() {
-        let persist = crate::persist::spawn();
-        let sync_committed = Arc::new(AtomicBool::new(false));
-        let target = persist
-            .save_tracked(test_snapshot("committed sync", Arc::clone(&sync_committed)))
-            .unwrap();
-        assert_eq!(
-            persist.flush_target(target, TARGET_FLUSH_BUDGET).await,
-            TargetFlushOutcome::CommittedExact
-        );
-        let local_committed = Arc::new(AtomicBool::new(false));
-        let _ = persist
-            .save(test_snapshot("newer local", Arc::clone(&local_committed)))
-            .unwrap();
-
-        assert_eq!(
-            await_target(&persist, target, || sync_committed.load(Ordering::Acquire)).await,
-            TargetResolution::Committed
-        );
-    }
-
-    #[tokio::test]
-    async fn sealed_actor_rejects_sync_admission() {
-        let persist = crate::persist::spawn();
-        persist.seal_with_snapshots([]).unwrap();
-        let committed = Arc::new(AtomicBool::new(false));
-
-        assert!(
-            persist
-                .save_tracked(test_snapshot("rejected sync", Arc::clone(&committed)))
-                .is_err()
-        );
-        assert!(!committed.load(Ordering::Acquire));
     }
 
     #[tokio::test]

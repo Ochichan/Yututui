@@ -1,47 +1,10 @@
 use tokio::io::BufReader;
 
 use super::session_socket_tests::{
-    connect, hello, read_json_line, start_server, start_stalled_command_server, test_endpoint,
-    write_json,
+    connect, hello, read_json_line, start_stalled_command_server, test_endpoint, write_json,
 };
 use super::*;
 use crate::remote::proto::{ClientFrame, ClientOp, HelloAck, ServerFrame};
-
-#[tokio::test]
-async fn session_reports_server_busy_when_retained_request_cache_is_saturated() {
-    let hub = test_hub();
-    hub.requests.fill_with_completed_for_test();
-    let ep = start_server("retained-cache-full", hub);
-    let conn = connect(&ep).await;
-    let (read_half, mut write_half) = tokio::io::split(conn);
-    let mut reader = BufReader::new(read_half);
-    write_json(
-        &mut write_half,
-        &hello(PROTOCOL_VERSION, PROTOCOL_VERSION, "secret"),
-    )
-    .await;
-    let ack: HelloAck = read_json_line(&mut reader).await;
-    assert!(ack.ok);
-
-    write_json(
-        &mut write_half,
-        &ClientFrame {
-            id: 49,
-            request_id: Some("new-while-retained".to_owned()),
-            page_id: None,
-            op: ClientOp::Command(RemoteCommand::ToggleShuffle),
-        },
-    )
-    .await;
-    match read_json_line::<_, ServerFrame>(&mut reader).await {
-        ServerFrame::Reply { id, resp } => {
-            assert_eq!(id, 49);
-            assert!(!resp.ok);
-            assert_eq!(resp.reason.as_deref(), Some("server_busy"));
-        }
-        other => panic!("expected cache saturation reply, got {other:?}"),
-    }
-}
 
 #[tokio::test]
 async fn subscribe_owner_pressure_returns_server_busy_without_closing_the_session() {

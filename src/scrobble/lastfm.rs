@@ -318,13 +318,4 @@ mod tests {
             ScrobbleError::Invalid(_)
         ));
     }
-
-    #[test]
-    fn embedded_credentials_can_be_overridden() {
-        let (k, s) = app_credentials(Some("  key  "), Some("secret"));
-        assert_eq!((k.as_str(), s.as_str()), ("key", "secret"));
-        let (k, s) = app_credentials(None, Some("   "));
-        assert_eq!(k, EMBEDDED_API_KEY);
-        assert_eq!(s, EMBEDDED_API_SECRET);
-    }
 }

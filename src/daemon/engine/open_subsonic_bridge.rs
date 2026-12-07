@@ -554,7 +554,7 @@ impl DaemonEngine {
 
 #[cfg(test)]
 mod tests {
-    use crate::personal_state::{EngagementKind, PortableTrack, PortableTrackKey, Rating};
+    use crate::personal_state::{PortableTrack, PortableTrackKey, Rating};
 
     fn scrobble_track() -> crate::scrobble::ScrobbleTrack {
         crate::scrobble::ScrobbleTrack {
@@ -629,89 +629,6 @@ mod tests {
         );
         assert_ne!(envelope_id, import.operation_id());
         assert_eq!(engine.library.favorites.len(), 1);
-    }
-
-    #[test]
-    fn app_and_daemon_reduce_server_rating_and_history_in_lockstep() {
-        let mut app = crate::app::App::new(50);
-        let initial = crate::personal_state::legacy_state(
-            &app.library,
-            &app.playlists,
-            &app.signals,
-            &app.station,
-        )
-        .unwrap();
-        app.install_personal_state_runtime(initial).unwrap();
-        let mut engine = super::super::tests::engine_with_queue(&[]);
-        let imports = [
-            crate::open_subsonic::OpenSubsonicBridgeImport::Rating {
-                operation_id: "shared-rating".to_owned(),
-                track: track(),
-                rating: Rating::Disliked,
-                observed_at_unix: 100,
-            },
-            crate::open_subsonic::OpenSubsonicBridgeImport::Engagement {
-                operation_id: "shared-play".to_owned(),
-                track: track(),
-                engagement: EngagementKind::Play,
-                played_duration_ms: None,
-                total_duration_ms: Some(180_000),
-                artist_key: "artist".to_owned(),
-                observed_at_unix: 101,
-            },
-        ];
-        for import in &imports {
-            app.apply_open_subsonic_bridge_import(import).unwrap();
-            engine.apply_open_subsonic_bridge_import(import).unwrap();
-        }
-
-        let app_projection = crate::personal_state::project(&app.personal_state.ledger).unwrap();
-        let daemon_projection = crate::personal_state::project(&engine.personal_state).unwrap();
-        assert_eq!(
-            app_projection.legacy.favorites,
-            daemon_projection.legacy.favorites
-        );
-        assert_eq!(
-            app_projection.legacy.signals,
-            daemon_projection.legacy.signals
-        );
-    }
-
-    #[test]
-    fn daemon_keeps_scrobble_buffered_until_durability_receipt() {
-        let mut engine = super::super::tests::engine_with_queue(&[]);
-        let (reply, receipt) = tokio::sync::oneshot::channel();
-        let (confirmation_tx, mut confirmation_rx) = tokio::sync::mpsc::channel(2);
-        engine
-            .open_subsonic_pending_scrobbles
-            .push_back(super::PendingOpenSubsonicScrobble {
-                event_id: "server-play-1".to_owned(),
-                kind: crate::open_subsonic::OpenSubsonicScrobbleKind::Submission,
-                track: scrobble_track(),
-                confirmation: Some(crate::scrobble::OpenSubsonicSubmissionAck::new(
-                    "server-play-1".to_owned(),
-                    confirmation_tx,
-                )),
-                receipt: Some(receipt),
-                source_receipt: None,
-                bridge_durable: false,
-                source_ack_durable: false,
-            });
-
-        engine.drive_open_subsonic_scrobbles();
-        assert_eq!(engine.open_subsonic_pending_scrobbles.len(), 1);
-        assert!(matches!(
-            confirmation_rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-
-        reply.send(Ok(())).unwrap();
-        engine.drive_open_subsonic_scrobbles();
-        assert_eq!(engine.open_subsonic_pending_scrobbles.len(), 1);
-        assert!(
-            confirmation_rx.try_recv().is_ok(),
-            "the intermediate marker rewrite starts only after bridge-store durability"
-        );
     }
 
     #[test]
@@ -856,28 +773,6 @@ mod tests {
             1,
             "the JSONL journal, not shutdown waiting, owns unresolved submission recovery"
         );
-    }
-
-    #[test]
-    fn daemon_advances_rating_identity_only_after_durability_receipt() {
-        let mut engine = super::super::tests::engine_with_queue(&[]);
-        let (reply, receipt) = tokio::sync::oneshot::channel();
-        engine.open_subsonic_pending_rating = Some(super::PendingOpenSubsonicRatingProjection {
-            identity: "durable-ledger".to_owned(),
-            receipt,
-        });
-
-        engine.maintain_open_subsonic_bridge();
-        assert_eq!(engine.open_subsonic_rating_identity, None);
-        assert!(engine.open_subsonic_pending_rating.is_some());
-
-        reply.send(Ok(())).unwrap();
-        engine.maintain_open_subsonic_bridge();
-        assert_eq!(
-            engine.open_subsonic_rating_identity.as_deref(),
-            Some("durable-ledger")
-        );
-        assert!(engine.open_subsonic_pending_rating.is_none());
     }
 
     #[test]

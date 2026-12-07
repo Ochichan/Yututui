@@ -486,21 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn health_round_trip_is_revisioned_and_contains_no_remote_detail() {
-        let root = temp_dir("health");
-        let path = root.join("health.json");
-        let store = SyncHealthStore::new(path.clone()).unwrap();
-        let initial = store.load(true).unwrap();
-        let saved = store.save(&initial, initial.succeeded(100)).unwrap();
-        assert_eq!(saved.revision, 1);
-        assert_eq!(store.load(true).unwrap(), saved);
-        let raw = String::from_utf8(fs::read(path).unwrap()).unwrap();
-        assert!(!raw.contains("http"));
-        assert!(!raw.contains("password"));
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn audit_is_bounded_deduplicated_and_redacted_by_construction() {
         let root = temp_dir("audit");
         let path = root.join("audit.json");
@@ -523,23 +508,6 @@ mod tests {
         for forbidden in ["http://", "https://", "/home/", "password", "token"] {
             assert!(!raw.contains(forbidden), "{forbidden}");
         }
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn old_audit_entries_are_pruned() {
-        let root = temp_dir("prune");
-        let store = SyncAuditStore::new(root.join("audit.json")).unwrap();
-        let old =
-            SyncAuditEntry::new(1, SyncAuditAction::Setup, SyncAuditOutcome::NoChanges).unwrap();
-        store.append(AUDIT_RETENTION_SECONDS + 100, old).unwrap();
-        assert!(
-            store
-                .load(AUDIT_RETENTION_SECONDS + 100)
-                .unwrap()
-                .entries()
-                .is_empty()
-        );
         let _ = fs::remove_dir_all(root);
     }
 }

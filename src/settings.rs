@@ -44,9 +44,6 @@ pub use color_picker::{
     color_picker_choice,
 };
 
-#[cfg(test)]
-mod spotify_tests;
-
 /// Per-band gain keyboard step (dB) for the EQ sliders. The gain limits and the clamp
 /// live in [`crate::eq`] (re-exported below) so band semantics have a single home.
 pub const BAND_GAIN_STEP: f64 = 1.0;

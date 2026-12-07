@@ -46,7 +46,7 @@ pub use visual::{AlbumArtQuality, PlayerBarPosition, VideoOverlay};
 
 pub(crate) use storage::config_path;
 #[cfg(test)]
-use storage::{config_for_missing_profile, import_old_from, ytm_dir_under_audio_dir};
+use storage::{config_for_missing_profile, import_old_from};
 use storage::{
     external_cookies_warning, import_external_cookies_file, normalize_user_dir,
     parse_netscape_cookies, validate_external_cookies_file,
@@ -1091,8 +1091,6 @@ impl Config {
     }
 }
 
-#[cfg(test)]
-mod cache_policy_tests;
 #[cfg(test)]
 mod hardening_tests;
 

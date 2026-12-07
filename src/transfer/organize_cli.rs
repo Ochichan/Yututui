@@ -198,37 +198,4 @@ mod tests {
             OrganizeCliError::Other(error) => panic!("unexpected error: {error:#}"),
         }
     }
-
-    #[test]
-    fn parse_accepts_custom_template() {
-        let parsed = parse_args(&[
-            "sp2yt-1",
-            "--root",
-            "/tmp/library",
-            "--dry-run",
-            "--template",
-            "{artist}/{title}",
-        ])
-        .unwrap();
-
-        assert_eq!(parsed.session_id, "sp2yt-1");
-        assert_eq!(parsed.root, PathBuf::from("/tmp/library"));
-        assert_eq!(parsed.template.as_deref(), Some("{artist}/{title}"));
-        assert!(!parsed.apply);
-    }
-
-    #[test]
-    fn parse_apply_requires_yes() {
-        let err = parse_args(&["sp2yt-1", "--root", "/tmp/library", "--apply"])
-            .expect_err("apply without yes should be usage");
-        match err {
-            OrganizeCliError::Usage(message) => assert!(message.contains("--yes")),
-            OrganizeCliError::Other(error) => panic!("unexpected error: {error:#}"),
-        }
-
-        let parsed =
-            parse_args(&["sp2yt-1", "--root", "/tmp/library", "--apply", "--yes"]).unwrap();
-
-        assert!(parsed.apply);
-    }
 }

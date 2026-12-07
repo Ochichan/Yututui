@@ -61,15 +61,6 @@ impl PanicShadow {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn publish_with_lock_hook_for_test(
-        &self,
-        operation: PanicOwnedOperation,
-        after_phase_check: impl FnOnce(),
-    ) -> Result<(), PanicShadowSealed> {
-        self.publish_with_lock_hook(operation, after_phase_check)
-    }
-
     /// Atomically publish an owner's complete final batch or reject the whole batch.
     #[must_use = "a sealed panic frontier rejects new persistence ownership"]
     pub(super) fn publish_batch(

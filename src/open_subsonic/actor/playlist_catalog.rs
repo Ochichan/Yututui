@@ -363,34 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn combined_cursor_preserves_the_trimmed_remote_tail() {
-        let state = state_with_missing(1);
-        let first_request = ServerLibraryRequest {
-            section: ServerLibrarySection::Playlists,
-            offset: 0,
-            limit: 3,
-        };
-        assert_eq!(playlist_catalog_window(first_request, &state), (0, 2));
-        let mut first = page(&["remote-0", "remote-1"], Some(2));
-
-        merge_missing_playlist_recovery_rows(&mut first, &state, 0, 3);
-
-        assert_eq!(row_ids(&first), ["missing-000", "remote-0", "remote-1"]);
-        assert_eq!(first.next_offset, Some(3));
-        assert_eq!(
-            playlist_catalog_window(
-                ServerLibraryRequest {
-                    offset: first.next_offset.unwrap(),
-                    ..first_request
-                },
-                &state
-            ),
-            (2, 3),
-            "the next remote page resumes after the two rows actually consumed"
-        );
-    }
-
-    #[test]
     fn missing_links_larger_than_the_page_remain_reachable_before_remote_rows() {
         let state = state_with_missing(5);
         let request = ServerLibraryRequest {

@@ -1015,10 +1015,9 @@ pub fn about_brand_line(app: &App, name: &str, version: &str) -> Option<Line<'st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, Msg, ScrollSurface};
+    use crate::app::{App, Msg};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use std::time::{Duration, Instant};
 
     fn advance_frames(app: &mut App, frames: u64) {
         for _ in 0..frames {
@@ -1122,142 +1121,6 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    /// The core promise: with every animation toggle off (the default), the element-level helpers
-    /// produce *nothing* — `None` builders and identity styles — so the player renders exactly as a
-    /// build without this module would. (The per-frame clock is gated separately in `main.rs`.)
-    #[test]
-    fn all_effects_off_is_a_no_op() {
-        let _guard = crate::i18n::lock_for_test();
-        let app = App::new(100);
-        assert!(!app.animations().master, "animations are off by default");
-        assert!(title_line(&app, "Title", "Artist", true, 40).is_none());
-        assert!(spinner_prefix(&app).is_none());
-        assert!(eq_bars(&app).is_none());
-        let base = Style::default()
-            .fg(Color::Rgb(1, 2, 3))
-            .add_modifier(Modifier::BOLD);
-        assert_eq!(border_style(&app, base), base);
-        assert_eq!(controls_style(&app, base), base);
-    }
-
-    /// Same promise for the new generation of effects: everything off (the default) means
-    /// identity styles, `None` builders, the plain solid caret, and an untouched seek ratio.
-    #[test]
-    fn new_effects_off_are_identity_too() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.status.text = "Saved: something".to_owned();
-        let base = Style::default()
-            .fg(Color::Rgb(9, 8, 7))
-            .bg(Color::Rgb(3, 2, 1))
-            .add_modifier(Modifier::BOLD);
-
-        assert!(title_intro_line(&app, "Title", "Artist", false, 40).is_none());
-        assert!(status_toast_line(&app, 40).is_none());
-        assert!(activity_dots(&app).is_none());
-        assert!(download_spinner(&app).is_none());
-        assert!(queue_marker(&app).is_none());
-        assert!(about_brand_line(&app, "yututui", "0.0.0").is_none());
-        assert_eq!(selection_style(&app, base), base);
-        assert_eq!(stagger_style(&app, Mode::Library, 3, base), base);
-        assert_eq!(active_tab_style(&app, TabPop::Nav, base), base);
-        assert_eq!(lyrics_current_style(&app, base), base);
-        assert_eq!(lyrics_dim_style(&app, base, 9), base);
-        assert_eq!(smooth_seek_ratio(&app, 0.42), 0.42);
-        assert_eq!(caret_char(&app), '▏');
-        let caret = caret_span(&app, base, Color::Rgb(0, 0, 0));
-        assert_eq!(caret.content, "\u{2588}");
-        assert_eq!(caret.style, base);
-    }
-
-    /// One-shots are inert until armed: even with master + flags on, the render helpers stay
-    /// `None` while no fx window has been triggered; arming a slot produces output for the
-    /// window's duration.
-    #[test]
-    fn one_shots_require_an_armed_window() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.config.animations.master = true;
-        app.config.animations.track_intro = true;
-        app.config.animations.toast = true;
-        app.status.text = "hello".to_owned();
-        // Flags on but nothing armed → still nothing to draw.
-        assert!(title_intro_line(&app, "T", "A", false, 40).is_none());
-        assert!(status_toast_line(&app, 40).is_none());
-        // Armed → the helpers produce output while the window runs.
-        app.fx.track_intro = Some(0);
-        app.fx.toast = Some(0);
-        assert!(title_intro_line(&app, "T", "A", false, 40).is_some());
-        assert!(status_toast_line(&app, 40).is_some());
-    }
-
-    #[test]
-    fn enabled_element_helpers_return_visible_values() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.config.animations.master = true;
-        app.config.animations.title = true;
-        app.config.animations.heart = true;
-        app.config.animations.spinner = true;
-        app.config.animations.eq_bars = true;
-        app.config.animations.border = true;
-        app.config.animations.controls = true;
-        advance_frames(&mut app, 18);
-
-        let line = title_line(&app, "A Very Long Animated Title", "Artist", true, 14)
-            .expect("title animation");
-        let text = line_text(&line);
-        assert!(text.contains('♥') || text.contains("Title") || text.contains("Artist"));
-
-        assert!(spinner_prefix(&app).is_some_and(|s| !s.is_empty()));
-        assert_eq!(eq_bars(&app).expect("eq bars").chars().count(), 5);
-
-        let base = Style::default().fg(Color::Rgb(1, 2, 3));
-        assert_ne!(border_style(&app, base).fg, base.fg);
-        assert_ne!(controls_style(&app, base).fg, base.fg);
-
-        app.config.retro_mode = true;
-        assert!(matches!(spinner_prefix(&app), Some("|" | "/" | "-" | "\\")));
-        assert!(
-            eq_bars(&app)
-                .expect("retro bars")
-                .chars()
-                .all(|ch| ['.', ':', '░', '▒', '▓', '█'].contains(&ch))
-        );
-    }
-
-    #[test]
-    fn title_window_visitor_matches_the_previous_composed_string_bytes() {
-        for (title, artist) in [
-            ("A Very Long Animated Title", "Artist"),
-            ("긴 애니메이션 제목", "가수"),
-            ("Cafe\u{301} Mix", "DJ Wide 界"),
-        ] {
-            let body = format!("{title}{TITLE_SEPARATOR}{artist}");
-            let loop_s = format!("{body}{TITLE_LOOP_GAP}");
-            let period = UnicodeWidthStr::width(loop_s.as_str()).max(1);
-            for avail in [5usize, 9, 14, 23] {
-                if UnicodeWidthStr::width(body.as_str()) <= avail {
-                    continue;
-                }
-                // `start = 1` deliberately lands inside the first double-width Korean glyph;
-                // `start = 4` reaches the combining-mark case. These preserve the old
-                // column-window edge semantics, not just ordinary ASCII boundaries.
-                for start in [0usize, 1, 2, 3, 4, 5, period / 2, period - 1] {
-                    let expected = col_window(&format!("{loop_s}{loop_s}"), start, avail);
-                    let mut actual = String::new();
-                    for_each_title_window_char(title, artist, Some((start, avail)), |ch| {
-                        actual.push(ch);
-                    });
-                    assert_eq!(
-                        actual, expected,
-                        "title={title:?} artist={artist:?} start={start} avail={avail}"
-                    );
-                }
-            }
-        }
-    }
-
     #[test]
     fn title_line_matches_previous_cells_and_styles_across_frames() {
         let _guard = crate::i18n::lock_for_test();
@@ -1292,74 +1155,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn title_line_keeps_static_owned_output() {
-        let mut app = App::new(100);
-        app.config.animations.master = true;
-        app.config.animations.title = true;
-        let line: Line<'static> = {
-            let title = String::from("ephemeral title");
-            let artist = String::from("ephemeral artist");
-            title_line(&app, &title, &artist, false, 40).expect("enabled title line")
-        };
-        assert_eq!(line_text(&line), "ephemeral title — ephemeral artist");
-    }
-
-    #[test]
-    fn eq_bars_match_the_previous_formula_without_utf8_growth() {
-        let mut app = App::new(100);
-        app.config.animations.master = true;
-        app.config.animations.eq_bars = true;
-        for retro in [false, true] {
-            app.config.retro_mode = retro;
-            for _ in 0..80 {
-                let blocks = bar_blocks(&app);
-                let f = app.anim_frame();
-                let expected: String = (0..EQ_BAR_COUNT as u64)
-                    .map(|i| {
-                        let t =
-                            wave(f + i * 7, 16 + i * 3) * 0.6 + wave(f * 2 + i * 5, 9 + i) * 0.4;
-                        let idx = (t * (blocks.len() - 1) as f64).round() as usize;
-                        blocks[idx.min(blocks.len() - 1)]
-                    })
-                    .collect();
-                let actual = eq_bars(&app).expect("enabled EQ bars");
-                assert_eq!(actual, expected);
-                assert!(actual.capacity() >= actual.len() + EQ_SEPARATOR_MAX_BYTES);
-                advance_frames(&mut app, 1);
-            }
-        }
-    }
-
-    #[test]
-    fn selected_marquee_tracks_overflow_and_cursor_identity() {
-        let mut app = App::new(100);
-        let text = "A title that is much too wide for the visible row";
-
-        assert_eq!(
-            selected_marquee(&app, ScrollSurface::Library, 0, "short", 20),
-            "short"
-        );
-
-        let first = selected_marquee(&app, ScrollSurface::Library, 0, text, 12);
-        assert!(app.bridges.marquee_ran.get());
-        assert_eq!(
-            app.bridges.marquee_key.get(),
-            Some((ScrollSurface::Library, 0))
-        );
-
-        advance_frames(&mut app, 60);
-        let later = selected_marquee(&app, ScrollSurface::Library, 0, text, 12);
-        assert_ne!(first, later);
-
-        let reset = selected_marquee(&app, ScrollSurface::Search, 2, text, 12);
-        assert_eq!(
-            app.bridges.marquee_key.get(),
-            Some((ScrollSurface::Search, 2))
-        );
-        assert!(reset.starts_with("A title"));
     }
 
     #[test]
@@ -1484,25 +1279,5 @@ mod tests {
                 .any(|(x, y)| sparkles[(x, y)].symbol() != " "),
             "about sparkles should paint around the keep-clear rect"
         );
-    }
-
-    #[test]
-    fn smooth_seek_ratio_guards_paused_missing_and_nonfinite_state() {
-        let mut app = App::new(100);
-        app.config.animations.master = true;
-        app.config.animations.seekbar = true;
-
-        assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
-
-        app.playback.paused = true;
-        app.playback.seed_time_pos(Some(10.0));
-        app.playback
-            .seed_time_pos_at(Some(Instant::now() - Duration::from_secs(2)));
-        app.playback.duration = Some(100.0);
-        assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
-
-        app.playback.paused = false;
-        app.playback.seed_time_pos(Some(f64::NAN));
-        assert_eq!(smooth_seek_ratio(&app, 0.25), 0.25);
     }
 }

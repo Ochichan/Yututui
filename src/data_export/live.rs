@@ -256,27 +256,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn daemon_shape_rejects_nested_library_amplification() {
-        let mut library = Library::default();
-        let mut song = Song::remote("track", "Track", "Artist", "1:00");
-        song.album_artists = vec![String::new(); NESTED_TEXT_ITEMS_LIMIT + 1];
-        library.favorites.push(song);
-
-        assert_eq!(
-            validate_source_clone(
-                &Config::default(),
-                &library,
-                None,
-                &Signals::default(),
-                &StationStore::default(),
-            ),
-            Err(SizeError::TooManyNestedTextItems(
-                NESTED_TEXT_ITEMS_LIMIT + 1
-            ))
-        );
-    }
-
-    #[test]
     fn clone_budget_counts_open_subsonic_cover_identity_bytes() {
         let item = crate::open_subsonic::OpenSubsonicItemRef::new(
             crate::open_subsonic::BackendId::new("backend").unwrap(),

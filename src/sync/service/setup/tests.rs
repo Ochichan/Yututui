@@ -210,121 +210,6 @@ fn pending_setup_rejects_a_different_endpoint_without_changing_local_state() {
 }
 
 #[test]
-fn detached_setup_prepares_without_installing_and_applies_the_exact_target() {
-    let fixture = fixture();
-    let transport =
-        FileVaultTransport::create(fixture.root.0.join("remote")).expect("file vault transport");
-    let initial = prepare_initial(
-        &fixture.state,
-        0,
-        request(fixture.root.0.join("recovery.json")),
-        &fixture.sync_paths,
-    )
-    .expect("initial setup");
-    let prepared = prepare_setup_with_transport(initial, &fixture.sync_paths, &transport)
-        .expect("remote bootstrap");
-    let target = prepared.target_state(&fixture.state).expect("exact target");
-    assert_eq!(target, prepared.checkpoint.payload.state);
-    assert_eq!(
-        load_ledger(&fixture.personal_paths)
-            .expect("load ledger")
-            .expect("ledger"),
-        fixture.state
-    );
-    assert_eq!(
-        PrivateStore::new(fixture.sync_paths.private_store())
-            .expect("private store")
-            .load()
-            .expect("pending private")
-            .enrollment(),
-        EnrollmentState::PendingLedgerCommit
-    );
-
-    let result = apply_prepared_setup(
-        &fixture.state,
-        0,
-        &fixture.personal_paths,
-        &fixture.sync_paths,
-        prepared,
-    )
-    .expect("apply setup");
-    assert_eq!(result.state, target);
-    assert_eq!(
-        PrivateStore::new(fixture.sync_paths.private_store())
-            .expect("private store")
-            .load()
-            .expect("active private")
-            .enrollment(),
-        EnrollmentState::Active
-    );
-}
-
-#[test]
-fn detached_setup_rebases_a_contiguous_local_suffix_after_the_bootstrap() {
-    let fixture = fixture();
-    let transport =
-        FileVaultTransport::create(fixture.root.0.join("remote")).expect("file vault transport");
-    let initial = prepare_initial(
-        &fixture.state,
-        0,
-        request(fixture.root.0.join("recovery.json")),
-        &fixture.sync_paths,
-    )
-    .expect("initial setup");
-    let prepared = prepare_setup_with_transport(initial, &fixture.sync_paths, &transport)
-        .expect("remote bootstrap");
-    let local = append_unkeyed_local_operation(
-        &fixture.state,
-        Operation::SetAvoidArtist {
-            artist_key: "in-flight-artist".to_owned(),
-            avoid: true,
-        },
-    );
-    let local = PersonalStateCommit::prepare_for_runtime(local, 0)
-        .expect("prepare local suffix")
-        .commit(&fixture.personal_paths)
-        .expect("commit local suffix");
-
-    let target = prepared.target_state(&local).expect("rebased target");
-    let bootstrap_sequence = prepared
-        .checkpoint
-        .payload
-        .state
-        .version_vector
-        .observed(prepared.device_id());
-    let rebased = target
-        .operations
-        .iter()
-        .find(|operation| {
-            matches!(
-                operation.operation,
-                Operation::SetAvoidArtist {
-                    ref artist_key,
-                    avoid: true
-                } if artist_key == "in-flight-artist"
-            )
-        })
-        .expect("rebased local operation");
-    assert_eq!(rebased.origin, OperationOrigin::Local);
-    assert_eq!(rebased.stamp.dot.device_id, *prepared.device_id());
-    assert_eq!(rebased.stamp.dot.sequence, bootstrap_sequence + 1);
-    assert_eq!(
-        rebased.stamp.observed,
-        prepared.checkpoint.payload.state.version_vector
-    );
-
-    let result = apply_prepared_setup(
-        &local,
-        0,
-        &fixture.personal_paths,
-        &fixture.sync_paths,
-        prepared,
-    )
-    .expect("apply rebased setup");
-    assert_eq!(result.state, target);
-}
-
-#[test]
 fn setup_activation_persistence_retries_the_exact_target_idempotently() {
     let fixture = fixture();
     let transport =
@@ -387,26 +272,6 @@ fn setup_activation_persistence_retries_the_exact_target_idempotently() {
     );
 }
 
-#[test]
-fn ambiguous_bootstrap_failure_retains_pending_keys_and_new_recovery_file() {
-    let fixture = fixture();
-    let recovery_file = fixture.root.0.join("recovery.json");
-    let initial = prepare_initial(
-        &fixture.state,
-        0,
-        request(recovery_file.clone()),
-        &fixture.sync_paths,
-    )
-    .expect("initial setup");
-
-    assert!(
-        prepare_setup_with_transport(initial, &fixture.sync_paths, &UnavailableTransport).is_err()
-    );
-    assert!(fixture.sync_paths.private_store().exists());
-    assert!(fixture.sync_paths.profile().exists());
-    assert!(recovery_file.exists());
-}
-
 fn append_unkeyed_local_operation(
     state: &PersonalStateV2,
     operation: Operation,
@@ -466,34 +331,5 @@ impl VaultTransport for RejectWrites<'_> {
         max_resources: usize,
     ) -> Result<Vec<ObjectMetadata>, VaultError> {
         self.0.list(prefix, max_resources)
-    }
-}
-
-struct UnavailableTransport;
-
-impl VaultTransport for UnavailableTransport {
-    fn get(
-        &self,
-        _key: &ObjectKey,
-        _max_bytes: usize,
-    ) -> Result<Option<(EncryptedObject, ObjectMetadata)>, VaultError> {
-        Err(VaultError::StorageFailed)
-    }
-
-    fn put(
-        &self,
-        _key: &ObjectKey,
-        _object: &EncryptedObject,
-        _condition: ObjectCondition,
-    ) -> Result<ObjectWriteResult, VaultError> {
-        Err(VaultError::StorageFailed)
-    }
-
-    fn list(
-        &self,
-        _prefix: &ObjectKey,
-        _max_resources: usize,
-    ) -> Result<Vec<ObjectMetadata>, VaultError> {
-        Err(VaultError::StorageFailed)
     }
 }

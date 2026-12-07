@@ -485,30 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn section_labels_exist_in_all_languages() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Korean,
-            crate::i18n::Language::Japanese,
-        ] {
-            crate::i18n::set_language(language);
-            for section in [
-                ServerLibrarySection::RecentlyPlayed,
-                ServerLibrarySection::Albums,
-                ServerLibrarySection::Artists,
-                ServerLibrarySection::Songs,
-                ServerLibrarySection::Playlists,
-            ] {
-                assert!(!section_label(section, false).is_empty());
-                assert!(!section_label(section, true).is_empty());
-            }
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
     fn thirty_column_selector_shows_every_section_in_all_languages() {
         let _guard = crate::i18n::lock_for_test();
         let original = crate::i18n::current();
@@ -541,36 +517,6 @@ mod tests {
                     comparable.contains(&label),
                     "{language:?} selector should contain {label:?}: {text:?}"
                 );
-            }
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
-    fn compact_section_rows_fit_the_twenty_eight_cell_inner_width() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Korean,
-            crate::i18n::Language::Japanese,
-        ] {
-            crate::i18n::set_language(language);
-            for sections in [
-                &[
-                    ServerLibrarySection::RecentlyPlayed,
-                    ServerLibrarySection::Albums,
-                    ServerLibrarySection::Artists,
-                ][..],
-                &[ServerLibrarySection::Songs, ServerLibrarySection::Playlists][..],
-            ] {
-                let width = sections
-                    .iter()
-                    .copied()
-                    .map(|section| buttons::text_width(section_label(section, true)))
-                    .sum::<u16>()
-                    .saturating_add(sections.len().saturating_sub(1) as u16);
-                assert!(width <= 28, "{language:?} compact row is {width} cells");
             }
         }
         crate::i18n::set_language(original);

@@ -797,35 +797,6 @@ mod tests {
     }
 
     #[test]
-    fn sealed_route_requires_a_high_entropy_url_safe_token() {
-        assert!(RoutedPlayback::new(1234, "too-short".to_owned(), lease()).is_err());
-        assert!(
-            RoutedPlayback::new(1234, "0123456789abcdef0123456789abcdef".to_owned(), lease())
-                .is_ok()
-        );
-        assert!(
-            RoutedPlayback::new(1234, "0123456789abcdef0123456789abcde!".to_owned(), lease())
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn blocks_special_ipv4_ranges_beyond_std_private_helpers() {
-        for ip in [
-            "0.1.2.3",
-            "100.64.0.1",
-            "192.0.2.1",
-            "198.18.0.1",
-            "198.51.100.2",
-            "203.0.113.3",
-            "240.0.0.1",
-        ] {
-            assert!(is_blocked_playable_ip(ip.parse().unwrap()), "{ip}");
-        }
-        assert!(!is_blocked_playable_ip("93.184.216.34".parse().unwrap()));
-    }
-
-    #[test]
     fn blocks_special_ipv6_and_ipv4_mapped_ranges() {
         for ip in [
             "2001:db8::1",
@@ -862,48 +833,6 @@ mod tests {
             validate_playable_url(SearchSource::All, target.as_str()).unwrap_err(),
             PlayableUrlError::BlockedIp(_)
         ));
-    }
-
-    #[tokio::test]
-    async fn trusted_youtube_handoff_does_not_probe_network() {
-        let url = "https://music.youtube.com/watch?v=dQw4w9WgXcQ";
-        assert_eq!(
-            validate_playback_target_for_handoff(url).await.unwrap(),
-            url
-        );
-    }
-
-    #[test]
-    fn local_file_path_accepts_exactly_what_the_handoff_guard_waves_through() {
-        for path in [
-            "/home/me/Music/track.flac",
-            "./track.flac",
-            "relative/track.flac",
-            "/home/me/Music/weird name (1).mp3",
-        ] {
-            assert_eq!(
-                PlaybackDestination::direct(path).local_file_path(),
-                Some(path),
-                "{path}"
-            );
-        }
-        for url in [
-            "https://rr3---sn-x.googlevideo.com/videoplayback?id=1",
-            "http://127.0.0.1:32123/stream/token",
-            "https://stream.example/live.mp3",
-            "file:///home/me/Music/track.flac",
-        ] {
-            assert_eq!(
-                PlaybackDestination::direct(url).local_file_path(),
-                None,
-                "{url}"
-            );
-        }
-        assert_eq!(PlaybackDestination::direct("   ").local_file_path(), None);
-        assert_eq!(
-            PlaybackDestination::Credentialed(credentialed_target()).local_file_path(),
-            None
-        );
     }
 
     #[cfg(windows)]

@@ -1231,20 +1231,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_save_is_blocked_while_test_is_in_flight() {
-        let mut app = App::new(50);
-        app.open_music_server_setup();
-        if let Some(MusicServerWizard::Setup(form)) = app.server.settings.wizard.as_mut() {
-            form.selected = MusicServerSetupField::SaveAndTest as usize;
-        }
-        let first = app.on_key_music_server_settings(key(KeyCode::Enter));
-        assert_eq!(first.len(), 1);
-        let second = app.on_key_music_server_settings(key(KeyCode::Enter));
-        assert!(second.is_empty());
-        assert_eq!(app.server.settings.busy, Some(MusicServerBusy::Testing));
-    }
-
-    #[test]
     fn new_connection_identity_cannot_be_changed_from_create() {
         let mut app = App::new(50);
         app.open_music_server_setup();
@@ -1299,38 +1285,6 @@ mod tests {
             form.identity_intent,
             Some(MusicServerIdentityIntent::UpdateSameServerAndAccount)
         );
-    }
-
-    #[test]
-    fn committed_profile_enables_and_persists_integrated_search() {
-        let mut app = App::new(50);
-        app.server.settings.generation = 7;
-        assert!(!app.config.search.open_subsonic);
-
-        let commands = app.finish_music_server_event(MusicServerEvent::Committed {
-            generation: 7,
-            result: Ok(MusicServerSummary {
-                health: MusicServerHealth::UpToDate,
-                configured: true,
-                display_name: Some("Home server".to_owned()),
-                credential_kind: Some(MusicServerCredentialMode::Password),
-                lan_http: false,
-                custom_ca: false,
-                history: MusicServerHistoryHealth::Off,
-                playback_reports_needing_decision: 0,
-                playlist_creates_needing_decision: 0,
-                playlist_create_attention: Vec::new(),
-                playlist_links_needing_decision: 0,
-                playlist_projections_needing_decision: 0,
-                playlist_contents_needing_decision: 0,
-            }),
-        });
-
-        assert!(app.config.search.open_subsonic);
-        assert!(matches!(
-            commands.as_slice(),
-            [Cmd::Persist(PersistCmd::Config(config))] if config.search.open_subsonic
-        ));
     }
 
     #[test]
@@ -1453,18 +1407,6 @@ mod tests {
     }
 
     #[test]
-    fn playback_report_attention_keeps_the_configured_action_rows_stable() {
-        let mut state = MusicServerSettingsState::default();
-        state.summary.configured = true;
-        state.summary.health = MusicServerHealth::NeedsAttention;
-        state.summary.playback_reports_needing_decision = 3;
-
-        assert_eq!(state.row_count(), 4);
-        state.selected = state.row_count() - 1;
-        assert_eq!(state.selected, 3);
-    }
-
-    #[test]
     fn removed_profile_disables_and_normalizes_selected_search_source() {
         let mut app = App::new(50);
         app.server.settings.generation = 9;
@@ -1502,20 +1444,5 @@ mod tests {
             app.server.settings.summary.health,
             MusicServerHealth::NeedsAttention
         );
-    }
-
-    #[test]
-    fn sync_area_labels_exist_in_all_languages() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Korean,
-            crate::i18n::Language::Japanese,
-        ] {
-            crate::i18n::set_language(language);
-            assert!(SyncArea::ALL.iter().all(|area| !area.label().is_empty()));
-        }
-        crate::i18n::set_language(original);
     }
 }

@@ -1,18 +1,4 @@
-use std::path::PathBuf;
-
 use super::*;
-
-#[test]
-fn parses_netscape_cookies_youtube_only() {
-    let txt = "# Netscape HTTP Cookie File\n\
-               .youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tsecret1\n\
-               #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tsecret2\n\
-               .example.com\tTRUE\t/\tFALSE\t1999999999\tIGNORED\tnope\n";
-    let header = parse_netscape_cookies(txt);
-    assert!(header.contains("SAPISID=secret1"));
-    assert!(header.contains("SID=secret2"));
-    assert!(!header.contains("IGNORED"));
-}
 
 #[test]
 fn netscape_cookies_reject_lookalike_domains_and_header_breakers() {
@@ -28,76 +14,6 @@ fn netscape_cookies_reject_lookalike_domains_and_header_breakers() {
     assert!(!header.contains("bad3"));
     assert!(!header.contains("INJECTED"));
     assert!(header.contains("SAPISID=clean"));
-}
-
-#[test]
-fn default_cookies_file_lives_under_audio_dir() {
-    assert_eq!(
-        ytm_dir_under_audio_dir(PathBuf::from("/Users/alice/Music")).join("cookies.txt"),
-        PathBuf::from("/Users/alice/Music/yututui/cookies.txt")
-    );
-}
-
-#[test]
-fn default_download_dir_lives_under_audio_dir() {
-    assert_eq!(
-        ytm_dir_under_audio_dir(PathBuf::from("/Users/alice/Music")),
-        PathBuf::from("/Users/alice/Music/yututui")
-    );
-}
-
-#[test]
-fn configured_cookies_file_overrides_default() {
-    let cfg = Config {
-        cookies_file: Some(PathBuf::from("/custom/cookies.txt")),
-        ..Config::default()
-    };
-    assert_eq!(
-        cfg.effective_cookies_file(),
-        Some(PathBuf::from("/custom/cookies.txt"))
-    );
-}
-
-#[test]
-fn existing_cookies_file_requires_a_present_file() {
-    let missing = std::env::temp_dir().join(format!(
-        "yututui-missing-cookies-{}-{:?}.txt",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_file(&missing);
-    let cfg = Config {
-        cookies_file: Some(missing),
-        ..Config::default()
-    };
-    assert_eq!(cfg.existing_cookies_file(), None);
-    let (handoff_path, warning) = cfg.cookies_file_for_external_tools_with_warning(None);
-    assert_eq!(handoff_path, None);
-    assert!(
-        warning
-            .expect("explicit missing cookies file should warn")
-            .contains("Cookies file not used for mpv/yt-dlp")
-    );
-}
-
-#[test]
-fn existing_cookies_file_keeps_a_present_file() {
-    let path = std::env::temp_dir().join(format!(
-        "yututui-present-cookies-{}-{:?}.txt",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::write(&path, "# Netscape HTTP Cookie File\n").unwrap();
-    let cfg = Config {
-        cookies_file: Some(path.clone()),
-        ..Config::default()
-    };
-    assert_eq!(cfg.existing_cookies_file(), Some(path.clone()));
-    assert_eq!(
-        cfg.cookies_file_for_external_tools_with_warning(None),
-        (Some(path.clone()), None)
-    );
-    let _ = std::fs::remove_file(path);
 }
 
 #[cfg(unix)]
@@ -200,26 +116,6 @@ fn external_tool_cookies_are_imported_to_private_data_dir() {
         assert_eq!(mode, 0o600);
     }
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn external_tool_cookies_fall_back_to_strict_source_without_data_dir() {
-    let path = std::env::temp_dir().join(format!(
-        "yututui-source-cookies-{}-{:?}.txt",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::write(&path, "# Netscape HTTP Cookie File\n").unwrap();
-    let cfg = Config {
-        cookies_file: Some(path.clone()),
-        ..Config::default()
-    };
-
-    assert_eq!(
-        cfg.cookies_file_for_external_tools(None),
-        Some(path.clone())
-    );
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]

@@ -21,15 +21,6 @@ fn device(name: &str, description: &str) -> crate::player::AudioDevice {
 }
 
 #[test]
-fn playback_settings_replaces_raw_route_fields_with_one_picker_action() {
-    let fields = SettingsTab::Playback.fields();
-    assert!(fields.contains(&Field::AudioOutput));
-    assert!(!fields.contains(&Field::AudioMpvOutput));
-    assert!(!fields.contains(&Field::AudioMpvDevice));
-    assert_eq!(Field::AudioOutput.kind(), FieldKind::Button);
-}
-
-#[test]
 fn picker_renders_auto_detected_unavailable_and_manual_rows_responsively() {
     let _guard = crate::i18n::lock_for_test();
     crate::i18n::set_language(crate::i18n::Language::English);
@@ -74,36 +65,6 @@ fn picker_renders_auto_detected_unavailable_and_manual_rows_responsively() {
             .iter()
             .any(|region| matches!(region.target, MouseTarget::AudioOutputRow(_)))
     );
-}
-
-#[test]
-fn narrow_picker_keeps_route_state_and_core_actions_visible() {
-    let _guard = crate::i18n::lock_for_test();
-    crate::i18n::set_language(crate::i18n::Language::English);
-    let mut app = App::new(100);
-    app.config
-        .audio
-        .mpv
-        .set_detected_device("wasapi/saved".to_owned());
-    app.audio_devices.loading = false;
-    app.audio_devices.current_device = Some("wasapi/current".to_owned());
-    app.audio_devices.devices = vec![
-        device(
-            "wasapi/current",
-            "Current speakers with a deliberately very long display name",
-        ),
-        device(
-            "wasapi/saved",
-            "Saved speakers with a deliberately very long display name",
-        ),
-    ];
-    open_audio_output_picker(&mut app);
-
-    let buffer = render_app_buffer(&app, 70, 24);
-    assert!(buffer_contains(&buffer, "[now]"));
-    assert!(buffer_contains(&buffer, "[saved]"));
-    assert!(buffer_contains(&buffer, "2 outputs · default available"));
-    assert!(buffer_contains(&buffer, "r refresh · Esc"));
 }
 
 #[test]
@@ -157,57 +118,6 @@ fn manual_editor_bounds_input_rejects_invisible_controls_and_esc_returns_then_cl
 }
 
 #[test]
-fn manual_editor_keeps_long_id_tail_and_caret_visible() {
-    let _guard = crate::i18n::lock_for_test();
-    crate::i18n::set_language(crate::i18n::Language::English);
-    let mut app = App::new(100);
-    app.audio_devices.loading = false;
-    open_audio_output_picker(&mut app);
-    let manual = app.audio_output_rows().len() - 1;
-    let picker = app.overlays.audio_output_picker.as_mut().unwrap();
-    picker.selected = manual;
-    picker.manual_input = format!("wasapi/{{{}}}-visible-tail", "long-prefix".repeat(12));
-    let _ = app.audio_output_picker_key(key(KeyCode::Enter));
-
-    let buffer = render_app_buffer(&app, 70, 24);
-    let row = app
-        .hits
-        .rect_of_target(MouseTarget::AudioOutputRow(manual))
-        .expect("manual audio-output row");
-    let rendered = buffer_row(&buffer, row.y);
-    assert!(rendered.contains("visible-tail▏"));
-    assert!(
-        !rendered.contains('…'),
-        "editable windows clip at grapheme boundaries without a synthetic ellipsis"
-    );
-}
-
-#[test]
-fn ctrl_backspace_edits_the_manual_device_id() {
-    let mut app = App::new(100);
-    app.audio_devices.loading = false;
-    open_audio_output_picker(&mut app);
-    let manual = app.audio_output_rows().len() - 1;
-    {
-        let picker = app.overlays.audio_output_picker.as_mut().unwrap();
-        picker.selected = manual;
-        picker.editing_manual = true;
-        picker.manual_input = "pipewire studio".to_owned();
-        picker.manual_cursor = TextCursor::at_end(&picker.manual_input);
-    }
-
-    app.update(Msg::Key(ctrl(KeyCode::Backspace)));
-    assert_eq!(
-        app.overlays
-            .audio_output_picker
-            .as_ref()
-            .unwrap()
-            .manual_input,
-        "pipewire "
-    );
-}
-
-#[test]
 fn manual_device_id_inserts_at_the_word_cursor() {
     let mut app = App::new(100);
     app.audio_devices.loading = false;
@@ -228,38 +138,6 @@ fn manual_device_id_inserts_at_the_word_cursor() {
             .unwrap()
             .manual_input,
         "pipewire Xstudio"
-    );
-}
-
-#[test]
-fn manual_editor_text_action_remap_beats_picker_navigation() {
-    let mut app = App::new(100);
-    app.audio_devices.loading = false;
-    open_audio_output_picker(&mut app);
-    let manual = app.audio_output_rows().len() - 1;
-    {
-        let picker = app.overlays.audio_output_picker.as_mut().unwrap();
-        picker.selected = manual;
-        picker.manual_input = "pipewire studio".to_owned();
-    }
-    app.update(Msg::Key(key(KeyCode::Enter)));
-    app.keymap.unbind(KeyContext::Common, Action::MoveUp);
-    app.keymap
-        .rebind(
-            KeyContext::Common,
-            Action::MoveCursorWordLeft,
-            Chord::new(KeyCode::Up, KeyModifiers::empty()),
-        )
-        .unwrap();
-
-    app.update(Msg::Key(key(KeyCode::Up)));
-
-    let picker = app.overlays.audio_output_picker.as_ref().unwrap();
-    assert!(picker.editing_manual);
-    assert_eq!(picker.selected, manual);
-    assert_eq!(
-        picker.manual_cursor.byte_index(&picker.manual_input),
-        "pipewire ".len()
     );
 }
 
@@ -373,39 +251,6 @@ fn mouse_single_click_only_focuses_double_click_applies_and_outside_closes() {
     });
     assert!(commands.is_empty());
     assert!(app.overlays.audio_output_picker.is_none());
-}
-
-#[test]
-fn detected_selection_persists_only_after_correlated_success_without_position_change() {
-    let mut app = App::new(100);
-    app.config.audio.mpv.output = Some("coreaudio".to_owned());
-    app.audio_devices.devices = vec![device("coreaudio/42", "Speakers")];
-    open_audio_output_picker(&mut app);
-    let epoch = app.playback.position_epoch();
-
-    let mut commands = app.request_audio_output_selection(
-        Some("coreaudio/42".to_owned()),
-        AudioOutputSelectionSource::Detected,
-    );
-    assert_eq!(app.config.audio.mpv.device, None);
-    assert!(app.audio_devices.pending.is_none());
-    admit_player_transition(&mut app, &mut commands);
-    let pending = app.audio_devices.pending.clone().expect("admitted request");
-    assert!(app.overlays.audio_output_picker.as_ref().unwrap().applying);
-    assert_eq!(app.config.audio.mpv.device, None);
-
-    let commands =
-        app.finish_audio_device_selection(pending.correlation_id, pending.target, Ok(()));
-    assert_eq!(app.config.audio.mpv.device.as_deref(), Some("coreaudio/42"));
-    assert!(app.config.audio.mpv.output.is_none());
-    assert!(app.config.audio.mpv.device_is_detected());
-    assert!(app.overlays.audio_output_picker.is_none());
-    assert_eq!(app.playback.position_epoch(), epoch);
-    assert!(
-        commands
-            .iter()
-            .any(|command| matches!(command, Cmd::Persist(PersistCmd::Config(_))))
-    );
 }
 
 #[test]

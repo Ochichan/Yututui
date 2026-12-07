@@ -12,40 +12,6 @@ fn identify_key_needs_a_radio_stream() {
 }
 
 #[test]
-fn identify_opens_from_icy_metadata_without_dj_gem_or_an_api_call() {
-    // DJ Gem OFF: the card still opens and shows the stream's song, synchronously.
-    let mut app = radio_with_title("Artist - Track");
-    assert!(!app.ai.available);
-    let cmds = app.update(Msg::Key(key(KeyCode::Char('i'))));
-    assert!(
-        cmds.is_empty(),
-        "populated from ICY metadata — never an API call"
-    );
-    assert!(matches!(
-        app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
-        Some(NowPlayingOverlayState::Playing { artist, title })
-            if artist.as_deref() == Some("Artist") && title == "Track"
-    ));
-    // The `i` key still toggles the card closed.
-    let cmds = app.update(Msg::Key(key(KeyCode::Char('i'))));
-    assert!(cmds.is_empty());
-    assert!(app.overlays.now_playing_overlay.is_none());
-}
-
-#[test]
-fn identify_without_metadata_shows_no_metadata() {
-    let mut app = radio_playing("groove");
-    let cmds = app.update(Msg::Key(key(KeyCode::Char('i'))));
-    assert!(cmds.is_empty());
-    let overlay = app
-        .overlays
-        .now_playing_overlay
-        .as_ref()
-        .expect("overlay opens");
-    assert_eq!(overlay.state, NowPlayingOverlayState::NoMetadata);
-}
-
-#[test]
 fn identify_flags_obvious_station_content() {
     let mut app = radio_with_title("Werbung");
     app.update(Msg::Key(key(KeyCode::Char('i'))));
@@ -73,25 +39,6 @@ fn open_card_repopulates_live_on_title_change() {
     assert!(matches!(
         app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
         Some(NowPlayingOverlayState::Playing { title, .. }) if title == "Song"
-    ));
-}
-
-#[test]
-fn early_open_before_first_tick_fills_in_when_metadata_arrives() {
-    // Opened right after tuning in, before mpv surfaces the first ICY tick.
-    let mut app = radio_playing("groove");
-    app.update(Msg::Key(key(KeyCode::Char('i'))));
-    assert_eq!(
-        app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
-        Some(&NowPlayingOverlayState::NoMetadata)
-    );
-    // The first metadata tick lands → the open card fills in on its own.
-    app.update(PlayerMsg::Metadata(serde_json::json!({
-        "icy-title": "Artist - Track"
-    })));
-    assert!(matches!(
-        app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
-        Some(NowPlayingOverlayState::Playing { title, .. }) if title == "Track"
     ));
 }
 

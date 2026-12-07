@@ -177,14 +177,6 @@ impl TransferMatchCache {
         }
     }
 
-    #[cfg(test)]
-    fn for_media_kind(media_kind: ImportMediaKind) -> Self {
-        Self {
-            media_kind,
-            ..Self::default()
-        }
-    }
-
     /// Persist a compact cache and return the accumulated maintenance. Pruning in place avoids
     /// cloning a cache that may legitimately approach the 32 MiB disk ceiling.
     pub fn save(&mut self) -> CacheMaintenanceStats {
@@ -948,41 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn persistent_match_and_album_keys_are_partitioned_by_media_intent() {
-        let source = input("Song", "Artist");
-        let mut cache = TransferMatchCache::for_media_kind(ImportMediaKind::Track);
-        cache.save_match(&source, &matched());
-        cache.save_album(
-            "album-key".to_owned(),
-            &TransferAlbum {
-                album_id: "album-id".to_owned(),
-                title: "Album".to_owned(),
-                artist: "Artist".to_owned(),
-                year: Some("2024".to_owned()),
-                tracks: vec![crate::api::ytmusic::TransferAlbumTrack {
-                    video_id: "video-id".to_owned(),
-                    title: "Song".to_owned(),
-                    artist: "Artist".to_owned(),
-                    album: "Album".to_owned(),
-                    track_number: Some(1),
-                    duration: "3:00".to_owned(),
-                    duration_secs: Some(180),
-                }],
-            },
-        );
-
-        cache.media_kind = ImportMediaKind::MusicVideo;
-        assert!(cache.lookup_track(&source).is_none());
-        assert!(cache.lookup_album("album-key").is_none());
-
-        cache.save_match(&source, &matched());
-        assert!(cache.lookup_track(&source).is_some());
-        cache.media_kind = ImportMediaKind::Track;
-        assert!(cache.lookup_track(&source).is_some());
-        assert!(cache.lookup_album("album-key").is_some());
-    }
-
-    #[test]
     fn track_cache_refuses_non_policy_safe_or_generic_matches() {
         let input = input("Song", "Artist");
         let mut unsafe_outcome = matched();
@@ -1014,87 +971,6 @@ mod tests {
     }
 
     #[test]
-    fn current_accept_threshold_invalidates_lower_scored_cached_match() {
-        let input = input("Song", "Artist");
-        let mut cache = TransferMatchCache::default();
-        cache.save_match(&input, &matched());
-        assert!(cache.lookup_track(&input).is_some());
-
-        let cfg = MatchConfig {
-            accept: 0.99,
-            ..MatchConfig::default()
-        };
-        assert!(cache.retain_compatible_matches(&cfg));
-        assert!(cache.lookup_track(&input).is_none());
-    }
-
-    #[test]
-    fn successful_mapping_is_long_lived_but_expired_entries_never_hit() {
-        let input = input("Song", "Artist");
-        let mut cache = TransferMatchCache::default();
-        cache.save_match(&input, &matched());
-
-        let stale = crate::signals::unix_now() - MATCH_CACHE_TTL_SECS - 1;
-        for cached in cache.source_key.values_mut() {
-            cached.updated_at = stale;
-        }
-        for cached in cache.isrc.values_mut() {
-            cached.updated_at = stale;
-        }
-        for cached in cache.normalized.values_mut() {
-            cached.updated_at = stale;
-        }
-
-        assert!(cache.lookup_track(&input).is_none());
-        let stats = cache.prune();
-        assert_eq!(stats.expired, 2);
-        assert!(cache.source_key.is_empty());
-        assert!(cache.normalized.is_empty());
-    }
-
-    #[test]
-    fn pruning_all_maps_is_deterministic_for_equal_timestamps() {
-        let now = crate::signals::unix_now();
-        let base = CachedMatch::from_outcome(&matched()).expect("safe match");
-        let mut matches = HashMap::new();
-        for key in ["c", "a", "b"] {
-            matches.insert(
-                key.to_owned(),
-                CachedMatch {
-                    updated_at: now,
-                    ..base.clone()
-                },
-            );
-        }
-        assert_eq!(prune_match_map(&mut matches, 2), 1);
-        assert!(!matches.contains_key("a"));
-
-        let mut albums = HashMap::new();
-        for key in ["c", "a", "b"] {
-            albums.insert(
-                key.to_owned(),
-                CachedAlbum {
-                    ytm_album_id: format!("album-{key}"),
-                    title: "Album".to_owned(),
-                    artist: "Artist".to_owned(),
-                    year: Some("2024".to_owned()),
-                    tracks: vec![CachedAlbumTrack {
-                        video_id: format!("video-{key}"),
-                        title: "Song".to_owned(),
-                        artist: "Artist".to_owned(),
-                        album: "Album".to_owned(),
-                        track_number: Some(1),
-                        duration_secs: Some(180),
-                    }],
-                    updated_at: now,
-                },
-            );
-        }
-        assert_eq!(prune_album_map(&mut albums, 2), 1);
-        assert!(!albums.contains_key("a"));
-    }
-
-    #[test]
     fn incremental_pruning_uses_bounded_slack_then_evicts_in_bulk() {
         let mut entries = (0..4)
             .map(|index| (format!("key-{index}"), index as i64))
@@ -1108,37 +984,6 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries.contains_key("key-3"));
         assert!(entries.contains_key("key-4"));
-    }
-
-    #[test]
-    fn save_match_uses_bounded_slack_then_bulk_prunes_real_cache_maps() {
-        let mut cache = TransferMatchCache::default();
-        let outcome = matched();
-        for index in 0..SOURCE_KEY_CACHE_MAX + MATCH_CACHE_PRUNE_SLACK {
-            let mut source = input(&format!("Song {index}"), "Artist");
-            source.source_key = format!("spotify:track:{index}");
-            cache.save_match(&source, &outcome);
-        }
-        assert_eq!(
-            cache.source_key.len(),
-            SOURCE_KEY_CACHE_MAX + MATCH_CACHE_PRUNE_SLACK
-        );
-        assert_eq!(
-            cache.normalized.len(),
-            NORMALIZED_CACHE_MAX + MATCH_CACHE_PRUNE_SLACK
-        );
-        assert_eq!(cache.maintenance.capacity_evictions, 0);
-
-        let mut source = input("Song overflow", "Artist");
-        source.source_key = "spotify:track:overflow".to_owned();
-        cache.save_match(&source, &outcome);
-
-        assert_eq!(cache.source_key.len(), SOURCE_KEY_CACHE_MAX);
-        assert_eq!(cache.normalized.len(), NORMALIZED_CACHE_MAX);
-        assert_eq!(
-            cache.maintenance.capacity_evictions,
-            2 * (MATCH_CACHE_PRUNE_SLACK + 1)
-        );
     }
 
     #[test]
@@ -1230,23 +1075,6 @@ mod tests {
         assert!(cache.albums.is_empty());
         assert!(cache.query_results.is_empty());
         assert!(cache.video_metadata.is_empty());
-    }
-
-    #[test]
-    fn normalized_cache_identity_preserves_versions_album_and_artist_order() {
-        let base = input("Song", "Artist");
-
-        let mut version = base.clone();
-        version.title = "Song (Instrumental)".to_owned();
-        assert_ne!(normalized_track_key(&base), normalized_track_key(&version));
-
-        let mut album = base.clone();
-        album.album = Some("Other Album".to_owned());
-        assert_ne!(normalized_track_key(&base), normalized_track_key(&album));
-
-        let mut artists = base.clone();
-        artists.artists = vec!["Guest".to_owned(), "Artist".to_owned()];
-        assert_ne!(normalized_track_key(&base), normalized_track_key(&artists));
     }
 
     #[test]

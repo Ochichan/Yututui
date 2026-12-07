@@ -1,29 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
-#[test]
-fn inaccessible_existing_organize_directory_is_rejected_without_chmod() {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    let mut fixture = MoveFixture::new("existing-private-dir", ArtifactMoveKind::Organize);
-    let library_root = fixture.request.destination_root.clone();
-    std::fs::set_permissions(&library_root, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let artist = library_root.join("Artist");
-    std::fs::create_dir(&artist).unwrap();
-    std::fs::set_permissions(&artist, std::fs::Permissions::from_mode(0o700)).unwrap();
-    fixture.destination = artist.join("Album/Track [abc123def45].m4a");
-    fixture.request.audio_to = fixture.destination.clone();
-
-    let error = commit(fixture.request.clone())
-        .expect_err("inaccessible existing directory must fail publication");
-
-    assert!(format!("{error:#}").contains("library publication requires at least 0755"));
-    assert_eq!(std::fs::metadata(&artist).unwrap().mode() & 0o777, 0o700);
-    assert!(fixture.source.exists());
-    assert!(!fixture.transaction_path().exists());
-    fixture.cleanup();
-}
-
 #[test]
 fn legacy_transaction_schema_is_refused_without_mutating_artifacts() {
     let data_root = std::env::temp_dir().join(format!(

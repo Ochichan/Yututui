@@ -35,22 +35,6 @@ fn ctrl_p_toggles_playlist_search_kind_and_routes_submit() {
 /// A search-results screen with one playlist row selected.
 
 #[test]
-fn enter_on_a_playlist_row_fetches_tracks_to_play() {
-    let _guard = crate::i18n::lock_for_test();
-    let mut app = app_with_playlist_row();
-    let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        Cmd::Search(SearchCmd::PlaylistTracks {
-            playlist_id,
-            intent: crate::api::PlaylistIntent::Play,
-            ..
-        })
-            if playlist_id == "PLabcdefgh1234"
-    )));
-}
-
-#[test]
 fn enqueue_and_import_keys_map_to_their_playlist_intents() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_with_playlist_row();

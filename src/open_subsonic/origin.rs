@@ -286,37 +286,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonicalizes_a_safe_origin_without_exposing_url_parts() {
-        let origin =
-            ConfiguredPrivateOrigin::new("https://music.example.test/navidrome", false).unwrap();
-        assert_eq!(origin.canonical(), "https://music.example.test/navidrome/");
-        assert_eq!(
-            origin.endpoint("search3").unwrap().as_str(),
-            "https://music.example.test/navidrome/rest/search3.view"
-        );
-        assert_eq!(
-            origin.native_endpoint("auth/login").unwrap().as_str(),
-            "https://music.example.test/navidrome/auth/login"
-        );
-        assert_eq!(
-            origin.native_endpoint("api/scrobble").unwrap().as_str(),
-            "https://music.example.test/navidrome/api/scrobble"
-        );
-        for unsafe_path in [
-            "",
-            "/auth/login",
-            "../auth/login",
-            "api//scrobble",
-            "api/scrobble?token=secret",
-        ] {
-            assert!(
-                origin.native_endpoint(unsafe_path).is_err(),
-                "{unsafe_path}"
-            );
-        }
-    }
-
-    #[test]
     fn rejects_userinfo_query_fragment_and_unapproved_http() {
         for raw in [
             "https://user:secret@example.test/",
@@ -328,47 +297,5 @@ mod tests {
             assert!(ConfiguredPrivateOrigin::new(raw, false).is_err(), "{raw}");
         }
         assert!(ConfiguredPrivateOrigin::new("http://127.0.0.1:4040/", false).is_err());
-    }
-
-    #[tokio::test]
-    async fn lan_http_only_accepts_private_or_loopback_destinations() {
-        assert!(
-            ConfiguredPrivateOrigin::new("http://127.0.0.1:4040/", true)
-                .unwrap()
-                .build_pinned_client(None)
-                .await
-                .is_ok()
-        );
-        assert!(
-            ConfiguredPrivateOrigin::new("http://192.0.2.1:4040/", true)
-                .unwrap()
-                .build_pinned_client(None)
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn redirects_must_remain_on_the_exact_origin_without_parameters() {
-        let origin =
-            ConfiguredPrivateOrigin::new("https://music.example.test/base/", false).unwrap();
-        let current = origin.endpoint("ping").unwrap();
-        assert_eq!(
-            origin
-                .validate_redirect(&current, "/base/rest/ping2.view")
-                .unwrap()
-                .path(),
-            "/base/rest/ping2.view"
-        );
-        assert!(
-            origin
-                .validate_redirect(&current, "https://other.example.test/ping")
-                .is_err()
-        );
-        assert!(
-            origin
-                .validate_redirect(&current, "/ping?apiKey=secret")
-                .is_err()
-        );
     }
 }

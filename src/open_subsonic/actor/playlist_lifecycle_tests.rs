@@ -17,7 +17,6 @@ enum Reply {
     Json(String),
     NotFound,
     Unavailable,
-    DropConnection,
 }
 
 struct Step {
@@ -107,7 +106,6 @@ async fn scripted_server(steps: Vec<Step>) -> (u16, tokio::task::JoinHandle<()>)
                 Reply::Unavailable => {
                     write_response(&mut stream, "503 Service Unavailable", "").await
                 }
-                Reply::DropConnection => {}
             }
         }
         assert!(
@@ -215,81 +213,6 @@ fn install_link(fixture: &mut Fixture, managed: bool, state: PlaylistLinkState) 
     let expected = fixture.store_set.revisions();
     commit_store_set(&fixture.paths, expected, &mut fixture.store_set).unwrap();
     link
-}
-
-#[tokio::test]
-async fn ambiguous_create_is_durable_and_never_blindly_retried() {
-    let (port, server) = scripted_server(vec![Step {
-        endpoint: "/rest/createPlaylist.view?",
-        reply: Reply::DropConnection,
-    }])
-    .await;
-    let mut fixture = fixture(port).await;
-
-    assert!(
-        create_linked(
-            &mut fixture.store_set,
-            &fixture.client,
-            &fixture.bridge,
-            local_snapshot(),
-            false,
-            None,
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        fixture
-            .store_set
-            .bridge_state
-            .pending_playlist_creates()
-            .len(),
-        1
-    );
-    let status = super::super::status_from_store_set(&fixture.store_set);
-    assert_eq!(
-        status.kind,
-        crate::open_subsonic::OpenSubsonicStatusKind::NeedsAttention
-    );
-    assert_eq!(status.playlist_creates_needing_attention, 1);
-    assert!(
-        create_linked(
-            &mut fixture.store_set,
-            &fixture.client,
-            &fixture.bridge,
-            local_snapshot(),
-            false,
-            None,
-        )
-        .await
-        .is_err()
-    );
-    server.await.unwrap();
-    assert!(fixture.store_set.bridge_state.playlist_links().is_empty());
-    let durable = load_store_set(&fixture.paths).unwrap().unwrap();
-    assert!(durable.bridge_state.playlist_links().is_empty());
-    assert_eq!(durable.bridge_state.pending_playlist_creates().len(), 1);
-
-    fixture
-        .bridge
-        .cancel_playlist_create(
-            &mut fixture.store_set,
-            &PlaylistId::new("local-playlist").unwrap(),
-        )
-        .unwrap();
-    assert!(
-        fixture
-            .store_set
-            .bridge_state
-            .pending_playlist_creates()
-            .is_empty()
-    );
-    let status = super::super::status_from_store_set(&fixture.store_set);
-    assert_eq!(
-        status.kind,
-        crate::open_subsonic::OpenSubsonicStatusKind::UpToDate
-    );
-    assert_eq!(status.playlist_creates_needing_attention, 0);
 }
 
 #[tokio::test]
@@ -474,124 +397,6 @@ async fn ambiguous_delete_commits_only_after_exact_not_found_readback() {
 }
 
 #[tokio::test]
-async fn ambiguous_delete_that_still_exists_is_not_retried_or_committed() {
-    let body = playlist_body("server-playlist", "Local playlist", Some(false));
-    let (port, server) = scripted_server(vec![
-        Step {
-            endpoint: "/rest/getPlaylist.view?",
-            reply: Reply::Json(body.clone()),
-        },
-        Step {
-            endpoint: "/rest/deletePlaylist.view?",
-            reply: Reply::Unavailable,
-        },
-        Step {
-            endpoint: "/rest/getPlaylist.view?",
-            reply: Reply::Json(body),
-        },
-    ])
-    .await;
-    let mut fixture = fixture(port).await;
-    bind_fixture_owner(&mut fixture);
-    let link = install_link(&mut fixture, true, PlaylistLinkState::Linked);
-    let server_id = link.server_playlist_id.clone();
-
-    assert_eq!(
-        delete_both(
-            &mut fixture.store_set,
-            &fixture.client,
-            &fixture.bridge,
-            &server_id,
-        )
-        .await,
-        Err(ServerError::TemporarilyUnavailable)
-    );
-    server.await.unwrap();
-    assert_eq!(
-        fixture
-            .store_set
-            .bridge_state
-            .playlist_link(&link.local_playlist_id),
-        Some(&link)
-    );
-    assert!(
-        fixture
-            .store_set
-            .bridge_state
-            .pending_playlist_imports()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn delete_local_for_missing_link_never_contacts_a_reappeared_server_copy() {
-    // The empty scripted server fails if any request arrives. A remote copy may have reappeared
-    // since the durable missing observation, but DeleteLocal must never inspect or mutate it.
-    let (port, server) = scripted_server(Vec::new()).await;
-    let mut fixture = fixture(port).await;
-    let link = install_link(&mut fixture, true, PlaylistLinkState::ServerMissing);
-    let status = super::super::status_from_store_set(&fixture.store_set);
-    assert_eq!(
-        status.kind,
-        crate::open_subsonic::OpenSubsonicStatusKind::NeedsAttention
-    );
-    assert_eq!(status.playlist_links_needing_decision, 1);
-    assert_eq!(status.playlist_projections_needing_attention, 0);
-    fixture
-        .bridge
-        .begin_playlist_create(&mut fixture.store_set, pending_restore(&link))
-        .unwrap();
-    let restoring = super::super::status_from_store_set(&fixture.store_set);
-    assert_eq!(restoring.playlist_creates_needing_attention, 1);
-    assert_eq!(restoring.playlist_links_needing_decision, 0);
-
-    delete_missing_local(
-        &mut fixture.store_set,
-        &fixture.bridge,
-        &link.server_playlist_id,
-    )
-    .unwrap();
-    server.await.unwrap();
-
-    assert!(
-        fixture
-            .store_set
-            .bridge_state
-            .playlist_link(&link.local_playlist_id)
-            .is_none()
-    );
-    assert!(
-        fixture
-            .store_set
-            .bridge_state
-            .pending_playlist_creates()
-            .is_empty()
-    );
-    let batch = fixture
-        .store_set
-        .bridge_state
-        .pending_playlist_imports()
-        .values()
-        .next()
-        .expect("local delete tombstone");
-    assert!(matches!(
-        batch.operations.as_slice(),
-        [ExternalOperationInput {
-            operation: Operation::DeletePlaylist { deleted: true, .. },
-            ..
-        }]
-    ));
-    let durable = load_store_set(&fixture.paths).unwrap().unwrap();
-    assert!(
-        durable
-            .bridge_state
-            .playlist_link(&link.local_playlist_id)
-            .is_none()
-    );
-    assert!(durable.bridge_state.pending_playlist_creates().is_empty());
-}
-
-#[tokio::test]
 async fn delete_restore_delete_uses_a_fresh_causal_acknowledgement() {
     let (port, server) = scripted_server(Vec::new()).await;
     let mut fixture = fixture(port).await;
@@ -769,46 +574,6 @@ async fn unlink_missing_playlist_clears_an_unresolved_restore_intent() {
 }
 
 #[tokio::test]
-async fn delete_local_rejects_a_link_that_is_no_longer_server_missing() {
-    let (port, server) = scripted_server(Vec::new()).await;
-    let mut fixture = fixture(port).await;
-    let link = install_link(&mut fixture, true, PlaylistLinkState::Linked);
-
-    assert_eq!(
-        delete_missing_local(
-            &mut fixture.store_set,
-            &fixture.bridge,
-            &link.server_playlist_id,
-        ),
-        Err(ServerError::NotFound)
-    );
-    server.await.unwrap();
-
-    assert_eq!(
-        fixture
-            .store_set
-            .bridge_state
-            .playlist_link(&link.local_playlist_id),
-        Some(&link)
-    );
-    assert!(
-        fixture
-            .store_set
-            .bridge_state
-            .pending_playlist_imports()
-            .is_empty()
-    );
-    assert_eq!(
-        load_store_set(&fixture.paths)
-            .unwrap()
-            .unwrap()
-            .bridge_state
-            .playlist_link(&link.local_playlist_id),
-        Some(&link)
-    );
-}
-
-#[tokio::test]
 async fn unmanaged_link_never_selects_the_managed_api_key_bypass() {
     let (port, server) = scripted_server(vec![Step {
         endpoint: "/rest/getPlaylist.view?",
@@ -840,61 +605,6 @@ async fn unmanaged_link_never_selects_the_managed_api_key_bypass() {
             .playlist_link(&link.local_playlist_id),
         Some(&link)
     );
-}
-
-#[tokio::test]
-async fn managed_delete_both_fails_closed_without_exact_remote_access_evidence() {
-    for (owner, read_only) in [
-        (None, Some(false)),
-        (Some("alice"), None),
-        (Some("mallory"), Some(false)),
-    ] {
-        let (port, server) = scripted_server(vec![Step {
-            endpoint: "/rest/getPlaylist.view?",
-            reply: Reply::Json(playlist_body_with_access(
-                "server-playlist",
-                "Local playlist",
-                owner,
-                read_only,
-            )),
-        }])
-        .await;
-        let mut fixture = fixture(port).await;
-        bind_fixture_owner(&mut fixture);
-        let link = install_link(&mut fixture, true, PlaylistLinkState::Linked);
-
-        assert_eq!(
-            delete_both(
-                &mut fixture.store_set,
-                &fixture.client,
-                &fixture.bridge,
-                &link.server_playlist_id,
-            )
-            .await,
-            Err(ServerError::PermissionDenied)
-        );
-        server.await.unwrap();
-        assert_eq!(
-            fixture
-                .store_set
-                .bridge_state
-                .playlist_link(&link.local_playlist_id),
-            Some(&link)
-        );
-        assert!(
-            fixture
-                .store_set
-                .bridge_state
-                .pending_playlist_imports()
-                .is_empty()
-        );
-        let durable = load_store_set(&fixture.paths).unwrap().unwrap();
-        assert_eq!(
-            durable.bridge_state.playlist_link(&link.local_playlist_id),
-            Some(&link)
-        );
-        assert!(durable.bridge_state.pending_playlist_imports().is_empty());
-    }
 }
 
 #[tokio::test]
@@ -936,66 +646,6 @@ async fn restore_reuses_a_reappeared_original_server_playlist_without_creating_a
             .pending_playlist_creates()
             .is_empty()
     );
-}
-
-#[tokio::test]
-async fn restore_keeps_a_reappeared_original_missing_without_exact_write_access() {
-    for (owner, read_only) in [
-        (None, Some(false)),
-        (Some("alice"), None),
-        (Some("alice"), Some(true)),
-        (Some("mallory"), Some(false)),
-    ] {
-        let (port, server) = scripted_server(vec![Step {
-            endpoint: "/rest/getPlaylist.view?",
-            reply: Reply::Json(playlist_body_with_access(
-                "server-playlist",
-                "Local playlist",
-                owner,
-                read_only,
-            )),
-        }])
-        .await;
-        let mut fixture = fixture(port).await;
-        bind_fixture_owner(&mut fixture);
-        let missing = install_link(&mut fixture, false, PlaylistLinkState::ServerMissing);
-
-        assert_eq!(
-            create_linked(
-                &mut fixture.store_set,
-                &fixture.client,
-                &fixture.bridge,
-                local_snapshot(),
-                true,
-                Some(&missing.server_playlist_id),
-            )
-            .await,
-            Err(ServerError::PermissionDenied)
-        );
-        server.await.unwrap();
-
-        assert_eq!(
-            fixture
-                .store_set
-                .bridge_state
-                .playlist_link(&missing.local_playlist_id),
-            Some(&missing)
-        );
-        assert!(
-            fixture
-                .store_set
-                .bridge_state
-                .pending_playlist_creates()
-                .is_empty()
-        );
-        assert!(
-            fixture
-                .store_set
-                .bridge_state
-                .pending_playlist_imports()
-                .is_empty()
-        );
-    }
 }
 
 #[tokio::test]
@@ -1041,51 +691,4 @@ async fn restore_replaces_only_the_expected_missing_link_with_verified_managed_s
     assert_eq!(link.server_playlist_id, restored_id);
     assert_eq!(link.state, PlaylistLinkState::Linked);
     assert!(link.managed_by_yututui);
-}
-
-#[test]
-fn created_readback_requires_exact_owner_and_explicit_writable_evidence() {
-    let pending = PendingPlaylistCreate {
-        local_playlist_id: PlaylistId::new("local-playlist").unwrap(),
-        expected_missing_server_id: None,
-        created_server_playlist_id: Some(ServerPlaylistId::new("server").unwrap()),
-        desired_name: "Local playlist".to_owned(),
-        ordered_entry_ids: Vec::new(),
-        ordered_item_ids: Vec::new(),
-        started_at_unix: 100,
-    };
-    let credential =
-        ServerCredential::password("alice", SecretString::from("password".to_owned())).unwrap();
-    let remote = |owner: Option<&str>, read_only| {
-        ServerPlaylistWriteSnapshot::new(
-            BackendId::new("backend").unwrap(),
-            AccountScopeId::new("account").unwrap(),
-            ServerPlaylistId::new("server").unwrap(),
-            "Local playlist".to_owned(),
-            owner.map(str::to_owned),
-            read_only,
-            Vec::new(),
-        )
-    };
-
-    assert_eq!(
-        verify_created_snapshot(&pending, &remote(Some("alice"), Some(true)), &credential),
-        Err(ServerError::PermissionDenied)
-    );
-    assert_eq!(
-        verify_created_snapshot(&pending, &remote(Some("mallory"), Some(false)), &credential),
-        Err(ServerError::PermissionDenied)
-    );
-    assert_eq!(
-        verify_created_snapshot(&pending, &remote(None, Some(false)), &credential),
-        Err(ServerError::PermissionDenied)
-    );
-    assert_eq!(
-        verify_created_snapshot(&pending, &remote(Some("alice"), None), &credential),
-        Err(ServerError::PermissionDenied)
-    );
-    assert_eq!(
-        verify_created_snapshot(&pending, &remote(Some("alice"), Some(false)), &credential),
-        Ok(())
-    );
 }

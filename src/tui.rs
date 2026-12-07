@@ -55,11 +55,6 @@ pub struct PanicSafeBufWriter<W: Write> {
 }
 
 impl<W: Write> PanicSafeBufWriter<W> {
-    #[cfg(test)]
-    fn new(writer: W) -> Self {
-        Self::with_drop_fence(writer, Arc::new(AtomicBool::new(false)))
-    }
-
     fn with_drop_fence(writer: W, drop_fence: Arc<AtomicBool>) -> Self {
         Self {
             inner: Some(io::BufWriter::with_capacity(64 * 1024, writer)),

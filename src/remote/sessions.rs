@@ -538,14 +538,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Linearize a non-blocking action against the shutdown latch. Holding the registry lock
-    /// means the action either happens before shutdown begins or is rejected after the latch.
-    #[cfg(test)]
-    pub(crate) fn run_if_running<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-        (!registry.shutting_down).then(action)
-    }
-
     pub(crate) fn run_if_owner_admission_open<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
         let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         (registry.owner_admission_open && !registry.shutting_down).then(action)
@@ -559,13 +551,6 @@ impl RemoteSessionHub {
             return None;
         }
         Some(action(self.settlements.begin()))
-    }
-
-    /// Admit an untracked owner event only while the pre-shutdown frontier is open. Kept for
-    /// tests and validation-only paths; requests with wire replies use `admit_tracked`.
-    #[cfg(test)]
-    pub(crate) fn emit_if_running(&self, emit: impl FnOnce() -> bool) -> bool {
-        self.run_if_owner_admission_open(emit).unwrap_or(false)
     }
 
     pub(crate) async fn wait_for_wire_settlements(&self) -> bool {
@@ -692,15 +677,6 @@ impl RemoteSessionHub {
         handle.request_close(CloseReason::SlowConsumer);
         self.unregister(id);
     }
-
-    #[cfg(test)]
-    pub(crate) fn active(&self) -> usize {
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sessions
-            .len()
-    }
 }
 
 impl RemoteSessionHandle {
@@ -728,8 +704,6 @@ impl RemoteSessionHandle {
         .into_bytes();
         self.try_send_line(SessionLine::Event {
             #[cfg(test)]
-            seq,
-            #[cfg(test)]
             topic,
             prefix,
             payload: Arc::clone(payload),
@@ -745,16 +719,6 @@ impl RemoteSessionHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&topic)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn subscribe(&self, topics: &[Topic]) -> Vec<Topic> {
-        let mut subscriptions = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
-        topics
-            .iter()
-            .copied()
-            .filter(|topic| subscriptions.insert(*topic))
-            .collect()
     }
 
     fn admit_subscribe<F>(&self, page_id: Option<&str>, emit: F) -> SubscribeIngress

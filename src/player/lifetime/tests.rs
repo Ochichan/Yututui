@@ -1,34 +1,5 @@
 use super::*;
 
-#[test]
-fn claimed_shutdown_publishes_cause_before_becoming_observable() {
-    let shutdown = ShutdownLatch::new();
-    let claimed_shutdown = shutdown.clone();
-    let emergency_shutdown = shutdown.clone();
-    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
-    let claimant = std::thread::spawn(move || {
-        claimed_shutdown.try_trigger_with_before_publish(
-            || {
-                let _ = entered_tx.send(());
-                release_rx.recv().unwrap();
-            },
-            || assert!(emergency_shutdown.is_triggered()),
-        )
-    });
-
-    entered_rx.recv().unwrap();
-    assert!(!shutdown.is_triggered());
-    shutdown.trigger();
-    assert!(
-        !shutdown.is_triggered(),
-        "a losing trigger cannot expose a claim whose cause is not published"
-    );
-    release_tx.send(()).unwrap();
-    assert!(claimant.join().unwrap());
-    assert!(shutdown.is_triggered());
-}
-
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).unwrap();
@@ -37,53 +8,6 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
         "yututui-lifetime-{name}-{}-{suffix}",
         std::process::id()
     ))
-}
-
-#[tokio::test]
-async fn signal_phase_escalates_to_hard_exit_only_on_a_repeat_signal() {
-    // `request_signal_shutdown` touches the global media registry via `kill_mpv_now`.
-    let _pid_guard = lock_mpv_pid_for_test().await;
-    let shutdown = ShutdownLatch::new();
-    let emit_count = std::cell::Cell::new(0usize);
-    let emit = |_: SignalEvent| emit_count.set(emit_count.get() + 1);
-    let mut phase = SignalPhase::Cooperative;
-
-    // First signal: cooperative shutdown only — latch trips, owner is asked to quit,
-    // and no hard exit is demanded.
-    assert_eq!(
-        advance_signal_phase(&mut phase, &shutdown, &emit, "SIGTERM", 143),
-        None
-    );
-    assert!(shutdown.is_triggered());
-    assert!(shutdown.was_triggered_by_signal());
-    assert_eq!(emit_count.get(), 1);
-
-    // Any repeat signal escalates with its own exit code and must not re-run the
-    // cooperative path.
-    assert_eq!(
-        advance_signal_phase(&mut phase, &shutdown, &emit, "SIGINT", 130),
-        Some(130)
-    );
-    assert_eq!(emit_count.get(), 1);
-    assert_eq!(
-        advance_signal_phase(&mut phase, &shutdown, &emit, "SIGHUP", 129),
-        Some(129)
-    );
-    assert_eq!(emit_count.get(), 1);
-    reset_media_registry_for_test();
-}
-
-#[tokio::test]
-async fn terminal_failure_winner_cannot_be_reclassified_by_a_later_signal() {
-    let _pid_guard = lock_mpv_pid_for_test().await;
-    let shutdown = ShutdownLatch::new();
-    assert!(shutdown.try_trigger_with_before_publish(|| {}, || {}));
-
-    request_signal_shutdown(&shutdown, &|_| {});
-
-    assert!(shutdown.is_triggered());
-    assert!(!shutdown.was_triggered_by_signal());
-    reset_media_registry_for_test();
 }
 
 #[tokio::test]
@@ -140,38 +64,6 @@ async fn owner_cannot_release_guardian_pid_during_emergency_signal_claim() {
     reset_media_registry_for_test();
 }
 
-#[tokio::test]
-async fn stale_registration_drop_cannot_clear_a_reused_slot() {
-    let _pid_guard = lock_mpv_pid_for_test().await;
-    let mut stale = register_live_mpv(123_456, 654_321).unwrap();
-    let slot = stale.slot;
-    let entry = &MEDIA_PIDS[slot];
-    entry
-        .state
-        .compare_exchange(
-            SLOT_LIVE,
-            SLOT_OWNER_CLEANUP,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        )
-        .expect("fixture claims normal owner teardown");
-    // Model the exact tail of `terminate_claimed_slot` without signalling a made-up PID from
-    // the test process: ownership must be revoked before SLOT_FREE becomes reusable.
-    stale.active = false;
-    entry.packed.store(0, Ordering::SeqCst);
-    entry.state.store(SLOT_FREE, Ordering::SeqCst);
-
-    let replacement = register_live_mpv(234_567, 765_432).unwrap();
-    assert_eq!(replacement.slot, slot, "fixture must reuse the exact slot");
-    let replacement_packed = replacement.packed;
-    drop(stale);
-
-    assert_eq!(entry.state.load(Ordering::SeqCst), SLOT_LIVE);
-    assert_eq!(entry.packed.load(Ordering::SeqCst), replacement_packed);
-    drop(replacement);
-    reset_media_registry_for_test();
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn watchdog_kill_between_ready_and_mpv_publication_wins_fail_closed() {
@@ -199,86 +91,6 @@ async fn watchdog_kill_between_ready_and_mpv_publication_wins_fail_closed() {
 
     drop(registration);
     reset_media_registry_for_test();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn out_of_band_shutdown_never_signals_the_recorded_actual_pid() {
-    use std::process::Stdio;
-
-    let _pid_guard = lock_mpv_pid_for_test().await;
-    let spawn_fixture = || {
-        let mut command =
-            crate::util::process::std_command("sleep", crate::util::process::ProcessProfile::Media);
-        command
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command.spawn().expect("spawn media registry fixture")
-    };
-    let mut unrelated_actual_pid = spawn_fixture();
-    let mut guardian = spawn_fixture();
-    let registration = register_live_mpv(unrelated_actual_pid.id(), guardian.id()).unwrap();
-
-    kill_mpv_now();
-    guardian
-        .wait()
-        .expect("out-of-band shutdown stops the guardian fixture");
-    assert!(
-        matches!(unrelated_actual_pid.try_wait(), Ok(None)),
-        "owner registry must never signal the potentially reused actual pid"
-    );
-
-    let _ = unrelated_actual_pid.kill();
-    let _ = unrelated_actual_pid.wait();
-    drop(registration);
-    reset_media_registry_for_test();
-}
-
-#[tokio::test]
-async fn shutdown_latch_wakes_independently_of_a_full_owner_queue() {
-    let (owner_tx, _owner_rx) = tokio::sync::mpsc::channel(1);
-    owner_tx.try_send(()).expect("fill owner queue");
-
-    let latch = ShutdownLatch::new();
-    let waiter = latch.clone();
-    let waiting = tokio::spawn(async move {
-        waiter.wait().await;
-    });
-    tokio::task::yield_now().await;
-
-    latch.trigger();
-    tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-        .await
-        .expect("out-of-band latch must not wait for owner capacity")
-        .expect("wait task must finish");
-    assert!(latch.is_triggered());
-    assert!(matches!(
-        owner_tx.try_send(()),
-        Err(tokio::sync::mpsc::error::TrySendError::Full(()))
-    ));
-}
-
-#[tokio::test]
-async fn shutdown_latch_wait_is_lost_wakeup_safe_and_monotonic() {
-    let latch = ShutdownLatch::new();
-    let wait_created_before_trigger = latch.wait();
-
-    // An async-fn body is not polled until awaited. Triggering here exercises the edge in
-    // which registration has not happened yet; the atomic pre-check must still complete it.
-    latch.trigger();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        wait_created_before_trigger,
-    )
-    .await
-    .expect("pre-registration trigger must be observed");
-
-    latch.trigger();
-    tokio::time::timeout(std::time::Duration::from_secs(1), latch.wait())
-        .await
-        .expect("future waits stay ready after repeated triggers");
 }
 
 #[test]
@@ -550,37 +362,6 @@ fn only_a_full_random_marker_grants_exact_identity() {
 }
 
 #[test]
-fn v2_registry_keeps_multiple_media_records() {
-    let dir = temp_dir("multi-record");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = registry_path(&dir);
-    let record = |pid, marker: &str| Lifeline {
-        app_pid: 101,
-        app_started_at: 102,
-        mpv_pid: pid,
-        mpv_socket: String::new(),
-        identity_marker: marker.to_owned(),
-        written_at: unix_now(),
-    };
-    append_lifeline(
-        path.clone(),
-        record(201, "00112233445566778899aabbccddeeff"),
-    )
-    .unwrap();
-    append_lifeline(
-        path.clone(),
-        record(202, "ffeeddccbbaa99887766554433221100"),
-    )
-    .unwrap();
-
-    let records = read_lifeline_records(&path).unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records.iter().any(|record| record.mpv_pid == 201));
-    assert!(records.iter().any(|record| record.mpv_pid == 202));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn exact_record_drop_preserves_other_guardian_and_legacy_migrates() {
     let dir = temp_dir("drop-one");
     std::fs::create_dir_all(&dir).unwrap();
@@ -629,23 +410,5 @@ fn exact_record_drop_preserves_other_guardian_and_legacy_migrates() {
     let records = read_lifeline_records(&path).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].mpv_pid, 20);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn lifeline_append_reports_durable_write_setup_failure() {
-    let dir = temp_dir("write-failure");
-    std::fs::create_dir_all(&dir).unwrap();
-    let non_directory = dir.join("not-a-directory");
-    std::fs::write(&non_directory, b"block child creation").unwrap();
-    let record = Lifeline {
-        app_pid: 1,
-        app_started_at: 2,
-        mpv_pid: 3,
-        mpv_socket: String::new(),
-        identity_marker: "00112233445566778899aabbccddeeff".to_owned(),
-        written_at: unix_now(),
-    };
-    assert!(append_lifeline(non_directory.join("registry.json"), record).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }

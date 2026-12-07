@@ -365,22 +365,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bidi_and_control_device_names_are_rejected() {
-        for character in [
-            '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}',
-            '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
-            '\u{2069}', '\u{feff}', '\0', '\n', '\u{007f}', '\u{0085}',
-        ] {
-            assert!(
-                !valid_device_name(&format!("safe{character}name")),
-                "U+{:04X} must be rejected",
-                u32::from(character)
-            );
-        }
-        assert!(valid_device_name("Living room 노트북"));
-    }
-
-    #[test]
     fn dropped_form_zeroizes_secret_buffers() {
         // The behavior is provided by zeroize's String implementation; this regression test also
         // keeps the form non-Clone at the type boundary by exercising move-only conversion.

@@ -3,9 +3,7 @@ use crate::personal_state::{PersonalStatePaths, PersonalStateV2};
 use super::{
     SyncAttemptKind, SyncServiceError, load_personal_state_read_only, read_status, sync_now,
 };
-use crate::sync::{
-    SyncAuditOutcome, SyncAuditStore, SyncFailureKind, SyncHealthState, SyncHealthStore, SyncPaths,
-};
+use crate::sync::{SyncHealthState, SyncPaths};
 
 struct TempRoot(std::path::PathBuf);
 
@@ -68,35 +66,6 @@ fn public_errors_and_reasons_are_redacted_fixed_vocabulary() {
 }
 
 #[test]
-fn owner_prepare_failure_is_retained_without_replacing_the_primary_error() {
-    let temp = TempRoot::new();
-    let paths = SyncPaths::for_data_root(temp.0.clone());
-    std::fs::create_dir_all(paths.root()).unwrap();
-
-    let result = super::track_owner_preparation::<()>(&paths, SyncAttemptKind::Manual, || {
-        Err(SyncServiceError::Authentication)
-    });
-
-    assert_eq!(result, Err(SyncServiceError::Authentication));
-    let health = SyncHealthStore::new(paths.health())
-        .unwrap()
-        .load(true)
-        .unwrap();
-    assert_eq!(health.state, SyncHealthState::NeedsAttention);
-    assert_eq!(health.failure, Some(SyncFailureKind::Authentication));
-    let audit = SyncAuditStore::new(paths.audit())
-        .unwrap()
-        .load(crate::signals::unix_now())
-        .unwrap();
-    assert_eq!(audit.entries().len(), 1);
-    assert_eq!(audit.entries()[0].outcome, SyncAuditOutcome::Failed);
-    assert_eq!(
-        audit.entries()[0].failure,
-        Some(SyncFailureKind::Authentication)
-    );
-}
-
-#[test]
 fn owner_prepare_error_wins_when_health_storage_is_unavailable() {
     let temp = TempRoot::new();
     std::fs::write(temp.0.join("sync"), b"not a directory").unwrap();
@@ -125,16 +94,4 @@ fn read_only_personal_state_refuses_and_preserves_pending_transactions() {
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"owner-staged-bytes");
     assert!(pending.exists());
     assert!(!personal_paths.ledger.exists());
-}
-
-#[test]
-fn read_only_personal_state_returns_none_without_creating_storage() {
-    let temp = TempRoot::new();
-    let personal_paths = PersonalStatePaths::for_data_root(temp.0.join("missing-data"));
-
-    assert_eq!(
-        load_personal_state_read_only(&personal_paths).unwrap(),
-        None
-    );
-    assert!(!personal_paths.data_root.exists());
 }

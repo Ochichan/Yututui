@@ -36,11 +36,11 @@ mod shutdown_drain;
 use capabilities::daemon_capabilities;
 use cli::{ParseOutcome, parse};
 use effects::{DaemonEffectTasks, dispatch_engine_effects};
+#[cfg(test)]
+use events::DaemonTelemetrySlot;
 #[cfg(any(windows, test))]
 use events::emit_daemon_callback_result_until;
 use events::{DaemonEvent, DaemonEventSender, emit_daemon_event, record_daemon_event};
-#[cfg(test)]
-use events::{DaemonTelemetrySlot, emit_daemon_callback_result};
 use serve_setup::transport_or_return;
 use shutdown_drain::{drain_playback_report_frontier, playback_report_frontier_succeeded};
 

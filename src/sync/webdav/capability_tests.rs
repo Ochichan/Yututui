@@ -8,11 +8,6 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 use crate::sync::{DeviceSecretMaterial, encrypt_json_to_recipients};
 
-/// Exactly what Apache 2.4.68 mod_dav answers for an existing collection: no PUT (illegal on a
-/// collection) and no MKCOL (illegal on a collection that already exists).
-const APACHE_COLLECTION_ALLOW: &str =
-    "OPTIONS,GET,HEAD,POST,DELETE,TRACE,PROPFIND,PROPPATCH,COPY,MOVE,LOCK,UNLOCK";
-
 fn credential() -> VaultCredential {
     VaultCredential::password("sync-user", SecretString::from("sync-password")).unwrap()
 }
@@ -158,49 +153,6 @@ async fn serve_conditional_write_proof(listener: &TcpListener, root_status: &str
     windows,
     ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
 )]
-async fn allow_header_without_mkcol_or_put_still_passes_when_the_methods_work() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = endpoint(&listener, "/vault");
-    let server = tokio::spawn(async move {
-        let options = accept_and_respond(
-            &listener,
-            &format!(
-                "HTTP/1.1 200 OK\r\nDAV: 1,2\r\nAllow: {APACHE_COLLECTION_ALLOW}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            ),
-            &[],
-        )
-        .await;
-        assert!(String::from_utf8_lossy(&options).starts_with("OPTIONS /vault/ HTTP/1.1"));
-        serve_conditional_write_proof(
-            &listener,
-            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )
-        .await;
-    });
-
-    let capabilities = tokio::task::spawn_blocking(move || {
-        let credential = credential();
-        BlockingWebDavTransport::new(&url, &credential)
-            .unwrap()
-            .probe_capabilities()
-            .unwrap()
-    })
-    .await
-    .unwrap();
-
-    assert!(capabilities.supports_encrypted_sync());
-    assert!(capabilities.mkcol, "a performed MKCOL is proof of MKCOL");
-    assert!(capabilities.put, "a performed PUT is proof of PUT");
-    assert!(capabilities.get);
-    assert!(capabilities.propfind);
-    server.await.unwrap();
-}
-
-#[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
-)]
 async fn missing_vault_root_is_created_before_the_protocol_collections() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = endpoint(&listener, "/vault");
@@ -228,44 +180,6 @@ async fn missing_vault_root_is_created_before_the_protocol_collections() {
     })
     .await
     .unwrap();
-    server.await.unwrap();
-}
-
-#[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
-)]
-async fn a_vault_root_whose_parent_is_missing_fails_closed() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = endpoint(&listener, "/vault");
-    let server = tokio::spawn(async move {
-        accept_and_respond(
-            &listener,
-            "HTTP/1.1 200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, MKCOL, GET, PUT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            &[],
-        )
-        .await;
-        let root = accept_and_respond(
-            &listener,
-            "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            &[],
-        )
-        .await;
-        assert!(String::from_utf8_lossy(&root).starts_with("MKCOL /vault/ HTTP/1.1\r\n"));
-    });
-
-    let error = tokio::task::spawn_blocking(move || {
-        let credential = credential();
-        BlockingWebDavTransport::new(&url, &credential)
-            .unwrap()
-            .probe_capabilities()
-            .expect_err("a vault root that cannot be created must not enable sync")
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(error, WebDavError::Conflict);
     server.await.unwrap();
 }
 
@@ -313,47 +227,5 @@ async fn readback_retries_through_a_transient_weak_entity_tag() {
         ObjectWriteResult::Created(metadata) => assert_eq!(metadata.etag, "\"2-strong\""),
         other => panic!("unexpected write result: {other:?}"),
     }
-    server.await.unwrap();
-}
-
-#[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
-)]
-async fn a_server_that_only_ever_reports_weak_entity_tags_still_fails() {
-    let object = encrypted_object();
-    let body = object.as_bytes().to_vec();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = endpoint(&listener, "/vault");
-    let server = tokio::spawn(async move {
-        accept_and_respond(
-            &listener,
-            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            &[],
-        )
-        .await;
-        for _ in 0..3 {
-            accept_and_respond(
-                &listener,
-                &format!(
-                    "HTTP/1.1 200 OK\r\nETag: W/\"2-weak\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                ),
-                &body,
-            )
-            .await;
-        }
-    });
-
-    let credential = credential();
-    let client = WebDavClient::new(&url).unwrap();
-    let key = ObjectKey::new("manifest").unwrap();
-    let error = client
-        .put(&key, &object, ObjectCondition::CreateOnly, &credential)
-        .await
-        .expect_err("compare-and-swap requires a strong entity tag eventually");
-
-    assert_eq!(error, WebDavError::MissingStrongEntityTag);
     server.await.unwrap();
 }

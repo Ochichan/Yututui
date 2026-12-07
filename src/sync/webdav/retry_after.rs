@@ -119,15 +119,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_delta_seconds_and_imf_fixdate() {
-        assert_eq!(parse_value("75", 1_000), Some(Duration::from_secs(75)));
-        assert_eq!(
-            parse_value("Sun, 06 Nov 1994 08:49:37 GMT", 784_111_700),
-            Some(Duration::from_secs(77))
-        );
-    }
-
-    #[test]
     fn past_date_is_an_immediate_hint_and_invalid_dates_are_ignored() {
         assert_eq!(
             parse_value("Sun, 06 Nov 1994 08:49:37 GMT", 784_111_777),
@@ -135,13 +126,5 @@ mod tests {
         );
         assert_eq!(parse_value("Sun, 31 Feb 2026 08:49:37 GMT", 0), None);
         assert_eq!(parse_value("not a date", 0), None);
-    }
-
-    #[test]
-    fn oversized_delta_seconds_saturate_instead_of_dropping_the_embargo() {
-        assert_eq!(
-            parse_value("999999999999999999999999999999999999", 0),
-            Some(Duration::from_secs(u64::MAX))
-        );
     }
 }

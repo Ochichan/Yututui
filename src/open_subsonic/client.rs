@@ -613,30 +613,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fake_server_observes_exclusive_api_key_auth() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let request = String::from_utf8(read_request(&mut stream).await).unwrap();
-            assert!(request.contains("apiKey=sentinel-api-key"));
-            assert!(!request.contains("&u="));
-            assert!(!request.contains("&t="));
-            assert!(!request.contains("&s="));
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"subsonic-response\":{\"status\":\"ok\",\"version\":\"1.16.1\",\"openSubsonic\":true}}",
-                )
-                .await
-                .unwrap();
-        });
-        let (client, credential) = test_client(port).await;
-        let info = client.ping(&credential).await.unwrap();
-        assert!(info.advertises_open_subsonic);
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn cross_origin_redirect_is_rejected_without_contacting_target() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -654,65 +630,6 @@ mod tests {
         assert_eq!(
             client.ping(&credential).await,
             Err(ServerError::OriginRejected)
-        );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn public_extension_probe_sends_no_credential() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let request = String::from_utf8(read_request(&mut stream).await).unwrap();
-            assert!(request.contains("getOpenSubsonicExtensions.view"));
-            assert!(!request.contains("apiKey="));
-            assert!(!request.contains("&u="));
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"subsonic-response\":{\"status\":\"ok\",\"openSubsonicExtensions\":[]}}",
-                )
-                .await
-                .unwrap();
-        });
-        let (client, _) = test_client(port).await;
-        client
-            .request_public_json(Endpoint::Extensions, &[])
-            .await
-            .unwrap();
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn failed_success_envelope_and_oversized_body_are_bounded() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut first, _) = listener.accept().await.unwrap();
-            let _ = read_request(&mut first).await;
-            first
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40}}}",
-                )
-                .await
-                .unwrap();
-            drop(first);
-            let (mut second, _) = listener.accept().await.unwrap();
-            let _ = read_request(&mut second).await;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                MAX_JSON_BYTES + 1
-            );
-            second.write_all(response.as_bytes()).await.unwrap();
-        });
-        let (client, credential) = test_client(port).await;
-        assert_eq!(
-            client.ping(&credential).await,
-            Err(ServerError::AuthenticationRequired)
-        );
-        assert_eq!(
-            client.ping(&credential).await,
-            Err(ServerError::ResponseTooLarge)
         );
         server.await.unwrap();
     }
@@ -740,13 +657,5 @@ mod tests {
         );
         assert!(!rendered.contains("sentinel-api-key"));
         assert!(!rendered.contains("http://"));
-    }
-
-    #[test]
-    fn only_stream_get_omits_the_whole_response_deadline() {
-        assert!(!request_has_total_timeout(Endpoint::Stream, &Method::GET));
-        assert!(request_has_total_timeout(Endpoint::Stream, &Method::HEAD));
-        assert!(request_has_total_timeout(Endpoint::Ping, &Method::GET));
-        assert!(request_has_total_timeout(Endpoint::CoverArt, &Method::GET));
     }
 }

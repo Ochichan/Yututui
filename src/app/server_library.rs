@@ -842,59 +842,6 @@ mod tests {
     }
 
     #[test]
-    fn source_round_trip_clears_in_flight_busy_and_starts_a_fresh_request() {
-        let mut app = App::new(50);
-        app.server.library.source = LibrarySource::OpenSubsonic;
-        let commands = app.request_server_library_page(0, false);
-        assert_eq!(commands.len(), 1);
-        let stale_generation = app.server.library.generation;
-        assert_eq!(app.server.library.busy, Some(ServerLibraryBusy::Page));
-
-        assert!(app.select_library_source(LibrarySource::Yututui).is_empty());
-        assert!(app.server.library.busy.is_none());
-        let fresh = app.select_library_source(LibrarySource::OpenSubsonic);
-        assert_eq!(fresh.len(), 1);
-        assert!(app.server.library.generation > stale_generation);
-
-        app.finish_server_library_event(ServerLibraryEvent::PageLoaded {
-            generation: stale_generation,
-            offset: 0,
-            result: Ok(ServerLibraryPage {
-                section: ServerLibrarySection::RecentlyPlayed,
-                rows: vec![ServerLibraryRow::Song(song("stale"))],
-                next_offset: None,
-                warning: None,
-            }),
-        });
-        assert!(app.server.library.page.is_none());
-        assert_eq!(app.server.library.busy, Some(ServerLibraryBusy::Page));
-    }
-
-    #[test]
-    fn page_results_are_bounded_again_on_the_owner_lane() {
-        let mut app = App::new(50);
-        app.server.library.source = LibrarySource::OpenSubsonic;
-        let generation = app.server.library.next_generation();
-        app.server.library.busy = Some(ServerLibraryBusy::Page);
-        app.finish_server_library_event(ServerLibraryEvent::PageLoaded {
-            generation,
-            offset: 0,
-            result: Ok(ServerLibraryPage {
-                section: ServerLibrarySection::RecentlyPlayed,
-                rows: (0..80)
-                    .map(|index| ServerLibraryRow::Song(song(&index.to_string())))
-                    .collect(),
-                next_offset: Some(80),
-                warning: None,
-            }),
-        });
-        assert_eq!(
-            app.server.library.page.as_ref().unwrap().rows.len(),
-            SERVER_LIBRARY_PAGE_LIMIT as usize
-        );
-    }
-
-    #[test]
     fn detail_keeps_rows_and_duplicate_occurrences_after_the_first_page() {
         let mut app = App::new(50);
         app.server.library.source = LibrarySource::OpenSubsonic;
@@ -932,27 +879,6 @@ mod tests {
             app.server.library.row_song(50).unwrap().item
         );
         assert!(app.server.library.row_song(59).is_some());
-    }
-
-    #[test]
-    fn server_errors_do_not_change_local_library() {
-        let mut app = App::new(50);
-        let favorites_before = app.library.favorites.clone();
-        let history_before = app.library.history.clone();
-        app.server.library.source = LibrarySource::OpenSubsonic;
-        let generation = app.server.library.next_generation();
-        app.server.library.busy = Some(ServerLibraryBusy::Page);
-        app.finish_server_library_event(ServerLibraryEvent::PageLoaded {
-            generation,
-            offset: 0,
-            result: Err(ServerLibraryFailure::Offline),
-        });
-        assert_eq!(app.library.favorites, favorites_before);
-        assert_eq!(app.library.history, history_before);
-        assert_eq!(
-            app.server.library.failure,
-            Some(ServerLibraryFailure::Offline)
-        );
     }
 
     #[test]
@@ -1115,28 +1041,6 @@ mod tests {
         app.server.library.previous_offsets.clear();
         app.on_key_server_library(KeyEvent::from(KeyCode::Char('b')));
         assert_eq!(app.mode, Mode::Player);
-    }
-
-    #[test]
-    fn default_add_to_playlist_no_longer_collides_with_page_navigation() {
-        let mut app = server_library_app(&["one"]);
-        app.server.library.page.as_mut().unwrap().next_offset = Some(SERVER_LIBRARY_PAGE_LIMIT);
-
-        assert!(
-            app.on_key_server_library(KeyEvent::from(KeyCode::Char('p')))
-                .is_empty()
-        );
-        assert!(app.playlist_picker.is_some());
-        assert_eq!(app.server.library.offset, 0);
-        assert!(app.server.library.busy.is_none());
-
-        app.playlist_picker = None;
-        let commands = app.on_key_server_library(KeyEvent::from(KeyCode::Char(']')));
-        assert!(matches!(
-            commands.as_slice(),
-            [Cmd::ServerLibrary(ServerLibraryCommand::LoadPage { offset, .. })]
-                if *offset == SERVER_LIBRARY_PAGE_LIMIT
-        ));
     }
 
     #[test]

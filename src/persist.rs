@@ -55,8 +55,6 @@ mod writer_lease;
 use durable::allocate_process_epoch_at;
 use durable::{AcceptedJournalOrder, JournalGeneration, JournalOrder, JournalOrderSource};
 pub(crate) use export_view::{PendingStoreIntent, pending_store_intent};
-#[cfg(test)]
-pub(crate) use locking::with_intent_lock_contention_observer;
 pub(crate) use locking::with_store_intent_lock;
 use locking::{acquire_intent_lock, acquire_intent_lock_with_budget, acquire_private_lock};
 pub use ordered_fallback::PersistenceFallbackError;

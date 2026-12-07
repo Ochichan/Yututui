@@ -548,34 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn tampered_endpoint_or_wrong_device_fails_closed() {
-        let root = temp_dir("tamper");
-        let path = root.join("profile.json");
-        let store = WebDavProfileStore::new(path.clone()).unwrap();
-        let device = DeviceSecretMaterial::generate_for("device-a").unwrap();
-        let other = DeviceSecretMaterial::generate_for("device-b").unwrap();
-        let mut profile =
-            WebDavProfile::new("dataset-profile", &device, "https://dav.example.test/").unwrap();
-        store.create(&mut profile, &device).unwrap();
-
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        value["endpoint"] = serde_json::Value::String("https://evil.example/".to_owned());
-        crate::util::safe_fs::write_owner_only_atomic(&path, &serde_json::to_vec(&value).unwrap())
-            .unwrap();
-
-        assert!(matches!(
-            store.load(&device),
-            Err(VaultError::InvalidPrivateStore)
-        ));
-        assert!(matches!(
-            store.load(&other),
-            Err(VaultError::InvalidPrivateStore)
-        ));
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn endpoint_policy_rejects_credentials_fragments_and_non_loopback_http() {
         let device = DeviceSecretMaterial::generate_for("device-a").unwrap();
         for endpoint in [

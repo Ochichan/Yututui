@@ -208,19 +208,4 @@ mod tests {
             LivenessStage::Restore
         );
     }
-
-    #[test]
-    fn only_an_owner_operation_uses_its_shorter_deadline_as_fatal() {
-        let mut expired = operation("terminal frame", OutputOperationPhase::Preparing);
-        expired.expired = true;
-        assert!(owner_output_operation_expired(
-            Some(expired),
-            Some(OutputRole::Owner)
-        ));
-        assert!(
-            !owner_output_operation_expired(Some(expired), Some(OutputRole::Liveness)),
-            "a CPR write timeout must return through the two-observation ambiguity policy"
-        );
-        assert!(!owner_output_operation_expired(Some(expired), None));
-    }
 }

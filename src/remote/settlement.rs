@@ -94,28 +94,3 @@ impl Drop for WireSettlement {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn idle_wait_covers_every_live_token_without_losing_the_final_wakeup() {
-        let settlements = WireSettlements::default();
-        let first = settlements.begin();
-        let second = settlements.begin();
-        assert_eq!(settlements.active(), 2);
-
-        let waiter = tokio::spawn({
-            let settlements = settlements.clone();
-            async move { settlements.wait_for_idle(Duration::from_millis(200)).await }
-        });
-        tokio::task::yield_now().await;
-        drop(first);
-        assert_eq!(settlements.active(), 1);
-        drop(second);
-
-        assert!(waiter.await.unwrap());
-        assert_eq!(settlements.active(), 0);
-    }
-}

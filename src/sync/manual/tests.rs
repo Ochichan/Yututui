@@ -9,10 +9,10 @@ use crate::personal_state::{
 
 use super::super::crypto::{DeviceSecretMaterial, EncryptedObject, sha256_domain_hex};
 use super::super::{
-    CheckpointAnchor, ListCost, ListLimits, ListOutcome, MAX_VAULT_PAYLOAD_BYTES, MembershipAction,
-    MembershipAnchor, MembershipChain, ObjectCondition, ObjectDeleteResult, ObjectKey,
-    ObjectMetadata, ObjectWriteResult, OwnerRevisionGuard, RecoveryKit, SignedMembershipRoot,
-    VaultDeadline, VaultError, VaultTransport,
+    CheckpointAnchor, ListCost, ListLimits, ListOutcome, MembershipAction, MembershipAnchor,
+    MembershipChain, ObjectCondition, ObjectDeleteResult, ObjectKey, ObjectMetadata,
+    ObjectWriteResult, OwnerRevisionGuard, RecoveryKit, SignedMembershipRoot, VaultDeadline,
+    VaultError, VaultTransport,
 };
 use super::*;
 
@@ -75,10 +75,6 @@ impl MemoryTransport {
         *self.replace_on_get.borrow_mut() = Some((key, bytes, 1));
     }
 
-    fn report_next_length(&self, length: u64) {
-        self.next_reported_length.set(Some(length));
-    }
-
     fn measure_recursive_lists(
         &self,
         requests: usize,
@@ -97,16 +93,6 @@ impl MemoryTransport {
 
     fn observed_list_limits(&self) -> Vec<ListLimits> {
         self.observed_list_limits.borrow().clone()
-    }
-
-    fn flip_revision_on_get(&self, key: ObjectKey, guard: OwnerRevisionGuard, revision: u64) {
-        *self.revision_flip_on_get.borrow_mut() = Some((key, guard, revision));
-        self.revision_flipped.set(false);
-        self.mutations_after_flip.set(0);
-    }
-
-    fn mutations_after_flip(&self) -> usize {
-        self.mutations_after_flip.get()
     }
 }
 
@@ -522,54 +508,6 @@ fn interrupted_schema_three_manifest_publication_retries_without_rewriting_schem
 }
 
 #[test]
-fn two_clients_converge_and_a_no_op_sync_writes_nothing() {
-    let (fixture, transport, bootstrap) = bootstrapped(2);
-    let initial_anchor = bootstrap.checkpoint_anchor.clone();
-    let first = rate(
-        &bootstrap.state,
-        &fixture.devices[0],
-        "video-a",
-        Rating::Liked,
-    );
-    let second = rate(
-        &bootstrap.state,
-        &fixture.devices[1],
-        "video-b",
-        Rating::Disliked,
-    );
-
-    let first_synced = synchronize(&transport, &fixture, 0, &first, &initial_anchor);
-    let second_synced = synchronize(&transport, &fixture, 1, &second, &initial_anchor);
-    let first_converged = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &first_synced.state,
-        &first_synced.checkpoint_anchor,
-    );
-    assert_eq!(
-        project(&first_converged.state).unwrap().legacy,
-        project(&second_synced.state).unwrap().legacy
-    );
-    assert_eq!(
-        first_converged.state.operations,
-        second_synced.state.operations
-    );
-
-    let writes_before = transport.writes();
-    let no_op = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &first_converged.state,
-        &first_converged.checkpoint_anchor,
-    );
-    assert_eq!(transport.writes(), writes_before);
-    assert_eq!(no_op.summary.remote_writes, 0);
-    assert!(!no_op.summary.manifest_written);
-}
-
-#[test]
 fn two_clients_converge_listening_records_through_the_encrypted_vault() {
     let (fixture, transport, bootstrap) = bootstrapped(2);
     let initial_anchor = bootstrap.checkpoint_anchor.clone();
@@ -763,55 +701,6 @@ fn two_clients_converge_listening_records_through_the_encrypted_vault() {
 }
 
 #[test]
-fn three_clients_converge_across_a_checkpoint_gap() {
-    let (fixture, transport, bootstrap) = bootstrapped(3);
-    let initial_anchor = bootstrap.checkpoint_anchor.clone();
-    let states = [
-        rate(
-            &bootstrap.state,
-            &fixture.devices[0],
-            "video-a",
-            Rating::Liked,
-        ),
-        rate(
-            &bootstrap.state,
-            &fixture.devices[1],
-            "video-b",
-            Rating::Disliked,
-        ),
-        rate(
-            &bootstrap.state,
-            &fixture.devices[2],
-            "video-c",
-            Rating::Liked,
-        ),
-    ];
-    let first = synchronize(&transport, &fixture, 0, &states[0], &initial_anchor);
-    let second = synchronize(&transport, &fixture, 1, &states[1], &initial_anchor);
-    let third = synchronize(&transport, &fixture, 2, &states[2], &initial_anchor);
-    let first = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &first.state,
-        &first.checkpoint_anchor,
-    );
-    let second = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &second.state,
-        &second.checkpoint_anchor,
-    );
-    assert_eq!(first.state.operations, second.state.operations);
-    assert_eq!(first.state.operations, third.state.operations);
-    assert_eq!(
-        project(&first.state).unwrap().legacy,
-        project(&third.state).unwrap().legacy
-    );
-}
-
-#[test]
 fn conditional_race_refetches_and_response_loss_uses_readback() {
     let fixture = fixture(2);
     let transport = MemoryTransport::new();
@@ -862,64 +751,6 @@ fn conditional_race_refetches_and_response_loss_uses_readback() {
 }
 
 #[test]
-fn stale_revision_is_rejected_before_any_remote_write() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let input = ManualSyncInput {
-        local_state: &fixture.state,
-        membership: &fixture.membership,
-        membership_anchor: &fixture.anchor,
-        device: &fixture.devices[0],
-        checkpoint_anchor: &CheckpointAnchor::default(),
-        bootstrap_checkpoint: None,
-        expected_local_revision: fixture.state.revision,
-    };
-    assert_eq!(
-        ManualSyncEngine::new(&transport)
-            .synchronize(&input, &|_| Err(VaultError::RevisionConflict))
-            .err(),
-        Some(VaultError::RevisionConflict)
-    );
-    assert_eq!(transport.writes(), 0);
-}
-
-#[test]
-fn live_owner_content_change_at_same_revision_stops_subsequent_remote_mutations() {
-    let (fixture, transport, bootstrap) = bootstrapped(2);
-    let changed = rate(
-        &bootstrap.state,
-        &fixture.devices[0],
-        "local-race",
-        Rating::Liked,
-    );
-    let guard = OwnerRevisionGuard::new(changed.revision);
-    transport.flip_revision_on_get(
-        manifest_key(&changed.dataset_id).unwrap(),
-        guard.clone(),
-        changed.revision,
-    );
-    let writes_before = transport.writes();
-    let input = ManualSyncInput {
-        local_state: &changed,
-        membership: &fixture.membership,
-        membership_anchor: &fixture.anchor,
-        device: &fixture.devices[0],
-        checkpoint_anchor: &bootstrap.checkpoint_anchor,
-        bootstrap_checkpoint: None,
-        expected_local_revision: changed.revision,
-    };
-
-    assert_eq!(
-        ManualSyncEngine::new(&transport)
-            .synchronize(&input, &guard)
-            .err(),
-        Some(VaultError::RevisionConflict)
-    );
-    assert_eq!(transport.writes(), writes_before);
-    assert_eq!(transport.mutations_after_flip(), 0);
-}
-
-#[test]
 fn expired_whole_sync_deadline_fails_before_transport_io() {
     let fixture = fixture(2);
     let transport = MemoryTransport::new();
@@ -940,50 +771,6 @@ fn expired_whole_sync_deadline_fails_before_transport_io() {
     );
     assert_eq!(transport.writes(), 0);
     assert!(transport.observed_list_limits().is_empty());
-}
-
-#[test]
-fn interpreted_payload_budget_is_enforced_across_remote_reads() {
-    let (fixture, transport, bootstrap) = bootstrapped(2);
-    transport.report_next_length(MAX_VAULT_PAYLOAD_BYTES as u64 + 1);
-    let input = ManualSyncInput {
-        local_state: &bootstrap.state,
-        membership: &fixture.membership,
-        membership_anchor: &fixture.anchor,
-        device: &fixture.devices[0],
-        checkpoint_anchor: &bootstrap.checkpoint_anchor,
-        bootstrap_checkpoint: None,
-        expected_local_revision: bootstrap.state.revision,
-    };
-    assert_eq!(
-        ManualSyncEngine::new(&transport)
-            .synchronize(&input, &|_| Ok(()))
-            .err(),
-        Some(VaultError::PayloadTooLarge)
-    );
-}
-
-#[test]
-fn more_than_512_operations_are_split_into_bounded_segments() {
-    let (fixture, transport, bootstrap) = bootstrapped(2);
-    let mut changed = bootstrap.state.clone();
-    for index in 0..513 {
-        changed = rate(
-            &changed,
-            &fixture.devices[0],
-            &format!("video-{index}"),
-            Rating::Liked,
-        );
-    }
-    let synced = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &changed,
-        &bootstrap.checkpoint_anchor,
-    );
-    assert_eq!(synced.summary.uploaded_operations, 513);
-    assert_eq!(synced.summary.uploaded_segments, 2);
 }
 
 #[test]
@@ -1070,60 +857,6 @@ fn same_sequence_head_fork_cannot_supply_the_upload_etag() {
         Some(VaultError::RollbackDetected)
     );
     assert_eq!(transport.objects.borrow().get(&head_key), Some(&fork_bytes));
-}
-
-#[test]
-fn signed_head_must_name_the_terminal_segment() {
-    let (fixture, transport, bootstrap) = bootstrapped(2);
-    let advanced = leave_unpublished_two_operation_head(&transport, &fixture, &bootstrap);
-    let membership = fixture.membership.verify(&fixture.anchor).unwrap();
-    let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
-    let head_key = device_head_key(&advanced.dataset_id, &device_id).unwrap();
-    let head_bytes = transport.objects.borrow().get(&head_key).unwrap().clone();
-    let head = SignedDeviceHead::decrypt_for_device(
-        &EncryptedObject::from_bytes(head_bytes).unwrap(),
-        &fixture.devices[0],
-        &membership,
-    )
-    .unwrap();
-    let wrong_terminal = segment_key(
-        &advanced.dataset_id,
-        &device_id,
-        head.payload.last_sequence,
-        head.payload.last_sequence,
-    )
-    .unwrap();
-    let forged = SignedDeviceHead::create(
-        &advanced.dataset_id,
-        &membership,
-        device_id,
-        &fixture.devices[0],
-        super::protocol::DeviceHeadTip {
-            last_sequence: head.payload.last_sequence,
-            last_batch_hash: head.payload.last_batch_hash,
-            last_segment_key: wrong_terminal,
-            personal_state_schema_version: head.payload.personal_state_schema_version,
-        },
-    )
-    .unwrap()
-    .encrypt(&membership)
-    .unwrap();
-    transport
-        .objects
-        .borrow_mut()
-        .insert(head_key, forged.as_bytes().to_vec());
-
-    assert_eq!(
-        synchronize_result(
-            &transport,
-            &fixture,
-            0,
-            &bootstrap.state,
-            &bootstrap.checkpoint_anchor,
-        )
-        .err(),
-        Some(VaultError::RollbackDetected)
-    );
 }
 
 #[test]

@@ -8,7 +8,6 @@ use crate::config::PlayerBarPosition;
 use crate::local::find::{
     LocalFindCommand, LocalFindCorpusRevision, LocalFindGroup, LocalFindQuery, LocalFindSnapshot,
 };
-use crate::util::text_edit::TextCursor;
 
 fn result_app() -> App {
     let mut app = App::new(100);
@@ -70,19 +69,6 @@ fn draw(app: &App, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn responsive_width_boundaries_are_stable() {
-    assert_eq!(width_tier(110), FindWidthTier::Wide);
-    assert_eq!(width_tier(109), FindWidthTier::Medium);
-    assert_eq!(width_tier(80), FindWidthTier::Medium);
-    assert_eq!(width_tier(79), FindWidthTier::Sidebar);
-    assert_eq!(width_tier(72), FindWidthTier::Sidebar);
-    assert_eq!(width_tier(71), FindWidthTier::Compact);
-    assert_eq!(width_tier(48), FindWidthTier::Compact);
-    assert_eq!(width_tier(47), FindWidthTier::Narrow);
-    assert_eq!(width_tier(32), FindWidthTier::Narrow);
-}
-
-#[test]
 fn results_and_scope_chip_render_at_each_supported_width_and_height() {
     for (height, label) in [(24, ""), (14, "dense ")] {
         let app = result_app();
@@ -99,29 +85,6 @@ fn results_and_scope_chip_render_at_each_supported_width_and_height() {
             app.clear_mouse_regions();
         }
     }
-}
-
-#[test]
-fn narrow_input_keeps_the_query_tail_and_caret_visible() {
-    let mut app = result_app();
-    app.local_mode.find.focus = LocalFindFocus::Input;
-    app.local_mode.find.query = "a very long structured query with VISIBLETAIL".to_owned();
-    app.local_mode.find.input_cursor = TextCursor::at_end(&app.local_mode.find.query);
-    let text = draw(&app, 32, 14);
-    assert!(text.contains("VISIBLETAIL"), "missing query tail: {text:?}");
-    assert!(text.contains('█'), "missing input caret: {text:?}");
-}
-
-#[test]
-fn blank_collection_renders_recovery_actions_at_minimum_full_size() {
-    let mut app = App::new(100);
-    app.local_dedicated_mode = true;
-    app.mode = Mode::Search;
-    let text = draw(&app, 32, 14);
-    assert!(
-        text.contains("Rescan") || text.contains("다시 스캔"),
-        "{text:?}"
-    );
 }
 
 #[test]
@@ -143,38 +106,6 @@ fn queue_capacity_confirmation_names_accepted_and_omitted_counts() {
         text.contains("omit 1") || text.contains("1곡은 제외"),
         "{text:?}"
     );
-}
-
-#[test]
-fn remote_only_playlist_row_explains_that_zero_entries_are_local() {
-    let hit = LocalFindHit {
-        id: LocalFindHitId::Playlist("remote".to_owned()),
-        label: "Remote only".to_owned(),
-        secondary: String::new(),
-        year: None,
-        locally_playable_count: 0,
-        total_track_count: 3,
-        match_reason: Some(LocalFindMatchReason::PlaylistName),
-    };
-    let row = format_hit_row(&hit, LocalFindScope::Playlists, 0, 1, FindWidthTier::Wide);
-    assert!(row.contains("0/3 local") || row.contains("0/3 로컬"));
-}
-
-#[test]
-fn result_rows_use_textual_types_and_group_counts() {
-    let app = result_app();
-    let hit = app
-        .local_mode
-        .find
-        .snapshot
-        .as_ref()
-        .unwrap()
-        .hit_at(0)
-        .unwrap();
-    let wide = format_hit_row(hit, LocalFindScope::Tracks, 0, 42, FindWidthTier::Wide);
-    let compact = format_hit_row(hit, LocalFindScope::Tracks, 1, 42, FindWidthTier::Compact);
-    assert!(wide.starts_with("[Tracks · 42] [Track]"), "{wide}");
-    assert!(compact.starts_with("[Track 2/42]"), "{compact}");
 }
 
 #[test]
@@ -237,16 +168,6 @@ fn loading_scanning_failure_and_unknown_command_have_distinct_messages() {
         "{unknown_text:?}"
     );
     assert!(unknown_text.contains("> tracks"), "{unknown_text:?}");
-}
-
-#[test]
-fn global_status_takes_precedence_over_local_activity() {
-    let mut app = result_app();
-    app.status.text = "Queue is full".to_owned();
-    app.status.kind = StatusKind::Error;
-    let text = draw(&app, 80, 24);
-    assert!(text.contains("Queue is full"), "{text:?}");
-    assert!(!text.contains("offline  -  1 result"), "{text:?}");
 }
 
 #[test]

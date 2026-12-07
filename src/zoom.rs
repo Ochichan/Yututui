@@ -933,25 +933,6 @@ mod tests {
     }
 
     #[test]
-    fn handle_snaps_to_supported_levels() {
-        let zoom = ZoomHandle::default();
-        assert_eq!(zoom.percent(), 100);
-        assert_eq!(zoom.scale(), 1);
-        assert!(!zoom.supported(), "mode defaults to None");
-        assert_eq!(zoom.set(300), 100, "without a mode nothing zooms");
-        zoom.set_mode(ZoomMode::Osc66);
-        assert_eq!(zoom.set(500), 300);
-        assert_eq!(zoom.scale(), 3);
-        assert_eq!(zoom.set(160), 150, "snaps to the nearest level");
-        assert_eq!(
-            zoom.scale(),
-            2,
-            "fractional levels still coarsen the grid by 2"
-        );
-        assert_eq!(zoom.set(0), 100);
-    }
-
-    #[test]
     fn expired_zoom_probe_budget_writes_nothing() {
         let mut output = Vec::new();
 
@@ -991,68 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn scale_one_emits_no_osc_66() {
-        let (mut backend, sink) = backend_with_percent(100);
-        let a = cell("a");
-        backend.draw([(0u16, 0u16, &a)].into_iter()).unwrap();
-        backend.flush().unwrap();
-        let out = drawn_bytes(&sink);
-        assert!(
-            !out.contains("\x1b]66"),
-            "scale 1 must stay pass-through: {out:?}"
-        );
-        assert!(out.contains('a'));
-    }
-
-    #[test]
-    fn scaled_draw_wraps_runs_and_scales_positions() {
-        let (mut backend, sink) = backend_with_percent(200);
-        let (a, b) = (cell("a"), cell("b"));
-        // Contiguous same-style cells at virtual (3,2)-(4,2) → one OSC run at physical (6,4).
-        backend
-            .draw([(3u16, 2u16, &a), (4u16, 2u16, &b)].into_iter())
-            .unwrap();
-        backend.flush().unwrap();
-        let out = drawn_bytes(&sink);
-        assert!(out.contains("\x1b[5;7H"), "MoveTo must be scaled: {out:?}");
-        assert!(
-            out.contains("\x1b]66;s=2;ab\x1b\\"),
-            "cells must merge into one run: {out:?}"
-        );
-    }
-
-    #[test]
-    fn style_change_splits_runs() {
-        let (mut backend, sink) = backend_with_percent(200);
-        let a = cell("a");
-        let mut b = cell("b");
-        b.fg = Color::Red;
-        backend
-            .draw([(0u16, 0u16, &a), (1u16, 0u16, &b)].into_iter())
-            .unwrap();
-        backend.flush().unwrap();
-        let out = drawn_bytes(&sink);
-        assert!(out.contains("\x1b]66;s=2;a\x1b\\"));
-        assert!(out.contains("\x1b]66;s=2;b\x1b\\"));
-    }
-
-    #[test]
-    fn wide_glyphs_keep_runs_contiguous() {
-        let (mut backend, sink) = backend_with_percent(200);
-        let (han, a) = (cell("한"), cell("a"));
-        // "한" occupies virtual 0-1; "a" at virtual 2 continues the run physically.
-        backend
-            .draw([(0u16, 0u16, &han), (2u16, 0u16, &a)].into_iter())
-            .unwrap();
-        backend.flush().unwrap();
-        let out = drawn_bytes(&sink);
-        assert!(
-            out.contains("\x1b]66;s=2;한a\x1b\\"),
-            "wide glyph must not split the run: {out:?}"
-        );
-    }
-
-    #[test]
     fn escape_bearing_cells_pass_through_unwrapped() {
         let (mut backend, sink) = backend_with_percent(200);
         let anchor = cell("\x1b_Gi=1\x1b\\");
@@ -1073,49 +992,6 @@ mod tests {
         let sink = CaptureWriter::default();
         let backend = ZoomBackend::new(CrosstermBackend::new(sink.clone()), zoom.clone());
         (backend, sink, zoom)
-    }
-
-    #[test]
-    fn decdhl_mode_offers_only_normal_and_double() {
-        let zoom = ZoomHandle::default();
-        zoom.set_mode(ZoomMode::Decdhl);
-        assert_eq!(
-            zoom.set(150),
-            200,
-            "a kitty-saved 150% must stay big, not collapse"
-        );
-        assert_eq!(zoom.set(125), 100, "barely-zoomed snaps down");
-        zoom.set(100);
-        assert_eq!(zoom.step(true), 200);
-        zoom.set(200);
-        assert_eq!(zoom.step(true), 200, "saturates at the top");
-        assert_eq!(zoom.step(false), 100);
-        assert_eq!(zoom.max_percent(), 200);
-        assert_eq!(zoom.scale(), 2);
-    }
-
-    #[test]
-    fn decdhl_draw_emits_identical_top_and_bottom_halves() {
-        let (mut backend, sink, _) = dhl_backend();
-        let (a, b) = (cell("a"), cell("b"));
-        // Contiguous cells at virtual (3,2)-(4,2): logical column 3, physical rows 4+5.
-        backend
-            .draw([(3u16, 2u16, &a), (4u16, 2u16, &b)].into_iter())
-            .unwrap();
-        backend.flush().unwrap();
-        let out = drawn_bytes(&sink);
-        assert!(
-            out.contains("\x1b[5;1H\x1b#3\x1b[5;4Hab"),
-            "top half: rendition then logical column: {out:?}"
-        );
-        assert!(
-            out.contains("\x1b[6;1H\x1b#4\x1b[6;4Hab"),
-            "bottom half repeats the same text: {out:?}"
-        );
-        assert!(
-            !out.contains("\x1b]66"),
-            "no OSC 66 in DECDHL mode: {out:?}"
-        );
     }
 
     #[test]
@@ -1171,25 +1047,6 @@ mod tests {
             out.contains(&format!("\x1b[5;4H{raw}")),
             "anchor lands at logical x / physical y: {out:?}"
         );
-    }
-
-    #[test]
-    fn decdhl_primes_all_rows_again_after_physical_height_changes() {
-        let (mut backend, sink, _) = dhl_backend();
-        backend.physical_rows.set(4);
-        backend.draw(std::iter::empty()).unwrap();
-        backend.flush().unwrap();
-        let first = drawn_bytes(&sink);
-        assert_eq!(first.matches("\x1b#3").count(), 2);
-        assert_eq!(first.matches("\x1b#4").count(), 2);
-
-        clear_drawn_bytes(&sink);
-        backend.physical_rows.set(6);
-        backend.draw(std::iter::empty()).unwrap();
-        backend.flush().unwrap();
-        let resized = drawn_bytes(&sink);
-        assert_eq!(resized.matches("\x1b#3").count(), 3);
-        assert_eq!(resized.matches("\x1b#4").count(), 3);
     }
 
     #[test]

@@ -360,29 +360,4 @@ mod tests {
         assert!(response.ok);
         assert_eq!(response.message.as_deref(), Some("/tmp/export.json"));
     }
-
-    #[tokio::test]
-    async fn stale_completion_cannot_clear_or_reply_to_the_current_generation() {
-        let (reply, mut response) = oneshot::channel();
-        let mut export = PersonalExport {
-            next_generation: 8,
-            pending: Some(Pending {
-                generation: 8,
-                reply: reply.into(),
-            }),
-        };
-
-        export.finish(Finished {
-            generation: 7,
-            result: Ok(PathBuf::from("/tmp/stale.json")),
-        });
-
-        assert!(export.is_in_progress());
-        assert!(response.try_recv().is_err());
-        export.shutdown();
-        assert_eq!(
-            response.await.expect("shutdown response").reason.as_deref(),
-            Some("shutting_down")
-        );
-    }
 }

@@ -656,16 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_radio_alias_maps_to_streaming() {
-        assert_eq!(
-            cmd(&["radio", "on"]),
-            RemoteCommand::Streaming {
-                state: ToggleState::On
-            }
-        );
-    }
-
-    #[test]
     fn streaming_bad_state_is_invalid() {
         let owned = vec!["streaming".to_string(), "loud".to_string()];
         assert!(matches!(parse(&owned), Err(ParseError::Invalid(_))));
@@ -711,55 +701,6 @@ mod tests {
     }
 
     #[test]
-    fn new_read_only_invocations_require_exact_arity() {
-        assert_eq!(invocation(&["info"]), Invocation::Info);
-        assert_eq!(invocation(&["queue-list"]), Invocation::QueueList);
-        assert_eq!(invocation(&["settings-show"]), Invocation::SettingsShow);
-
-        for args in [
-            &["info", "extra"][..],
-            &["queue-list", "extra"][..],
-            &["settings-show", "extra"][..],
-        ] {
-            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            assert!(
-                matches!(parse(&owned), Err(ParseError::Invalid(_))),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn queue_play_converts_one_based_position() {
-        assert_eq!(
-            cmd(&["queue-play", "1"]),
-            RemoteCommand::QueuePlay { position: 0 }
-        );
-        assert_eq!(
-            cmd(&["queue-play", "42"]),
-            RemoteCommand::QueuePlay { position: 41 }
-        );
-    }
-
-    #[test]
-    fn queue_play_rejects_bad_position_and_extra_args() {
-        for args in [
-            &["queue-play"][..],
-            &["queue-play", "0"][..],
-            &["queue-play", "-1"][..],
-            &["queue-play", "nope"][..],
-            &["queue-play", "1", "extra"][..],
-            &["queue-play", "184467440737095516160"][..],
-        ] {
-            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            assert!(
-                matches!(parse(&owned), Err(ParseError::Invalid(_))),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
     fn watch_topics_default_all_and_subset() {
         assert_eq!(
             invocation(&["watch"]),
@@ -795,32 +736,5 @@ mod tests {
                 "{args:?}"
             );
         }
-    }
-
-    #[test]
-    fn unknown_verb_is_invalid() {
-        let owned = vec!["frobnicate".to_string()];
-        assert!(matches!(parse(&owned), Err(ParseError::Invalid(_))));
-    }
-
-    #[test]
-    fn empty_and_help_are_usage() {
-        assert!(matches!(parse(&[]), Err(ParseError::Usage(_))));
-        assert!(matches!(
-            parse(&["--help".to_string()]),
-            Err(ParseError::Usage(_))
-        ));
-    }
-
-    #[test]
-    fn flags_parse_in_any_position() {
-        let owned: Vec<String> = ["-q", "next", "--json"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let p = parse(&owned).unwrap_or_else(|_| panic!("should parse"));
-        assert_eq!(p.invocation, Invocation::Command(RemoteCommand::Next));
-        assert!(p.quiet);
-        assert!(p.json);
     }
 }

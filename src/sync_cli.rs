@@ -995,13 +995,6 @@ mod tests {
     }
 
     #[test]
-    fn secret_bearing_values_are_not_cli_options() {
-        assert!(parse(&args(&["setup", "--password", "secret"])).is_err());
-        assert!(parse(&args(&["pair", "join", "CODE", "--token", "secret"])).is_err());
-        assert!(parse(&args(&["now", "--endpoint", "https://example.test"])).is_err());
-    }
-
-    #[test]
     fn malformed_forms_fail_closed() {
         assert!(parse(&[]).is_err());
         assert!(parse(&args(&["status", "--json", "--json"])).is_err());

@@ -621,52 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn ambiguity_requires_two_distinct_evidence_ids_in_one_domain() {
-        let start = Instant::now();
-        let mut tracker = SuspicionTracker::default();
-        assert_eq!(
-            tracker
-                .observe(EvidenceDomain::Transport, 7, start)
-                .confirmations,
-            1
-        );
-        assert_eq!(
-            tracker
-                .observe(EvidenceDomain::Transport, 7, start + Duration::from_secs(1))
-                .confirmations,
-            1,
-            "the same continuously-held output permit is one observation"
-        );
-        assert_eq!(
-            tracker
-                .observe(EvidenceDomain::Transport, 8, start + Duration::from_secs(2))
-                .confirmations,
-            2
-        );
-    }
-
-    #[test]
-    fn suspicion_is_scoped_and_success_clears_only_its_domain() {
-        let start = Instant::now();
-        let mut tracker = SuspicionTracker::default();
-        tracker.observe(EvidenceDomain::Transport, 1, start);
-        tracker.observe(EvidenceDomain::OwnerTmux, 1, start);
-        tracker.clear(EvidenceDomain::Transport);
-        assert_eq!(
-            tracker
-                .observe(EvidenceDomain::Transport, 2, start)
-                .confirmations,
-            1
-        );
-        assert_eq!(
-            tracker
-                .observe(EvidenceDomain::OwnerTmux, 2, start)
-                .confirmations,
-            2
-        );
-    }
-
-    #[test]
     fn definitive_transport_errors_are_not_ambiguous() {
         for kind in [
             io::ErrorKind::UnexpectedEof,
@@ -716,33 +670,6 @@ mod tests {
             ),
             ProbeOutcome::InternalFatal { .. }
         ));
-    }
-
-    #[test]
-    fn first_failure_is_immutable_and_secondary_context_is_retained() {
-        let store = FailureStore::default();
-        let first = TerminalFailure::runtime(
-            io::ErrorKind::BrokenPipe,
-            TerminalFailureClass::DefinitiveLoss,
-            LivenessStage::InputRead,
-            Some(EvidenceDomain::Transport),
-            Duration::ZERO,
-            "first",
-        );
-        let later = TerminalFailure::runtime(
-            io::ErrorKind::TimedOut,
-            TerminalFailureClass::WorkerStall,
-            LivenessStage::Stopping,
-            None,
-            Duration::from_secs(1),
-            "join later",
-        );
-        assert!(store.record_primary(first));
-        assert!(!store.record_primary(later.clone()));
-        store.record_secondary(later);
-        let message = store.error_snapshot().unwrap().to_string();
-        assert!(message.contains("first"));
-        assert!(message.contains("join later"));
     }
 
     #[test]

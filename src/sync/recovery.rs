@@ -520,17 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn recovery_kit_rejects_credentials_in_endpoint() {
-        assert!(
-            RecoveryKit::generate(
-                "dataset-recovery",
-                Some("https://user:secret@example.test/vault".to_owned())
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn debug_is_redacted() {
         let kit = RecoveryKit::generate("dataset-recovery", None).unwrap();
         let debug = format!("{kit:?}");

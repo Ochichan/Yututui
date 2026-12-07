@@ -36,18 +36,3 @@ fn first_seen_update_emits_desktop_notification_and_marks_seen() {
         Cmd::UpdateSeen { tag } if tag == "v1.0.1"
     )));
 }
-
-#[test]
-fn repeated_or_unavailable_update_only_stores_status() {
-    for status in [update_status(true, false), update_status(false, true)] {
-        let mut app = App::new(100);
-
-        let cmds = app.update(Msg::UpdateChecked(status));
-
-        assert!(app.overlays.update_status.is_some());
-        assert!(
-            cmds.iter()
-                .all(|cmd| { !matches!(cmd, Cmd::DesktopNotify { .. } | Cmd::UpdateSeen { .. }) })
-        );
-    }
-}

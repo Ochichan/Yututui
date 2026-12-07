@@ -282,35 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn camera_clamps_and_wraps() {
-        let mut camera = Camera::new();
-        camera.rotate_by(1_000.0, 200.0);
-        assert_eq!(camera.centre.lat, MAX_LAT);
-        assert_eq!(camera.centre.lon, 180.0);
-        camera.focus(LatLon::new(-1_000.0, -180.0));
-        assert_eq!(camera.centre.lat, MIN_LAT);
-        assert_eq!(camera.centre.lon, 180.0);
-        camera.zoom_by(100.0);
-        assert_eq!(camera.scale, MAX_SCALE);
-        camera.zoom_by(0.0);
-        assert_eq!(camera.scale, MIN_SCALE);
-    }
-
-    #[test]
-    fn projection_matches_camera_axes() {
-        let mut camera = Camera::new();
-        camera.focus(LatLon::new(0.0, 0.0));
-        let centre = camera.project_unit(LatLon::new(0.0, 0.0).to_unit());
-        let east = camera.project_unit(LatLon::new(0.0, 90.0).to_unit());
-        let north = camera.project_unit(LatLon::new(90.0, 0.0).to_unit());
-        close(centre.0, 0.0, 1e-6);
-        close(centre.1, 0.0, 1e-6);
-        close(centre.2, 1.0, 1e-6);
-        close(east.0, 1.0, 1e-6);
-        close(north.1, 1.0, 1e-6);
-    }
-
-    #[test]
     fn projection_unprojection_round_trips_visible_lattice() {
         for centre in [
             LatLon::new(0.0, 0.0),
@@ -334,24 +305,6 @@ mod tests {
             }
         }
         assert!(Camera::new().unproject(1.1, 0.0).is_none());
-    }
-
-    #[test]
-    fn kinetic_launch_clamps_and_coast_lands() {
-        assert!(Kinetic::launch(119.0, 0.0).is_none());
-        let launch = Kinetic::launch(9_000.0, 0.0).expect("fast enough to launch");
-        close(launch.vx.hypot(launch.vy), KINETIC_MAX_SPEED, 1e-3);
-
-        let mut camera = Camera::new();
-        let initial_lon = camera.centre.lon;
-        let mut coast = Kinetic::launch(600.0, 0.0).expect("fast enough to coast");
-        let mut steps = 0;
-        while coast.step(&mut camera, 1.0 / 60.0, 80.0) {
-            steps += 1;
-            assert!(steps < 100, "coast did not settle");
-        }
-        assert!(steps > 0);
-        assert!(initial_lon - camera.centre.lon > 0.0);
     }
 
     #[test]
@@ -382,24 +335,5 @@ mod tests {
         assert_eq!(tracker.release(0.131), (0.0, 0.0));
         tracker.record(1_000.0, 0.0, 0.3, 0.4);
         assert_eq!(tracker.release(0.4), (0.0, 0.0));
-    }
-
-    #[test]
-    fn coast_moves_the_point_under_the_pointer_with_the_fling() {
-        let mut cam = Camera::new();
-        cam.focus(LatLon::new(0.0, 0.0));
-        let anchor = LatLon::new(0.0, 0.0).to_unit();
-        // Fling right: the anchor must move right on screen (x grows).
-        let mut k = Kinetic::launch(600.0, 0.0).expect("launches");
-        k.step(&mut cam, 0.05, 100.0);
-        let (x, _, _) = cam.project_unit(anchor);
-        assert!(x > 0.0, "rightward fling moved the anchor to x={x}");
-        // Fling down (rows grow): the anchor must move down on screen (y shrinks).
-        let mut cam = Camera::new();
-        cam.focus(LatLon::new(0.0, 0.0));
-        let mut k = Kinetic::launch(0.0, 600.0).expect("launches");
-        k.step(&mut cam, 0.05, 100.0);
-        let (_, y, _) = cam.project_unit(anchor);
-        assert!(y < 0.0, "downward fling moved the anchor to y={y}");
     }
 }

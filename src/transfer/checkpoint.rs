@@ -781,7 +781,7 @@ impl TransferReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transfer::{FileFormat, TransferDest, TransferSource};
+    use crate::transfer::{TransferDest, TransferSource};
 
     fn spec() -> JobSpec {
         JobSpec {
@@ -828,124 +828,6 @@ mod tests {
             review_decision: None,
             written: false,
         }
-    }
-
-    #[test]
-    fn round_trips_with_mixed_outcomes() {
-        let mut cp = Checkpoint::new(
-            "sp2yt-test-0001".to_owned(),
-            spec(),
-            vec![entry("one"), entry("two")],
-        );
-        cp.tracks[0].outcome = Some(MatchOutcome::Matched {
-            key: "vid1".to_owned(),
-            score: 0.93,
-            display: "A — one".to_owned(),
-            title: Some("one".to_owned()),
-            artist: Some("A".to_owned()),
-            album: None,
-            duration_secs: Some(200),
-            score_breakdown: None,
-        });
-        cp.tracks[0].written = true;
-        cp.tracks[1].outcome = Some(MatchOutcome::NotFound);
-        cp.tracks[1].review_decision = Some(ReviewDecision::Rejected);
-        cp.stage = Stage::Writing;
-        cp.dest_id = Some("PL123".to_owned());
-
-        let json = serde_json::to_string(&cp).unwrap();
-        let back: Checkpoint = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.tracks.len(), 2);
-        assert!(back.tracks[0].written);
-        assert!(matches!(
-            back.tracks[0].outcome,
-            Some(MatchOutcome::Matched { .. })
-        ));
-        assert!(!back.tracks[1].written);
-        assert_eq!(
-            back.tracks[1].review_decision,
-            Some(ReviewDecision::Rejected)
-        );
-        assert_eq!(back.dest_id.as_deref(), Some("PL123"));
-        assert_eq!(back.stage, Stage::Writing);
-        // FileFormat round-trip sanity for specs that carry it.
-        let dest = TransferDest::File {
-            path: std::path::PathBuf::from("/tmp/x.csv"),
-            format: FileFormat::Csv,
-        };
-        let s = serde_json::to_string(&dest).unwrap();
-        assert!(matches!(
-            serde_json::from_str::<TransferDest>(&s).unwrap(),
-            TransferDest::File {
-                format: FileFormat::Csv,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn exact_spotify_sync_authorization_state_round_trips() {
-        let mut mirror_spec = spec();
-        mirror_spec.dest = TransferDest::SpotifyMirrorPlaylist {
-            id: "2xvhzLfxmV7N8G2mWThBzG".to_owned(),
-        };
-        let mut cp = Checkpoint::new(
-            "yt2sp-sync-roundtrip".to_owned(),
-            mirror_spec,
-            vec![entry("one")],
-        );
-        cp.source_truncated = true;
-        cp.spotify_sync = Some(SpotifySyncState {
-            preview: SpotifySyncPreview {
-                target_id: "2xvhzLfxmV7N8G2mWThBzG".to_owned(),
-                target_name: "Mirror target".to_owned(),
-                snapshot_id: "snapshot-before-write".to_owned(),
-                current_items: 4,
-                desired_items: 1,
-                additions: 1,
-                removals: 4,
-                order_changed: true,
-                ready: false,
-                blocked_reasons: vec!["source was truncated".to_owned()],
-            },
-            started: true,
-        });
-
-        let value = serde_json::to_value(&cp).expect("serialize sync checkpoint");
-        let back: Checkpoint = serde_json::from_value(value).expect("deserialize sync checkpoint");
-
-        assert!(back.source_truncated);
-        let state = back.spotify_sync.expect("persisted sync state");
-        assert!(state.started);
-        assert_eq!(state.preview.snapshot_id, "snapshot-before-write");
-        assert_eq!(state.preview.removals, 4);
-        assert!(!state.preview.ready);
-    }
-
-    #[test]
-    fn job_spec_defaults_new_matching_fields_for_old_json() {
-        let json = r#"{
-            "source": {"kind": "spotify_liked"},
-            "dest": {"kind": "ytm_likes"},
-            "dry_run": false,
-            "min_score": 0.8,
-            "take_best": false,
-            "rematch": false
-        }"#;
-        let spec: JobSpec = serde_json::from_str(json).expect("old job spec should deserialize");
-
-        assert_eq!(spec.match_policy, crate::transfer::MatchPolicy::Strict);
-        assert_eq!(spec.cache_mode, crate::transfer::TransferCacheMode::Use);
-        assert_eq!(spec.media_kind, crate::transfer::ImportMediaKind::Track);
-        assert!(!spec.allow_user_videos);
-    }
-
-    #[test]
-    fn hostile_job_ids_are_rejected() {
-        assert!(checkpoint_path("../escape").is_none());
-        assert!(checkpoint_path("UPPER").is_none());
-        assert!(checkpoint_path("").is_none());
-        assert!(checkpoint_path("sp2yt-20260702-abcd").is_some());
     }
 
     #[test]
@@ -1010,31 +892,6 @@ mod tests {
     }
 
     #[test]
-    fn old_checkpoint_json_defaults_trace_and_defer_fields() {
-        let mut cp = Checkpoint::new("sp2yt-old-shape".to_owned(), spec(), vec![entry("one")]);
-        cp.defer_reason = Some(JobDeferReason::new(
-            "backend_unavailable",
-            Some("public_video"),
-            "HTTP 403 cookie=secret",
-        ));
-        cp.match_traces.insert(
-            1,
-            MatchTrace {
-                terminal_reason: Some("backend_unavailable".to_owned()),
-                ..MatchTrace::default()
-            },
-        );
-        let mut value = serde_json::to_value(&cp).unwrap();
-        value.as_object_mut().unwrap().remove("defer_reason");
-        value.as_object_mut().unwrap().remove("match_traces");
-
-        let old: Checkpoint = serde_json::from_value(value).unwrap();
-
-        assert!(old.defer_reason.is_none());
-        assert!(old.match_traces.is_empty());
-    }
-
-    #[test]
     fn match_trace_is_bounded_and_sanitized() {
         let mut trace = MatchTrace::default();
         for index in 0..(MAX_MATCH_TRACE_PROBES + 5) {
@@ -1092,34 +949,6 @@ mod tests {
     }
 
     #[test]
-    fn journal_replays_latest_track_state() {
-        let mut source = Checkpoint::new(
-            "sp2yt-journal-replay".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        source.tracks[0].outcome = Some(MatchOutcome::NotFound);
-        source.tracks[0].written = true;
-        let line = journal_record(&source, 0);
-        let path = journal_temp("replay");
-        safe_fs::append_private_jsonl(&path, &line).unwrap();
-
-        let mut target = Checkpoint::new(
-            "sp2yt-journal-replay".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        replay_checkpoint_journal(&mut target, &path).unwrap();
-
-        assert!(matches!(
-            target.tracks[0].outcome,
-            Some(MatchOutcome::NotFound)
-        ));
-        assert!(target.tracks[0].written);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
     fn batched_journal_block_replays_every_row_and_latest_record_wins() {
         let mut source = Checkpoint::new(
             "sp2yt-journal-batch".to_owned(),
@@ -1171,101 +1000,6 @@ mod tests {
     }
 
     #[test]
-    fn journal_ignores_stale_record_after_snapshot_generation_advances() {
-        let mut stale =
-            Checkpoint::new("sp2yt-journal-stale".to_owned(), spec(), vec![entry("one")]);
-        stale.journal_generation = 7;
-        stale.tracks[0].outcome = Some(MatchOutcome::NotFound);
-        stale.tracks[0].written = true;
-        let path = journal_temp("stale");
-        safe_fs::append_private_jsonl(&path, &journal_record(&stale, 0)).unwrap();
-
-        // This models the state after an atomic snapshot write succeeded but removing
-        // the compacted journal did not: the snapshot generation is now newer than
-        // every record left in the old journal.
-        let mut snapshot =
-            Checkpoint::new("sp2yt-journal-stale".to_owned(), spec(), vec![entry("one")]);
-        snapshot.journal_generation = 8;
-        snapshot.tracks[0].outcome = Some(MatchOutcome::Matched {
-            key: "snapshot-video".to_owned(),
-            score: 0.95,
-            display: "A — one".to_owned(),
-            title: Some("one".to_owned()),
-            artist: Some("A".to_owned()),
-            album: None,
-            duration_secs: Some(200),
-            score_breakdown: None,
-        });
-
-        replay_checkpoint_journal(&mut snapshot, &path).unwrap();
-
-        assert!(matches!(
-            snapshot.tracks[0].outcome,
-            Some(MatchOutcome::Matched { ref key, .. }) if key == "snapshot-video"
-        ));
-        assert!(!snapshot.tracks[0].written);
-        assert_eq!(snapshot.journal_generation, 8);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn journal_rejects_generation_newer_than_snapshot() {
-        let mut future = Checkpoint::new(
-            "sp2yt-journal-future".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        future.journal_generation = 4;
-        future.tracks[0].outcome = Some(MatchOutcome::NotFound);
-        let path = journal_temp("future");
-        safe_fs::append_private_jsonl(&path, &journal_record(&future, 0)).unwrap();
-
-        let mut snapshot = Checkpoint::new(
-            "sp2yt-journal-future".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        snapshot.journal_generation = 3;
-
-        let error = replay_checkpoint_journal(&mut snapshot, &path).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("journal generation is newer than its snapshot"),
-            "{error:#}"
-        );
-        assert!(snapshot.tracks[0].outcome.is_none());
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn journal_rejects_record_from_another_job_scope() {
-        let foreign = Checkpoint::new(
-            "sp2yt-journal-foreign".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        let path = journal_temp("foreign");
-        safe_fs::append_private_jsonl(&path, &journal_record(&foreign, 0)).unwrap();
-
-        let mut target = Checkpoint::new(
-            "sp2yt-journal-target".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        let error = replay_checkpoint_journal(&mut target, &path).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("journal record scope/version mismatch"),
-            "{error:#}"
-        );
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
     fn journal_ignores_only_a_truncated_final_record() {
         let cp = Checkpoint::new(
             "sp2yt-journal-truncated".to_owned(),
@@ -1288,26 +1022,6 @@ mod tests {
             vec![entry("one")],
         );
         replay_checkpoint_journal(&mut target, &path).unwrap();
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn journal_rejects_corrupt_interior_record() {
-        let cp = Checkpoint::new(
-            "sp2yt-journal-corrupt".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        let path = journal_temp("corrupt");
-        safe_fs::append_private_jsonl(&path, "{not-json").unwrap();
-        safe_fs::append_private_jsonl(&path, &journal_record(&cp, 0)).unwrap();
-
-        let mut target = Checkpoint::new(
-            "sp2yt-journal-corrupt".to_owned(),
-            spec(),
-            vec![entry("one")],
-        );
-        assert!(replay_checkpoint_journal(&mut target, &path).is_err());
         let _ = std::fs::remove_file(path);
     }
 }

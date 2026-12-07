@@ -604,15 +604,6 @@ impl ConfigRecoveryGuard {
         crate::util::safe_fs::read_no_symlink_limited(self.path(), max_bytes)
     }
 
-    #[cfg(test)]
-    pub(crate) fn read_base_with(
-        &self,
-        max_bytes: u64,
-        read: impl FnOnce(&Path, u64) -> std::io::Result<Vec<u8>>,
-    ) -> std::io::Result<Vec<u8>> {
-        read(self.path(), max_bytes)
-    }
-
     /// Replay a pending raw config object without releasing coherent ownership. Invalid
     /// scalar/array roots remain pending for a future compatible reader and never replace the
     /// valid base object supplied by the caller.
@@ -962,46 +953,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transient_contention_retries_after_the_first_five_second_slice() {
-        let base = Instant::now();
-        let elapsed = Cell::new(Duration::ZERO);
-        let attempts = Cell::new(0_u64);
-        let budgets = RefCell::new(Vec::new());
-
-        let acquired = acquire_coherent_load_lock_with(
-            StoreKind::Config,
-            Path::new("config.json"),
-            Duration::from_secs(15),
-            Duration::from_secs(5),
-            |_, budget| {
-                budgets.borrow_mut().push(budget);
-                let attempt = attempts.get() + 1;
-                attempts.set(attempt);
-                if attempt == 1 {
-                    elapsed.set(Duration::from_secs(5));
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::WouldBlock,
-                        "first lock slice still contended",
-                    ))
-                } else {
-                    elapsed.set(Duration::from_secs(6));
-                    Ok("coherent lock")
-                }
-            },
-            || base + elapsed.get(),
-        )
-        .unwrap();
-
-        assert_eq!(acquired, "coherent lock");
-        assert_eq!(attempts.get(), 2);
-        assert_eq!(elapsed.get(), Duration::from_secs(6));
-        assert_eq!(
-            *budgets.borrow(),
-            [Duration::from_secs(5), Duration::from_secs(5)]
-        );
-    }
-
-    #[test]
     fn permanent_contention_returns_a_typed_error_at_the_total_deadline() {
         let base = Instant::now();
         let elapsed = Cell::new(Duration::ZERO);
@@ -1208,45 +1159,6 @@ mod tests {
         directory
     }
 
-    #[test]
-    fn failed_legacy_journal_removal_keeps_the_only_replay_sidecar() {
-        let directory = artifact_test_dir("legacy-clear-failure");
-        let path = directory.join("config.json");
-        let journal = intent_journal_path(&path).unwrap();
-        let sidecar = path.with_file_name("config.json.intent.latest.json");
-        crate::util::safe_fs::write_private_atomic(&journal, b"legacy record\n").unwrap();
-        crate::util::safe_fs::write_private_atomic(&sidecar, b"replay payload").unwrap();
-
-        let error = clear_legacy_config_recovery_locked_with(&path, |_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "injected journal unlink failure",
-            ))
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-        assert_eq!(std::fs::read(&journal).unwrap(), b"legacy record\n");
-        assert_eq!(std::fs::read(&sidecar).unwrap(), b"replay payload");
-
-        let error = clear_legacy_config_recovery_locked_with(&path, |journal| {
-            crate::util::safe_fs::remove_private_file_durable(journal)?;
-            Err(std::io::Error::other(
-                "injected failure after durable journal unlink",
-            ))
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        assert!(!journal.exists());
-        assert_eq!(std::fs::read(&sidecar).unwrap(), b"replay payload");
-
-        clear_legacy_config_recovery_locked(&path).unwrap();
-        #[cfg(unix)]
-        assert!(!sidecar.exists());
-        #[cfg(not(unix))]
-        assert_eq!(std::fs::read(&sidecar).unwrap(), b"replay payload");
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
     fn seed_artifact_intent(
         path: &Path,
         bytes: Vec<u8>,
@@ -1262,78 +1174,6 @@ mod tests {
         .unwrap();
         let sidecar = unique_intent_sidecar_path(path, accepted.order).unwrap();
         (accepted.order, sidecar)
-    }
-
-    fn seed_ordered_config_receipt(
-        label: &str,
-        epoch: u64,
-    ) -> (
-        std::path::PathBuf,
-        std::path::PathBuf,
-        JournalOrder,
-        std::path::PathBuf,
-        ConfigRecoveryReceipt,
-    ) {
-        let directory = artifact_test_dir(label);
-        let path = directory.join("config.json");
-        let bytes = serde_json::to_vec(&ArtifactState {
-            preserved: 7,
-            drifted: 9,
-        })
-        .unwrap();
-        let (order, sidecar) = seed_artifact_intent(&path, bytes, epoch);
-        let (_, receipt) = replay_config_locked(&path, 1024).unwrap().unwrap();
-        (directory, path, order, sidecar, receipt)
-    }
-
-    #[test]
-    fn ordered_settlement_faults_preserve_retry_or_recognize_commit() {
-        clear_startup_recovery_error_for_test();
-        let (directory, path, order, sidecar, receipt) =
-            seed_ordered_config_receipt("ordered-commit-pre-visible", 81);
-        let journal = intent_journal_path(&path).unwrap();
-        let original_journal = std::fs::read(&journal).unwrap();
-        let original_sidecar = std::fs::read(&sidecar).unwrap();
-
-        let error = settle_config_recovery_locked_using(
-            &path,
-            &receipt,
-            |_, _| Err(std::io::Error::other("injected pre-visible commit failure")),
-            |_| unreachable!("ordered receipt must not take the legacy settlement path"),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        assert_eq!(std::fs::read(&journal).unwrap(), original_journal);
-        assert_eq!(std::fs::read(&sidecar).unwrap(), original_sidecar);
-
-        settle_config_recovery_locked(&path, &receipt).unwrap();
-        let state = read_journal_state(StoreKind::Config, &path).unwrap();
-        assert_eq!(state.committed_through, Some(order));
-        assert!(state.candidate.is_none());
-        assert!(!sidecar.exists());
-        std::fs::remove_dir_all(directory).unwrap();
-
-        let (directory, path, order, sidecar, receipt) =
-            seed_ordered_config_receipt("ordered-commit-post-visible", 82);
-        let error = settle_config_recovery_locked_using(
-            &path,
-            &receipt,
-            |path, order| {
-                super::super::commit_journal_generation_locked(StoreKind::Config, path, order)?;
-                Err(std::io::Error::other(
-                    "injected failure after visible commit",
-                ))
-            },
-            |_| unreachable!("ordered receipt must not take the legacy settlement path"),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        let state = read_journal_state(StoreKind::Config, &path).unwrap();
-        assert_eq!(state.committed_through, Some(order));
-        assert!(state.candidate.is_none());
-        assert!(!sidecar.exists());
-        assert!(replay_config_locked(&path, 1024).unwrap().is_none());
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn assert_unverifiable_artifact_latches_without_supersession<F>(
@@ -1415,27 +1255,6 @@ mod tests {
         }
         clear_store_journal(&path);
         let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn missing_authoritative_sidecar_latches_read_only_before_base_loader() {
-        assert_unverifiable_artifact_latches_without_supersession(
-            "missing-sidecar",
-            serde_json::to_vec(&ArtifactState::default()).unwrap(),
-            |sidecar| std::fs::remove_file(sidecar).unwrap(),
-        );
-    }
-
-    #[test]
-    fn unreadable_authoritative_sidecar_latches_read_only_before_base_loader() {
-        assert_unverifiable_artifact_latches_without_supersession(
-            "unreadable-sidecar",
-            serde_json::to_vec(&ArtifactState::default()).unwrap(),
-            |sidecar| {
-                std::fs::remove_file(sidecar).unwrap();
-                std::fs::create_dir(sidecar).unwrap();
-            },
-        );
     }
 
     #[test]

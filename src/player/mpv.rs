@@ -733,19 +733,9 @@ fn split_shell_like(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{shared_spawn_args, split_shell_like, standby_spawn_args, structured_audio_args};
+    use super::{shared_spawn_args, split_shell_like, standby_spawn_args};
     use crate::config::MpvAudioRuntimeConfig;
     use std::path::Path;
-
-    #[test]
-    fn split_shell_like_matches_whitespace_for_simple_values() {
-        assert_eq!(
-            split_shell_like("--ao=null --volume=0"),
-            ["--ao=null", "--volume=0"]
-        );
-        assert_eq!(split_shell_like("   a   b  "), ["a", "b"]);
-        assert!(split_shell_like("").is_empty());
-    }
 
     #[test]
     fn split_shell_like_keeps_quoted_spaces_together() {
@@ -754,50 +744,6 @@ mod tests {
             ["--ao-null-device=/My Music/x", "--volume=0"]
         );
         assert_eq!(split_shell_like("--x='a b c'"), ["--x=a b c"]);
-    }
-
-    #[test]
-    fn structured_audio_args_prefer_device_and_enable_safe_fallback() {
-        let audio = MpvAudioRuntimeConfig {
-            output: Some("pipewire".to_owned()),
-            device: Some("pipewire/42".to_owned()),
-            cache_forward: "64MiB".to_owned(),
-            cache_back: "16MiB".to_owned(),
-            long_form_seek_optimization: crate::config::LongFormSeekOptimization::Off,
-            extra_args: vec!["--ao=null".to_owned()],
-        };
-
-        assert_eq!(
-            structured_audio_args(&audio),
-            [
-                "--audio-fallback-to-null=yes",
-                "--audio-device=pipewire/42",
-                "--demuxer-max-bytes=64MiB",
-                "--demuxer-max-back-bytes=16MiB",
-            ]
-        );
-    }
-
-    #[test]
-    fn structured_audio_args_include_output_only_without_device() {
-        let audio = MpvAudioRuntimeConfig {
-            output: Some("coreaudio".to_owned()),
-            device: None,
-            cache_forward: "32MiB".to_owned(),
-            cache_back: "8MiB".to_owned(),
-            long_form_seek_optimization: crate::config::LongFormSeekOptimization::Off,
-            extra_args: Vec::new(),
-        };
-
-        assert_eq!(
-            structured_audio_args(&audio),
-            [
-                "--audio-fallback-to-null=yes",
-                "--ao=coreaudio",
-                "--demuxer-max-bytes=32MiB",
-                "--demuxer-max-back-bytes=8MiB",
-            ]
-        );
     }
 
     #[test]

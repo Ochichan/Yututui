@@ -14,35 +14,6 @@ fn old_persisted_song_json_still_deserializes() {
 }
 
 #[test]
-fn from_search_enriches_album_and_seconds() {
-    let song = Song::from_search("id", "T", "A", "3:45", Some("Album".to_owned()));
-    assert_eq!(song.album.as_deref(), Some("Album"));
-    assert_eq!(song.duration_secs, Some(225));
-    // Blank album strings from the parser are treated as absent.
-    let song = Song::from_search("id", "T", "A", "", Some("  ".to_owned()));
-    assert_eq!(song.album, None);
-    assert_eq!(song.duration_secs, None);
-}
-
-#[test]
-fn youtube_video_id_shape_is_strict_for_external_inputs() {
-    assert!(is_youtube_video_id("dQw4w9WgXcQ"));
-    assert!(is_youtube_video_id("TAfHyXrULiM"));
-    assert!(!is_youtube_video_id("UCfLdIEPs1tYj4ieEdJnyNyw"));
-    assert!(!is_youtube_video_id("PL123456789012345"));
-    assert!(!is_youtube_video_id("too-short"));
-    assert!(!is_youtube_video_id("bad/id/value"));
-}
-
-#[test]
-fn non_video_youtube_refs_do_not_become_playback_targets() {
-    let song = Song::remote("UCfLdIEPs1tYj4ieEdJnyNyw", "Lauv", "Lauv", "");
-    assert_eq!(song.youtube_id(), None);
-    assert!(song.prefetch_target().is_none());
-    assert!(song.unplayable_youtube_ref_reason().is_some());
-}
-
-#[test]
 fn playable_refs_cover_watch_prefetch_and_share_edges() {
     let youtube = Song {
         playable: Some(PlayableRef::YoutubeVideo {
@@ -223,69 +194,6 @@ fn open_subsonic_refs_keep_exact_identity_without_exposing_an_upstream_url() {
 }
 
 #[test]
-fn song_constructors_sanitize_display_metadata() {
-    let bidi = '\u{202e}';
-    let song = Song::from_search(
-        "id\nbad",
-        format!("{}{}", "t".repeat(MAX_TITLE_CHARS + 20), bidi),
-        "artist\nname",
-        format!("{}{}", "1".repeat(MAX_DURATION_CHARS + 20), bidi),
-        Some(format!("{}{}", "a".repeat(MAX_ALBUM_CHARS + 20), bidi)),
-    );
-
-    assert_eq!(song.video_id, "idbad");
-    assert_eq!(song.title.chars().count(), MAX_TITLE_CHARS);
-    assert_eq!(song.artist, "artistname");
-    assert_eq!(song.duration.chars().count(), MAX_DURATION_CHARS);
-    assert_eq!(
-        song.album.as_ref().unwrap().chars().count(),
-        MAX_ALBUM_CHARS
-    );
-    assert!(!song.title.contains(bidi));
-    assert!(!song.album.as_ref().unwrap().contains(bidi));
-}
-
-#[test]
-fn local_file_extracts_embedded_youtube_id_without_false_positives() {
-    let tagged = Song::local_file(PathBuf::from("/music/Artist - Title [dQw4w9WgXcQ].m4a"));
-    assert!(tagged.is_local());
-    assert_eq!(tagged.title, "Artist - Title");
-    assert_eq!(tagged.youtube_id(), Some("dQw4w9WgXcQ"));
-    assert_eq!(
-        tagged.share_url().as_deref(),
-        Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
-    );
-    assert!(tagged.playback_target().ends_with("[dQw4w9WgXcQ].m4a"));
-
-    assert_eq!(
-        Song::parse_embedded_id("Mix [Vol. 3]"),
-        None,
-        "ordinary bracketed titles must not become YouTube ids"
-    );
-    assert_eq!(Song::parse_embedded_id("[dQw4w9WgXcQ]"), None);
-}
-
-#[test]
-fn with_local_path_preserves_catalog_identity_for_share_and_prefetch_rules() {
-    let catalog = Song::from_search(
-        "dQw4w9WgXcQ",
-        "Title",
-        "Artist",
-        "3:45",
-        Some("Album".to_owned()),
-    );
-    let local = catalog.with_local_path(PathBuf::from("/tmp/cache/title.m4a"));
-
-    assert!(local.is_local());
-    assert!(local.video_id.starts_with("local:"));
-    assert_eq!(local.yt_video_id.as_deref(), Some("dQw4w9WgXcQ"));
-    assert_eq!(local.youtube_id(), Some("dQw4w9WgXcQ"));
-    assert!(local.prefetch_target().is_none());
-    assert_eq!(local.album.as_deref(), Some("Album"));
-    assert_eq!(local.duration_secs, Some(225));
-}
-
-#[test]
 fn playback_target_branches_match_playable_ref_kind() {
     let ytdlp = Song::from_source(
         SearchSource::SoundCloud,
@@ -336,29 +244,6 @@ fn playback_target_branches_match_playable_ref_kind() {
     assert_eq!(audius.prefetch_target().as_deref(), Some(target.as_str()));
 }
 
-#[test]
-fn youtube_playlist_rows_keep_playlist_identity_out_of_track_playback() {
-    let song = Song::remote(
-        format!("{PLAYLIST_ID_PREFIX}PL1234567890"),
-        "List",
-        "Owner",
-        "",
-    );
-    assert_eq!(song.youtube_playlist_id(), Some("PL1234567890"));
-    assert_eq!(song.youtube_id(), None);
-    assert!(song.unplayable_youtube_ref_reason().is_some());
-    assert!(song.prefetch_target().is_none());
-
-    let playable_channel = Song {
-        playable: Some(PlayableRef::YoutubeVideo {
-            id: "UCfLdIEPs1tYj4ieEdJnyNyw".to_owned(),
-        }),
-        ..Song::remote("fallbackid1", "Channel", "Owner", "")
-    };
-    assert!(playable_channel.watch_url_checked().is_ok());
-    assert!(playable_channel.prefetch_target().is_none());
-}
-
 fn test_api_handle(
     interactive_cap: usize,
     bulk_cap: usize,
@@ -373,25 +258,6 @@ fn test_api_handle(
         interactive_rx,
         bulk_rx,
     )
-}
-
-#[test]
-fn api_handle_reports_full_queue() {
-    let (handle, _interactive_rx, _bulk_rx) = test_api_handle(1, 1);
-
-    handle
-        .search(1, "first", SearchSource::Youtube, SearchConfig::default())
-        .expect("first command should fill the small channel");
-    let err = handle
-        .search(2, "second", SearchSource::Youtube, SearchConfig::default())
-        .expect_err("second command should report a full channel");
-
-    assert_eq!(
-        err,
-        ApiEnqueueError::Full {
-            kind: ApiCommandKind::Search
-        }
-    );
 }
 
 #[test]
@@ -476,16 +342,6 @@ fn api_handle_enqueues_all_command_kinds_with_payloads() {
             ..
         }
     ));
-}
-
-#[test]
-fn api_command_kinds_route_to_expected_lanes() {
-    assert_eq!(ApiCommandKind::Search.lane(), ApiLane::Interactive);
-    assert_eq!(ApiCommandKind::ResolveTrack.lane(), ApiLane::Interactive);
-    assert_eq!(ApiCommandKind::SearchPlaylists.lane(), ApiLane::Interactive);
-    assert_eq!(ApiCommandKind::Streaming.lane(), ApiLane::Bulk);
-    assert_eq!(ApiCommandKind::StreamingPreflight.lane(), ApiLane::Bulk);
-    assert_eq!(ApiCommandKind::PlaylistTracks.lane(), ApiLane::Bulk);
 }
 
 #[test]

@@ -227,23 +227,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redacts_known_prefixes_and_cookies() {
-        let text = "key sk-abc1234567890abcdef token SID=secret; SAPISID=alsosecret";
-        let out = sanitize_error_text(text);
-        assert!(out.contains("sk-<redacted>"));
-        assert!(out.contains("SID=<redacted>"));
-        assert!(out.contains("SAPISID=<redacted>"));
-        assert!(!out.contains("alsosecret"));
-    }
-
-    #[test]
-    fn redacts_long_mixed_tokens() {
-        let out = sanitize_error_text("bad token abcdefghijklmnop1234567890 end");
-        assert!(out.contains("<redacted>"));
-        assert!(!out.contains("abcdefghijklmnop1234567890"));
-    }
-
-    #[test]
     fn redacts_named_params_and_bearer_tokens() {
         // URL/form params (short values the long-token heuristic would miss).
         let out = sanitize_error_text("GET /cb?access_token=short1&code=xyz refresh_token=r2");

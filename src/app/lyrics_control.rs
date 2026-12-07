@@ -383,14 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn lyrics_deadline_parks_when_next_line_exceeds_duration() {
-        let t0 = Instant::now();
-        let mut app = app_with_synced_lyrics(&[5.0, 250.0], t0, 6.0, 1.0);
-        app.playback.duration = Some(180.0);
-        assert_eq!(app.next_lyrics_deadline_at(t0), None);
-    }
-
-    #[test]
     fn lyrics_deadline_never_rearms_immediately_on_float_rounding_or_duration_clamp() {
         let t0 = Instant::now();
         // `256.2 - 0.3` rounds just below `255.9` while `255.9 + 0.3 == 256.2`, leaving

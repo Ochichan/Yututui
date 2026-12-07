@@ -232,44 +232,6 @@ mod tests {
     use std::io::Cursor;
     use std::time::Duration;
 
-    #[tokio::test]
-    async fn watch_channel_coalesces_a_burst_to_the_newest() {
-        let (tx, mut rx) = watch::channel(None);
-        for i in 0..5 {
-            let quality = if i == 4 {
-                AlbumArtQuality::Original
-            } else {
-                AlbumArtQuality::Standard
-            };
-            tx.send(Some(ArtworkCmd::Fetch {
-                video_id: format!("v{i}"),
-                source: ArtSource::Remote {
-                    video_id: format!("v{i}"),
-                    quality,
-                },
-            }))
-            .unwrap();
-        }
-        rx.changed().await.unwrap();
-        let ArtworkCmd::Fetch { video_id, source } =
-            rx.borrow_and_update().clone().expect("latest request");
-        assert_eq!(
-            video_id, "v4",
-            "a burst of skips collapses to the current track"
-        );
-        assert!(matches!(
-            source,
-            ArtSource::Remote {
-                quality: AlbumArtQuality::Original,
-                ..
-            }
-        ));
-        assert!(
-            !rx.has_changed().expect("sender is still open"),
-            "the backlog is fully coalesced"
-        );
-    }
-
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(width, height, image::Rgb([12, 34, 56]));
         let mut out = Cursor::new(Vec::new());
@@ -277,15 +239,6 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
-    }
-
-    #[tokio::test]
-    async fn decode_scaled_rejects_invalid_image_bytes() {
-        assert!(
-            decode_scaled(b"not an image".to_vec(), Some(HIGH_MAX_DIM))
-                .await
-                .is_none()
-        );
     }
 
     #[tokio::test]

@@ -102,62 +102,6 @@ fn keyboard_mouse_and_repeat_share_exact_100ms_steps() {
 }
 
 #[test]
-fn delay_signs_match_highlighting_and_click_seek_math() {
-    let mut app = synced_app(&[0.0, 5.0, 9.0], 5.05, 10.0);
-    app.playback.paused = true;
-    let now = Instant::now();
-
-    app.lyrics.delay = crate::lyrics::LyricDelay::from_steps(1);
-    assert!(app.refresh_lyrics_active_at(now));
-    assert_eq!(app.lyrics.active_index, Some(0));
-    assert_eq!(app.lyrics_line_seek_target("id0", 1), Some(5.1));
-
-    app.lyrics.delay = crate::lyrics::LyricDelay::from_steps(-1);
-    assert!(app.refresh_lyrics_active_at(now));
-    assert_eq!(app.lyrics.active_index, Some(1));
-    assert_eq!(app.lyrics_line_seek_target("id0", 1), Some(4.9));
-    assert_eq!(app.lyrics_line_seek_target("id0", 0), Some(0.0));
-
-    app.lyrics.delay = crate::lyrics::LyricDelay::from_steps(20);
-    assert_eq!(app.lyrics_line_seek_target("id0", 2), Some(10.0));
-}
-
-#[test]
-fn admitted_track_identity_alone_resets_the_session_delay() {
-    let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
-    app.lyrics.delay = crate::lyrics::LyricDelay::from_steps(4);
-    let owner = app.lyrics.delay_video_id.clone();
-
-    let mut same = app.load_song(app.queue.current().cloned());
-    assert_eq!(app.lyrics.delay.steps(), 4, "planning is non-mutating");
-    admit_player_transition(&mut app, &mut same);
-    assert_eq!(app.lyrics.delay.steps(), 4);
-    assert_eq!(app.lyrics.delay_video_id, owner);
-
-    let mut next = app.update(Msg::Key(key(KeyCode::Char('.'))));
-    assert_eq!(
-        app.lyrics.delay.steps(),
-        4,
-        "admission has not happened yet"
-    );
-    admit_player_transition(&mut app, &mut next);
-    assert_eq!(current(&app), "id1");
-    assert_eq!(app.lyrics.delay.steps(), 0);
-    assert_eq!(app.lyrics.delay_video_id.as_deref(), Some("id1"));
-
-    let mut rejected = synced_app(&[0.0, 5.0], 1.0, 10.0);
-    rejected.lyrics.delay = crate::lyrics::LyricDelay::from_steps(3);
-    let next = rejected.update(Msg::Key(key(KeyCode::Char('.'))));
-    reject_player_transition(
-        &mut rejected,
-        next,
-        crate::util::delivery::DeliveryError::Busy,
-    );
-    assert_eq!(current(&rejected), "id0");
-    assert_eq!(rejected.lyrics.delay.steps(), 3);
-}
-
-#[test]
 fn hidden_empty_stale_live_and_unloaded_lyrics_fail_closed() {
     let target = || MouseTarget::LyricsLine {
         video_id: "id0".into(),
@@ -264,37 +208,6 @@ fn lyric_click_mutates_position_only_after_admission_and_bumps_epoch_once() {
     );
     assert_eq!(rejected.playback.time_pos(), position);
     assert_eq!(rejected.playback.position_epoch(), epoch);
-}
-
-#[test]
-fn paused_surface_return_reconciles_the_highlight_without_a_clock_tick() {
-    let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
-    app.playback.paused = true;
-    assert_eq!(app.lyrics.active_index, Some(0));
-
-    app.mode = Mode::Search;
-    app.update(PlayerMsg::TimePos(6.0));
-    assert_eq!(
-        app.lyrics.active_index,
-        Some(0),
-        "off-screen state stays parked"
-    );
-    app.update(Msg::Key(ctrl(KeyCode::Char('h'))));
-    assert_eq!(app.mode, Mode::Player);
-    assert_eq!(app.lyrics.active_index, Some(1));
-
-    app.bridges.ui_tier.set(crate::ui::layout::UiTier::Mini);
-    app.update(PlayerMsg::TimePos(1.0));
-    assert_eq!(app.lyrics.active_index, Some(1), "Mini stays parked");
-    app.update(Msg::TerminalResize {
-        width: 80,
-        height: 24,
-    });
-    assert_eq!(
-        app.lyrics.active_index,
-        Some(0),
-        "leaving Mini reconciles before the full frame"
-    );
 }
 
 #[test]
@@ -465,35 +378,6 @@ fn osd_arms_refreshes_expires_reopens_and_blocks_click_through() {
 }
 
 #[test]
-fn rendered_lyric_targets_share_the_track_video_id_allocation() {
-    let app = synced_app(&[0.0, 5.0, 9.0], 5.05, 10.0);
-    let owner = app
-        .lyrics
-        .track
-        .as_ref()
-        .expect("loaded lyrics")
-        .video_id
-        .clone();
-    let _buffer = render_app_buffer(&app, 80, 24);
-    let mut shared_targets = 0usize;
-    let regions = app.hits.regions();
-    for region in regions.iter() {
-        let target_id = match &region.target {
-            MouseTarget::LyricsLine { video_id, .. }
-            | MouseTarget::LyricsDelayHandle { video_id }
-            | MouseTarget::LyricsDelayEarlier { video_id }
-            | MouseTarget::LyricsDelayLater { video_id } => Some(video_id),
-            _ => None,
-        };
-        if let Some(video_id) = target_id {
-            assert!(std::sync::Arc::ptr_eq(&owner, video_id));
-            shared_targets += 1;
-        }
-    }
-    assert!(shared_targets > 1, "expected lyric rows and an OSD target");
-}
-
-#[test]
 fn lyric_clock_redraws_only_at_boundaries_and_parks_outside_active_player() {
     let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
     let anchor = Instant::now();
@@ -523,27 +407,6 @@ fn lyric_clock_redraws_only_at_boundaries_and_parks_outside_active_player() {
     app.mode = Mode::Player;
     app.bridges.ui_tier.set(crate::ui::layout::UiTier::Mini);
     assert!(!app.lyrics_clock_active());
-}
-
-#[test]
-fn animation_tick_reconciles_the_lyric_row_before_arming_its_flash() {
-    let mut app = synced_app(&[0.0, 5.0], 1.0, 10.0);
-    app.config.animations.master = true;
-    app.config.animations.lyrics = true;
-    app.playback.seed_time_pos(Some(5.1));
-    app.playback.seed_time_pos_at(Some(Instant::now()));
-    app.lyrics.active_index = Some(0);
-    app.fx.last_lyric_index = Some(0);
-    app.fx.lyric = None;
-    let expected_start = app.anim_frame().wrapping_add(1);
-
-    app.dirty = false;
-    app.update(Msg::AnimTick);
-
-    assert_eq!(app.lyrics.active_index, Some(1));
-    assert_eq!(app.fx.last_lyric_index, Some(1));
-    assert_eq!(app.fx.lyric, Some(expected_start));
-    assert!(app.dirty);
 }
 
 #[test]

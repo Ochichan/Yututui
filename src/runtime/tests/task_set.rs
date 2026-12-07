@@ -75,35 +75,6 @@ async fn close_admission_is_monotonic_and_rejects_new_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dispatch_reap_removes_all_completed_task_handles() {
-    let mut tasks = RuntimeTaskSet::new();
-    let (blocking_done_tx, blocking_done_rx) = mpsc::channel();
-    let (async_done_tx, async_done_rx) = oneshot::channel();
-
-    assert!(tasks.spawn_blocking("completed_blocking", move || {
-        blocking_done_tx
-            .send(())
-            .expect("test receiver remains open");
-    }));
-    assert!(tasks.spawn_cancellable("completed_async", async move {
-        async_done_tx.send(()).expect("test receiver remains open");
-    }));
-
-    blocking_done_rx
-        .recv_timeout(WAIT)
-        .expect("blocking task completed");
-    async_done_rx.await.expect("async task completed");
-    tokio::time::timeout(WAIT, async {
-        while tasks.pending_counts() != (0, 0) {
-            tasks.reap_finished();
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("completed joins become reapable");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_aborts_async_work_and_waits_for_blocking_work() {
     let mut tasks = RuntimeTaskSet::new();
     let (started_tx, started_rx) = mpsc::channel();

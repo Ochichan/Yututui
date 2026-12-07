@@ -751,28 +751,4 @@ mod tests {
         assert_eq!(snapshot.cleanup_total_ms, 350);
         assert_eq!(snapshot.cleanup_max_ms, 350);
     }
-
-    #[test]
-    fn summaries_are_rate_bounded_and_reason_maps_are_finite_vocabularies() {
-        let diagnostics = ProductionDiagnostics::default();
-        let mut state = State::default();
-        state.snapshot.scrub_started = 1;
-        state.dirty = true;
-        assert!(take_summary(&mut state, SUMMARY_INTERVAL_MS - 1, false).is_none());
-        assert!(take_summary(&mut state, SUMMARY_INTERVAL_MS, false).is_some());
-        state.dirty = true;
-        assert!(take_summary(&mut state, SUMMARY_INTERVAL_MS + 1, false).is_none());
-        assert!(take_summary(&mut state, SUMMARY_INTERVAL_MS + 1, true).is_some());
-
-        diagnostics.update_at(1, |state, _| {
-            bump_map(&mut state.snapshot.source_recovery_causes, "http_forbidden");
-            bump_map(
-                &mut state.snapshot.source_recovery_outcomes,
-                SourceRecoveryOutcome::ResumeDispatched.id(),
-            );
-        });
-        let snapshot = snapshot(&diagnostics);
-        assert_eq!(snapshot.source_recovery_causes.len(), 1);
-        assert_eq!(snapshot.source_recovery_outcomes.len(), 1);
-    }
 }

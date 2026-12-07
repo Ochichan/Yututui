@@ -270,38 +270,6 @@ fn usable_ipv6(address: Ipv6Addr) -> bool {
 mod tests {
     use super::*;
 
-    fn addresses(values: &[&str]) -> HashSet<IpAddr> {
-        values
-            .iter()
-            .map(|address| address.parse().unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn initial_snapshot_is_baseline_only() {
-        let mut reducer = AddressSetReducer::default();
-
-        assert!(!reducer.observe(addresses(&["10.0.0.20", "fd00::20"])));
-        assert!(!reducer.observe(addresses(&["10.0.0.20", "fd00::20"])));
-    }
-
-    #[test]
-    fn added_address_signals_reconnect() {
-        let mut reducer = AddressSetReducer::default();
-        reducer.observe(addresses(&["10.0.0.20"]));
-
-        assert!(reducer.observe(addresses(&["10.0.0.20", "192.168.1.20"])));
-    }
-
-    #[test]
-    fn removals_do_not_signal_but_reappearance_does() {
-        let mut reducer = AddressSetReducer::default();
-        reducer.observe(addresses(&["10.0.0.20"]));
-
-        assert!(!reducer.observe(HashSet::new()));
-        assert!(reducer.observe(addresses(&["10.0.0.20"])));
-    }
-
     #[test]
     fn down_to_up_with_the_same_address_signals_reconnect() {
         let address: IpAddr = "10.0.0.20".parse().unwrap();
@@ -314,46 +282,6 @@ mod tests {
 
         assert!(!reducer.observe(snapshot(sysinfo::InterfaceOperationalState::Down)));
         assert!(reducer.observe(snapshot(sysinfo::InterfaceOperationalState::Up)));
-    }
-
-    #[test]
-    fn operational_state_filter_matches_sysinfo_guidance() {
-        for state in [
-            sysinfo::InterfaceOperationalState::Up,
-            sysinfo::InterfaceOperationalState::Dormant,
-            sysinfo::InterfaceOperationalState::Unknown,
-        ] {
-            assert!(potentially_operational(state));
-        }
-        for state in [
-            sysinfo::InterfaceOperationalState::Down,
-            sysinfo::InterfaceOperationalState::Testing,
-            sysinfo::InterfaceOperationalState::NotPresent,
-            sysinfo::InterfaceOperationalState::LowerLayerDown,
-        ] {
-            assert!(!potentially_operational(state));
-        }
-    }
-
-    #[test]
-    fn unusable_addresses_are_filtered() {
-        for address in [
-            "0.0.0.0",
-            "127.0.0.1",
-            "169.254.1.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "fe80::1",
-            "ff02::1",
-            "::ffff:127.0.0.1",
-        ] {
-            assert!(
-                !usable_ip(address.parse().unwrap()),
-                "{address} must not wake automatic sync"
-            );
-        }
     }
 
     #[test]

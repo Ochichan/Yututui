@@ -352,12 +352,6 @@ impl Publisher {
         }
     }
 
-    #[cfg(test)]
-    fn observe_work(&mut self, view: &CoreView<'_>) -> ProjectionWork {
-        self.observe(view);
-        self.last_projection_work
-    }
-
     pub fn should_observe(&self, state_changed: bool) -> bool {
         state_changed
             || self.last_player.is_none()

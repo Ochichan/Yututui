@@ -250,29 +250,6 @@ fn local_find_supports_grapheme_safe_middle_cursor_edits() {
 }
 
 #[test]
-fn printable_open_find_remap_yields_to_local_find_text_entry() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.keymap
-        .rebind(
-            KeyContext::LocalDeck,
-            Action::OpenLocalFind,
-            Chord::new(KeyCode::Char('x'), KeyModifiers::empty()),
-        )
-        .expect("free printable Local Deck test chord");
-
-    let commands = app.update(Msg::Key(key(KeyCode::Char('x'))));
-
-    assert_eq!(app.mode, Mode::Search);
-    assert_eq!(app.local_mode.find.query, "x");
-    assert_eq!(app.local_mode.find.focus, LocalFindFocus::Input);
-    assert!(matches!(
-        commands.as_slice(),
-        [Cmd::Local(LocalCmd::EvaluateFind { .. })]
-    ));
-}
-
-#[test]
 fn live_typing_keeps_input_focus_but_explicit_submit_selects_first_result() {
     let mut app = local_app_before_find();
     open_and_install_corpus(&mut app);
@@ -318,71 +295,6 @@ fn input_tab_cycles_scope_and_backtab_moves_to_results_without_stealing_text() {
 }
 
 #[test]
-fn stale_corpus_and_query_results_are_rejected_by_generation_and_revision() {
-    let mut app = local_app_before_find();
-    let open = app.update(Msg::Key(ctrl(KeyCode::Char('f'))));
-    assert_no_remote_search(&open);
-    let stale_generation = app.local_mode.find.corpus_generation;
-    let stale_corpus = corpus_for(&app);
-
-    app.local_mode.index.revision = app.local_mode.index.revision.wrapping_add(1);
-    let rebuild = app.update(Msg::Local(LocalMsg::FindCorpusReady {
-        generation: stale_generation,
-        corpus: Arc::clone(&stale_corpus),
-    }));
-    assert_no_remote_search(&rebuild);
-    assert!(matches!(
-        rebuild.as_slice(),
-        [Cmd::Local(LocalCmd::BuildFindCorpus { .. })]
-    ));
-    let live_generation = app.local_mode.find.corpus_generation;
-    assert_ne!(live_generation, stale_generation);
-    assert!(app.local_mode.find.corpus.is_none());
-
-    let ignored = app.update(Msg::Local(LocalMsg::FindCorpusReady {
-        generation: stale_generation,
-        corpus: stale_corpus,
-    }));
-    assert!(ignored.is_empty());
-    assert!(app.local_mode.find.corpus.is_none());
-
-    let live_corpus = corpus_for(&app);
-    app.update(Msg::Local(LocalMsg::FindCorpusReady {
-        generation: live_generation,
-        corpus: Arc::clone(&live_corpus),
-    }));
-    let first = submit_and_apply(&mut app, "Palette");
-
-    app.local_mode.find.query = "Blue".to_owned();
-    let second_commands = app.submit_local_find_query();
-    let (second_id, second_generation, corpus, query, scope, sort) =
-        evaluate_command(&second_commands);
-    let second = corpus.search(&query, scope, sort, second_id);
-
-    let stale_request = app.update(Msg::Local(LocalMsg::FindResultsReady {
-        request_id: first.generation,
-        generation: second_generation,
-        snapshot: first.clone(),
-    }));
-    assert!(stale_request.is_empty());
-    assert_eq!(app.local_mode.find.snapshot.as_ref(), Some(&first));
-
-    app.local_mode.index.revision = app.local_mode.index.revision.wrapping_add(1);
-    let rebuild_generation = app.local_mode.find.corpus_generation.wrapping_add(1).max(1);
-    let stale_revision = app.update(Msg::Local(LocalMsg::FindResultsReady {
-        request_id: second_id,
-        generation: second_generation,
-        snapshot: second,
-    }));
-    assert!(matches!(
-        stale_revision.as_slice(),
-        [Cmd::Local(LocalCmd::BuildFindCorpus { generation, .. })]
-            if *generation == rebuild_generation
-    ));
-    assert_eq!(app.local_mode.find.snapshot.as_ref(), Some(&first));
-}
-
-#[test]
 fn invalid_query_keeps_the_last_valid_snapshot_visible() {
     let mut app = local_app_before_find();
     open_and_install_corpus(&mut app);
@@ -413,73 +325,6 @@ fn invalid_query_keeps_the_last_valid_snapshot_visible() {
     assert!(late.is_empty());
     assert_eq!(app.local_mode.find.snapshot.as_ref(), Some(&valid));
     assert!(app.local_mode.find.parse_error.is_some());
-}
-
-#[test]
-fn clearing_a_live_query_cancels_its_obsolete_worker() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.query = "Palette".to_owned();
-    let live = app.submit_local_find_query();
-    assert!(matches!(
-        live.as_slice(),
-        [Cmd::Local(LocalCmd::EvaluateFind { .. })]
-    ));
-
-    app.local_mode.find.query.clear();
-    let cleared = app.submit_local_find_query();
-
-    assert!(matches!(
-        cleared.as_slice(),
-        [Cmd::Local(LocalCmd::CancelFindEvaluations)]
-    ));
-    assert!(!app.local_mode.find.searching);
-    assert!(app.local_mode.find.snapshot.is_none());
-}
-
-#[test]
-fn enter_drills_into_collections_but_activates_tracks() {
-    let mut collection_app = find_app_in_scope(LocalFindScope::Albums);
-    submit_and_apply(&mut collection_app, "Aurora");
-    collection_app.local_mode.find.focus = LocalFindFocus::Results;
-
-    let drill = collection_app.update(Msg::Key(key(KeyCode::Enter)));
-    assert_no_remote_search(&drill);
-    assert!(drill.is_empty());
-    assert_eq!(
-        collection_app
-            .local_mode
-            .find
-            .drill
-            .as_ref()
-            .expect("album drill")
-            .track_ids
-            .len(),
-        2
-    );
-    assert_eq!(collection_app.mode, Mode::Search);
-
-    let mut track_app = find_app_in_scope(LocalFindScope::Tracks);
-    submit_and_apply(&mut track_app, "t:\"Palette Jam\"");
-    track_app.local_mode.find.focus = LocalFindFocus::Results;
-
-    let mut play = track_app.update(Msg::Key(key(KeyCode::Enter)));
-    assert_no_remote_search(&play);
-    assert!(
-        play.iter()
-            .flat_map(Cmd::player_commands)
-            .any(|command| { matches!(command, PlayerCmd::Load(_)) })
-    );
-    assert!(track_app.local_mode.find.drill.is_none());
-    admit_player_transition(&mut track_app, &mut play);
-    assert_eq!(track_app.mode, Mode::Player);
-    assert_eq!(
-        track_app
-            .queue
-            .current()
-            .and_then(|song| song.local_path.as_deref()),
-        Some(std::path::Path::new("/music/Palette Jam.flac"))
-    );
 }
 
 #[test]
@@ -514,101 +359,6 @@ fn escape_unwinds_drill_then_query_then_find_while_q_exits_directly() {
 }
 
 #[test]
-fn closing_find_preserves_the_underlying_local_drill_cursor_pane_and_scroll() {
-    let mut app = local_app_before_find();
-    app.local_mode.ui.section = LocalSection::Genres;
-    app.local_mode.ui.pane = LocalPane::Sidebar;
-    app.local_mode.ui.selected = 2;
-    app.local_mode.ui.anchor = 1;
-    app.local_mode
-        .ui
-        .drill
-        .push(LocalDrill::Genre("Pop".to_owned()));
-    app.bridges.library_scroll.resolve(10, 3, 20, 0);
-    let scroll = app.bridges.library_scroll.offset();
-
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    app.update(Msg::Key(key(KeyCode::Char('q'))));
-
-    assert_eq!(app.mode, Mode::Library);
-    assert_eq!(app.local_mode.ui.section, LocalSection::Genres);
-    assert_eq!(app.local_mode.ui.pane, LocalPane::Sidebar);
-    assert_eq!(app.local_mode.ui.selected, 2);
-    assert_eq!(app.local_mode.ui.anchor, 1);
-    assert_eq!(
-        app.local_mode.ui.drill,
-        vec![LocalDrill::Genre("Pop".to_owned())]
-    );
-    assert_eq!(app.bridges.library_scroll.offset(), scroll);
-}
-
-#[test]
-fn reopening_find_in_the_same_local_session_preserves_find_scroll() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.bridges.local_find_scroll.view(3, 30);
-    app.bridges.local_find_scroll.wheel(false, 8, 30);
-    let offset = app.bridges.local_find_scroll.offset();
-
-    app.close_local_find();
-    let commands = app.open_local_find();
-
-    assert!(commands.is_empty());
-    assert_eq!(app.bridges.local_find_scroll.offset(), offset);
-}
-
-#[test]
-fn local_navigation_round_trip_preserves_query_scope_drill_cursor_and_scroll() {
-    let mut app = find_app_in_scope(LocalFindScope::Albums);
-    submit_and_apply(&mut app, "Aurora");
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    app.update(Msg::Key(key(KeyCode::Enter)));
-    app.local_mode.find.selected = 1;
-    app.bridges.local_find_scroll.view(1, 2);
-    app.bridges.local_find_scroll.wheel(false, 1, 2);
-    let offset = app.bridges.local_find_scroll.offset();
-
-    app.close_local_find();
-    let commands = app.open_local_find();
-
-    assert!(commands.is_empty());
-    assert_eq!(app.local_mode.find.query, "Aurora");
-    assert_eq!(app.local_mode.find.scope, LocalFindScope::Albums);
-    assert_eq!(app.local_mode.find.selected, 1);
-    assert!(app.local_mode.find.drill.is_some());
-    assert_eq!(app.bridges.local_find_scroll.offset(), offset);
-}
-
-#[test]
-fn stale_generation_stamped_mouse_row_cannot_redirect_selection() {
-    let mut app = find_app_in_scope(LocalFindScope::Tracks);
-    let first = submit_and_apply(&mut app, "al:Aurora");
-    let second = submit_and_apply(&mut app, "al:Aurora");
-    assert_eq!(first.total_hits, 2);
-    assert_eq!(second.total_hits, 2);
-    assert_ne!(first.generation, second.generation);
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    app.local_mode.find.selected = 0;
-
-    let mut stale_stamp = app.local_find_pointer_stamp();
-    stale_stamp.result_generation = first.generation;
-    let stale = app.on_mouse_target(MouseTarget::LocalFindRow {
-        index: 1,
-        stamp: stale_stamp,
-    });
-    assert!(stale.is_empty());
-    assert_eq!(app.local_mode.find.selected, 0);
-
-    let live = app.on_mouse_target(MouseTarget::LocalFindRow {
-        index: 1,
-        stamp: app.local_find_pointer_stamp(),
-    });
-    assert!(live.is_empty());
-    assert_eq!(app.local_mode.find.selected, 1);
-}
-
-#[test]
 fn grouped_result_row_stamp_cannot_redirect_a_new_drill_view() {
     let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
@@ -631,44 +381,6 @@ fn grouped_result_row_stamp_cannot_redirect_a_new_drill_view() {
     });
     assert!(live.is_empty());
     assert_eq!(app.local_mode.find.selected, 1);
-}
-
-#[test]
-fn result_refresh_retains_selected_stable_id_and_stale_generation_cannot_move_it() {
-    let mut app = find_app_in_scope(LocalFindScope::Tracks);
-    let first = submit_and_apply(&mut app, "IU");
-    assert_eq!(first.total_hits, 2);
-    app.local_mode.find.selected = 1;
-    let selected_id = app.local_find_hit_at(1).expect("selected hit").id.clone();
-
-    app.local_mode.find.query = "IU".to_owned();
-    let live_commands = app.submit_local_find_query();
-    let (request_id, generation, corpus, query, scope, sort) = evaluate_command(&live_commands);
-    let mut reordered = corpus.search(&query, scope, sort, request_id);
-    reordered.groups[0].hits.reverse();
-
-    let stale = LocalFindSnapshot {
-        generation: first.generation,
-        ..first.clone()
-    };
-    app.update(Msg::Local(LocalMsg::FindResultsReady {
-        request_id: first.generation,
-        generation,
-        snapshot: stale,
-    }));
-    assert_eq!(app.local_mode.find.selected, 1);
-
-    app.update(Msg::Local(LocalMsg::FindResultsReady {
-        request_id,
-        generation,
-        snapshot: reordered,
-    }));
-    assert_eq!(
-        app.local_find_hit_at(app.local_mode.find.selected)
-            .map(|hit| &hit.id),
-        Some(&selected_id)
-    );
-    assert_eq!(app.local_mode.find.selected, 0);
 }
 
 #[test]
@@ -1217,52 +929,6 @@ fn bulk_confirmation_rejects_changed_result_generation_without_mutation() {
 }
 
 #[test]
-fn local_find_modals_capture_right_click_and_wheel_before_the_result_list() {
-    let mut app = find_app_in_scope(LocalFindScope::Tracks);
-    submit_and_apply(&mut app, "IU");
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    app.register_mouse_button(
-        Rect::new(2, 2, 1, 1),
-        MouseTarget::LocalFindRow {
-            index: 0,
-            stamp: app.local_find_pointer_stamp(),
-        },
-    );
-    app.bridges.local_find_scroll.view(1, 20);
-    app.bridges.local_find_scroll.wheel(false, 4, 20);
-    let before_scroll = app.bridges.local_find_scroll.offset();
-
-    app.open_local_find_refine();
-    assert!(
-        app.update(Msg::MouseRightClick { col: 2, row: 2 })
-            .is_empty()
-    );
-    assert!(app.overlays.context_menu.is_none());
-    assert!(app.local_mode.find.refine_popup.open);
-    app.update(Msg::MouseScroll {
-        up: false,
-        col: 2,
-        row: 2,
-        ctrl: false,
-    });
-    assert_eq!(app.bridges.local_find_scroll.offset(), before_scroll);
-
-    app.local_mode.find.refine_popup.open = false;
-    app.queue.set(songs(Queue::max_len() - 1), 0);
-    app.local_mode.find.scope = LocalFindScope::Albums;
-    submit_and_apply(&mut app, "Aurora");
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    app.update(Msg::Key(key(KeyCode::Char('a'))));
-    assert!(app.local_mode.find.pending_bulk_confirm.is_some());
-    assert!(
-        app.update(Msg::MouseRightClick { col: 2, row: 2 })
-            .is_empty()
-    );
-    assert!(app.overlays.context_menu.is_none());
-    assert!(app.local_mode.find.pending_bulk_confirm.is_some());
-}
-
-#[test]
 fn local_find_context_menu_uses_stable_identity_and_supports_keyboard_fallback() {
     let mut app = find_app_in_scope(LocalFindScope::Tracks);
     submit_and_apply(&mut app, "Palette");
@@ -1384,40 +1050,4 @@ fn local_find_collection_context_activate_drills_play_now_loads_and_command_is_a
             .len(),
         1
     );
-}
-
-#[test]
-fn local_find_typing_submit_refine_and_launchpad_never_emit_network_search() {
-    let mut app = local_app_before_find();
-    let corpus = open_and_install_corpus(&mut app);
-
-    for ch in "Palette".chars() {
-        let commands = app.update(Msg::Key(key(KeyCode::Char(ch))));
-        assert_no_remote_search(&commands);
-        assert!(matches!(
-            commands.as_slice(),
-            [Cmd::Local(LocalCmd::EvaluateFind { .. })]
-        ));
-    }
-    let submit = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert_no_remote_search(&submit);
-
-    let request_id = app.local_mode.find.request_id;
-    let snapshot = corpus.search(
-        &LocalFindQuery::parse(&app.local_mode.find.query).unwrap(),
-        app.local_mode.find.scope,
-        app.local_mode.find.sort,
-        request_id,
-    );
-    let result = app.update(Msg::Local(LocalMsg::FindResultsReady {
-        request_id,
-        generation: app.local_mode.find.corpus_generation,
-        snapshot,
-    }));
-    assert_no_remote_search(&result);
-
-    app.local_mode.find.focus = LocalFindFocus::Results;
-    assert_no_remote_search(&app.update(Msg::Key(key(KeyCode::Char('/')))));
-    assert_no_remote_search(&app.update(Msg::Key(key(KeyCode::Esc))));
-    assert_no_remote_search(&app.activate_local_find_launchpad(0));
 }

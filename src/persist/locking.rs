@@ -8,35 +8,6 @@ thread_local! {
         };
 }
 
-/// Run one ordinary persistence action while observing its first real contended intent-lock
-/// attempt. Keeping the hook thread-local prevents unrelated parallel tests from consuming it.
-#[cfg(test)]
-pub(crate) fn with_intent_lock_contention_observer<T>(
-    observer: std::sync::mpsc::Sender<()>,
-    action: impl FnOnce() -> T,
-) -> T {
-    struct ResetObserver;
-
-    impl Drop for ResetObserver {
-        fn drop(&mut self) {
-            INTENT_LOCK_CONTENTION_OBSERVER.with(|slot| {
-                slot.borrow_mut().take();
-            });
-        }
-    }
-
-    INTENT_LOCK_CONTENTION_OBSERVER.with(|slot| {
-        assert!(
-            slot.borrow_mut().replace(observer).is_none(),
-            "intent-lock contention observer already installed on this test thread"
-        );
-    });
-    let reset = ResetObserver;
-    let result = action();
-    drop(reset);
-    result
-}
-
 fn observe_intent_lock_contention(observe: bool) {
     #[cfg(test)]
     if observe {

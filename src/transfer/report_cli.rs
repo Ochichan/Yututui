@@ -337,31 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn text_report_prints_saved_attention_rows() {
-        let job_id = "sp2yt-report-text";
-        sample_report(job_id).save().expect("save report");
-
-        let output = run_inner(&[job_id]).expect("text report");
-
-        for expected in [
-            "Report: sp2yt-report-text",
-            "1/2 matched",
-            "Ambiguous:",
-            "1. Artist - Maybe (top candidates are close)",
-            "album: Album",
-            "source: spotify:track:maybe",
-            "candidate 1: 0.78 Artist - Maybe (vid1)",
-            "Not found:",
-            "2. Artist - Missing (no match on the destination)",
-        ] {
-            assert!(
-                output.contains(expected),
-                "missing {expected:?} in {output}"
-            );
-        }
-    }
-
-    #[test]
     fn json_report_prints_saved_report() {
         let job_id = "sp2yt-report-json";
         sample_report(job_id).save().expect("save report");

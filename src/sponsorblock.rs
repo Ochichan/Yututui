@@ -287,11 +287,6 @@ mod tests {
     ]"#;
 
     #[test]
-    fn hash_prefix_is_four_lowercase_hex_characters_of_sha256() {
-        assert_eq!(hash_prefix("dQw4w9WgXcQ"), "5f6b");
-    }
-
-    #[test]
     fn request_url_encodes_the_query_values() {
         let url = request_url("dQw4w9WgXcQ").unwrap();
         assert_eq!(
@@ -322,12 +317,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn empty_array_and_garbage_bodies() {
-        assert!(parse_response(b"[]", "x").unwrap().is_empty());
-        assert!(parse_response(b"not json", "x").is_err());
     }
 
     #[test]

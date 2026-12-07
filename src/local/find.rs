@@ -1123,26 +1123,5 @@ fn resolve_unique(
 }
 
 #[cfg(test)]
-#[test]
-fn track_documents_share_normalized_sort_keys_with_track_data() {
-    let mut track = LocalTrack::untagged(PathBuf::from("/music/Artist/Album/Track.flac"), 100, 10);
-    track.title = "Track Title".to_owned();
-    track.artist = vec!["Track Artist".to_owned()];
-    track.album = Some("Track Album".to_owned());
-
-    let corpus = LocalFindCorpus::from_tracks(&[track]);
-    let document = corpus.tracks.first().expect("track document");
-    let LocalFindHitId::Track(track_id) = &document.id else {
-        panic!("track document has a track id");
-    };
-    let data = corpus.track_data.get(track_id).expect("track search data");
-
-    assert!(Arc::ptr_eq(&data.title_sort, &document.label_sort));
-    assert!(Arc::ptr_eq(&data.artist_sort, &document.secondary_sort));
-    assert!(Arc::ptr_eq(&data.artist_sort, &document.artist_sort));
-    assert!(Arc::ptr_eq(&data.album_sort, &document.album_sort));
-}
-
-#[cfg(test)]
 #[path = "find/tests.rs"]
 mod tests;

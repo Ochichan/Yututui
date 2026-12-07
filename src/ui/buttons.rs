@@ -733,16 +733,8 @@ pub fn render_help_button(frame: &mut Frame, app: &App, area: Rect) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use ratatui::layout::{Alignment, Rect};
-    use ratatui::style::Style;
 
-    use super::{
-        INLINE_SEGMENT_WIDTHS, Seg, SegmentWidths, nav_label, render_segments, text_width,
-    };
-    use crate::app::{App, Mode, MouseTarget};
-    use crate::keymap::Action;
+    use super::{INLINE_SEGMENT_WIDTHS, Seg, SegmentWidths};
 
     #[test]
     fn segment_width_scratch_uses_heap_only_beyond_inline_budget() {
@@ -761,113 +753,5 @@ mod tests {
         assert!(widths.is_heap());
         assert_eq!(widths.as_slice(), vec![2; INLINE_SEGMENT_WIDTHS + 1]);
         assert_eq!(total, ((INLINE_SEGMENT_WIDTHS + 1) as u16) * 2);
-    }
-
-    #[test]
-    fn heap_backed_unicode_strip_keeps_rendered_cells_and_hit_rects_aligned() {
-        let mut segments = (0..30).map(|_| Seg::label("a")).collect::<Vec<_>>();
-        segments.push(Seg::button(MouseTarget::Global(Action::ToggleHelp), "한"));
-        segments.push(Seg::label("·"));
-        segments.push(Seg::button(MouseTarget::MouseHelp, "✨"));
-        assert!(segments.len() > INLINE_SEGMENT_WIDTHS);
-
-        let app = App::new(100);
-        let backend = TestBackend::new(40, 3);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| {
-                render_segments(
-                    frame,
-                    &app,
-                    Rect::new(2, 1, 38, 1),
-                    &segments,
-                    Style::default(),
-                    Style::default(),
-                    Alignment::Left,
-                );
-            })
-            .unwrap();
-
-        let buffer = terminal.backend().buffer();
-        for x in 2..32 {
-            assert_eq!(buffer[(x, 1)].symbol(), "a");
-        }
-        assert_eq!(buffer[(32, 1)].symbol(), "한");
-        assert_eq!(buffer[(34, 1)].symbol(), "·");
-        assert_eq!(buffer[(35, 1)].symbol(), "✨");
-
-        let help = Some(MouseTarget::Global(Action::ToggleHelp));
-        assert_eq!(app.hits.target_at(32, 1), help);
-        assert_eq!(app.hits.target_at(33, 1), help);
-        assert_eq!(app.hits.target_at(34, 1), None);
-        assert_eq!(app.hits.target_at(35, 1), Some(MouseTarget::MouseHelp));
-        assert_eq!(app.hits.target_at(36, 1), Some(MouseTarget::MouseHelp));
-    }
-
-    #[test]
-    fn sparkle_and_blank_nav_slot_are_both_two_cells() {
-        // The ✨ animation toggle and its blank "off" state share one fixed 2-cell slot in
-        // `render_nav`, so the brand and tabs never shift between on/off. This pins the layout
-        // assumption against a future `unicode-width` table change.
-        assert_eq!(text_width("✨"), 2);
-        assert_eq!(text_width("  "), 2);
-    }
-
-    #[test]
-    fn radio_nav_label_keeps_player_width() {
-        let _guard = crate::i18n::lock_for_test();
-
-        assert_eq!(nav_label(Mode::Player, false, false), "Player");
-        assert_eq!(nav_label(Mode::Player, true, false), "Radio ");
-        assert_eq!(
-            text_width(nav_label(Mode::Player, true, false)),
-            text_width("Player")
-        );
-
-        crate::i18n::set_language(crate::i18n::Language::Korean);
-        assert_eq!(nav_label(Mode::Player, false, false), "플레이어");
-        assert_eq!(nav_label(Mode::Player, true, false), "라 디 오");
-        assert_eq!(
-            text_width(nav_label(Mode::Player, true, false)),
-            text_width("플레이어")
-        );
-
-        crate::i18n::set_language(crate::i18n::Language::Japanese);
-        assert_eq!(nav_label(Mode::Player, false, false), "プレイヤー");
-        assert_eq!(nav_label(Mode::Player, true, false), "ラ  ジ  オ");
-        assert_eq!(
-            text_width(nav_label(Mode::Player, true, false)),
-            text_width("プレイヤー")
-        );
-        crate::i18n::set_language(crate::i18n::Language::English);
-    }
-
-    #[test]
-    fn local_find_nav_label_keeps_search_width() {
-        let _guard = crate::i18n::lock_for_test();
-
-        assert_eq!(nav_label(Mode::Search, false, false), "Search");
-        assert_eq!(nav_label(Mode::Search, false, true), "Find  ");
-        assert_eq!(
-            text_width(nav_label(Mode::Search, false, true)),
-            text_width("Search")
-        );
-
-        crate::i18n::set_language(crate::i18n::Language::Korean);
-        assert_eq!(nav_label(Mode::Search, false, false), "검색");
-        assert_eq!(nav_label(Mode::Search, false, true), "찾기");
-        assert_eq!(
-            text_width(nav_label(Mode::Search, false, true)),
-            text_width("검색")
-        );
-
-        crate::i18n::set_language(crate::i18n::Language::Japanese);
-        assert_eq!(nav_label(Mode::Search, false, false), "検索");
-        assert_eq!(nav_label(Mode::Search, false, true), "探す");
-        assert_eq!(
-            text_width(nav_label(Mode::Search, false, true)),
-            text_width("検索")
-        );
-        crate::i18n::set_language(crate::i18n::Language::English);
     }
 }

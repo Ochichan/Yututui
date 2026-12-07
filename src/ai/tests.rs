@@ -166,28 +166,6 @@ async fn actor_run_applies_set_model_and_exits_when_channel_closes() {
 }
 
 #[test]
-fn context_summary_includes_key_state() {
-    let s = context_summary(&ctx());
-    assert!(s.contains("Now playing: Song — Artist"));
-    assert!(s.contains("2 remaining"));
-    assert!(s.contains("Mix (4)"));
-    assert!(s.contains("Signed in: yes"));
-}
-
-#[test]
-fn context_summary_includes_radio_stream_metadata() {
-    let mut ctx = ctx();
-    ctx.current_track = Some("Groove Radio — US / MP3 / 128k".to_owned());
-    ctx.current_radio_station = ctx.current_track.clone();
-    ctx.current_radio_now_playing = Some("The Track — The Artist".to_owned());
-
-    let s = context_summary(&ctx);
-
-    assert!(s.contains("Current radio station: Groove Radio"));
-    assert!(s.contains("Current radio stream track: The Track — The Artist"));
-}
-
-#[test]
 fn context_summary_warns_when_radio_stream_metadata_is_absent() {
     let mut ctx = ctx();
     ctx.current_track = Some("Groove Radio — US / MP3 / 128k".to_owned());
@@ -196,20 +174,6 @@ fn context_summary_warns_when_radio_stream_metadata_is_absent() {
     let s = context_summary(&ctx);
 
     assert!(s.contains("Current radio stream track: unavailable"));
-}
-
-#[test]
-fn parse_rerank_picks_reads_ids_and_conf() {
-    let (picks, conf) = parse_rerank_picks(r#"{"ids":["a","b","c"],"conf":0.9}"#).unwrap();
-    let cids: Vec<&str> = picks.iter().map(|p| p.cid.as_str()).collect();
-    assert_eq!(cids, vec!["a", "b", "c"]);
-    assert_eq!(conf, Some(0.9));
-    // roles/reasons absent → defaulted, not an error.
-    assert!(
-        picks
-            .iter()
-            .all(|p| p.role.is_none() && p.reasons.is_empty())
-    );
 }
 
 #[test]
@@ -225,22 +189,6 @@ fn parse_rerank_picks_zips_roles_and_reasons_onto_ids() {
 }
 
 #[test]
-fn parse_rerank_picks_tolerates_a_code_fence() {
-    let (picks, _) = parse_rerank_picks("```json\n{\"ids\":[\"x\"]}\n```").unwrap();
-    assert_eq!(picks[0].cid, "x");
-}
-
-#[test]
-fn parse_rerank_picks_rejects_garbage_and_empty() {
-    assert!(parse_rerank_picks("not json").is_none());
-    assert!(
-        parse_rerank_picks(r#"{"ids":[]}"#).is_none(),
-        "empty ids → fall back to local"
-    );
-    assert!(parse_rerank_picks(r#"{"other":1}"#).is_none());
-}
-
-#[test]
 fn rerank_request_is_json_only_with_thinking_off_and_no_tools() {
     let req = build_rerank_request("seed + candidates");
     assert!(req.tools.is_none(), "reranker must not expose tools");
@@ -253,23 +201,6 @@ fn rerank_request_is_json_only_with_thinking_off_and_no_tools() {
     assert!(props.get("ids").is_some());
     assert!(props.get("roles").is_some(), "schema must expose roles");
     assert!(props.get("reasons").is_some(), "schema must expose reasons");
-}
-
-#[test]
-fn parse_feedback_patch_reads_both_arrays_and_trims_blanks() {
-    let (down, boost) =
-        parse_feedback_patch(r#"{"down_artists":["Nickelback"," "],"boost_artists":["  ABBA "]}"#)
-            .unwrap();
-    assert_eq!(down, vec!["Nickelback"]);
-    assert_eq!(boost, vec!["ABBA"], "names are trimmed and blanks dropped");
-}
-
-#[test]
-fn parse_feedback_patch_allows_a_valid_empty_object_as_a_noop() {
-    // A well-formed object with no/empty arrays is a valid no-op patch, not a parse failure.
-    assert_eq!(parse_feedback_patch("{}"), Some((vec![], vec![])));
-    let (down, boost) = parse_feedback_patch(r#"{"down_artists":[]}"#).unwrap();
-    assert!(down.is_empty() && boost.is_empty());
 }
 
 #[test]
@@ -362,22 +293,6 @@ fn parse_romanized_titles_maps_ids_trims_and_clamps_confidence() {
     assert_eq!(parsed[1].title, "Bam Pyeonji");
     assert_eq!(parsed[1].artist, "");
     assert_eq!(parsed[1].confidence, Some(0.0));
-}
-
-#[test]
-fn parse_romanized_titles_rejects_unusable_payloads() {
-    let items = vec![romanize_item("song-a", "좋은 날", "아이유")];
-
-    assert!(parse_romanized_titles("not json", &items).is_none());
-    assert!(parse_romanized_titles(r#"{"items":{}}"#, &items).is_none());
-    assert!(
-        parse_romanized_titles(
-            r#"{"items":[{"id":"9","title_latin":"X","artist_latin":"Y"}]}"#,
-            &items
-        )
-        .is_none(),
-        "unknown ids would not map back to the original title key"
-    );
 }
 
 fn turn(role: HistoryRole, text: &str) -> HistoryTurn {

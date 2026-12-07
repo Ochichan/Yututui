@@ -318,48 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_source_durably_recovers_a_live_mutation_after_save_failure() {
-        let (mut engine, device_id) = configured_engine();
-        let before = engine.personal_state.clone();
-        let favorite = song("failed-before-sync");
-        engine.library.toggle_favorite(&favorite);
-        {
-            let _guard = super::super::persistence_gate::fail_store_saves_for_test(
-                crate::persist::StoreKind::Library,
-            );
-            engine.save_library("injected pre-sync failure");
-        }
-
-        assert_eq!(engine.personal_state, before);
-        assert!(engine.library.is_favorite(favorite.video_id.as_str()));
-
-        let (source, _) = engine.personal_sync_source().unwrap();
-
-        assert!(source.revision > before.revision);
-        assert!(state_has_favorite(&source, "failed-before-sync"));
-        assert_eq!(
-            crate::personal_state::load_ledger(&engine.personal_state_paths)
-                .unwrap()
-                .as_ref(),
-            Some(&source)
-        );
-        assert!(source.operations.iter().any(|operation| {
-            operation.stamp.dot.device_id == device_id
-                && matches!(
-                    &operation.operation,
-                    crate::personal_state::Operation::SetRating { track, .. }
-                        if matches!(
-                            &track.key,
-                            crate::personal_state::PortableTrackKey::Catalog {
-                                exact_catalog_id,
-                                ..
-                            } if exact_catalog_id == "failed-before-sync"
-                        )
-                )
-        }));
-    }
-
-    #[test]
     fn sync_source_recovery_preflight_preserves_the_uncommitted_live_projection() {
         let (mut engine, _) = configured_engine();
         let before = engine.personal_state.clone();

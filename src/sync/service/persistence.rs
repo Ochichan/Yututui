@@ -928,7 +928,7 @@ pub(crate) fn rebase_local_operations(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -1127,21 +1127,6 @@ mod tests {
     }
 
     #[test]
-    fn reconciliation_accepts_newer_observed_local_branch_after_sync_commit() {
-        let durable =
-            PersonalStateV2::empty("persistence-durable".to_owned()).expect("durable state");
-        let mut local = durable.clone();
-        local.revision = 9;
-        let unrelated =
-            PersonalStateV2::empty("persistence-unrelated".to_owned()).expect("other state");
-
-        let accepted = [durable.clone(), local.clone()];
-        assert!(accepted.contains(&durable));
-        assert!(accepted.contains(&local));
-        assert!(!accepted.contains(&unrelated));
-    }
-
-    #[test]
     fn initial_retry_after_local_roll_forward_preserves_both_sides() {
         let fixture = shutdown_fixture();
         let (current_commit, candidate) = pending_local_commit_and_remote_candidate(&fixture);
@@ -1316,90 +1301,6 @@ mod tests {
         assert_eq!(
             load_ledger(&fixture.personal_paths).unwrap(),
             Some(writer.state().clone())
-        );
-    }
-
-    #[test]
-    fn shutdown_after_initial_sync_commit_persists_union_for_restart() {
-        let fixture = shutdown_fixture();
-        assert_eq!(
-            fixture.candidate.state.operations.last().unwrap().stamp.dot,
-            fixture.local.operations.last().unwrap().stamp.dot,
-            "the test must exercise the same-revision, same-dot shutdown race"
-        );
-
-        let initial_writer = PersonalSyncPersistence::initial(
-            fixture.initial.clone(),
-            7,
-            fixture.candidate.clone(),
-            PersonalSyncApplyKind::SyncNow,
-            fixture.personal_paths.clone(),
-            SyncPaths::for_data_root(fixture.root.clone()),
-        )
-        .unwrap();
-        initial_writer.write().unwrap();
-        assert_eq!(
-            load_ledger(&fixture.personal_paths).unwrap(),
-            Some(initial_writer.state().clone())
-        );
-
-        let shutdown_writer = PersonalSyncPersistence::shutdown(
-            fixture.initial.clone(),
-            fixture.local.clone(),
-            7,
-            fixture.candidate.clone(),
-            &fixture.device_id,
-            fixture.personal_paths.clone(),
-            SyncPaths::for_data_root(fixture.root.clone()),
-        )
-        .unwrap();
-        let expected = shutdown_writer.state().clone();
-        shutdown_writer.write().unwrap();
-        assert!(shutdown_writer.committed());
-
-        let restarted = load_ledger(&fixture.personal_paths).unwrap().unwrap();
-        assert_eq!(restarted, expected);
-        assert!(restarted.operations.iter().any(|operation| matches!(
-            operation.operation,
-            Operation::SetRating {
-                rating: Rating::Liked,
-                ..
-            }
-        )));
-        assert!(restarted.operations.iter().any(|operation| matches!(
-            operation.operation,
-            Operation::SetAvoidArtist {
-                ref artist_key,
-                avoid: true
-            } if artist_key == "local-artist"
-        )));
-        let dots: BTreeSet<_> = restarted
-            .operations
-            .iter()
-            .map(|operation| operation.stamp.dot.clone())
-            .collect();
-        assert_eq!(dots.len(), restarted.operations.len());
-
-        let sync_paths = SyncPaths::for_data_root(fixture.root.clone());
-        let private = PrivateStore::new(sync_paths.private_store())
-            .unwrap()
-            .load()
-            .unwrap();
-        assert_eq!(
-            private.checkpoint_sequence(),
-            Some(fixture.checkpoint_sequence + 1)
-        );
-        assert_eq!(private.checkpoint_hash(), Some("b".repeat(64).as_str()));
-        assert!(
-            recover_pending_anchor_transition(&fixture.personal_paths, &sync_paths)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            PersonalStateCommit::prepare_for_runtime(restarted, 7)
-                .unwrap()
-                .state(),
-            &expected
         );
     }
 

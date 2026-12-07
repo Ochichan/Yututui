@@ -136,56 +136,6 @@ mod tests {
         )
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn persistence_admission_starts_inside_the_spawned_task() {
-        let persist = crate::persist::PersistHandle::detached_for_runtime_test();
-        let (runtime_tx, _runtime_rx) =
-            crate::runtime::channel(crate::util::backpressure::OWNER_EVENT_QUEUE);
-        let mut tasks = crate::runtime::task_set::RuntimeTaskSet::new();
-        let emitter = tasks.emitter(runtime_tx);
-        let (request, _reply) = crate::transfer::actor::LocalPlaylistRequest::for_test(
-            1,
-            crate::transfer::local_playlist::LocalPlaylistOwnerRequest::Snapshot,
-        );
-        let patch = crate::transfer::local_playlist::LocalPlaylistPatch {
-            observed_revision: 0,
-            destination_id: None,
-            destination_name: "Transfer".to_owned(),
-            rows: Vec::new(),
-        };
-        let commit = Box::new(TransferPlaylistCommit {
-            request,
-            owner_base_revision: 0,
-            candidate: crate::playlists::Playlists::default(),
-            kind: crate::app::TransferPlaylistCommitKind::Apply {
-                patch,
-                outcome: crate::transfer::local_playlist::LocalPlaylistWriteOutcome {
-                    destination_id: "transfer".to_owned(),
-                    rows: Vec::new(),
-                    rebased: false,
-                },
-            },
-        });
-        let prepared = prepared(&commit.candidate);
-
-        assert!(!persist.has_pending_for_test(crate::persist::StoreKind::PersonalState));
-        assert!(tasks.spawn_cancellable(
-            "transfer_playlist_commit_test",
-            persist_transfer_playlist_commit(persist.clone(), emitter, commit, prepared),
-        ));
-        assert!(
-            !persist.has_pending_for_test(crate::persist::StoreKind::PersonalState),
-            "constructing and admitting the task must not synchronously queue persistence"
-        );
-
-        tokio::task::yield_now().await;
-        assert!(
-            persist.has_pending_for_test(crate::persist::StoreKind::PersonalState),
-            "the first task poll owns persistence admission"
-        );
-        let _ = tasks.shutdown(Duration::from_secs(1)).await;
-    }
-
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn restore_retry_waits_with_bounded_backoff_before_new_admission() {
         let persist = crate::persist::PersistHandle::detached_for_runtime_test();

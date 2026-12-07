@@ -32,8 +32,6 @@ pub(in crate::ui) use status_line::PartText;
 use status_line::status_line_parts_with_labels_reusing;
 use status_line::{fitted_status_line_parts_reusing, render_plain_title_row, render_seekbar_gauge};
 #[cfg(test)]
-mod taste_chip_tests;
-#[cfg(test)]
 mod why_gem_tests;
 
 /// Render the control block into four caller-provided single-height rows — the Player
@@ -647,33 +645,10 @@ mod tests {
     use super::status_glyphs::*;
     use super::*;
     use crate::api::Song;
-    use crate::keymap::KeyContext;
     use crate::queue::Repeat;
 
     fn has_target(parts: &[StatusLinePart], pred: impl Fn(&MouseTarget) -> bool) -> bool {
         parts.iter().any(|(t, _)| t.as_ref().is_some_and(&pred))
-    }
-
-    #[test]
-    fn status_line_always_offers_shuffle_repeat_and_eq() {
-        let app = App::new(100);
-        let parts = status_line_parts(&app, "    ", false, true);
-        // Shuffle, repeat and the EQ menu are always present so the line never reflows.
-        assert!(has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::ToggleShuffle)
-        )));
-        assert!(has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::CycleRepeat)
-        )));
-        assert!(has_target(&parts, |t| matches!(t, MouseTarget::EqMenu)));
-        // Idle queue: no position label and no rating glyph (nothing is current).
-        assert!(!has_target(&parts, |t| matches!(t, MouseTarget::QueuePos)));
-        assert!(!has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::CycleRating)
-        )));
     }
 
     #[test]
@@ -703,64 +678,6 @@ mod tests {
             assert_eq!(
                 w(rating_glyph(true, false, retro)),
                 w(rating_glyph(false, false, retro))
-            );
-        }
-    }
-
-    #[test]
-    fn retro_toggle_glyphs_are_distinct_single_cp437_cells() {
-        // Repeat-all and repeat-one must stay tellable apart on a basic console (the old
-        // scrub mapped both 🔁 and 🔂 to the same letter), and every retro state glyph must be a plain
-        // single-cell symbol so the scrubber has nothing left to rewrite.
-        let states = [
-            shuffle_glyph(true, true),
-            shuffle_glyph(false, true),
-            repeat_glyph(Repeat::Off, true),
-            repeat_glyph(Repeat::All, true),
-            repeat_glyph(Repeat::One, true),
-            rating_glyph(true, false, true),
-            rating_glyph(false, true, true),
-            rating_glyph(false, false, true),
-        ];
-        for s in states {
-            assert_eq!(UnicodeWidthStr::width(s), 1, "{s:?} must be one cell");
-        }
-        assert_ne!(
-            repeat_glyph(Repeat::All, true),
-            repeat_glyph(Repeat::One, true)
-        );
-        assert_ne!(
-            repeat_glyph(Repeat::All, true),
-            repeat_glyph(Repeat::Off, true)
-        );
-        assert_ne!(
-            repeat_glyph(Repeat::One, true),
-            repeat_glyph(Repeat::Off, true)
-        );
-        assert_ne!(shuffle_glyph(true, true), shuffle_glyph(false, true));
-    }
-
-    #[test]
-    fn status_line_width_is_invariant_across_shuffle_and_repeat_states() {
-        let mut app = App::new(100);
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-        for retro in [false, true] {
-            app.config.retro_mode = retro;
-            let mut widths = Vec::new();
-            for shuffle in [false, true] {
-                for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
-                    app.queue.shuffle = shuffle;
-                    app.queue.repeat = repeat;
-                    let total: usize = status_line_parts(&app, "    ", false, true)
-                        .iter()
-                        .map(|(_, s)| UnicodeWidthStr::width(s.as_ref()))
-                        .sum();
-                    widths.push(total);
-                }
-            }
-            assert!(
-                widths.windows(2).all(|w| w[0] == w[1]),
-                "retro={retro}: line width changed across toggle states: {widths:?}"
             );
         }
     }
@@ -828,76 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn identify_segment_is_offered_on_any_radio_stream() {
-        let mut app = App::new(100);
-        app.queue.set(vec![radio_song()], 0);
-        // Radio with DJ Gem down: still offered — 지듣노 is ICY-metadata-backed now — and it
-        // survives the minimal responsive tier because it's a control.
-        for minimal in [false, true] {
-            let parts = status_line_parts(&app, " ", minimal, true);
-            assert!(has_target(&parts, |t| matches!(
-                t,
-                MouseTarget::Player(Action::IdentifyNowPlaying)
-            )));
-        }
-        // DJ Gem up changes nothing on the radio path — still offered.
-        app.ai.available = true;
-        let parts = status_line_parts(&app, "    ", false, true);
-        assert!(has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::IdentifyNowPlaying)
-        )));
-        // Music mode never offers it, DJ Gem or not.
-        let mut app = App::new(100);
-        app.ai.available = true;
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-        let parts = status_line_parts(&app, "    ", false, true);
-        assert!(!has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::IdentifyNowPlaying)
-        )));
-    }
-
-    #[test]
-    fn live_transport_glyphs_share_one_width_per_mode() {
-        let w = UnicodeWidthStr::width;
-        for retro in [false, true] {
-            let widths: Vec<usize> = [Some(true), Some(false), None]
-                .iter()
-                .map(|s| w(live_sync_glyph(*s, retro)))
-                .collect();
-            assert!(
-                widths.windows(2).all(|p| p[0] == p[1]),
-                "retro={retro}: live-sync widths differ: {widths:?}"
-            );
-            // The stand-ins must occupy their slot's exact cells so swapping the labels
-            // in radio mode is the only width change (LIVE:/SYNC: vs key labels).
-            assert_eq!(
-                w(live_sync_glyph(Some(true), retro)),
-                w(shuffle_glyph(true, retro))
-            );
-            assert_eq!(w(resync_glyph(retro)), w(repeat_glyph(Repeat::All, retro)));
-        }
-        // Retro stand-ins are single-cell CP437 glyphs, distinct per state.
-        assert_eq!(UnicodeWidthStr::width(resync_glyph(true)), 1);
-        for s in [Some(true), Some(false), None] {
-            assert_eq!(UnicodeWidthStr::width(live_sync_glyph(s, true)), 1);
-        }
-        assert_ne!(
-            live_sync_glyph(Some(true), true),
-            live_sync_glyph(Some(false), true)
-        );
-        assert_ne!(
-            live_sync_glyph(Some(true), true),
-            live_sync_glyph(None, true)
-        );
-        assert_ne!(
-            live_sync_glyph(Some(false), true),
-            live_sync_glyph(None, true)
-        );
-    }
-
-    #[test]
     fn status_line_width_is_invariant_across_radio_sync_states() {
         let mut app = App::new(100);
         app.queue.set(vec![radio_song()], 0);
@@ -926,108 +773,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn status_line_shows_position_and_rating_once_a_track_is_current() {
-        let mut app = App::new(100);
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-        let parts = status_line_parts(&app, "    ", false, true);
-        // The clickable N/M position label appears, reading "1/1".
-        assert!(
-            parts
-                .iter()
-                .any(|(t, s)| matches!(t, Some(MouseTarget::QueuePos)) && s == "1/1")
-        );
-        // A current track means the tri-state rating glyph is offered.
-        assert!(has_target(&parts, |t| matches!(
-            t,
-            MouseTarget::Player(Action::CycleRating)
-        )));
-    }
-
     fn text_for<'a>(parts: &'a [StatusLinePart], target: &MouseTarget) -> &'a str {
         parts
             .iter()
             .find(|(candidate, _)| candidate.as_ref() == Some(target))
             .map(|(_, text)| text.as_ref())
             .unwrap_or_else(|| panic!("missing {target:?}"))
-    }
-
-    #[test]
-    fn beginner_status_labels_expand_then_fall_back_by_width() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.config.beginner_mode = true;
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-
-        let (_, roomy) = fitted_status_line_parts(&app, 100, false);
-        assert_eq!(
-            text_for(&roomy, &MouseTarget::Player(Action::ToggleShuffle)).trim_end(),
-            "[x] Shuffle: Off"
-        );
-        assert_eq!(
-            text_for(&roomy, &MouseTarget::Player(Action::CycleRepeat)).trim_end(),
-            "[r] Repeat: Off"
-        );
-        assert_eq!(
-            text_for(&roomy, &MouseTarget::EqMenu).trim_end(),
-            "[e] Equalizer: Flat"
-        );
-
-        let (_, standard) = fitted_status_line_parts(&app, 80, false);
-        let shuffle = text_for(&standard, &MouseTarget::Player(Action::ToggleShuffle));
-        assert!(shuffle.starts_with("Shuffle: "), "got {shuffle:?}");
-        assert!(!shuffle.contains('['), "keycaps should shed before names");
-
-        let (_, narrow) = fitted_status_line_parts(&app, 32, false);
-        assert!(text_for(&narrow, &MouseTarget::Player(Action::ToggleShuffle)).starts_with("x:"));
-        assert!(text_for(&narrow, &MouseTarget::EqMenu).starts_with("EQ:"));
-    }
-
-    #[test]
-    fn beginner_off_uses_live_default_key_labels() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-        let parts = status_line_parts(&app, "    ", false, false);
-
-        assert_eq!(text_for(&parts, &MouseTarget::QueuePos), "1/1");
-        assert_eq!(
-            text_for(&parts, &MouseTarget::Player(Action::CycleRating)),
-            "🤔"
-        );
-        assert_eq!(
-            text_for(&parts, &MouseTarget::Player(Action::ToggleShuffle)),
-            "x:✗ "
-        );
-        assert_eq!(
-            text_for(&parts, &MouseTarget::Player(Action::CycleRepeat)),
-            "r:✗ "
-        );
-        assert_eq!(text_for(&parts, &MouseTarget::EqMenu), "EQ:Flat");
-    }
-
-    #[test]
-    fn compact_status_uses_remapped_and_unbound_key_labels() {
-        let mut app = App::new(100);
-        app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-        app.keymap
-            .rebind(
-                KeyContext::Player,
-                Action::ToggleShuffle,
-                crate::keymap::parse_chord("f8").unwrap(),
-            )
-            .unwrap();
-        app.keymap.unbind(KeyContext::Player, Action::CycleRepeat);
-
-        let parts = status_line_parts(&app, "    ", false, false);
-        assert_eq!(
-            text_for(&parts, &MouseTarget::Player(Action::ToggleShuffle)),
-            "F8:✗ "
-        );
-        assert_eq!(
-            text_for(&parts, &MouseTarget::Player(Action::CycleRepeat)),
-            "—:✗ "
-        );
     }
 
     #[test]

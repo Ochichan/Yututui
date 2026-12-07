@@ -132,19 +132,6 @@ impl PersistHandle {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn seal_with_snapshots_after_check_and_hook_for_test<I>(
-        &self,
-        snapshots: I,
-        mutation_allowed: std::io::Result<()>,
-        after_seal: impl FnOnce(),
-    ) -> Result<(), crate::util::delivery::DeliveryError>
-    where
-        I: IntoIterator<Item = Snapshot>,
-    {
-        self.seal_with_snapshots_after_check_and_hook(snapshots, mutation_allowed, after_seal)
-    }
-
     /// Make deletion the latest pending romanize-cache operation. The shared slot is
     /// independent of the bounded control queue, so a saturated queue cannot lose the
     /// intent; a later [`Self::flush`] only acknowledges after the actor applies it.

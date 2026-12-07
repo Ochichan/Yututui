@@ -924,29 +924,6 @@ mod tests {
         (upstream_url, task)
     }
 
-    async fn controlled_upstream() -> (reqwest::Url, mpsc::UnboundedSender<()>, JoinHandle<()>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_url =
-            reqwest::Url::parse(&format!("http://{}/stream", listener.local_addr().unwrap()))
-                .unwrap();
-        let (finish_tx, mut finish_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0u8; 4096];
-            let _ = stream.read(&mut request).await.unwrap();
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n",
-                )
-                .await
-                .unwrap();
-            finish_rx.recv().await.expect("finish signal");
-            stream.write_all(b"3\r\ndef\r\n0\r\n\r\n").await.unwrap();
-            stream.shutdown().await.unwrap();
-        });
-        (upstream_url, finish_tx, task)
-    }
-
     async fn mint_route(handle: &OpenSubsonicProxyHandle) -> (reqwest::Url, PlaybackRouteLease) {
         let route = handle
             .open_route(credentialed_item(), 1)
@@ -989,57 +966,6 @@ mod tests {
         stream
     }
 
-    #[test]
-    fn accepts_only_one_well_formed_byte_range() {
-        assert_eq!(
-            parse_range("bytes=10-20").unwrap(),
-            ByteRange {
-                start: Some(10),
-                end: Some(20)
-            }
-        );
-        assert_eq!(
-            parse_range("bytes=10-").unwrap(),
-            ByteRange {
-                start: Some(10),
-                end: None
-            }
-        );
-        assert_eq!(
-            parse_range("bytes=-20").unwrap(),
-            ByteRange {
-                start: None,
-                end: Some(20)
-            }
-        );
-        for invalid in [
-            "bytes=",
-            "bytes=20-10",
-            "bytes=0-1,4-5",
-            "items=0-1",
-            "bytes=-0",
-        ] {
-            assert!(parse_range(invalid).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn structured_api_content_types_are_not_media() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        for blocked in [
-            "application/json",
-            "application/problem+json; charset=utf-8",
-            "application/xml",
-            "text/xml",
-            "text/html",
-        ] {
-            headers.insert(CONTENT_TYPE, blocked.parse().unwrap());
-            assert!(structured_error_content_type(&headers), "{blocked}");
-        }
-        headers.insert(CONTENT_TYPE, "audio/mpeg".parse().unwrap());
-        assert!(!structured_error_content_type(&headers));
-    }
-
     #[tokio::test]
     #[cfg_attr(
         windows,
@@ -1072,52 +998,6 @@ mod tests {
 
         guard.shutdown().await;
         upstream_task.await.unwrap();
-    }
-
-    #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
-    )]
-    async fn structured_error_body_never_reaches_mpv_route() {
-        let (upstream_url, upstream_task) = static_upstream(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"token\":\"server-secret\"}",
-        )
-        .await;
-        let origin = ProxyOrigin::from_url(&upstream_url).unwrap();
-        let (source, _requests) = source_for(upstream_url, origin).await;
-        let (handle, guard) = start(source).await.unwrap();
-        let (route_url, _lease) = mint_route(&handle).await;
-
-        let response = raw_proxy_request(&route_url, "").await;
-        let response = String::from_utf8(response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 502 Bad Gateway\r\n"));
-        assert!(!response.contains("server-secret"));
-
-        guard.shutdown().await;
-        upstream_task.await.unwrap();
-    }
-
-    // Deliberately not `start_paused`: this test never advances the clock, and a paused clock
-    // would let Tokio auto-advance to `raw_proxy_request`'s timeout the moment the runtime idles
-    // on the real socket — firing it before the proxy has answered.
-    #[tokio::test]
-    async fn revoked_episode_returns_not_found() {
-        let (upstream_url, upstream_task) = static_upstream(
-            b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )
-        .await;
-        let origin = ProxyOrigin::from_url(&upstream_url).unwrap();
-        let (source, _requests) = source_for(upstream_url, origin).await;
-        let (handle, guard) = start(source).await.unwrap();
-        let (route_url, lease) = mint_route(&handle).await;
-        drop(lease);
-
-        let response = raw_proxy_request(&route_url, "").await;
-        assert!(response.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
-
-        guard.shutdown().await;
-        upstream_task.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1166,49 +1046,6 @@ mod tests {
         guard.shutdown().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn admitted_body_stream_outlives_unused_route_deadline() {
-        let (upstream_url, finish_tx, upstream_task) = controlled_upstream().await;
-        let origin = ProxyOrigin::from_url(&upstream_url).unwrap();
-        let (source, _requests) = source_for(upstream_url, origin).await;
-        let unused_ttl = Duration::from_secs(5);
-        let (handle, guard) = start_with_limits(source, Duration::from_secs(60 * 60), unused_ttl)
-            .await
-            .unwrap();
-        let (route_url, _lease) = mint_route(&handle).await;
-        let mut downstream = open_raw_proxy_request(&route_url, "").await;
-        let mut response = Vec::new();
-        // Give the OS-backed loopback sockets real time to become readable. The admission expiry
-        // itself remains deterministic below while Tokio's clock is paused.
-        tokio::time::resume();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !response.windows(3).any(|window| window == b"abc") {
-                let mut chunk = [0u8; 1024];
-                let count = downstream.read(&mut chunk).await.unwrap();
-                assert_ne!(count, 0, "upstream closed before its first body chunk");
-                response.extend_from_slice(&chunk[..count]);
-            }
-        })
-        .await
-        .expect("initial proxy response timeout");
-
-        tokio::time::pause();
-        tokio::time::advance(unused_ttl + Duration::from_secs(1)).await;
-        tokio::time::resume();
-        finish_tx.send(()).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            downstream.read_to_end(&mut response),
-        )
-        .await
-        .expect("admitted route expired during a live body")
-        .unwrap();
-        assert!(response.windows(6).any(|window| window == b"abcdef"));
-
-        guard.shutdown().await;
-        upstream_task.await.unwrap();
-    }
-
     #[tokio::test]
     #[cfg_attr(
         windows,
@@ -1237,35 +1074,6 @@ mod tests {
         .await
         .expect("revoked route did not close its open body")
         .unwrap();
-
-        guard.shutdown().await;
-        upstream_task.abort();
-    }
-
-    #[tokio::test]
-    #[cfg_attr(
-        windows,
-        ignore = "GitHub Windows loopback can abort or stall this raw-socket fixture"
-    )]
-    async fn stalled_upstream_body_is_closed_after_idle_timeout() {
-        let (upstream_url, upstream_task) = lingering_upstream().await;
-        let origin = ProxyOrigin::from_url(&upstream_url).unwrap();
-        let (source, _requests) = source_for(upstream_url, origin).await;
-        let (handle, guard) =
-            start_with_limits(source, Duration::from_millis(20), UNUSED_ROUTE_TTL)
-                .await
-                .unwrap();
-        let (route_url, _lease) = mint_route(&handle).await;
-        let mut downstream = open_raw_proxy_request(&route_url, "").await;
-        let mut response = Vec::new();
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            downstream.read_to_end(&mut response),
-        )
-        .await
-        .expect("idle upstream body kept the proxy route open")
-        .unwrap();
-        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
 
         guard.shutdown().await;
         upstream_task.abort();

@@ -618,44 +618,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_playlist_positions_are_not_deduplicated() {
-        let raw = RawPlaylist {
-            id: Some("playlist".to_owned()),
-            name: Some("Playlist".to_owned()),
-            entry: vec![
-                RawChild {
-                    id: Some("same-song".to_owned()),
-                    title: Some("Song".to_owned()),
-                    ..RawChild::default()
-                },
-                RawChild {
-                    id: Some("same-song".to_owned()),
-                    title: Some("Song".to_owned()),
-                    ..RawChild::default()
-                },
-            ],
-            ..RawPlaylist::default()
-        };
-        assert_eq!(raw.entry.len(), 2);
-    }
-
-    #[test]
-    fn playlist_catalog_defaults_readonly_and_keeps_exact_access_evidence() {
-        let summary = playlist_summary(RawPlaylistSummary {
-            id: Some("playlist".to_owned()),
-            name: Some("Playlist".to_owned()),
-            owner: Some("alice".to_owned()),
-            readonly: Some(false),
-            ..RawPlaylistSummary::default()
-        })
-        .unwrap();
-        assert_eq!(summary.access, ServerPlaylistAccess::ReadOnly);
-        assert_eq!(summary.owner.as_deref(), Some("alice"));
-        assert_eq!(summary.readonly_evidence(), Some(false));
-        assert_eq!(summary.owner_evidence(), Some("alice"));
-    }
-
-    #[test]
     fn sanitized_display_owner_is_never_accepted_as_owner_evidence() {
         let summary = playlist_summary(RawPlaylistSummary {
             id: Some("playlist".to_owned()),

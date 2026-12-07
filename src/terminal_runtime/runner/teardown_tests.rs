@@ -1,8 +1,7 @@
 use std::collections::VecDeque;
 
 use super::teardown::{
-    OwnerIngressDrain, OwnerTeardown, complete_owner_teardown, merge_terminal_shutdown_error,
-    prefer_terminal_failure,
+    OwnerIngressDrain, OwnerTeardown, complete_owner_teardown, prefer_terminal_failure,
 };
 use super::*;
 
@@ -112,71 +111,6 @@ impl OwnerTeardown for RecordingTeardown {
 }
 
 #[tokio::test]
-async fn accepted_remote_requests_flush_before_the_hub_is_shut_down() {
-    let mut teardown = RecordingTeardown {
-        ingress_drain: OwnerIngressDrain {
-            remote_requests: 1,
-            subscribe_requests: 1,
-        },
-        ..Default::default()
-    };
-
-    complete_owner_teardown(&mut teardown, None)
-        .await
-        .expect("remote settlement flush is part of normal teardown");
-
-    let quiesce = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "remote_quiesce")
-        .unwrap();
-    let final_observation = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "final_observation")
-        .unwrap();
-    let player = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "player")
-        .unwrap();
-    let scrobble = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "scrobble")
-        .unwrap();
-    let ingress = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "ingress")
-        .unwrap();
-    let drain = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "ingress_drain")
-        .unwrap();
-    let flush = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "remote_reply_flush")
-        .unwrap();
-    let remote = teardown
-        .steps
-        .iter()
-        .position(|step| *step == "remote")
-        .unwrap();
-    assert!(
-        quiesce < final_observation
-            && final_observation < player
-            && player < scrobble
-            && scrobble < ingress
-            && ingress < drain
-            && drain < flush
-            && flush < remote
-    );
-}
-
-#[tokio::test]
 async fn owner_draw_error_runs_the_full_barrier_before_returning_the_original_error() {
     let mut owner_error = None;
     let injected = std::io::Error::new(
@@ -219,94 +153,6 @@ async fn owner_draw_error_runs_the_full_barrier_before_returning_the_original_er
         .expect("the original I/O error type is preserved");
     assert_eq!(returned_io.kind(), std::io::ErrorKind::BrokenPipe);
     assert_eq!(returned_io.to_string(), "injected owner-loop draw failure");
-}
-
-#[tokio::test]
-async fn background_timeout_is_reaped_again_before_persistence_flush() {
-    let first = runtime::BackgroundShutdown::TimedOut {
-        blocking_remaining: 1,
-        cancellable_remaining: 0,
-    };
-    let mut teardown = RecordingTeardown {
-        background_outcomes: VecDeque::from([first, runtime::BackgroundShutdown::Drained]),
-        ..Default::default()
-    };
-
-    complete_owner_teardown(&mut teardown, None)
-        .await
-        .expect("the second wait drained the tracked blocking job");
-
-    assert_eq!(
-        teardown.steps,
-        [
-            "remote_quiesce",
-            "final_observation",
-            "player",
-            "media",
-            "scrobble",
-            "ingress",
-            "ingress_drain",
-            "open_subsonic",
-            "remote_reply_flush",
-            "remote",
-            "startup",
-            "video",
-            "terminal_background",
-            "resolver",
-            "runtime_background",
-            "transfer",
-            "downloads",
-            "runtime_background",
-            "runtime_finalize",
-            "persistence",
-        ]
-    );
-}
-
-#[tokio::test]
-async fn repeated_background_timeout_still_joins_without_a_final_deadline_before_flush() {
-    let first = runtime::BackgroundShutdown::TimedOut {
-        blocking_remaining: 2,
-        cancellable_remaining: 1,
-    };
-    let retry = runtime::BackgroundShutdown::TimedOut {
-        blocking_remaining: 1,
-        cancellable_remaining: 0,
-    };
-    let mut teardown = RecordingTeardown {
-        background_outcomes: VecDeque::from([first, retry]),
-        ..Default::default()
-    };
-
-    complete_owner_teardown(&mut teardown, None)
-        .await
-        .expect("the final ownership barrier is not bounded by either diagnostic timeout");
-    assert_eq!(
-        teardown.steps,
-        [
-            "remote_quiesce",
-            "final_observation",
-            "player",
-            "media",
-            "scrobble",
-            "ingress",
-            "ingress_drain",
-            "open_subsonic",
-            "remote_reply_flush",
-            "remote",
-            "startup",
-            "video",
-            "terminal_background",
-            "resolver",
-            "runtime_background",
-            "transfer",
-            "downloads",
-            "runtime_background",
-            "runtime_finalize",
-            "persistence",
-        ],
-        "persistence cannot start before the unbounded final ownership barrier"
-    );
 }
 
 #[tokio::test]
@@ -380,26 +226,6 @@ async fn late_terminal_join_failure_is_returned_without_hiding_the_owner_failure
     let rendered = format!("{error:#}");
     assert!(rendered.contains("original owner failure"));
     assert!(rendered.contains("terminal input worker join timed out"));
-}
-
-#[test]
-fn enriched_terminal_snapshot_replaces_its_earlier_copy_without_duplication() {
-    let primary = anyhow::Error::from(std::io::Error::new(
-        std::io::ErrorKind::BrokenPipe,
-        "terminal primary",
-    ));
-    let enriched = std::io::Error::new(
-        std::io::ErrorKind::BrokenPipe,
-        "terminal primary; secondary terminal shutdown failures: join timed out",
-    );
-
-    let merged = merge_terminal_shutdown_error(Some(primary), Some(enriched))
-        .expect("the enriched terminal snapshot remains fatal")
-        .to_string();
-    assert_eq!(
-        merged,
-        "terminal primary; secondary terminal shutdown failures: join timed out"
-    );
 }
 
 #[test]

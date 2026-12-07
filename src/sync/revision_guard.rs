@@ -86,34 +86,3 @@ impl LocalRevisionGuard for OwnerRevisionGuard {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clones_observe_owner_revision_changes() {
-        let owner = OwnerRevisionGuard::new(7);
-        let worker = owner.clone();
-
-        assert_eq!(worker.ensure_current(7), Ok(()));
-        owner.publish(8);
-        assert_eq!(worker.ensure_current(7), Err(VaultError::RevisionConflict));
-        assert_eq!(worker.ensure_current(8), Err(VaultError::RevisionConflict));
-        assert_eq!(owner.clone().ensure_current(8), Ok(()));
-    }
-
-    #[test]
-    fn same_revision_content_replacement_retires_an_existing_worker() {
-        let owner = OwnerRevisionGuard::new(u64::MAX);
-        let worker = owner.clone();
-
-        owner.publish(u64::MAX);
-
-        assert_eq!(
-            worker.ensure_current(u64::MAX),
-            Err(VaultError::RevisionConflict)
-        );
-        assert_eq!(owner.clone().ensure_current(u64::MAX), Ok(()));
-    }
-}

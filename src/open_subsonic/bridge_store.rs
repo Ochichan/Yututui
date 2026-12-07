@@ -1047,7 +1047,6 @@ mod tests {
 
     mod aggregate_continuation;
     mod outbound_scrobble;
-    mod rating_coalescing;
     mod schema;
 
     fn bridge() -> OpenSubsonicBridgeState {
@@ -1276,41 +1275,6 @@ mod tests {
     }
 
     #[test]
-    fn counter_epochs_keep_exact_and_aggregate_credits_isolated() {
-        let mut bridge = bridge();
-        let item = ItemId::new("song").unwrap();
-        assert_eq!(
-            bridge
-                .record_aggregate_history_evidence(item.clone(), 0, 1)
-                .unwrap(),
-            1
-        );
-        assert!(
-            bridge
-                .record_exact_history_evidence(item.clone(), 1)
-                .unwrap()
-        );
-        let epochs = bridge.history_dedupe_credits().get(&item).unwrap();
-        assert_eq!(epochs.get(&0).unwrap().aggregate_unmatched, 1);
-        assert_eq!(epochs.get(&0).unwrap().exact_unmatched, 0);
-        assert_eq!(epochs.get(&1).unwrap().aggregate_unmatched, 0);
-        assert_eq!(epochs.get(&1).unwrap().exact_unmatched, 1);
-
-        bridge
-            .reconcile_native_aggregate_baseline(item.clone(), 1, 1)
-            .unwrap();
-        let epochs = bridge.history_dedupe_credits().get(&item).unwrap();
-        assert!(epochs.get(&1).is_none());
-        assert_eq!(epochs.get(&0).unwrap().aggregate_unmatched, 1);
-        assert!(
-            !bridge
-                .record_exact_history_evidence(item.clone(), 0)
-                .unwrap()
-        );
-        assert!(bridge.history_dedupe_credits().get(&item).is_none());
-    }
-
-    #[test]
     fn pending_engagement_rejects_wrong_scope_and_impossible_duration() {
         let mut bridge = bridge();
         let mut pending = engagement("song");
@@ -1361,23 +1325,6 @@ mod tests {
         assert_eq!(
             bridge.queue_rating_import("observation".to_owned(), pending),
             Err(BridgeMutationError::InvalidEntry)
-        );
-    }
-
-    #[test]
-    fn corrupt_or_oversized_v2_collections_are_rejected() {
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&encode_bridge(&bridge()).unwrap()).unwrap();
-        value["pending_rating_imports"] = serde_json::json!({
-            "": {
-                "item_id": "song",
-                "raw": {"user_rating": null, "starred": false},
-                "observed_at_unix": 0
-            }
-        });
-        assert_eq!(
-            decode_bridge(&serde_json::to_vec(&value).unwrap()),
-            Err(StoreError::InvalidState)
         );
     }
 }

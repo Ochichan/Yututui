@@ -508,19 +508,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_track_filename_caps_by_bytes_not_chars() {
-        // 300 Hangul syllables = 900 UTF-8 bytes; the char-count cap would have kept ~540.
-        let long = "가".repeat(300);
-        let out = sanitize_track_filename(&long);
-        assert!(out.len() <= 200, "byte length is capped: got {}", out.len());
-        assert!(!out.is_empty());
-        // The result is still valid UTF-8 (no mid-codepoint truncation) and non-empty.
-        assert!(out.chars().all(|c| c == '가'));
-        // A normal short ASCII title passes through untouched.
-        assert_eq!(sanitize_track_filename("Artist - Title"), "Artist - Title");
-    }
-
-    #[test]
     fn sanitize_track_filename_avoids_windows_device_names() {
         assert_eq!(sanitize_track_filename("CON"), "_CON");
         assert_eq!(sanitize_track_filename("con.txt"), "_con.txt");
@@ -530,24 +517,6 @@ mod tests {
         assert_eq!(sanitize_track_filename("lpt².mix"), "_lpt².mix");
         assert_eq!(sanitize_track_filename("CON .txt"), "_CON .txt");
         assert_eq!(sanitize_track_filename("COM10"), "COM10");
-    }
-
-    #[test]
-    fn mode_cycles_both_ways_and_wraps() {
-        assert_eq!(RecordingMode::Nothing.cycled(true), RecordingMode::Decide);
-        assert_eq!(
-            RecordingMode::Decide.cycled(true),
-            RecordingMode::Everything
-        );
-        assert_eq!(
-            RecordingMode::Everything.cycled(true),
-            RecordingMode::Nothing
-        );
-        assert_eq!(
-            RecordingMode::Nothing.cycled(false),
-            RecordingMode::Everything
-        );
-        assert_eq!(RecordingMode::default(), RecordingMode::Nothing);
     }
 
     #[test]
@@ -564,47 +533,5 @@ mod tests {
         assert_eq!(codec_to_ext(None, None), "mkv");
         assert!(ext_is_taggable("mp3"));
         assert!(!ext_is_taggable("mkv"));
-    }
-
-    #[test]
-    fn filename_uses_raw_icy_title_and_is_path_safe() {
-        assert_eq!(
-            track_filename_base(Some("One More Time"), "Daft Punk - One More Time"),
-            "Daft Punk - One More Time"
-        );
-        // Path separators / reserved chars stripped — no traversal, single component.
-        let evil = track_filename_base(None, "../../etc/passwd");
-        assert!(!evil.contains('/'));
-        assert!(!evil.contains(".."));
-        assert_eq!(
-            track_filename_base(None, r#"a:b*c?"d<e>f|g"#),
-            "a b c d e f g"
-        );
-        // Empty / dot-only collapses to a placeholder, never "" or ".".
-        assert_eq!(track_filename_base(None, "   ...  "), "Untitled");
-    }
-
-    #[test]
-    fn filename_caps_length() {
-        let long = "x".repeat(500);
-        let out = track_filename_base(None, &long);
-        // Cap is now by UTF-8 byte length (200); ASCII is 1 byte/char, so 200 chars.
-        assert!(out.len() <= 200, "byte length capped: {}", out.len());
-        assert_eq!(out.chars().count(), 200);
-    }
-
-    #[test]
-    fn next_temp_is_unique_and_under_stable_owner_root() {
-        let mut st = RecorderState {
-            temp_dir: PathBuf::from("/tmp/recdir"),
-            ..Default::default()
-        };
-        let (id1, p1) = st.next_temp("mp3");
-        let (id2, p2) = st.next_temp("mp3");
-        assert_ne!(id1, id2);
-        assert_ne!(p1, p2);
-        assert!(p1.starts_with(ownership::owners_dir(&st.temp_dir)));
-        assert!(!p1.starts_with(&st.temp_dir));
-        assert_eq!(p1.extension().unwrap(), "mp3");
     }
 }

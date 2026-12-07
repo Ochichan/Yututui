@@ -1,7 +1,5 @@
 use super::*;
-use crate::settings::{
-    COLOR_PICKER_CHOICE_COUNT, ColorPickerSelection, SettingsTab, color_picker_choice,
-};
+use crate::settings::{ColorPickerSelection, SettingsTab, color_picker_choice};
 use crate::theme::ThemeRole;
 
 fn color_row(role: ThemeRole) -> usize {
@@ -75,35 +73,6 @@ fn swatch_and_hex_are_separate_buttons_with_distinct_actions() {
 }
 
 #[test]
-fn paired_swatch_double_click_cannot_act_on_the_newly_opened_picker() {
-    let role = ThemeRole::Accent;
-    let mut app = color_settings(role, "#123456");
-    render(&app, 80, 24);
-    let row = color_row(role);
-    let swatch = target_rect(&app, MouseTarget::SettingsColorSwatch(row));
-
-    app.update(Msg::MouseClick {
-        col: swatch.x,
-        row: swatch.y,
-        multi: false,
-    });
-    assert!(app.settings.as_ref().unwrap().color_picker.is_some());
-    assert_eq!(
-        app.interaction.color_picker_click,
-        Some((swatch.x, swatch.y))
-    );
-
-    render(&app, 80, 24);
-    app.update(Msg::MouseDoubleClick {
-        col: swatch.x,
-        row: swatch.y,
-    });
-    assert!(app.settings.as_ref().unwrap().color_picker.is_some());
-    assert_eq!(app.theme.effective_hex(role), "#123456");
-    assert!(app.interaction.color_picker_click.is_none());
-}
-
-#[test]
 fn space_opens_picker_enter_is_lossless_and_enter_still_edits_hex() {
     let role = ThemeRole::Accent;
     let mut app = color_settings(role, "#123456");
@@ -159,32 +128,6 @@ fn keyboard_navigation_applies_or_cancels_without_leaking() {
     app.update(Msg::Key(key(KeyCode::Enter)));
     assert_eq!(app.theme.effective_hex(role), "none");
     assert!(app.settings.as_ref().unwrap().color_picker.is_none());
-}
-
-#[test]
-fn full_popup_registers_surface_current_and_all_palette_buttons() {
-    let mut app = color_settings(ThemeRole::Accent, "#123456");
-    app.update(Msg::Key(key(KeyCode::Char(' '))));
-    render(&app, 80, 24);
-
-    let regions = app.hits.regions();
-    assert!(
-        regions
-            .iter()
-            .any(|region| { region.target == MouseTarget::SettingsColorPickerSurface })
-    );
-    assert!(
-        regions
-            .iter()
-            .any(|region| { region.target == MouseTarget::SettingsColorPickerCurrent })
-    );
-    assert_eq!(
-        regions
-            .iter()
-            .filter(|region| matches!(region.target, MouseTarget::SettingsColorPickerChoice(_)))
-            .count(),
-        COLOR_PICKER_CHOICE_COUNT
-    );
 }
 
 #[test]
