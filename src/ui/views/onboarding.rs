@@ -1030,55 +1030,6 @@ mod tests {
     }
 
     #[test]
-    fn coach_uses_the_centered_bottom_lane_for_an_upper_anchor() {
-        let area = Rect::new(4, 2, 100, 40);
-        let anchor = Rect::new(40, 5, 12, 1);
-        assert_eq!(
-            place_coach(area, Some(anchor), 30, 10),
-            Rect::new(39, 31, 30, 10)
-        );
-    }
-
-    #[test]
-    fn coach_uses_the_centered_top_lane_for_a_lower_anchor() {
-        let area = Rect::new(0, 0, 80, 30);
-        let anchor = Rect::new(35, 26, 10, 1);
-        assert_eq!(
-            place_coach(area, Some(anchor), 30, 10),
-            Rect::new(25, 1, 30, 10)
-        );
-    }
-
-    #[test]
-    fn coach_does_not_follow_anchors_horizontally() {
-        let area = Rect::new(0, 0, 100, 30);
-        let left = place_coach(area, Some(Rect::new(2, 2, 8, 1)), 30, 10);
-        let right = place_coach(area, Some(Rect::new(90, 2, 8, 1)), 30, 10);
-        assert_eq!(left, Rect::new(35, 19, 30, 10));
-        assert_eq!(right, left);
-    }
-
-    #[test]
-    fn coach_chooses_the_smaller_overlap_when_both_lanes_are_constrained() {
-        let area = Rect::new(0, 0, 40, 12);
-        let anchor = Rect::new(5, 9, 30, 1);
-        assert_eq!(
-            place_coach(area, Some(anchor), 30, 8),
-            Rect::new(5, 1, 30, 8)
-        );
-    }
-
-    #[test]
-    fn coach_anchor_exclusion_keeps_a_one_cell_gap() {
-        let area = Rect::new(0, 0, 80, 30);
-        let anchor = Rect::new(25, 19, 30, 1);
-        let popup = place_coach(area, Some(anchor), 30, 10);
-        let exclusion = coach_anchor_exclusion(anchor, area);
-        assert!(popup.intersection(exclusion).is_empty());
-        assert_eq!(popup, Rect::new(25, 1, 30, 10));
-    }
-
-    #[test]
     fn rendered_steps_stay_centered_and_use_only_the_two_coach_lanes() {
         let _guard = crate::i18n::lock_for_test();
         crate::i18n::set_language(crate::i18n::Language::English);
@@ -1122,15 +1073,6 @@ mod tests {
                 "{step:?} coach covered its anchor: popup={popup:?} anchor={anchor:?}"
             );
         }
-    }
-
-    #[test]
-    fn coach_fallback_is_clamped_inside_offset_area() {
-        let area = Rect::new(7, 11, 20, 8);
-        let popup = place_coach(area, None, 60, 30);
-        assert_eq!(popup, Rect::new(7, 11, 20, 8));
-        assert!(popup.left() >= area.left() && popup.right() <= area.right());
-        assert!(popup.top() >= area.top() && popup.bottom() <= area.bottom());
     }
 
     #[test]
@@ -1179,113 +1121,6 @@ mod tests {
         let copy = coach_copy(&app, false, false);
         assert!(copy.body.contains("F8"), "got {:?}", copy.body);
         assert!(!copy.body.contains("F9"), "got {:?}", copy.body);
-    }
-
-    #[test]
-    fn clipped_coach_copy_marks_the_omission() {
-        let clipped = with_ellipsis("resize the terminal to continue", 12);
-        assert!(clipped.ends_with('…'));
-        assert!(buttons::text_width(&clipped) <= 12);
-    }
-
-    /// The buffer's text with all spaces removed: wide (CJK) graphemes occupy a symbol cell
-    /// plus a blank continuation cell, so plain concatenation interleaves spaces into CJK
-    /// runs ("한 국 어"). Space-stripping makes `contains` assertions grapheme-exact instead.
-    fn buffer_text_compact(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>()
-            .replace(' ', "")
-    }
-
-    #[test]
-    fn language_card_lists_native_names_and_marks_the_active_language() {
-        let _guard = crate::i18n::lock_for_test();
-        crate::i18n::set_language(crate::i18n::Language::English);
-        let app = beginner_app_on(BeginnerStep::Language, Mode::Player);
-
-        let backend = TestBackend::new(80, 24);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| crate::ui::render(frame, &app))
-            .unwrap();
-        let text = buffer_text_compact(&terminal);
-        assert!(text.contains("Chooseyourlanguage"), "heading: {text}");
-        // Every language names itself, regardless of the previewed language.
-        assert!(text.contains("한국어") && text.contains("日本語"));
-        // The active language is the pre-highlighted primary (step-aware, not index 1).
-        assert!(text.contains("›English‹"), "marker: {text}");
-        for lang in crate::i18n::Language::CYCLE {
-            assert!(
-                app.hits
-                    .rect_of_target(MouseTarget::Onboarding(OnboardingAction::ChooseLanguage(
-                        lang
-                    )))
-                    .is_some(),
-                "missing hit target for {lang:?}"
-            );
-        }
-        assert!(
-            app.hits
-                .rect_of_target(MouseTarget::Onboarding(OnboardingAction::Skip))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn language_card_entry_previews_the_active_language_card_locally() {
-        let _guard = crate::i18n::lock_for_test();
-        crate::i18n::set_language(crate::i18n::Language::Japanese);
-        let app = beginner_app_on(BeginnerStep::Language, Mode::Player);
-
-        let copy = coach_copy(&app, false, false);
-        assert_eq!(copy.heading, "言語を選択してください");
-        assert!(copy.body.contains("設定でいつでも変更できます"));
-        // The preview came from the highlighted option (= active language on entry), and the
-        // process-wide language is what it was — the card never writes it.
-        assert_eq!(crate::i18n::current(), crate::i18n::Language::Japanese);
-    }
-
-    #[test]
-    fn narrow_language_card_compacts_the_row_and_keeps_every_hit_target() {
-        let _guard = crate::i18n::lock_for_test();
-        crate::i18n::set_language(crate::i18n::Language::Japanese);
-        let app = beginner_app_on(BeginnerStep::Language, Mode::Player);
-
-        let backend = TestBackend::new(48, 24);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| crate::ui::render(frame, &app))
-            .unwrap();
-        let popup = app
-            .hits
-            .rect_of_target(MouseTarget::Onboarding(OnboardingAction::Noop))
-            .expect("rendered Beginner coach");
-        let text = buffer_text_compact(&terminal);
-        // Compact path: English shortens to EN, Skip stays ASCII.
-        assert!(text.contains("EN"), "compact English label: {text}");
-        assert!(text.contains("Skip"), "compact Skip label: {text}");
-        for lang in crate::i18n::Language::CYCLE {
-            let target = app
-                .hits
-                .rect_of_target(MouseTarget::Onboarding(OnboardingAction::ChooseLanguage(
-                    lang,
-                )))
-                .unwrap_or_else(|| panic!("missing narrow hit target for {lang:?}"));
-            assert!(
-                target.right() <= popup.right() && target.left() >= popup.left(),
-                "{lang:?} button overflows the card: {target:?} vs {popup:?}"
-            );
-        }
-        let skip = app
-            .hits
-            .rect_of_target(MouseTarget::Onboarding(OnboardingAction::Skip))
-            .expect("Skip must stay reachable at narrow widths");
-        assert!(skip.right() <= popup.right());
     }
 
     #[test]

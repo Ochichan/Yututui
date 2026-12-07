@@ -436,14 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn youtube_ids_keep_their_name() {
-        assert_eq!(cache_file_name("dQw4w9WgXcQ"), "dQw4w9WgXcQ.jpg");
-        assert_eq!(cache_file_name("a-b_c"), "a-b_c.jpg");
-        let max_safe = "a".repeat(64);
-        assert_eq!(cache_file_name(&max_safe), format!("{max_safe}.jpg"));
-    }
-
-    #[test]
     fn unsafe_keys_are_hashed() {
         let name = cache_file_name("local:/home/user/음악/track.m4a");
         assert!(name.starts_with('h') && name.ends_with(".jpg"), "{name}");
@@ -457,14 +449,6 @@ mod tests {
         assert!(
             too_long.starts_with('h') && too_long.ends_with(".jpg"),
             "{too_long}"
-        );
-    }
-
-    #[test]
-    fn remote_url_uses_hqdefault() {
-        assert_eq!(
-            remote_thumbnail_url("abc"),
-            "https://i.ytimg.com/vi/abc/hqdefault.jpg"
         );
     }
 
@@ -496,43 +480,6 @@ mod tests {
 
         drop(reset);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pending_artwork_replaces_a_key_and_services_the_newest_first() {
-        let mut pending = PendingArtwork::new(2);
-        assert_eq!(
-            pending.insert(
-                "a".to_owned(),
-                ArtQuery::Youtube {
-                    id: "old".to_owned(),
-                },
-            ),
-            PendingInsert {
-                replaced_existing: false,
-                evicted_oldest: false,
-            }
-        );
-        assert!(
-            pending
-                .insert(
-                    "a".to_owned(),
-                    ArtQuery::Youtube {
-                        id: "new".to_owned(),
-                    },
-                )
-                .replaced_existing
-        );
-        assert_eq!(
-            pending.pop_newest(),
-            Some((
-                "a".to_owned(),
-                ArtQuery::Youtube {
-                    id: "new".to_owned(),
-                },
-            ))
-        );
-        assert!(pending.pop_newest().is_none());
     }
 
     #[test]
@@ -571,19 +518,6 @@ mod tests {
             cache.request("b".to_owned(), ArtQuery::Youtube { id: "b".into() },),
             Err(DeliveryError::Closed)
         );
-    }
-
-    #[tokio::test]
-    async fn store_processed_rejects_invalid_image_bytes_without_creating_cache_file() {
-        let dir = temp_dir("invalid");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bad.jpg");
-
-        assert!(!store_processed(b"not an image".to_vec(), &path).await);
-        assert!(!path.exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

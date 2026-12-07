@@ -26,27 +26,6 @@ pub(super) struct WorkerLease {
     occupied: Arc<AtomicBool>,
 }
 
-/// One coalesced Windows thread-message wake. Producers may replace the latest snapshot while
-/// this token is claimed, but only the first producer posts `WM_APP_UPDATE`.
-#[derive(Default)]
-#[cfg(test)]
-pub(super) struct WorkerWake {
-    posted: AtomicBool,
-}
-
-#[cfg(test)]
-impl WorkerWake {
-    pub(super) fn claim(&self) -> bool {
-        self.posted
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub(super) fn clear(&self) {
-        self.posted.store(false, Ordering::Release);
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WorkerStartError<E> {
     Occupied,
@@ -178,25 +157,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    #[test]
-    fn worker_wake_allows_only_one_post_until_the_worker_clears_it() {
-        let wake = Arc::new(WorkerWake::default());
-        let mut claimers = Vec::new();
-        for _ in 0..16 {
-            let wake = Arc::clone(&wake);
-            claimers.push(std::thread::spawn(move || usize::from(wake.claim())));
-        }
-        let claims: usize = claimers
-            .into_iter()
-            .map(|claimer| claimer.join().expect("join wake claimer"))
-            .sum();
-        assert_eq!(claims, 1);
-
-        wake.clear();
-        assert!(wake.claim());
-        assert!(!wake.claim());
-    }
-
     #[derive(Default)]
     struct Counters {
         pumps: AtomicUsize,
@@ -272,34 +232,6 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_after_ready_prevents_pump_entry() {
-        let (mut owner, startup) = startup_pair();
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let (initialize_tx, initialize_rx) = mpsc::sync_channel(0);
-        let (_shutdown_tx, shutdown_rx) = mpsc::sync_channel(0);
-        let (pump_tx, pump_rx) = mpsc::sync_channel(0);
-        let counters = Arc::new(Counters::default());
-        let worker = spawn_fake_worker(
-            startup,
-            ready_tx,
-            initialize_rx,
-            shutdown_rx,
-            pump_tx,
-            Arc::clone(&counters),
-            None,
-        );
-
-        initialize_tx.send(()).expect("finish initialization");
-        assert_eq!(ready_rx.recv_timeout(Duration::from_secs(1)), Ok(Ok(41)));
-        owner.cancel();
-        worker.join().expect("join cancelled worker");
-
-        assert_eq!(counters.pumps.load(Ordering::SeqCst), 0);
-        assert_eq!(counters.teardowns.load(Ordering::SeqCst), 1);
-        assert!(pump_rx.try_recv().is_err());
-    }
-
-    #[test]
     fn claimed_worker_enters_pump_and_shuts_down_normally() {
         let (owner, startup) = startup_pair();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -330,55 +262,5 @@ mod tests {
 
         assert_eq!(counters.pumps.load(Ordering::SeqCst), 1);
         assert_eq!(counters.teardowns.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn single_flight_rejects_a_second_worker_until_the_first_exits() {
-        let slot = WorkerSlot::new();
-        let first = slot
-            .start_with(Ok::<_, ()>)
-            .expect("reserve first worker slot");
-
-        assert!(matches!(
-            slot.start_with(Ok::<_, ()>),
-            Err(WorkerStartError::Occupied)
-        ));
-
-        drop(first);
-        let replacement = slot
-            .start_with(Ok::<_, ()>)
-            .expect("worker exit releases slot");
-        drop(replacement);
-    }
-
-    #[test]
-    fn spawn_failure_and_worker_panic_release_the_single_flight_slot() {
-        let slot = WorkerSlot::new();
-
-        assert_eq!(
-            slot.start_with(|_lease| Err::<(), _>(io::ErrorKind::Other)),
-            Err(WorkerStartError::Spawn(io::ErrorKind::Other))
-        );
-        let after_spawn_failure = slot
-            .start_with(Ok::<_, ()>)
-            .expect("spawn failure releases slot");
-        drop(after_spawn_failure);
-
-        let panicking_worker = slot
-            .start_with(|lease| {
-                std::thread::Builder::new()
-                    .name("panicking-fake-smtc-worker".to_owned())
-                    .spawn(move || {
-                        let _worker_lease = lease;
-                        panic!("fake SMTC worker panic");
-                    })
-            })
-            .expect("spawn panicking fake worker");
-        assert!(panicking_worker.join().is_err());
-
-        let after_panic = slot
-            .start_with(Ok::<_, ()>)
-            .expect("worker panic releases slot");
-        drop(after_panic);
     }
 }

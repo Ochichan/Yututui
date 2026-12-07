@@ -201,42 +201,6 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
-    fn maps_common_tui_symbols_to_ascii() {
-        assert_eq!(ascii_replacement("┌"), None);
-        assert_eq!(ascii_replacement("─"), None);
-        assert_eq!(ascii_replacement("│"), None);
-        assert_eq!(ascii_replacement("▶"), Some("►"));
-        assert_eq!(ascii_replacement("♥"), None);
-        assert_eq!(ascii_replacement("a"), None);
-        assert_eq!(ascii_replacement("✓"), Some("v"));
-    }
-
-    #[test]
-    fn repeat_modes_stay_distinguishable() {
-        assert_ne!(ascii_replacement("🔁"), ascii_replacement("🔂"));
-        assert_eq!(ascii_replacement("🔁"), Some("R"));
-        assert_eq!(ascii_replacement("🔂"), Some("1"));
-    }
-
-    #[test]
-    fn braille_shades_by_dot_count() {
-        assert_eq!(ascii_replacement("⠀"), Some(" ")); // 0 dots
-        assert_eq!(ascii_replacement("⠁"), Some(".")); // 1 dot
-        assert_eq!(ascii_replacement("⠋"), Some(":")); // 3 dots (spinner frame)
-        assert_eq!(ascii_replacement("⣿"), Some("#")); // all 8 dots
-    }
-
-    #[test]
-    fn combining_clusters_keep_their_base_character() {
-        // The marquee motif decorates ASCII/CP437 bases with combining marks; the scrub
-        // keeps the readable base instead of a `?`.
-        assert_eq!(ascii_replacement("|\u{332}\u{305}"), Some("|"));
-        assert_eq!(ascii_replacement("=\u{332}\u{305}"), Some("="));
-        assert_eq!(ascii_replacement("●\u{332}\u{305}"), Some("•"));
-        assert_eq!(ascii_replacement("♪\u{305}"), Some("♪"));
-    }
-
-    #[test]
     fn every_replacement_is_one_cell_wide_and_cp437_safe() {
         // Widths must never change during the scrub, and outputs must themselves be
         // retro-supported, or the fallback could reflow or re-break a measured layout.

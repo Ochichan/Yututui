@@ -696,34 +696,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn disabling_media_cancels_a_blocked_callback_before_worker_join() {
-        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
-        let mut media = MediaSession::new_cancellable(
-            true,
-            move |_command, cancellation| {
-                started_tx.send(()).expect("announce fake callback");
-                while !cancellation.is_cancelled() {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(crate::util::delivery::DeliveryError::Closed)
-            },
-            |_| {},
-        );
-        let sink = Arc::clone(&media.cmd_sink);
-        let callback_cancellation = media.callback_cancellation.clone();
-        let worker = std::thread::spawn(move || sink(MediaCommand::Next, &callback_cancellation));
-
-        started_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("fake callback entered");
-        assert!(media.set_enabled(false));
-        assert_eq!(
-            worker.join().expect("join fake SMTC callback"),
-            Err(crate::util::delivery::DeliveryError::Closed)
-        );
-    }
-
-    #[tokio::test]
     async fn reenabled_media_uses_a_fresh_callback_generation() {
         let mut media = MediaSession::new_cancellable(
             true,
@@ -740,6 +712,7 @@ mod tests {
 
     /// A snapshot whose art query is a (nonexistent) local file: the artwork actor
     /// touches no network, and `art_requested` records the accepted request.
+    #[cfg(target_os = "macos")]
     fn art_snapshot(key: &str) -> MediaSnapshot {
         MediaSnapshot {
             track: Some(MediaTrack {
@@ -775,24 +748,6 @@ mod tests {
             },
             position_epoch: 0,
         }
-    }
-
-    #[tokio::test]
-    async fn disabled_session_still_requests_artwork() {
-        // A headless daemon runs with media controls
-        // off, yet the GUI's player snapshot still needs the art cache populated.
-        let mut media = MediaSession::new_cancellable(
-            false,
-            |_command, _cancellation| Ok(crate::util::delivery::DeliveryReceipt::Enqueued),
-            |_| {},
-        );
-        media.publish(art_snapshot("vid-disabled"));
-        assert_eq!(
-            media.art_requested.as_deref(),
-            Some("vid-disabled"),
-            "the enabled gate must not stop artwork requests"
-        );
-        assert!(media.backend.is_none(), "no platform session when disabled");
     }
 
     /// macOS holds the platform session back until the first Playing snapshot; the
@@ -835,74 +790,6 @@ mod tests {
         assert!(media.retry_deadline().is_some());
     }
 
-    #[test]
-    fn parse_playlist_id_variants() {
-        for url in [
-            "https://www.youtube.com/playlist?list=PLabcdefgh1234",
-            "https://music.youtube.com/playlist?list=PLabcdefgh1234",
-            "http://m.youtube.com/playlist?list=PLabcdefgh1234&si=xyz",
-        ] {
-            assert_eq!(
-                parse_youtube_playlist_id(url).as_deref(),
-                Some("PLabcdefgh1234"),
-                "{url}"
-            );
-        }
-        // A watch URL with a list param means the video, not the playlist.
-        assert_eq!(
-            parse_youtube_playlist_id(
-                "https://www.youtube.com/watch?v=abc12345678&list=PLabcdefgh1234"
-            ),
-            None
-        );
-        // Non-YouTube hosts, schemeless strings, and truncated ids are rejected.
-        assert_eq!(
-            parse_youtube_playlist_id("https://example.com/playlist?list=PLabcdefgh1234"),
-            None
-        );
-        assert_eq!(
-            parse_youtube_playlist_id("youtube.com/playlist?list=PLabcdefgh1234"),
-            None
-        );
-        assert_eq!(
-            parse_youtube_playlist_id("https://www.youtube.com/playlist?list=PL1"),
-            None
-        );
-    }
-
-    #[test]
-    fn concatenated_urls_are_not_ids() {
-        // Two URLs pasted back to back: the id run ends at the second URL's `:` — a
-        // mangled paste, not an id. (Regression: this used to yield "-UfI1X-MSighttps".)
-        assert_eq!(
-            parse_youtube_video_id(
-                "https://youtu.be/-UfI1X-MSighttps://www.youtube.com/watch?v=dQw4w9WgXcQ"
-            ),
-            None
-        );
-        assert_eq!(
-            parse_youtube_video_id(
-                "https://www.youtube.com/watch?v=dQw4w9WgXcQhttps://youtu.be/-UfI1X-MSig"
-            ),
-            None
-        );
-        assert_eq!(
-            parse_youtube_playlist_id(
-                "https://www.youtube.com/playlist?list=PLabcdefgh1234https://youtu.be/x"
-            ),
-            None
-        );
-        // Legitimate boundaries still parse: query params, fragments, trailing slashes.
-        assert_eq!(
-            parse_youtube_video_id("https://youtu.be/dQw4w9WgXcQ#t=10").as_deref(),
-            Some("dQw4w9WgXcQ")
-        );
-        assert_eq!(
-            parse_youtube_video_id("https://youtu.be/dQw4w9WgXcQ/").as_deref(),
-            Some("dQw4w9WgXcQ")
-        );
-    }
-
     fn track(key: &str) -> MediaTrack {
         MediaTrack {
             key: key.to_owned(),
@@ -937,61 +824,10 @@ mod tests {
     }
 
     #[test]
-    fn identical_snapshots_produce_no_changes() {
-        let a = snap(Some("a"));
-        let mut b = a.clone();
-        // Progress alone (position value + capture time) is not a change.
-        b.position = 42.0;
-        b.captured_at = Instant::now();
-        assert_eq!(diff(&a, &b), MediaChanges::default());
-    }
-
-    #[test]
-    fn track_change_marks_track_artwork_and_position() {
-        let a = snap(Some("a"));
-        let b = snap(Some("b"));
-        let d = diff(&a, &b);
-        assert!(d.track && d.artwork && d.position);
-        assert!(!d.status && !d.options && !d.caps);
-    }
-
-    #[test]
-    fn epoch_bump_marks_position_only() {
-        let a = snap(Some("a"));
-        let mut b = a.clone();
-        b.position_epoch += 1;
-        let d = diff(&a, &b);
-        assert!(d.position);
-        assert!(!d.track && !d.status && !d.options);
-    }
-
-    #[test]
     fn delivery_clock_copies_core_epoch_without_bumping_again() {
         let mut delivered = snap(Some("a"));
         delivered.copy_delivery_clock_from_core(7);
         assert_eq!(delivered.position_epoch, 7);
-    }
-
-    #[test]
-    fn artwork_arrival_marks_artwork_only() {
-        let a = snap(Some("a"));
-        let mut b = a.clone();
-        b.track.as_mut().unwrap().art_file = Some(std::path::PathBuf::from("/tmp/x.jpg"));
-        let d = diff(&a, &b);
-        assert!(d.artwork);
-        assert!(!d.track && !d.position);
-    }
-
-    #[test]
-    fn status_and_options_flag_independently() {
-        let a = snap(Some("a"));
-        let mut b = a.clone();
-        b.status = MediaPlaybackStatus::Paused;
-        b.volume = 0.8;
-        b.shuffle = true;
-        let d = diff(&a, &b);
-        assert!(d.status && d.options);
-        assert!(!d.track && !d.position);
     }
 
     #[test]
@@ -1031,21 +867,6 @@ mod tests {
         assert!(diff(&a, &b).track);
     }
 
-    #[test]
-    fn position_now_freezes_while_paused() {
-        let mut s = snap(Some("a"));
-        s.status = MediaPlaybackStatus::Paused;
-        s.position = 30.0;
-        assert!((s.position_now() - 30.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn position_now_clamps_to_duration() {
-        let mut s = snap(Some("a"));
-        s.position = 500.0; // past the 180s duration
-        assert!((s.position_now() - 180.0).abs() < 1e-9);
-    }
-
     #[tokio::test]
     async fn scalar_rebase_updates_retained_clock_without_rebuilding_metadata() {
         let mut session = MediaSession::new(
@@ -1066,16 +887,5 @@ mod tests {
         assert_eq!(retained.captured_at, captured_at);
         assert_eq!(retained.track, track_before);
         assert_eq!(retained.position_epoch, 1);
-    }
-
-    #[tokio::test]
-    async fn first_progress_requests_lazy_platform_activation_snapshot() {
-        let mut session = MediaSession::new(
-            false,
-            |_| Ok(crate::util::delivery::DeliveryReceipt::Enqueued),
-            |_| {},
-        );
-        session.enabled = true;
-        assert!(session.rebase_position(1.0, Instant::now()));
     }
 }

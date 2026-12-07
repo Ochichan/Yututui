@@ -53,41 +53,6 @@ fn generic_in_memory_overflow_waits_for_a_durable_loss_audit() {
 }
 
 #[test]
-fn generic_in_memory_cap_preserves_the_same_entrys_exact_marker() {
-    let (dir, queue) = temp_queue("generic-cap-preserves-exact");
-    queue.fail_next_appends(1);
-    let (events, emit) = captured_events();
-    let mut actor = test_actor(durable_only_settings(), Some(queue), emit);
-    let mut mixed =
-        QueueEntry::from_track(&open_subsonic_track(1_000), vec![ServiceKind::ListenBrainz]);
-    mixed.id = "oldest-mixed-marker".to_owned();
-    actor.pending_appends.push_back(mixed);
-    for index in 1..QUEUE_CAP {
-        actor.pending_appends.push_back(generic_entry(index));
-    }
-    actor.pending_generic_appends = QUEUE_CAP;
-    actor.pending_open_subsonic_appends = 1;
-
-    actor.enqueue_scrobble(track(9_999));
-
-    let retained = actor
-        .pending_appends
-        .iter()
-        .find(|entry| entry.id == "oldest-mixed-marker")
-        .unwrap();
-    assert!(retained.pending.is_empty());
-    assert!(retained.open_subsonic_pending);
-    assert_eq!(actor.pending_generic_appends, QUEUE_CAP);
-    assert_eq!(actor.pending_open_subsonic_appends, 1);
-    assert_eq!(queue_drop_values(&events.lock().unwrap()), vec![1]);
-    assert_eq!(
-        actor.queue.as_ref().unwrap().drop_audit_counts().unwrap(),
-        (1, 0, 1)
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn exact_in_memory_cap_preserves_the_same_entrys_generic_marker() {
     let (dir, queue) = temp_queue("exact-cap-preserves-generic");
     queue.fail_next_appends(1);

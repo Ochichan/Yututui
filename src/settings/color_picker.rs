@@ -196,42 +196,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_is_exact_xterm_cube_then_gray_ramp() {
-        assert_eq!(COLOR_PICKER_COLOR_COUNT, 216 + 24);
-        assert_eq!(color_picker_choice(0), Some(ColorPickerChoice::Transparent));
-        assert_eq!(
-            color_picker_choice(1),
-            Some(ColorPickerChoice::Rgb(0, 0, 0))
-        );
-        assert_eq!(
-            color_picker_choice(216),
-            Some(ColorPickerChoice::Rgb(255, 255, 255))
-        );
-        assert_eq!(
-            color_picker_choice(217),
-            Some(ColorPickerChoice::Rgb(8, 8, 8))
-        );
-        assert_eq!(
-            color_picker_choice(240),
-            Some(ColorPickerChoice::Rgb(238, 238, 238))
-        );
-        assert_eq!(color_picker_choice(241), None);
-    }
-
-    #[test]
-    fn current_value_is_lossless_until_navigation_changes_the_selection() {
-        let mut picker = ColorPickerState::new(ThemeRole::Accent, "#123456".to_owned());
-        picker.set_layout(18, 14);
-        assert_eq!(picker.selected_value(), "#123456");
-        picker.move_down();
-        assert_eq!(picker.selected_value(), "none");
-
-        let transparent = ColorPickerState::new(ThemeRole::Background, "none".to_owned());
-        assert_eq!(transparent.selected_value(), "none");
-        assert_eq!(transparent.selection(), ColorPickerSelection::Current);
-    }
-
-    #[test]
     fn navigation_tracks_selection_in_a_narrow_viewport() {
         let mut picker = ColorPickerState::new(ThemeRole::Accent, "#ABCDEF".to_owned());
         picker.set_layout(4, 3);

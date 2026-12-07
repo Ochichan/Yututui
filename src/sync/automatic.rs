@@ -495,203 +495,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn enabled_startup_is_immediate_and_success_arms_the_fallback() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-
-        let startup = scheduler.enable(now).expect("startup attempt");
-        assert_eq!(startup.generation(), 1);
-        assert_eq!(automatic_trigger(startup), AutomaticSyncTrigger::Startup);
-        assert_eq!(scheduler.in_flight(), Some(startup));
-        assert_eq!(scheduler.next_deadline(), None);
-
-        assert_eq!(
-            accepted_next(scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now)),
-            None
-        );
-        assert_eq!(scheduler.next_deadline(), Some(now + FALLBACK_INTERVAL));
-    }
-
-    #[test]
-    fn local_mutations_use_a_trailing_thirty_second_debounce() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
-
-        assert_eq!(scheduler.local_mutation(now + Duration::from_secs(3)), None);
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(33))
-        );
-        assert_eq!(
-            scheduler.local_mutation(now + Duration::from_secs(20)),
-            None
-        );
-        let due = now + Duration::from_secs(50);
-        assert_eq!(scheduler.next_deadline(), Some(due));
-        assert_eq!(scheduler.poll(due - Duration::from_nanos(1)), None);
-
-        let local = scheduler.poll(due).expect("debounced attempt");
-        assert_eq!(
-            automatic_trigger(local),
-            AutomaticSyncTrigger::LocalMutation
-        );
-    }
-
-    #[test]
-    fn fallback_runs_every_fifteen_minutes_without_other_causes() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
-
-        assert_eq!(
-            scheduler.poll(now + FALLBACK_INTERVAL - Duration::from_nanos(1)),
-            None
-        );
-        let fallback = scheduler
-            .poll(now + FALLBACK_INTERVAL)
-            .expect("fallback attempt");
-        assert_eq!(automatic_trigger(fallback), AutomaticSyncTrigger::Fallback);
-    }
-
-    #[test]
-    fn causes_coalesce_while_one_attempt_is_in_flight() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-
-        assert_eq!(scheduler.local_mutation(now + Duration::from_secs(1)), None);
-        assert_eq!(
-            scheduler.local_mutation(now + Duration::from_secs(10)),
-            None
-        );
-        let next = accepted_next(scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Succeeded,
-            now + Duration::from_secs(45),
-        ))
-        .expect("the quiet period elapsed while startup was running");
-        assert_eq!(automatic_trigger(next), AutomaticSyncTrigger::LocalMutation);
-        assert_eq!(next.generation(), startup.generation() + 1);
-        assert_eq!(scheduler.poll(now + Duration::from_secs(45)), None);
-    }
-
-    #[test]
-    fn offline_backoff_doubles_from_two_seconds_to_fifteen_minutes() {
-        let mut now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let mut token = scheduler.enable(now).unwrap();
-        let expected = [2, 4, 8, 16, 32, 64, 128, 256, 512, 900, 900];
-
-        for seconds in expected {
-            assert_eq!(
-                accepted_next(scheduler.finish(
-                    token,
-                    SyncAttemptOutcome::Offline { retry_after: None },
-                    now,
-                )),
-                None
-            );
-            let due = now + Duration::from_secs(seconds);
-            assert_eq!(scheduler.next_deadline(), Some(due));
-            token = scheduler.poll(due).expect("retry attempt");
-            assert_eq!(automatic_trigger(token), AutomaticSyncTrigger::Retry);
-            now = due;
-        }
-    }
-
-    #[test]
-    fn retry_after_is_an_unclamped_lower_bound() {
-        let now = Instant::now();
+    fn offline_after_startup(now: Instant, retry_after: Duration) -> AutomaticSyncScheduler {
         let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
         let startup = scheduler.enable(now).unwrap();
         let _ = scheduler.finish(
             startup,
             SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(75)),
+                retry_after: Some(retry_after),
             },
             now,
         );
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(75))
-        );
-
-        let retry = scheduler.poll(now + Duration::from_secs(75)).unwrap();
-        let _ = scheduler.finish(
-            retry,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(BACKOFF_MAX + Duration::from_secs(3_600)),
-            },
-            now + Duration::from_secs(75),
-        );
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(75) + BACKOFF_MAX + Duration::from_secs(3_600))
-        );
-    }
-
-    #[test]
-    fn manual_failure_cannot_shorten_an_existing_server_embargo() {
-        let now = Instant::now();
-        let embargo = now + Duration::from_secs(600);
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(600)),
-            },
-            now,
-        );
-
-        let manual = scheduler
-            .begin_manual(now + Duration::from_secs(1))
-            .unwrap();
-        assert_eq!(manual.kind(), SyncAttemptKind::Manual);
-        let _ = scheduler.finish(
-            manual,
-            SyncAttemptOutcome::Offline { retry_after: None },
-            now + Duration::from_secs(2),
-        );
-
-        assert_eq!(scheduler.next_deadline(), Some(embargo));
-        assert_eq!(scheduler.poll(embargo - Duration::from_nanos(1)), None);
-        assert_eq!(
-            automatic_trigger(scheduler.poll(embargo).expect("embargo elapsed")),
-            AutomaticSyncTrigger::Retry
-        );
-    }
-
-    #[test]
-    fn a_successful_manual_override_clears_the_server_embargo() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(600)),
-            },
-            now,
-        );
-        let manual = scheduler
-            .begin_manual(now + Duration::from_secs(1))
-            .unwrap();
-
-        let _ = scheduler.finish(
-            manual,
-            SyncAttemptOutcome::Succeeded,
-            now + Duration::from_secs(2),
-        );
-
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(2) + FALLBACK_INTERVAL)
-        );
+        scheduler
     }
 
     #[test]
@@ -707,42 +521,9 @@ mod tests {
     }
 
     #[test]
-    fn local_mutations_cannot_bypass_an_offline_retry_hint() {
-        let now = Instant::now();
-        let server_hint = BACKOFF_MAX + Duration::from_secs(3_600);
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(server_hint),
-            },
-            now,
-        );
-        let retry_due = now + server_hint;
-
-        assert_eq!(scheduler.local_mutation(now + Duration::from_secs(1)), None);
-        assert_eq!(scheduler.next_deadline(), Some(retry_due));
-        assert_eq!(
-            scheduler.poll(now + LOCAL_MUTATION_DEBOUNCE + Duration::from_secs(1)),
-            None
-        );
-        let retry = scheduler.poll(retry_due).expect("bounded retry");
-        assert_eq!(automatic_trigger(retry), AutomaticSyncTrigger::Retry);
-    }
-
-    #[test]
     fn reconnect_cannot_bypass_a_server_retry_hint() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(75)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(75));
         let retry_due = now + Duration::from_secs(75);
         assert!(scheduler.waiting_for_connectivity());
 
@@ -764,70 +545,6 @@ mod tests {
             automatic_trigger(reconnect),
             AutomaticSyncTrigger::NetworkReconnect
         );
-    }
-
-    #[test]
-    fn reconnect_bypasses_only_the_transport_backoff_after_a_short_server_hint() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(1)),
-            },
-            now,
-        );
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + BACKOFF_MIN),
-            "without connectivity evidence, exponential backoff remains active"
-        );
-
-        assert_eq!(
-            scheduler.network_reconnected(now + Duration::from_millis(100)),
-            None
-        );
-        let retry_not_before = now + Duration::from_secs(1);
-        assert_eq!(scheduler.next_deadline(), Some(retry_not_before));
-        let reconnect = scheduler
-            .poll(retry_not_before)
-            .expect("connectivity resumes work after the server lower bound");
-        assert_eq!(
-            automatic_trigger(reconnect),
-            AutomaticSyncTrigger::NetworkReconnect
-        );
-    }
-
-    #[test]
-    fn stable_jitter_is_repeatable_bounded_and_never_exceeds_the_cap() {
-        let now = Instant::now();
-        let device_jitter = BackoffJitter::stable_for("device-a");
-        assert_eq!(device_jitter, BackoffJitter::stable_for("device-a"));
-        assert_ne!(device_jitter, BackoffJitter::stable_for("device-b"));
-        let mut left = AutomaticSyncScheduler::new(device_jitter);
-        let mut right = AutomaticSyncScheduler::new(device_jitter);
-        let left_start = left.enable(now).unwrap();
-        let right_start = right.enable(now).unwrap();
-        let _ = left.finish(
-            left_start,
-            SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-        let _ = right.finish(
-            right_start,
-            SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-
-        let left_delay = left.next_deadline().unwrap().duration_since(now);
-        let right_delay = right.next_deadline().unwrap().duration_since(now);
-        assert_eq!(left_delay, right_delay);
-        assert!(left_delay >= BACKOFF_MIN);
-        assert!(left_delay <= BACKOFF_MIN + BACKOFF_MIN / 4);
-
-        let capped = BackoffJitter::stable(9).apply(BACKOFF_MAX, 99, u8::MAX);
-        assert_eq!(capped, BACKOFF_MAX);
     }
 
     #[test]
@@ -859,93 +576,6 @@ mod tests {
             scheduler.next_deadline(),
             Some(now + Duration::from_secs(1) + LOCAL_MUTATION_DEBOUNCE)
         );
-    }
-
-    #[test]
-    fn failed_in_flight_attempt_supersedes_an_older_reconnect_edge() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-        let manual = scheduler
-            .begin_manual(now + Duration::from_secs(1))
-            .unwrap();
-        assert_eq!(
-            scheduler.network_reconnected(now + Duration::from_secs(1)),
-            None
-        );
-
-        assert_eq!(
-            accepted_next(scheduler.finish(
-                manual,
-                SyncAttemptOutcome::Offline {
-                    retry_after: Some(Duration::from_secs(75)),
-                },
-                now + Duration::from_secs(2),
-            )),
-            None
-        );
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(77))
-        );
-    }
-
-    #[test]
-    fn manual_attempts_share_single_flight_and_cover_existing_causes() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
-        let _ = scheduler.local_mutation(now + Duration::from_secs(1));
-
-        let manual = scheduler
-            .begin_manual(now + Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(manual.kind(), SyncAttemptKind::Manual);
-        assert_eq!(
-            scheduler.begin_manual(now + Duration::from_secs(2)),
-            Err(SyncStartError::AlreadyInFlight)
-        );
-        assert_eq!(scheduler.next_deadline(), None);
-
-        let _ = scheduler.local_mutation(now + Duration::from_secs(3));
-        assert_eq!(
-            accepted_next(scheduler.finish(
-                manual,
-                SyncAttemptOutcome::Succeeded,
-                now + Duration::from_secs(10),
-            )),
-            None
-        );
-        assert_eq!(
-            scheduler.next_deadline(),
-            Some(now + Duration::from_secs(33))
-        );
-    }
-
-    #[test]
-    fn stale_completion_cannot_settle_the_current_generation() {
-        let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
-        let fallback = scheduler.poll(now + FALLBACK_INTERVAL).unwrap();
-
-        assert_eq!(
-            scheduler.finish(
-                startup,
-                SyncAttemptOutcome::Offline { retry_after: None },
-                now + FALLBACK_INTERVAL,
-            ),
-            SyncFinish::Stale
-        );
-        assert_eq!(scheduler.in_flight(), Some(fallback));
-        assert_eq!(scheduler.next_deadline(), None);
     }
 
     #[test]

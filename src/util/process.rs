@@ -7,8 +7,6 @@ use std::process::{Command as StdCommand, ExitStatus, Stdio};
 use std::time::Duration;
 
 mod env;
-#[cfg(all(test, target_os = "macos"))]
-use env::allowed_env;
 #[cfg(test)]
 use env::should_inherit;
 pub use env::{apply_std_env, apply_tokio_env};
@@ -1108,14 +1106,6 @@ pub fn trim_allocator_memory() {
     // SAFETY: `malloc_trim(0)` is a safe glibc memory-reclamation hint.
     unsafe {
         libc::malloc_trim(0);
-    }
-}
-
-#[cfg(all(test, unix))]
-fn force_kill_test_pid(pid: libc::pid_t) {
-    // SAFETY: called only with the pid of a just-spawned test fixture process.
-    unsafe {
-        libc::kill(pid, libc::SIGKILL);
     }
 }
 

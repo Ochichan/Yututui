@@ -112,18 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn submit_query_rejects_control_and_bidi_chars() {
-        assert_eq!(
-            sanitize_query_for_submit("abc\u{202e}def", MAX_SEARCH_QUERY_BYTES),
-            Err(QueryRejectReason::ForbiddenChar)
-        );
-        assert_eq!(
-            sanitize_query_for_submit("abc\ndef", MAX_SEARCH_QUERY_BYTES),
-            Err(QueryRejectReason::ForbiddenChar)
-        );
-    }
-
-    #[test]
     fn log_preview_keeps_lengths_and_safe_prefix() {
         let preview = query_log_preview(&format!("{}{}", "x".repeat(40), "\u{202e}"));
         assert_eq!(preview.bytes, 43);

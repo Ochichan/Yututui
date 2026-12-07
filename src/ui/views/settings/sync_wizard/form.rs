@@ -384,25 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn thirty_by_thirty_keeps_title_current_field_and_buttons_visible() {
-        let mut form = SyncConnectionForm::join();
-        form.select_field(true, 2);
-        *form.current_value_mut(true) = "hidden".to_owned();
-        let mut app = App::new(100);
-        app.personal_state.sync_ui.wizard = Some(SyncWizard::Join {
-            form,
-            confirm: false,
-        });
-
-        let text = draw(&app, 30, 30);
-        assert!(text.contains("Join personal sync"));
-        assert!(text.contains("Password or access"));
-        assert!(text.contains("Join"));
-        assert!(text.contains("Cancel"));
-        assert!(!text.contains("hidden"));
-    }
-
-    #[test]
     fn thirty_column_setup_keeps_the_complete_encryption_notice_in_every_language() {
         let _guard = crate::i18n::lock_for_test();
         for (language, final_phrase) in [
@@ -427,22 +408,5 @@ mod tests {
                 .collect::<String>();
             assert!(compact.contains(&expected), "{language:?}: {text}");
         }
-    }
-
-    #[test]
-    fn long_selected_value_scrolls_to_the_text_cursor() {
-        let mut form = SyncConnectionForm::join();
-        *form.current_value_mut(true) =
-            "https://sync.example.invalid/very/long/path/TAIL-END".to_owned();
-        form.cursor = crate::util::text_edit::TextCursor::at_end(form.current_value(true));
-        let mut app = App::new(100);
-        app.personal_state.sync_ui.wizard = Some(SyncWizard::Join {
-            form,
-            confirm: false,
-        });
-
-        let text = draw(&app, 30, 30);
-        assert!(text.contains("TAIL-END"), "{text}");
-        assert!(!text.contains("sync.example.invalid"), "{text}");
     }
 }

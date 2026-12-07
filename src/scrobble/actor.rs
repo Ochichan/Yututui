@@ -11,8 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::Receiver;
-#[cfg(test)]
-use tokio::sync::oneshot;
 
 use super::lastfm::{LastfmClient, SCROBBLE_BATCH_MAX, SessionPoll};
 use super::listenbrainz::ListenBrainzClient;

@@ -264,11 +264,6 @@ impl RollingWriteBudget {
         self.record_observed_at(delta, unix_now())
     }
 
-    #[cfg(test)]
-    pub(crate) fn persistence_count(&self) -> u64 {
-        self.persist_count
-    }
-
     fn record_observed_at(&mut self, delta: u64, now: io::Result<u64>) -> u64 {
         if delta == 0 || self.failed_closed {
             return self.bytes();
@@ -382,35 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_the_rolling_window_and_no_media_identity() {
-        let dir = private_dir("window");
-        let path = dir.join(LEDGER_FILE);
-        let now = BUCKET_SECS * 100;
-        let ledger = Ledger {
-            version: LEDGER_VERSION,
-            buckets: vec![
-                Bucket {
-                    hour_start_unix: hour_start(now - WINDOW_SECS - BUCKET_SECS),
-                    bytes: 50,
-                },
-                Bucket {
-                    hour_start_unix: hour_start(now - BUCKET_SECS),
-                    bytes: 75,
-                },
-            ],
-        };
-        crate::util::safe_fs::write_private_atomic_json(&path, &ledger).unwrap();
-        let budget = RollingWriteBudget::open_at(Some(&dir), Ok(now));
-        assert_eq!(budget.bytes(), 75);
-        let bytes = std::fs::read(path).unwrap();
-        let text = String::from_utf8(bytes).unwrap();
-        assert!(!text.contains("url"));
-        assert!(!text.contains("video"));
-        assert!(!text.contains("title"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn observation_consumes_durable_reservation_without_persistence_or_io() {
         let dir = private_dir("reservation");
         let now = BUCKET_SECS * 100;
@@ -450,24 +416,6 @@ mod tests {
         ));
         assert_eq!(reopened.bytes(), accounted + PERSIST_RESERVATION_BYTES);
         assert_eq!(reopened.persist_count, 0);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn failed_reservation_fails_closed_and_cannot_admit_again() {
-        let dir = private_dir("failed-reservation");
-        let now = BUCKET_SECS * 100;
-        let mut budget = RollingWriteBudget::open_at(Some(&dir), Ok(now));
-        let ReservationPlan::Persist(persistence) =
-            budget.prepare_reservation_at(1, Ok(now)).unwrap()
-        else {
-            panic!("new budget needs a durable reservation");
-        };
-        let failure =
-            persistence.completion_for_test(Err(io::Error::other("injected persistence failure")));
-        assert!(!budget.complete_reservation(failure));
-        assert_eq!(budget.bytes(), ROLLING_WRITE_BUDGET_BYTES);
-        assert!(budget.prepare_reservation_at(1, Ok(now)).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

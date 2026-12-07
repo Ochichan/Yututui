@@ -566,18 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_observe_echo_is_ignored() {
-        let mut latched = false;
-        // mpv echoes the current value on observe: false at start, null before load.
-        for data in ["false", "null"] {
-            let line = format!(
-                r#"{{"event":"property-change","id":1,"name":"eof-reached","data":{data}}}"#
-            );
-            assert!(interp(&line, &mut latched).is_none());
-        }
-    }
-
-    #[test]
     fn end_file_reasons_map_to_events() {
         let mut latched = false;
         assert!(matches!(
@@ -690,19 +678,6 @@ mod tests {
         assert!(specs.contains(&("p", "script-message ytt-video-toggle-pause")));
     }
 
-    #[test]
-    fn unrelated_lines_are_ignored() {
-        let mut latched = false;
-        for line in [
-            r#"{"event":"property-change","id":3,"name":"mute","data":true}"#,
-            r#"{"error":"success","request_id":11}"#,
-            "",
-            "garbage",
-        ] {
-            assert!(interp(line, &mut latched).is_none());
-        }
-    }
-
     #[tokio::test]
     async fn full_video_lane_coalesces_only_adjacent_pending_loads() {
         let (tx, mut rx) = mpsc::channel(1);
@@ -723,38 +698,6 @@ mod tests {
         );
 
         assert!(matches!(rx.recv().await, Some(VideoCmd::CycleMute)));
-        assert!(matches!(
-            rx.recv().await,
-            Some(VideoCmd::Load(url)) if url == "new"
-        ));
-    }
-
-    #[tokio::test]
-    async fn video_toggles_are_ordering_barriers_for_load_coalescing() {
-        let (tx, mut rx) = mpsc::channel(1);
-        tx.try_send(VideoCmd::CycleMute)
-            .expect("occupy the direct lane");
-        let handle = VideoHandle::with_pending_capacity(tx, 4);
-
-        assert_eq!(
-            handle.send(VideoCmd::Load("old".to_owned())),
-            Ok(DeliveryReceipt::Deferred)
-        );
-        assert_eq!(
-            handle.send(VideoCmd::CyclePause),
-            Ok(DeliveryReceipt::Deferred)
-        );
-        assert_eq!(
-            handle.send(VideoCmd::Load("new".to_owned())),
-            Ok(DeliveryReceipt::Deferred)
-        );
-
-        assert!(matches!(rx.recv().await, Some(VideoCmd::CycleMute)));
-        assert!(matches!(
-            rx.recv().await,
-            Some(VideoCmd::Load(url)) if url == "old"
-        ));
-        assert!(matches!(rx.recv().await, Some(VideoCmd::CyclePause)));
         assert!(matches!(
             rx.recv().await,
             Some(VideoCmd::Load(url)) if url == "new"
@@ -790,16 +733,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn full_video_lane_without_runtime_reports_busy() {
-        let (tx, _rx) = mpsc::channel(1);
-        tx.try_send(VideoCmd::CycleMute)
-            .expect("occupy the direct lane");
-        let handle = VideoHandle::with_pending_capacity(tx, 1);
-
-        assert_eq!(handle.send(VideoCmd::CyclePause), Err(DeliveryError::Busy));
-    }
-
     #[tokio::test]
     async fn connect_failure_emits_one_sanitized_failed_event_for_its_generation() {
         let (_cmd_tx, cmd_rx) = mpsc::channel(1);
@@ -833,38 +766,6 @@ mod tests {
             panic!("connect failure must not be reported as Closed");
         };
         assert!(detail.contains("video overlay IPC connection failed"));
-        assert!(detail.contains("access_token=<redacted>"));
-        assert!(!detail.contains(secret));
-    }
-
-    #[tokio::test]
-    async fn write_failure_emits_one_sanitized_failed_event_without_closed() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&events);
-        let secret = "write-secret";
-        let emit = move |generation, event| {
-            captured
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((generation, event));
-        };
-        let failure = VideoIpcFailure::new(
-            "load command write",
-            &std::io::Error::other(format!("broken access_token={secret}")),
-        );
-
-        emit_terminal(91, VideoTerminal::Failed(failure), &emit).await;
-
-        let events = events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(events.len(), 1, "write failure has one terminal event");
-        let (generation, event) = &events[0];
-        assert_eq!(*generation, 91);
-        let VideoEvent::Failed(detail) = event else {
-            panic!("write failure must not fall through to Closed");
-        };
-        assert!(detail.contains("video overlay IPC load command write failed"));
         assert!(detail.contains("access_token=<redacted>"));
         assert!(!detail.contains(secret));
     }

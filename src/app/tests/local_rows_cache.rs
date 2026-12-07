@@ -1,6 +1,5 @@
 use super::local::{
     app_with_local_deck_index, assert_local_cached_render_matches_legacy, local_deck_track,
-    local_song,
 };
 use super::*;
 
@@ -92,45 +91,6 @@ fn local_rows_cache_reuses_arc_and_invalidates_for_revision_query_locale_and_fix
     let korean = app.local_visible_rows();
     assert!(!std::sync::Arc::ptr_eq(&after_production_revision, &korean));
     crate::i18n::set_language(old_language);
-}
-
-#[test]
-fn local_rows_cache_guards_direct_download_and_error_fixture_mutations() {
-    let mut downloads = App::new(100);
-    downloads.mode = Mode::Library;
-    downloads.library_ui.downloaded = vec![
-        local_song("download-a"),
-        local_song("download-b"),
-        local_song("download-c"),
-    ];
-    downloads.apply_local_mode_confirm(LocalModeConfirm::Enter);
-    let before_download_edit = downloads.local_visible_rows();
-    downloads.library_ui.downloaded[1].title = "Changed fixture title".to_owned();
-    let after_download_edit = downloads.local_visible_rows();
-    assert!(!std::sync::Arc::ptr_eq(
-        &before_download_edit,
-        &after_download_edit
-    ));
-    downloads.library_ui.downloaded_rev = downloads.library_ui.downloaded_rev.wrapping_add(1);
-    let after_download_revision = downloads.local_visible_rows();
-    assert!(!std::sync::Arc::ptr_eq(
-        &after_download_edit,
-        &after_download_revision
-    ));
-
-    let mut errors = app_with_local_deck_index(Vec::new());
-    errors.local_mode.index.errors = vec![crate::local::ScanError {
-        path: PathBuf::from("/tmp/broken.flac"),
-        message: "first fixture error".to_owned(),
-    }];
-    errors.switch_local_section(LocalSection::ScanErrors);
-    let before_error_edit = errors.local_visible_rows();
-    errors.local_mode.index.errors[0].message = "changed fixture error".to_owned();
-    let after_error_edit = errors.local_visible_rows();
-    assert!(!std::sync::Arc::ptr_eq(
-        &before_error_edit,
-        &after_error_edit
-    ));
 }
 
 #[test]

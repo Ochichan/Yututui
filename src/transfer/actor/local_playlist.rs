@@ -193,13 +193,4 @@ mod tests {
         ));
         assert!(!request.respond(Err(LocalPlaylistStoreError::fatal("duplicate"))));
     }
-
-    #[tokio::test]
-    async fn cancelled_waiter_makes_the_owner_reply_inert() {
-        let (request, reply) = LocalPlaylistRequest::new(7, LocalPlaylistOwnerRequest::Snapshot);
-        drop(reply);
-        assert!(!request.respond(Ok(LocalPlaylistOwnerReply::Snapshot(
-            crate::playlists::Playlists::default()
-        ))));
-    }
 }

@@ -9,24 +9,6 @@ pub(super) struct TransportRecovery {
     pub(super) attempts: u8,
 }
 
-#[cfg(test)]
-impl TransportRecovery {
-    pub(super) fn reload_for_test(
-        video_id: String,
-        paused: bool,
-        generation: u64,
-        attempts: u8,
-    ) -> Self {
-        Self {
-            video_id,
-            paused,
-            mode: TransportRecoveryMode::Reload,
-            generation,
-            attempts,
-        }
-    }
-}
-
 /// Physical replay semantics for a daemon-owned replacement transport.
 ///
 /// A generic disconnect has no trustworthy resume position. A cache-safety recycle must force the

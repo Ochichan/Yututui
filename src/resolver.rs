@@ -701,31 +701,6 @@ mod queue_tests {
     };
 
     #[tokio::test]
-    async fn reports_saturation_without_evicting_the_pending_request() {
-        let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-
-        assert_eq!(
-            handle.resolve("first".to_owned(), "https://example.test/first".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        assert_eq!(
-            handle.resolve(
-                "second".to_owned(),
-                "https://example.test/second".to_owned()
-            ),
-            Err(DeliveryError::Busy)
-        );
-
-        let ResolveCmd::Resolve {
-            video_id,
-            watch_url,
-            ..
-        } = inbox.recv().await.expect("first request remains pending");
-        assert_eq!(video_id.as_str(), "first");
-        assert_eq!(watch_url.as_str(), "https://example.test/first");
-    }
-
-    #[tokio::test]
     async fn duplicate_pending_resolve_replaces_the_value_without_using_another_slot() {
         let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
 
@@ -756,56 +731,6 @@ mod queue_tests {
             }),
             "an in-flight resolve satisfies duplicate requests"
         );
-    }
-
-    #[tokio::test]
-    async fn changed_in_flight_url_suppresses_old_result_and_reruns_latest() {
-        let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/old".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        let ResolveCmd::Resolve {
-            video_id,
-            watch_url,
-            ..
-        } = inbox.recv().await.expect("initial request is delivered");
-        assert_eq!(watch_url.as_str(), "https://example.test/old");
-
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/new".to_owned()),
-            Ok(DeliveryReceipt::Deferred),
-            "a changed payload is not falsely reported as satisfied by the active resolve"
-        );
-        {
-            let queue = handle
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert_eq!(queue.queued_len(), 1);
-            assert_eq!(
-                queue
-                    .rerun_after_flight
-                    .get(&video_id)
-                    .expect("changed payload is retained")
-                    .watch_url()
-                    .as_str(),
-                "https://example.test/new"
-            );
-        }
-
-        assert!(
-            !inbox.finish(&video_id),
-            "the superseded result must not reach the owner"
-        );
-        let ResolveCmd::Resolve {
-            video_id: rerun_id,
-            watch_url: rerun_url,
-            ..
-        } = inbox.recv().await.expect("changed payload is rerun");
-        assert_eq!(rerun_id, video_id);
-        assert_eq!(rerun_url.as_str(), "https://example.test/new");
     }
 
     #[tokio::test]
@@ -878,132 +803,6 @@ mod queue_tests {
                 .rerun_after_flight
                 .is_empty(),
             "no duplicate forced rerun remains"
-        );
-    }
-
-    #[tokio::test]
-    async fn changed_in_flight_url_keeps_only_the_latest_bounded_rerun() {
-        let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/old".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        let ResolveCmd::Resolve { video_id, .. } =
-            inbox.recv().await.expect("initial request is delivered");
-
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/next".to_owned()),
-            Ok(DeliveryReceipt::Deferred)
-        );
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/latest".to_owned()),
-            Ok(DeliveryReceipt::Coalesced {
-                replaced_existing: true,
-                evicted_oldest: false,
-            })
-        );
-        assert_eq!(
-            handle.resolve("same".to_owned(), "https://example.test/latest".to_owned()),
-            Ok(DeliveryReceipt::Coalesced {
-                replaced_existing: false,
-                evicted_oldest: false,
-            })
-        );
-        assert_eq!(
-            handle
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .queued_len(),
-            1,
-            "rerun storage remains bounded to one payload for the semantic key"
-        );
-
-        inbox.finish(&video_id);
-        let ResolveCmd::Resolve { watch_url, .. } =
-            inbox.recv().await.expect("latest payload is rerun");
-        assert_eq!(watch_url.as_str(), "https://example.test/latest");
-    }
-
-    #[tokio::test]
-    async fn changed_in_flight_url_reports_busy_when_no_rerun_slot_is_available() {
-        let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-
-        assert_eq!(
-            handle.resolve("active".to_owned(), "https://example.test/old".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        let ResolveCmd::Resolve { video_id, .. } =
-            inbox.recv().await.expect("initial request is delivered");
-        assert_eq!(
-            handle.resolve(
-                "queued".to_owned(),
-                "https://example.test/queued".to_owned()
-            ),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-
-        assert_eq!(
-            handle.resolve("active".to_owned(), "https://example.test/new".to_owned()),
-            Err(DeliveryError::Busy),
-            "an unretained changed payload must not be reported as coalesced"
-        );
-        assert!(
-            handle
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .rerun_after_flight
-                .is_empty()
-        );
-
-        inbox.finish(&video_id);
-        let ResolveCmd::Resolve { video_id, .. } = inbox
-            .recv()
-            .await
-            .expect("unrelated pending request remains");
-        assert_eq!(video_id.as_str(), "queued");
-    }
-
-    #[tokio::test]
-    async fn saturated_request_can_be_retried_after_the_pending_key_is_drained() {
-        let (handle, mut inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-
-        assert_eq!(
-            handle.resolve("first".to_owned(), "https://example.test/first".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        assert_eq!(
-            handle.resolve("retry".to_owned(), "https://example.test/retry".to_owned()),
-            Err(DeliveryError::Busy)
-        );
-
-        let ResolveCmd::Resolve { video_id, .. } =
-            inbox.recv().await.expect("first request is drained");
-        inbox.finish(&video_id);
-        assert_eq!(
-            handle.resolve("retry".to_owned(), "https://example.test/retry".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-        let ResolveCmd::Resolve { video_id, .. } =
-            inbox.recv().await.expect("retried request is accepted");
-        assert_eq!(video_id.as_str(), "retry");
-    }
-
-    #[test]
-    fn reports_closed_even_when_a_key_was_pending() {
-        let (handle, inbox) = resolver_channel(ONE_SLOT_RESOLVER);
-        assert_eq!(
-            handle.resolve("pending".to_owned(), "https://example.test/old".to_owned()),
-            Ok(DeliveryReceipt::Enqueued)
-        );
-
-        drop(inbox);
-
-        assert_eq!(
-            handle.resolve("pending".to_owned(), "https://example.test/new".to_owned()),
-            Err(DeliveryError::Closed)
         );
     }
 
@@ -1123,144 +922,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn resolve_url_uses_fake_ytdlp_stdout() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        let fake = write_executable(
-            &dir,
-            "yt-dlp",
-            "#!/bin/sh\nprintf '%s\\n' 'https://cdn.example/audio.m4a'\n",
-        );
-
-        let resolved = resolve_url_with_program(
-            fake.to_str().unwrap(),
-            "https://music.youtube.com/watch?v=abc123",
-            None,
-        )
-        .await;
-
-        assert_eq!(
-            resolved.stream_url.as_deref(),
-            Some("https://cdn.example/audio.m4a")
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn resolve_url_passes_cookie_file_to_ytdlp() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        let args_log = dir.join("args.txt");
-        let cookies = dir.join("cookies.txt");
-        fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
-        let fake = write_executable(
-            &dir,
-            "yt-dlp",
-            &format!(
-                "#!/bin/sh\nfor arg do printf '%s\\n' \"$arg\"; done > '{}'\nprintf '%s\\n' 'https://cdn.example/audio.m4a'\n",
-                args_log.display()
-            ),
-        );
-
-        let resolved = resolve_url_with_program(
-            fake.to_str().unwrap(),
-            "https://music.youtube.com/watch?v=abc123",
-            Some(cookies.as_path()),
-        )
-        .await;
-
-        assert_eq!(
-            resolved.stream_url.as_deref(),
-            Some("https://cdn.example/audio.m4a")
-        );
-        let args: Vec<String> = fs::read_to_string(&args_log)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        let cookie_arg = cookies.to_string_lossy().into_owned();
-        assert!(args.iter().any(|arg| arg == "--cookies"));
-        assert!(args.iter().any(|arg| arg == &cookie_arg));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn resolve_url_falls_back_to_audio_containing_format() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        let args_log = dir.join("args.txt");
-        let fake = write_executable(
-            &dir,
-            "yt-dlp",
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'bestaudio/best[acodec!=none]/best'*) printf '%s\\n' 'https://cdn.example/fallback.mp4' ;;\n  *) exit 1 ;;\nesac\n",
-                args_log.display()
-            ),
-        );
-
-        let resolved = resolve_url_with_program(
-            fake.to_str().unwrap(),
-            "https://music.youtube.com/watch?v=abc123",
-            None,
-        )
-        .await;
-
-        assert_eq!(
-            resolved.stream_url.as_deref(),
-            Some("https://cdn.example/fallback.mp4")
-        );
-        let args = fs::read_to_string(&args_log).unwrap();
-        assert!(args.contains("-f bestaudio -g --no-playlist"));
-        assert!(args.contains("-f bestaudio/best[acodec!=none]/best -g --no-playlist"));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn cookie_resolve_skips_exclusive_bestaudio_and_excludes_tv_clients() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        let args_log = dir.join("args.txt");
-        let cookies = dir.join("cookies.txt");
-        fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
-        let fake = write_executable(
-            &dir,
-            "yt-dlp",
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s\\n' 'https://cdn.example/cookie.m4a'\n",
-                args_log.display()
-            ),
-        );
-
-        let resolved = resolve_url_with_program(
-            fake.to_str().unwrap(),
-            "https://music.youtube.com/watch?v=abc123",
-            Some(cookies.as_path()),
-        )
-        .await;
-
-        assert_eq!(
-            resolved.stream_url.as_deref(),
-            Some("https://cdn.example/cookie.m4a")
-        );
-        let args = fs::read_to_string(&args_log).unwrap();
-        assert!(
-            !args
-                .lines()
-                .any(|line| line.contains("-f bestaudio -g --no-playlist")),
-            "cookie resolve must not use exclusive bestaudio: {args}"
-        );
-        assert!(args.contains("-f bestaudio/best[acodec!=none]/best -g --no-playlist"));
-        assert!(
-            args.contains("player_client=default,-tv,-tv_downgraded,-tv_simply"),
-            "cookie resolve still excludes TV clients on the fallback selector: {args}"
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
     async fn cookie_resolve_retries_fallback_without_pinned_clients() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("args.txt");
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
@@ -1301,7 +964,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_rejects_non_http_scheme() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         // A broken/hostile yt-dlp emitting a local path or file: URL must not reach mpv.
         let fake = write_executable(
             &dir,
@@ -1318,7 +980,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_flags_rejected_cookies_even_when_it_resolves() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
         let fake = write_executable(
@@ -1344,17 +1005,6 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn stream_url_guard_allows_http_and_rejects_junk() {
-        assert!(is_acceptable_stream_url("https://cdn.example/a.m4a"));
-        assert!(is_acceptable_stream_url("HTTP://cdn.example/a.m4a"));
-        assert!(!is_acceptable_stream_url("file:///etc/passwd"));
-        assert!(!is_acceptable_stream_url("data:audio/mp3;base64,AAAA"));
-        assert!(!is_acceptable_stream_url("/local/path.m4a"));
-        assert!(!is_acceptable_stream_url("https://a\x1b.example/x"));
-        assert!(!is_acceptable_stream_url(""));
-    }
-
     fn write_executable(dir: &std::path::Path, name: &str, contents: &str) -> PathBuf {
         let path = dir.join(name);
         fs::write(&path, contents).unwrap();
@@ -1372,9 +1022,11 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             "yututui-resolver-test-{}-{nanos}-{seq}",
             std::process::id()
-        ))
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

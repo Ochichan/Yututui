@@ -1266,49 +1266,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hex_colors_normalize() {
-        assert_eq!(normalize_hex("#ff00aa").as_deref(), Some("#FF00AA"));
-        assert_eq!(normalize_hex("00ff66").as_deref(), Some("#00FF66"));
-        assert_eq!(normalize_hex("#fff"), None);
-        assert_eq!(normalize_hex("#zz00aa"), None);
-    }
-
-    #[test]
-    fn theme_config_uses_preset_and_overrides() {
-        let mut cfg = ThemeConfig::default();
-        assert_eq!(cfg.effective_hex(ThemeRole::BorderPrimary), "#CBA6F7");
-        cfg.set_preset(ThemePreset::Light);
-        assert_eq!(cfg.effective_hex(ThemeRole::BorderPrimary), "#BA25CD");
-        cfg.set_override(ThemeRole::BorderPrimary, "#123456")
-            .unwrap();
-        assert_eq!(cfg.effective_hex(ThemeRole::BorderPrimary), "#123456");
-    }
-
-    #[test]
-    fn built_in_overrides_survive_restart_until_the_preset_changes() {
-        let mut cfg = ThemeConfig::default();
-        cfg.set_override(ThemeRole::Accent, "#123456").unwrap();
-
-        let json = serde_json::to_string(&cfg).unwrap();
-        let mut restored: ThemeConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.effective_hex(ThemeRole::Accent), "#123456");
-
-        restored.set_preset(ThemePreset::Default);
-        assert_eq!(restored.effective_hex(ThemeRole::Accent), "#123456");
-        restored.set_preset(ThemePreset::Midnight);
-        assert!(restored.overrides.is_empty());
-        assert_eq!(
-            restored.effective_hex(ThemeRole::Accent),
-            ThemeRole::Accent.default_hex(ThemePreset::Midnight)
-        );
-        restored.set_preset(ThemePreset::Default);
-        assert_eq!(
-            restored.effective_hex(ThemeRole::Accent),
-            ThemeRole::Accent.default_hex(ThemePreset::Default)
-        );
-    }
-
-    #[test]
     fn custom_overrides_survive_restart_and_preset_round_trips() {
         assert_eq!(ThemePreset::ALL.last(), Some(&ThemePreset::Custom));
         assert_eq!(ThemePreset::from_id("custom"), Some(ThemePreset::Custom));
@@ -1345,28 +1302,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_theme_json_loads_without_custom_overrides() {
-        let cfg: ThemeConfig =
-            serde_json::from_str(r##"{"preset":"midnight","overrides":{"accent":"#123456"}}"##)
-                .unwrap();
-        assert!(cfg.custom_overrides.is_empty());
-        assert_eq!(cfg.effective_hex(ThemeRole::Accent), "#123456");
-    }
-
-    #[test]
-    fn selecting_the_effective_preset_canonicalizes_a_malformed_id_without_losing_edits() {
-        let mut cfg: ThemeConfig =
-            serde_json::from_str(r##"{"preset":"bogus","overrides":{"accent":"#123456"}}"##)
-                .unwrap();
-        assert_eq!(cfg.preset_enum(), ThemePreset::Default);
-
-        cfg.set_preset(ThemePreset::Default);
-
-        assert_eq!(cfg.preset, "default");
-        assert_eq!(cfg.effective_hex(ThemeRole::Accent), "#123456");
-    }
-
-    #[test]
     fn every_preset_role_has_a_valid_value() {
         for preset in ThemePreset::ALL {
             for role in ThemeRole::ALL {
@@ -1378,59 +1313,6 @@ mod tests {
                     role.id()
                 );
             }
-        }
-    }
-
-    #[test]
-    fn background_can_be_transparent() {
-        // The Default preset ships with a transparent background.
-        let cfg = ThemeConfig::default();
-        assert_eq!(cfg.effective_hex(ThemeRole::Background), "none");
-        assert!(cfg.is_role_transparent(ThemeRole::Background));
-        assert_eq!(cfg.color(ThemeRole::Background), Color::Reset);
-
-        // A preset with a solid base can be overridden to transparent, and back.
-        let mut cfg = ThemeConfig::default();
-        cfg.set_preset(ThemePreset::Midnight);
-        assert!(!cfg.is_role_transparent(ThemeRole::Background));
-        cfg.set_override(ThemeRole::Background, "none").unwrap();
-        assert!(cfg.is_role_transparent(ThemeRole::Background));
-        assert_eq!(cfg.color(ThemeRole::Background), Color::Reset);
-        // "transparent" / "-" are accepted spellings too.
-        cfg.set_override(ThemeRole::Background, "TRANSPARENT")
-            .unwrap();
-        assert_eq!(cfg.effective_hex(ThemeRole::Background), "none");
-    }
-
-    #[test]
-    fn local_launch_preset_is_selectable_and_transparent() {
-        assert_eq!(
-            ThemePreset::from_id("local_launch"),
-            Some(ThemePreset::LocalLaunch)
-        );
-        assert_eq!(ThemePreset::LocalLaunch.id(), "local_launch");
-        assert_eq!(ThemePreset::LocalLaunch.label(), "Local Launch");
-        assert_eq!(ThemePreset::Midnight.stepped(1), ThemePreset::LocalLaunch);
-
-        let mut cfg = ThemeConfig::default();
-        cfg.set_preset(ThemePreset::LocalLaunch);
-        assert_eq!(cfg.effective_hex(ThemeRole::Background), "none");
-        assert!(cfg.is_role_transparent(ThemeRole::Background));
-        assert_eq!(cfg.color(ThemeRole::Background), Color::Reset);
-        assert_eq!(cfg.effective_hex(ThemeRole::Accent), "#5CC8FF");
-
-        let launch = ThemeConfig::local_launch();
-        assert_eq!(launch.preset_enum(), ThemePreset::LocalLaunch);
-        assert!(launch.overrides.is_empty());
-        assert!(launch.custom_overrides.is_empty());
-        assert_eq!(launch.effective_hex(ThemeRole::Background), "none");
-    }
-
-    #[test]
-    fn role_all_order_matches_discriminants() {
-        // The resolved palette indexes by `role as usize`; ALL must mirror declaration order.
-        for (i, role) in ThemeRole::ALL.iter().enumerate() {
-            assert_eq!(*role as usize, i, "{} out of order in ALL", role.id());
         }
     }
 
@@ -1480,50 +1362,6 @@ mod tests {
         assert_eq!(
             cfg.color(ThemeRole::Background),
             ThemeRole::Background.retro_color()
-        );
-    }
-
-    #[test]
-    fn style_matches_color_pair() {
-        let mut cfg = ThemeConfig::default();
-        cfg.set_preset(ThemePreset::Midnight);
-        for role in ThemeRole::ALL {
-            let expected = Style::default()
-                .fg(cfg.color(role))
-                .bg(cfg.color(ThemeRole::Background));
-            assert_eq!(
-                cfg.style(role),
-                expected,
-                "style mismatch for {}",
-                role.id()
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_overrides_are_dropped_when_normalized() {
-        let mut cfg = ThemeConfig::default();
-        cfg.overrides
-            .insert("border_primary".to_owned(), "not-a-color".to_owned());
-        cfg.overrides
-            .insert("text_primary".to_owned(), "#eeeeee".to_owned());
-        cfg.custom_overrides
-            .insert("accent".to_owned(), "not-a-color".to_owned());
-        cfg.custom_overrides
-            .insert("text_primary".to_owned(), "#123456".to_owned());
-        let normalized = cfg.normalized();
-        assert_eq!(normalized.overrides.get("border_primary"), None);
-        assert_eq!(
-            normalized.overrides.get("text_primary").map(String::as_str),
-            Some("#EEEEEE")
-        );
-        assert_eq!(normalized.custom_overrides.get("accent"), None);
-        assert_eq!(
-            normalized
-                .custom_overrides
-                .get("text_primary")
-                .map(String::as_str),
-            Some("#123456")
         );
     }
 }

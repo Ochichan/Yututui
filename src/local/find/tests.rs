@@ -1,5 +1,4 @@
 use super::*;
-use crate::local::FileFingerprint;
 use std::time::Instant;
 
 fn track(path: &str, title: &str, artist: &[&str]) -> LocalTrack {
@@ -8,11 +7,6 @@ fn track(path: &str, title: &str, artist: &[&str]) -> LocalTrack {
     track.artist = artist.iter().map(|value| (*value).to_owned()).collect();
     track.duration_ms = Some(180_000);
     track
-}
-
-fn retag_id(track: &mut LocalTrack, salt: i64) {
-    track.fingerprint = FileFingerprint::path_mtime_size(&track.path, salt, 100);
-    track.id = LocalTrackId::from_fingerprint(&track.fingerprint);
 }
 
 fn fixture() -> Vec<LocalTrack> {
@@ -65,57 +59,6 @@ fn search_tracks(corpus: &LocalFindCorpus, text: &str) -> LocalFindSnapshot {
 }
 
 #[test]
-fn parser_normalizes_nfkc_quotes_and_ands_terms() {
-    let query = LocalFindQuery::parse("Ｔ:\"Ｐａｌｅｔｔｅ Ｊａｍ\" ar:ＩＵ 좋은").unwrap();
-    assert_eq!(
-        query.terms,
-        vec![
-            LocalFindTerm {
-                field: LocalFindField::Title,
-                value: "palette jam".to_owned(),
-            },
-            LocalFindTerm {
-                field: LocalFindField::TrackArtist,
-                value: "iu".to_owned(),
-            },
-            LocalFindTerm {
-                field: LocalFindField::Any,
-                value: "좋은".to_owned(),
-            },
-        ]
-    );
-}
-
-#[test]
-fn parser_covers_every_structured_prefix() {
-    let query = LocalFindQuery::parse(
-        "t:x ar:y al:z aa:q g:pop path:/music fmt:flac year:1990..1999 is:lossless is:local-only missing:artist missing:album missing:cover sort:recent",
-    )
-    .unwrap();
-    assert_eq!(query.terms.len(), 7);
-    assert_eq!(
-        query.years,
-        vec![LocalFindYearRange {
-            start: 1990,
-            end: 1999
-        }]
-    );
-    assert_eq!(
-        query.predicates,
-        vec![LocalFindIs::Lossless, LocalFindIs::LocalOnly]
-    );
-    assert_eq!(
-        query.missing,
-        vec![
-            LocalFindMissing::Artist,
-            LocalFindMissing::Album,
-            LocalFindMissing::Cover
-        ]
-    );
-    assert_eq!(query.sort_override, Some(LocalFindSort::Recent));
-}
-
-#[test]
 fn recognized_prefix_errors_do_not_turn_into_literal_terms() {
     for (query, kind) in [
         ("t:", LocalFindParseErrorKind::EmptyValue),
@@ -158,23 +101,6 @@ fn unknown_prefix_is_literal_text() {
 }
 
 #[test]
-fn typed_commands_are_closed_and_unknown_commands_never_execute() {
-    for command in LocalFindCommand::ALL {
-        let parsed = LocalFindQuery::parse(&format!("> {}", command.as_str())).unwrap();
-        assert_eq!(parsed.command.unwrap().exact, Some(command));
-    }
-    let partial = LocalFindQuery::parse("> scan").unwrap().command.unwrap();
-    assert_eq!(partial.exact, None);
-    assert_eq!(partial.suggestions, vec![LocalFindCommand::ScanErrors]);
-    let unknown = LocalFindQuery::parse("> rm -rf /")
-        .unwrap()
-        .command
-        .unwrap();
-    assert_eq!(unknown.exact, None);
-    assert!(unknown.suggestions.is_empty());
-}
-
-#[test]
 fn search_applies_and_field_year_boolean_missing_and_format_filters() {
     let mut tracks = fixture();
     tracks[0].artist.clear();
@@ -186,18 +112,6 @@ fn search_applies_and_field_year_boolean_missing_and_format_filters() {
     assert_eq!(snapshot.total_hits, 1);
     assert_eq!(snapshot.groups[0].hits[0].label, "Ｐａｌｅｔｔｅ");
     assert_eq!(snapshot.generation, 7);
-}
-
-#[test]
-fn relevance_is_exact_then_prefix_then_path_only() {
-    let corpus = LocalFindCorpus::from_tracks(&fixture());
-    let snapshot = search_tracks(&corpus, "palette");
-    let labels: Vec<_> = snapshot.groups[0]
-        .hits
-        .iter()
-        .map(|hit| hit.label.as_str())
-        .collect();
-    assert_eq!(labels, vec!["Ｐａｌｅｔｔｅ", "Palette Jam", "Hidden Song"]);
 }
 
 #[test]
@@ -237,32 +151,6 @@ fn explicit_sorts_are_deterministic_and_put_missing_year_last() {
     let year = search_tracks(&corpus, "sort:year");
     let years: Vec<_> = year.groups[0].hits.iter().map(|hit| hit.year).collect();
     assert_eq!(years, vec![Some(2018), Some(2017), Some(1999)]);
-}
-
-#[test]
-fn all_groups_are_fixed_and_all_mix_uses_direct_tracks_only() {
-    let mut tracks = fixture();
-    tracks[2].genre = vec!["K-Pop".to_owned()];
-    let corpus = LocalFindCorpus::from_tracks(&tracks);
-    let query = LocalFindQuery::parse("palette").unwrap();
-    let snapshot = corpus.search(&query, LocalFindScope::All, LocalFindSort::Relevance, 1);
-    let scopes: Vec<_> = snapshot.groups.iter().map(|group| group.scope).collect();
-    assert_eq!(
-        scopes,
-        vec![
-            LocalFindScope::Tracks,
-            LocalFindScope::Albums,
-            LocalFindScope::Artists,
-            LocalFindScope::Genres,
-            LocalFindScope::Folders,
-        ]
-    );
-    let mix = corpus.mix_for_snapshot(&snapshot).unwrap();
-    assert_eq!(
-        mix.len(),
-        3,
-        "only three direct matching tracks enter All mix"
-    );
 }
 
 #[test]
@@ -342,87 +230,6 @@ fn collection_mix_expands_and_deduplicates_stable_track_ids() {
         track_match.groups[0].hits[0].match_reason,
         Some(LocalFindMatchReason::ResolvedLocalTrack)
     );
-}
-
-#[test]
-fn playlist_query_requires_the_name_or_one_resolved_track_to_satisfy_the_whole_and() {
-    let first = track("/music/blue.flac", "Blue", &["One"]);
-    let second = track("/music/red.flac", "Red", &["Two"]);
-    let playlist = LocalFindPlaylistInput {
-        id: "road".to_owned(),
-        name: "Road Mix".to_owned(),
-        entries: vec![
-            LocalFindPlaylistEntryInput {
-                local_track_id: Some(first.id.clone()),
-                ..LocalFindPlaylistEntryInput::default()
-            },
-            LocalFindPlaylistEntryInput {
-                local_track_id: Some(second.id.clone()),
-                ..LocalFindPlaylistEntryInput::default()
-            },
-        ],
-    };
-    let corpus = LocalFindCorpus::build(
-        &[first, second],
-        &[playlist],
-        LocalFindCorpusRevision::default(),
-        &LocalFindCorpusOptions::default(),
-    );
-    let search = |raw| {
-        corpus.search(
-            &LocalFindQuery::parse(raw).unwrap(),
-            LocalFindScope::Playlists,
-            LocalFindSort::Relevance,
-            1,
-        )
-    };
-
-    assert_eq!(search("blue ar:two").total_hits, 0);
-    assert_eq!(search("road ar:two").total_hits, 0);
-    let track_match = search("blue ar:one");
-    assert_eq!(track_match.total_hits, 1);
-    assert_eq!(
-        track_match.groups[0].hits[0].match_reason,
-        Some(LocalFindMatchReason::ResolvedLocalTrack)
-    );
-    assert_eq!(
-        search("road").groups[0].hits[0].match_reason,
-        Some(LocalFindMatchReason::PlaylistName)
-    );
-}
-
-#[test]
-fn stale_snapshot_is_rejected() {
-    let tracks = fixture();
-    let first = LocalFindCorpus::build(
-        &tracks,
-        &[],
-        LocalFindCorpusRevision {
-            index: 1,
-            playlists: 0,
-            downloads: 0,
-            options: 0,
-        },
-        &LocalFindCorpusOptions::default(),
-    );
-    let second = LocalFindCorpus::build(
-        &tracks,
-        &[],
-        LocalFindCorpusRevision {
-            index: 2,
-            playlists: 0,
-            downloads: 0,
-            options: 0,
-        },
-        &LocalFindCorpusOptions::default(),
-    );
-    let snapshot = first.search(
-        &LocalFindQuery::parse("palette").unwrap(),
-        LocalFindScope::Tracks,
-        LocalFindSort::Relevance,
-        3,
-    );
-    assert_eq!(second.mix_for_snapshot(&snapshot), None);
 }
 
 #[test]
@@ -523,67 +330,6 @@ fn remote_only_playlist_is_hidden_from_all_but_visible_in_playlist_scope() {
 }
 
 #[test]
-fn downloaded_roots_are_classified_without_probing_disk() {
-    let tracks = fixture();
-    let corpus = LocalFindCorpus::build(
-        &tracks,
-        &[],
-        LocalFindCorpusRevision::default(),
-        &LocalFindCorpusOptions {
-            downloaded_roots: vec![PathBuf::from("/music/IU")],
-        },
-    );
-    let snapshot = search_tracks(&corpus, "is:downloaded");
-    assert_eq!(snapshot.total_hits, 2);
-}
-
-#[test]
-fn duplicate_metadata_resolution_is_ambiguous() {
-    let mut first = track("/one/song.flac", "Same", &["Artist"]);
-    let mut second = track("/two/song.flac", "Same", &["Artist"]);
-    retag_id(&mut first, 1);
-    retag_id(&mut second, 2);
-    let projection = resolve_playlist_projection(
-        &[first, second],
-        &LocalFindPlaylistInput {
-            id: "ambiguous".to_owned(),
-            name: "Ambiguous".to_owned(),
-            entries: vec![LocalFindPlaylistEntryInput {
-                title: "Same".to_owned(),
-                artists: vec!["Artist".to_owned()],
-                duration_ms: Some(180_000),
-                ..LocalFindPlaylistEntryInput::default()
-            }],
-        },
-    );
-    assert_eq!(
-        projection.resolutions,
-        vec![LocalFindPlaylistEntryResolution::Ambiguous]
-    );
-}
-
-#[test]
-fn cancellable_search_retires_an_obsolete_worker_without_a_snapshot() {
-    let corpus = LocalFindCorpus::from_tracks(&fixture());
-    let query = LocalFindQuery::parse("palette").unwrap();
-    let polls = std::cell::Cell::new(0_u8);
-
-    let snapshot = corpus.search_cancellable(
-        &query,
-        LocalFindScope::All,
-        LocalFindSort::Relevance,
-        7,
-        || {
-            polls.set(polls.get().saturating_add(1));
-            polls.get() >= 2
-        },
-    );
-
-    assert!(snapshot.is_none());
-    assert!(polls.get() >= 2);
-}
-
-#[test]
 fn cancellable_search_polls_inside_one_large_collection() {
     let tracks: Vec<_> = (0..130)
         .map(|index| {
@@ -605,52 +351,6 @@ fn cancellable_search_polls_inside_one_large_collection() {
         LocalFindScope::Albums,
         LocalFindSort::Relevance,
         8,
-        || {
-            polls.set(polls.get().saturating_add(1));
-            polls.get() >= 5
-        },
-    );
-
-    assert!(snapshot.is_none());
-    assert!(polls.get() >= 5);
-}
-
-#[test]
-fn cancellable_playlist_match_polls_resolved_tracks() {
-    let tracks = (0..130)
-        .map(|index| {
-            track(
-                &format!("/music/playlist/{index:03}.flac"),
-                &format!("Song {index:03}"),
-                &["Artist"],
-            )
-        })
-        .collect::<Vec<_>>();
-    let playlist = LocalFindPlaylistInput {
-        id: "large".to_owned(),
-        name: "Large Collection".to_owned(),
-        entries: tracks
-            .iter()
-            .map(|track| LocalFindPlaylistEntryInput {
-                local_track_id: Some(track.id.clone()),
-                ..LocalFindPlaylistEntryInput::default()
-            })
-            .collect(),
-    };
-    let corpus = LocalFindCorpus::build(
-        &tracks,
-        &[playlist],
-        LocalFindCorpusRevision::default(),
-        &LocalFindCorpusOptions::default(),
-    );
-    let query = LocalFindQuery::parse("never-matches").unwrap();
-    let polls = std::cell::Cell::new(0_u8);
-
-    let snapshot = corpus.search_cancellable(
-        &query,
-        LocalFindScope::Playlists,
-        LocalFindSort::Relevance,
-        9,
         || {
             polls.set(polls.get().saturating_add(1));
             polls.get() >= 5

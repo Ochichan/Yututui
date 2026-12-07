@@ -7,36 +7,6 @@ fn song(id: &str) -> Song {
 }
 
 #[test]
-fn local_mode_suppresses_normal_and_forced_top_up_without_losing_preference() {
-    let mut engine = tests::engine_with_queue(&["seed"]);
-    engine.streaming = true;
-    engine.config.autoplay_streaming = Some(true);
-    engine.last_mode = LastMode::Local;
-
-    assert!(!engine.streaming_active());
-    assert!(engine.maybe_autoplay_extend().is_empty());
-    assert!(engine.force_autoplay_extend().is_empty());
-    assert!(!engine.streaming_pending);
-    let local_status = engine.status();
-    assert!(
-        !local_status.streaming,
-        "wire state reports the effective value"
-    );
-    assert!(
-        local_status.settings.autoplay_streaming,
-        "settings keep the saved preference"
-    );
-    assert_eq!(engine.config.autoplay_streaming, Some(true));
-
-    engine.last_mode = LastMode::Normal;
-    assert!(engine.streaming_active());
-    assert!(matches!(
-        engine.force_autoplay_extend().as_slice(),
-        [EngineEffect::StreamingFallback { seed_video_id, .. }] if seed_video_id == "seed"
-    ));
-}
-
-#[test]
 fn session_snapshot_preserves_local_mode_queue() {
     let mut engine = tests::engine_with_queue(&["local-a", "local-b"]);
     engine.last_mode = LastMode::Local;

@@ -132,8 +132,6 @@ pub(super) enum InstallOutcome {
 }
 
 struct PendingStage {
-    #[cfg(test)]
-    path: PathBuf,
     generation: safe_fs::OwnedGeneration,
 }
 
@@ -152,11 +150,7 @@ impl From<io::Error> for AcceptanceFailure {
 impl PendingStage {
     fn new(path: PathBuf, generation: safe_fs::OwnedGeneration) -> Self {
         let _ = &path;
-        Self {
-            #[cfg(test)]
-            path,
-            generation,
-        }
+        Self { generation }
     }
 }
 
@@ -615,51 +609,6 @@ fn settle_commit(
     }
 }
 
-#[cfg(test)]
-fn settle_commit_with<S, J>(
-    save: &AcceptedSave,
-    final_path: PathBuf,
-    outcome: InstallOutcome,
-    remove_source: S,
-    remove_journal: J,
-) -> io::Result<(PathBuf, Option<String>)>
-where
-    S: FnOnce(&Path) -> io::Result<()>,
-    J: FnOnce(&Path) -> io::Result<()>,
-{
-    match outcome {
-        InstallOutcome::Durable => {
-            if let Err(error) = remove_source(&save.intent.source) {
-                return Ok((
-                    final_path,
-                    Some(sanitize_error_text(format!(
-                        "recording saved, but recovery-owned source cleanup failed: {error}"
-                    ))),
-                ));
-            }
-            if let Err(error) = remove_journal(&save.journal_path) {
-                let restore = write_journal(&save.journal_path, &save.intent).err();
-                return Ok((
-                    final_path,
-                    Some(sanitize_error_text(format!(
-                        "recording saved, but pending-save journal cleanup failed: {error}{}",
-                        restore.map_or_else(String::new, |restore| format!(
-                            "; journal restoration also failed: {restore}"
-                        ))
-                    ))),
-                ));
-            }
-            Ok((final_path, None))
-        }
-        InstallOutcome::CommittedButSyncFailed(error) => Ok((
-            final_path,
-            Some(sanitize_error_text(format!(
-                "recording saved, but commit durability finalization failed: {error}"
-            ))),
-        )),
-    }
-}
-
 fn select_destination(save: &mut AcceptedSave) -> io::Result<PathBuf> {
     let pinned = pin_absolute_dir(&save.intent.final_dir, save.intent.final_parent_identity)?;
     let path = unique_recording_path(
@@ -718,28 +667,6 @@ fn accepted_journal_dir(save: &AcceptedSave) -> io::Result<&Path> {
             "accepted recording journal has no parent directory",
         )
     })
-}
-
-#[cfg(test)]
-fn finalize_visible_install<S, R>(
-    stage: &mut PendingStage,
-    destination: &Path,
-    sync_destination: S,
-    cleanup_stage: R,
-) -> InstallOutcome
-where
-    S: FnOnce(&Path) -> io::Result<()>,
-    R: FnOnce(&Path) -> io::Result<()>,
-{
-    // Keep the synced stage name durable until the final-directory entry is durable. Otherwise a
-    // crash after unlinking the stage could lose both names on filesystems with delayed metadata.
-    if let Err(error) = sync_destination(destination) {
-        return InstallOutcome::CommittedButSyncFailed(error);
-    }
-    match cleanup_stage(&stage.path) {
-        Ok(()) => InstallOutcome::Durable,
-        Err(error) => InstallOutcome::CommittedButSyncFailed(error),
-    }
 }
 
 fn finalize_known_commit(final_parent: &safe_fs::PinnedDir) -> InstallOutcome {
@@ -841,11 +768,6 @@ enum DestinationState {
     Missing,
     Matches,
     Foreign,
-}
-
-#[cfg(test)]
-fn atomic_install_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    safe_fs::install_file_noreplace(from, to)
 }
 
 fn random_token() -> io::Result<String> {

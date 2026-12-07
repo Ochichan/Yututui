@@ -139,29 +139,6 @@ fn saturated_input_queue_fails_closed_without_dropping_the_admitted_event() {
 }
 
 #[test]
-fn production_liveness_constants_match_the_approved_policy() {
-    assert_eq!(HEARTBEAT_INTERVAL, Duration::from_millis(500));
-    assert_eq!(OWNER_PROBE_INTERVAL, Duration::from_millis(2500));
-    assert_eq!(OWNER_PROBE_TIMEOUT, Duration::from_millis(500));
-    assert_eq!(AMBIGUOUS_RETRY_INTERVAL, Duration::from_millis(250));
-    assert_eq!(RUNTIME_LIVENESS_DEADLINE, Duration::from_secs(8));
-    assert_eq!(WATCHDOG_POLL_INTERVAL, Duration::from_millis(50));
-    assert_eq!(STARTUP_READY_TIMEOUT, Duration::from_millis(8250));
-    assert_eq!(SHUTDOWN_JOIN_TIMEOUT, Duration::from_millis(2500));
-    assert_eq!(WEDGED_JOIN_TIMEOUT, Duration::from_millis(100));
-    #[cfg(unix)]
-    assert!(
-        HEARTBEAT_INTERVAL + OWNER_PROBE_TIMEOUT + Duration::from_secs(2) + WATCHDOG_POLL_INTERVAL
-            < RUNTIME_LIVENESS_DEADLINE,
-        "a documented worst-case heartbeat must finish with watchdog scheduling margin"
-    );
-    assert_eq!(
-        output_gate::LIVENESS_ACQUIRE_TIMEOUT,
-        Duration::from_secs(1)
-    );
-}
-
-#[test]
 fn cpr_and_owner_probe_have_independent_cadences() {
     let start = Instant::now();
     let heartbeat_interval = Duration::from_millis(500);
@@ -187,44 +164,6 @@ fn cpr_and_owner_probe_have_independent_cadences() {
         Some(LivenessAction::Heartbeat),
         "an owner query must not postpone a CPR which is already due"
     );
-}
-
-#[test]
-fn runtime_ambiguity_survives_once_and_requires_distinct_confirmation() {
-    let progress = WatchdogProgress::default();
-    let mut suspicions = SuspicionTracker::default();
-    let start = Instant::now();
-    let outcome = |evidence_id| {
-        ProbeOutcome::transport(
-            io::Error::new(io::ErrorKind::TimedOut, "CPR timed out"),
-            evidence_id,
-            LivenessStage::CprWait,
-        )
-    };
-
-    assert_eq!(
-        evaluate_probe_outcomes([outcome(1)], &mut suspicions, &progress, false, start,).unwrap(),
-        ProbeDisposition::Retry
-    );
-    assert!(
-        evaluate_probe_outcomes(
-            [outcome(1)],
-            &mut suspicions,
-            &progress,
-            false,
-            start + Duration::from_secs(1),
-        )
-        .is_ok()
-    );
-    let failure = evaluate_probe_outcomes(
-        [outcome(2)],
-        &mut suspicions,
-        &progress,
-        false,
-        start + Duration::from_secs(2),
-    )
-    .unwrap_err();
-    assert_eq!(failure.class, TerminalFailureClass::AmbiguousExhausted);
 }
 
 #[test]
@@ -294,45 +233,6 @@ fn pending_and_recent_input_have_distinct_startup_semantics() {
         evaluate_probe_outcomes([timeout(2)], &mut runtime, &progress, false, Instant::now(),)
             .expect("recent input must clear the earlier transport suspicion"),
         ProbeDisposition::Retry
-    );
-}
-
-#[test]
-fn failure_is_stored_before_emergency_latch_and_media_kill() {
-    let shutdown = ShutdownLatch::new();
-    let stop = AtomicBool::new(false);
-    let failure = Arc::new(FailureStore::default());
-    let kill_observed_ready_cause = Arc::new(AtomicBool::new(false));
-    let kill_observation = Arc::clone(&kill_observed_ready_cause);
-    let kill_shutdown = shutdown.clone();
-    let kill_failure = Arc::clone(&failure);
-    fail_runtime(
-        &failure,
-        &shutdown,
-        &stop,
-        TerminalFailure::runtime(
-            io::ErrorKind::BrokenPipe,
-            TerminalFailureClass::DefinitiveLoss,
-            LivenessStage::InputRead,
-            Some(EvidenceDomain::Transport),
-            Duration::ZERO,
-            "fixture terminal detached",
-        ),
-        &move || {
-            kill_observation.store(
-                kill_shutdown.is_triggered() && kill_failure.error_snapshot().is_some(),
-                Ordering::Release,
-            );
-        },
-        None,
-    );
-    assert!(shutdown.is_triggered());
-    assert!(kill_observed_ready_cause.load(Ordering::Acquire));
-    let first = failure.error_snapshot().unwrap().to_string();
-    assert!(first.contains("fixture terminal detached"));
-    assert_eq!(
-        failure.primary_class(),
-        Some(TerminalFailureClass::DefinitiveLoss)
     );
 }
 

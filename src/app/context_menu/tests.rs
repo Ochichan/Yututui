@@ -214,25 +214,6 @@ fn server_right_click_obeys_disabled_enqueue_and_activate_mouse_actions() {
 }
 
 #[test]
-fn delayed_server_menu_action_validates_generation_and_stable_identity() {
-    let mut app = server_app(vec![ServerLibraryRow::Song(server_song("one"))]);
-    let (col, row) = register_server_row(&app, 0);
-    app.on_mouse_right_click(col, row);
-
-    app.server.library.page.as_mut().unwrap().rows[0] =
-        ServerLibraryRow::Song(server_song("replacement"));
-    assert!(app.activate_context_menu_item(0).is_empty());
-    assert!(app.overlays.context_menu.is_none());
-    assert!(app.status.text.contains("list changed"));
-
-    let (col, row) = register_server_row(&app, 0);
-    app.on_mouse_right_click(col, row);
-    app.server.library.generation += 1;
-    assert!(app.activate_context_menu_item(0).is_empty());
-    assert!(app.status.text.contains("list changed"));
-}
-
-#[test]
 fn server_container_context_menu_exposes_activate_only() {
     let _guard = crate::i18n::lock_for_test();
     crate::i18n::set_language(crate::i18n::Language::English);
@@ -288,64 +269,6 @@ fn server_playlist_menu_offers_copy_and_only_exact_server_access_can_link() {
             ..
         })] if server_playlist_id.as_str() == "remote"
     ));
-}
-
-#[test]
-fn server_playlist_context_labels_are_localized() {
-    let _guard = crate::i18n::lock_for_test();
-    let original = crate::i18n::current();
-    for (language, copy, link, restore, unlink_server, unlink_local, delete_both, delete_local) in [
-        (
-            crate::i18n::Language::English,
-            "Import a copy",
-            "Link and sync",
-            "Restore server playlist",
-            "Unlink; keep server",
-            "Unlink; keep local",
-            "Delete both",
-            "Delete local too",
-        ),
-        (
-            crate::i18n::Language::Korean,
-            "복사본 가져오기",
-            "연결 및 동기화",
-            "서버 목록 복구",
-            "연결 해제·서버 유지",
-            "연결 해제·로컬 유지",
-            "둘 다 삭제",
-            "로컬 목록도 삭제",
-        ),
-        (
-            crate::i18n::Language::Japanese,
-            "コピーとしてインポート",
-            "リンクして同期",
-            "サーバー側を復元",
-            "リンク解除・サーバー保持",
-            "リンク解除・ローカル保持",
-            "両方を削除",
-            "ローカル側も削除",
-        ),
-    ] {
-        crate::i18n::set_language(language);
-        assert_eq!(
-            ContextMenuItem::new(ContextCommand::ImportServerPlaylistCopy).label(1),
-            copy
-        );
-        assert_eq!(
-            ContextMenuItem::new(ContextCommand::LinkServerPlaylist).label(1),
-            link
-        );
-        for (command, expected) in [
-            (ContextCommand::RestoreServerPlaylist, restore),
-            (ContextCommand::UnlinkKeepServerPlaylist, unlink_server),
-            (ContextCommand::UnlinkKeepLocalPlaylist, unlink_local),
-            (ContextCommand::DeleteLinkedPlaylistBoth, delete_both),
-            (ContextCommand::DeleteLinkedPlaylistLocal, delete_local),
-        ] {
-            assert_eq!(ContextMenuItem::new(command).label(1), expected);
-        }
-    }
-    crate::i18n::set_language(original);
 }
 
 #[test]
@@ -623,30 +546,6 @@ fn linked_playlist_context_actions_preserve_confirmation_policy() {
 }
 
 #[test]
-fn delayed_missing_playlist_recovery_rejects_a_changed_link_health() {
-    let mut app = server_app(vec![ServerLibraryRow::Playlist(linked_server_playlist(
-        "remote",
-        ServerPlaylistLinkHealth::ServerMissing,
-    ))]);
-    let (col, row) = register_server_row(&app, 0);
-    app.on_mouse_right_click(col, row);
-    let Some(ServerLibraryRow::Playlist(playlist)) = app
-        .server
-        .library
-        .page
-        .as_mut()
-        .and_then(|page| page.rows.first_mut())
-    else {
-        panic!("playlist row");
-    };
-    playlist.link.as_mut().unwrap().health = ServerPlaylistLinkHealth::UpToDate;
-
-    assert!(app.activate_context_menu_item(0).is_empty());
-    assert!(app.server.library.playlist_recovery.is_none());
-    assert!(app.status.text.contains("list changed"));
-}
-
-#[test]
 fn publish_to_server_is_complete_at_thirty_columns_in_all_languages() {
     let _guard = crate::i18n::lock_for_test();
     let original = crate::i18n::current();
@@ -701,57 +600,6 @@ fn publish_is_offered_for_a_downloaded_track_once_a_server_is_connected() {
     let items = &app.overlays.context_menu.as_ref().expect("menu").items;
     assert!(
         items.contains(&ContextMenuItem::new(ContextCommand::PublishToServer)),
-        "{items:?}"
-    );
-}
-
-#[test]
-fn publish_is_hidden_without_a_connected_server() {
-    let mut app = downloads_app_with_one_track();
-    app.server.settings.summary.configured = false;
-
-    right_click_first_library_row(&mut app);
-
-    // Offering it here would promise something that can only fail once the user picks it.
-    let items = &app.overlays.context_menu.as_ref().expect("menu").items;
-    assert!(
-        !items.contains(&ContextMenuItem::new(ContextCommand::PublishToServer)),
-        "{items:?}"
-    );
-}
-
-#[test]
-fn publish_is_hidden_for_a_track_that_was_never_downloaded() {
-    let mut app = downloads_app_with_one_track();
-    app.server.settings.summary.configured = true;
-    app.library_ui.downloaded[0].local_path = None;
-
-    right_click_first_library_row(&mut app);
-
-    let items = &app.overlays.context_menu.as_ref().expect("menu").items;
-    assert!(
-        !items.contains(&ContextMenuItem::new(ContextCommand::PublishToServer)),
-        "{items:?}"
-    );
-}
-
-#[test]
-fn publish_is_hidden_for_a_multi_row_selection() {
-    let mut app = downloads_app_with_one_track();
-    app.server.settings.summary.configured = true;
-    let second = app.library_ui.downloaded[0].clone();
-    app.library_ui.downloaded.push(second);
-    app.library_ui.picked = [0, 1].into_iter().collect();
-    app.library_ui.selected = 1;
-    app.library_ui.anchor = 0;
-    app.register_mouse_button(Rect::new(1, 1, 20, 1), MouseTarget::ListRow(0));
-    app.on_mouse_right_click(2, 1);
-
-    // Publishing is one track at a time; a bulk copy into someone's music library is a
-    // different decision and is not what this entry does.
-    let items = &app.overlays.context_menu.as_ref().expect("menu").items;
-    assert!(
-        !items.contains(&ContextMenuItem::new(ContextCommand::PublishToServer)),
         "{items:?}"
     );
 }

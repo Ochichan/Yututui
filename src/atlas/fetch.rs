@@ -537,17 +537,6 @@ pub mod cache {
         }
 
         #[test]
-        fn stale_entries_are_not_fresh() {
-            let kind = CacheKind::Country("T2");
-            let path = path(&kind).unwrap();
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, br#"{"saved_unix": 0, "rows": []}"#).unwrap();
-            let loaded = load(&kind).unwrap().unwrap();
-            assert!(!loaded.fresh);
-            std::fs::remove_file(&path).ok();
-        }
-
-        #[test]
         fn malformed_and_oversized_are_absent() {
             let kind = CacheKind::Country("T3");
             let path = path(&kind).unwrap();

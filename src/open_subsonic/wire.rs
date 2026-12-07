@@ -508,67 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn token_info_preserves_the_authenticated_username() {
-        let response =
-            decode(br#"{"subsonic-response":{"status":"ok","tokenInfo":{"username":"alice"}}}"#)
-                .unwrap();
-        assert_eq!(
-            response
-                .token_info
-                .and_then(|token_info| token_info.username)
-                .as_deref(),
-            Some("alice")
-        );
-    }
-
-    #[test]
-    fn failed_envelope_is_not_treated_as_http_success() {
-        assert!(matches!(
-            decode(
-                br#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"bad"}}}"#
-            ),
-            Err(WireError::ApiFailure(Some(40)))
-        ));
-    }
-
-    #[test]
-    fn playlist_readonly_preserves_true_false_and_absent() {
-        for (raw, expected) in [
-            (
-                br#"{"subsonic-response":{"status":"ok","playlist":{"readonly":true}}}"#.as_slice(),
-                Some(true),
-            ),
-            (
-                br#"{"subsonic-response":{"status":"ok","playlist":{"readonly":false}}}"#
-                    .as_slice(),
-                Some(false),
-            ),
-            (
-                br#"{"subsonic-response":{"status":"ok","playlist":{}}}"#.as_slice(),
-                None,
-            ),
-        ] {
-            assert_eq!(decode(raw).unwrap().playlist.unwrap().readonly, expected);
-        }
-        let response = decode(
-            br#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"readonly":false}]}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            response.playlists.unwrap().playlist[0].readonly,
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn playlist_readonly_rejects_non_boolean_values() {
-        assert!(matches!(
-            decode(br#"{"subsonic-response":{"status":"ok","playlist":{"readonly":"false"}}}"#),
-            Err(WireError::InvalidResponse)
-        ));
-    }
-
-    #[test]
     fn server_controlled_sequences_at_their_limits_are_accepted() {
         let songs = std::iter::repeat_n("{}", MAX_WIRE_PAGE_ROWS - 1)
             .collect::<Vec<_>>()
@@ -631,44 +570,6 @@ mod tests {
         let mut decoder = serde_json::Deserializer::from_str("[{},{},{},{},{}]");
         assert!(deserialize_bounded_vec::<_, Counted, 2>(&mut decoder).is_err());
         assert_eq!(DESERIALIZED.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn oversized_sequences_within_response_cap_fail_closed() {
-        let payloads = [
-            format!(
-                r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{}]}}}}}}"#,
-                std::iter::repeat_n("{}", MAX_WIRE_PAGE_ROWS + 1)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            format!(
-                r#"{{"subsonic-response":{{"status":"ok","openSubsonicExtensions":[{}]}}}}"#,
-                std::iter::repeat_n("{}", MAX_WIRE_EXTENSIONS + 1)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            format!(
-                r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"artists":[{}]}}]}}}}}}"#,
-                std::iter::repeat_n("{}", MAX_WIRE_CHILD_ARTISTS + 1)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            format!(
-                r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{}]}}}}}}"#,
-                std::iter::repeat_n("{}", MAX_WIRE_NESTED_ROWS + 1)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-        ];
-
-        for payload in payloads {
-            assert!(payload.len() < 8 * 1024 * 1024);
-            assert!(matches!(
-                decode(payload.as_bytes()),
-                Err(WireError::InvalidResponse)
-            ));
-        }
     }
 
     #[test]

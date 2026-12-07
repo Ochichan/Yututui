@@ -34,7 +34,7 @@ pub use official_video_search::YtmMusicVideoType;
 pub use transfer_api::{TransferAlbum, TransferAlbumCandidate, TransferAlbumTrack};
 pub(crate) use video_metadata::YtdlpVideoMeta;
 #[cfg(test)]
-use video_metadata::{YtdlpAudioSummary, json_bool, parse_ytdlp_video_meta};
+use video_metadata::{YtdlpAudioSummary, parse_ytdlp_video_meta};
 use video_metadata::{enrich_video_meta, reject_enriched};
 
 /// How many results a search returns, for both backends. The anonymous yt-dlp path asks

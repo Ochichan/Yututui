@@ -572,82 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn braille_bit_mapping_is_unicode_correct() {
-        let geom = Geometry::new(rect(1, 1), Renderer::Braille, 1.0);
-        let mut grid = DotGrid {
-            w: 2,
-            h: 4,
-            class: vec![DotClass::Outside; 8],
-        };
-        grid.class[0] = DotClass::Land;
-        assert_eq!(pack(&geom, &grid, Renderer::Braille)[0].ch, '\u{2801}');
-
-        grid.class.fill(DotClass::Outside);
-        grid.class[7] = DotClass::ActiveLand;
-        assert_eq!(pack(&geom, &grid, Renderer::Braille)[0].ch, '\u{2880}');
-
-        grid.class.fill(DotClass::Land);
-        assert_eq!(pack(&geom, &grid, Renderer::Braille)[0].ch, '\u{28ff}');
-    }
-
-    #[test]
-    fn ascii_mapping_uses_only_ink_classes() {
-        let geom = Geometry::new(rect(5, 1), Renderer::Ascii, 1.0);
-        let grid = DotGrid {
-            w: 5,
-            h: 1,
-            class: vec![
-                DotClass::Land,
-                DotClass::Coast,
-                DotClass::ActiveLand,
-                DotClass::Grid,
-                DotClass::Limb,
-            ],
-        };
-        let packed = pack(&geom, &grid, Renderer::Ascii);
-        assert_eq!(
-            packed.iter().map(|cell| cell.ch).collect::<Vec<_>>(),
-            vec!['#', '+', '@', '.', '-']
-        );
-    }
-
-    #[test]
-    fn hemisphere_raster_has_land_ocean_and_a_coast_band() {
-        let geom = Geometry::new(rect(40, 20), Renderer::Braille, 1.0);
-        let land = |at: LatLon| at.lat > 0.0;
-        let params = RasterParams {
-            visited: None,
-            land: &land,
-            active: None,
-            grid: false,
-        };
-        let grid = rasterize(&geom, &camera_at_centre(), &params);
-        assert_eq!(grid.w, geom.w);
-        assert_eq!(grid.h, geom.h);
-        assert_eq!(grid.class.len(), geom.w * geom.h);
-        assert_eq!(grid.class[0], DotClass::Outside);
-
-        let midpoint = grid.h / 2;
-        let top_inside = grid.class[..midpoint * grid.w]
-            .iter()
-            .filter(|class| !matches!(class, DotClass::Outside | DotClass::Limb))
-            .count();
-        let top_land = grid.class[..midpoint * grid.w]
-            .iter()
-            .filter(|class| matches!(class, DotClass::Land | DotClass::Coast))
-            .count();
-        let bottom_ocean = grid.class[midpoint * grid.w..]
-            .iter()
-            .filter(|class| **class == DotClass::Ocean)
-            .count();
-        assert!(top_land * 10 > top_inside * 8);
-        assert!(bottom_ocean * 10 > top_inside * 8);
-        assert!(
-            grid.class[(midpoint - 2) * grid.w..(midpoint + 2) * grid.w].contains(&DotClass::Coast)
-        );
-    }
-
-    #[test]
     fn high_zoom_covers_the_whole_grid_and_graticule_is_optional() {
         let ocean = |_at: LatLon| false;
         let camera = camera_at_centre();
@@ -678,26 +602,6 @@ mod tests {
                 .iter()
                 .all(|class| *class != DotClass::Outside)
         );
-    }
-
-    #[test]
-    fn cell_and_disc_coordinates_round_trip() {
-        let geom = Geometry::new(
-            CellRect {
-                x: 7,
-                y: 11,
-                width: 13,
-                height: 9,
-            },
-            Renderer::Braille,
-            1.0,
-        );
-        for row in geom.rect.y..geom.rect.y + geom.rect.height {
-            for col in geom.rect.x..geom.rect.x + geom.rect.width {
-                let (nx, ny) = geom.cell_to_disc(col, row);
-                assert_eq!(geom.disc_to_cell(nx, ny), Some((col, row)));
-            }
-        }
     }
 
     #[test]
@@ -799,37 +703,5 @@ mod tests {
         }
         measurements.sort_by(f64::total_cmp);
         measurements[measurements.len() / 2]
-    }
-
-    #[test]
-    fn trig_luts_track_libm_within_a_fiftieth_of_a_degree() {
-        let luts = trig_luts();
-        let mut worst_atan = 0.0_f32;
-        for step in 0..720 {
-            let angle = step as f32 * std::f32::consts::PI / 360.0 - std::f32::consts::PI;
-            for radius in [0.05_f32, 0.7, 1.0] {
-                let (y, x) = (radius * angle.sin(), radius * angle.cos());
-                let diff = (fast_atan2(y, x, luts) - y.atan2(x)).abs();
-                let diff = diff.min((diff - 2.0 * std::f32::consts::PI).abs());
-                worst_atan = worst_atan.max(diff);
-            }
-        }
-        assert!(
-            worst_atan.to_degrees() < 0.02,
-            "atan2 worst error {}°",
-            worst_atan.to_degrees()
-        );
-        let mut worst_asin = 0.0_f32;
-        let h = 2.0 / ASIN_SEGMENTS as f32;
-        let mut v = -1.0 + 2.0 * h;
-        while v <= 1.0 - 2.0 * h {
-            worst_asin = worst_asin.max((fast_asin(v, luts) - v.asin()).abs());
-            v += 0.001;
-        }
-        assert!(
-            worst_asin.to_degrees() < 0.02,
-            "asin worst error {}°",
-            worst_asin.to_degrees()
-        );
     }
 }

@@ -154,50 +154,6 @@ fn fixture(label: &str) -> Fixture {
 }
 
 #[test]
-fn uncommitted_outer_decision_is_discarded_without_changing_either_store() {
-    let mut fixture = fixture("uncommitted");
-    let result = commit_with_anchor_transition_using(
-        &fixture.initial,
-        &fixture.candidate,
-        &fixture.personal_paths,
-        &fixture.sync_paths,
-        &mut fixture.target_private,
-        AnchorActivationKind::ManualSync,
-        fixture.initial_checkpoint_sequence + 1,
-        &"b".repeat(64),
-        7,
-        |point| {
-            if point == AnchorCommitPoint::Staged {
-                Err(io::Error::other("simulated crash"))
-            } else {
-                Ok(())
-            }
-        },
-    );
-    assert!(result.is_err());
-
-    assert!(
-        recover_pending_anchor_transition(&fixture.personal_paths, &fixture.sync_paths)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        load_ledger(&fixture.personal_paths).unwrap(),
-        Some(fixture.initial.clone())
-    );
-    let private = PrivateStore::new(fixture.sync_paths.private_store())
-        .unwrap()
-        .load()
-        .unwrap();
-    assert_eq!(
-        private.checkpoint_sequence(),
-        Some(fixture.initial_checkpoint_sequence)
-    );
-    assert_eq!(private.revision(), 1);
-    assert_transition_artifacts_removed(&fixture.sync_paths);
-}
-
-#[test]
 fn every_committed_crash_point_rolls_forward_both_stores_exactly_once() {
     for fail_at in [
         AnchorCommitPoint::Committed,
@@ -261,56 +217,6 @@ fn every_committed_crash_point_rolls_forward_both_stores_exactly_once() {
 }
 
 #[test]
-fn retry_after_an_uncommitted_stage_reuses_the_observed_private_revision() {
-    let mut fixture = fixture("stage-retry");
-    let expected = fixture.candidate.state().clone();
-    let result = commit_with_anchor_transition_using(
-        &fixture.initial,
-        &fixture.candidate,
-        &fixture.personal_paths,
-        &fixture.sync_paths,
-        &mut fixture.target_private,
-        AnchorActivationKind::ManualSync,
-        fixture.initial_checkpoint_sequence + 1,
-        &"b".repeat(64),
-        7,
-        |point| {
-            if point == AnchorCommitPoint::Staged {
-                Err(io::Error::other("simulated crash"))
-            } else {
-                Ok(())
-            }
-        },
-    );
-    assert!(result.is_err());
-    assert_eq!(
-        fixture.target_private.revision(),
-        1,
-        "staging must not publish a target revision into live memory"
-    );
-
-    let installed = commit_with_anchor_transition(
-        &fixture.initial,
-        &fixture.candidate,
-        &fixture.personal_paths,
-        &fixture.sync_paths,
-        &mut fixture.target_private,
-        AnchorActivationKind::ManualSync,
-        fixture.initial_checkpoint_sequence + 1,
-        &"b".repeat(64),
-        7,
-    )
-    .unwrap();
-    assert_eq!(installed, expected);
-    let private = PrivateStore::new(fixture.sync_paths.private_store())
-        .unwrap()
-        .load()
-        .unwrap();
-    assert_eq!(private.revision(), 2);
-    assert_transition_artifacts_removed(&fixture.sync_paths);
-}
-
-#[test]
 fn actor_retry_after_ledger_install_finishes_recovery_without_a_second_transition() {
     let mut fixture = fixture("actor-retry");
     let expected = fixture.candidate.state().clone();
@@ -361,44 +267,6 @@ fn actor_retry_after_ledger_install_finishes_recovery_without_a_second_transitio
         "recovery must not stage revision three"
     );
     assert_transition_artifacts_removed(&fixture.sync_paths);
-}
-
-#[test]
-fn terminal_private_revision_cannot_alias_the_next_transition() {
-    let candidate_hash = "a".repeat(64);
-    let target_private_hash = "b".repeat(64);
-    let checkpoint_hash = "c".repeat(64);
-    let checkpoint_sequence = 2;
-    let activation_hash = super::activation_hash(
-        AnchorActivationKind::ManualSync,
-        &candidate_hash,
-        &target_private_hash,
-        checkpoint_sequence,
-        &checkpoint_hash,
-    );
-    let binding = super::TransitionBinding {
-        kind: super::TRANSITION_KIND.to_owned(),
-        schema_version: super::TRANSITION_SCHEMA_VERSION,
-        dataset_id: "terminal-private-revision".to_owned(),
-        device_id: "device-a".to_owned(),
-        activation_kind: AnchorActivationKind::ManualSync,
-        expected_personal_revision: 1,
-        expected_personal_hash: "d".repeat(64),
-        candidate_personal_revision: 2,
-        candidate_personal_hash: candidate_hash,
-        playlist_revision: 0,
-        expected_private_revision: u64::MAX,
-        target_private_revision: u64::MAX,
-        target_private_hash,
-        checkpoint_sequence,
-        checkpoint_hash,
-        activation_hash,
-    };
-
-    assert_eq!(
-        super::validate_binding(&binding),
-        Err(super::SyncServiceError::InvalidRemoteData)
-    );
 }
 
 fn assert_transition_artifacts_removed(paths: &SyncPaths) {

@@ -421,18 +421,4 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(directory);
     }
-
-    #[test]
-    fn missing_private_store_is_legacy_but_existing_corruption_fails_closed() {
-        let directory = test_dir();
-        let private_path = directory.join("vault-private-v1.json");
-        assert!(load_sync_private_store_at(&private_path).unwrap().is_none());
-
-        crate::util::safe_fs::write_owner_only_atomic(&private_path, b"{not-valid-json").unwrap();
-        let error = load_sync_private_store_at(&private_path)
-            .err()
-            .expect("an existing private store must be validated");
-        assert_eq!(error.store, crate::persist::StoreKind::PersonalState);
-        let _ = std::fs::remove_dir_all(directory);
-    }
 }

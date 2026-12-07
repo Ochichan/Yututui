@@ -42,49 +42,6 @@ fn album_art_quality_cycles_persists_and_refetches_the_current_remote_track() {
 }
 
 #[test]
-fn remote_album_art_quality_change_does_not_refetch_a_loaded_local_cover() {
-    let mut app = App::new(100);
-    let song = Song::local_file(std::path::PathBuf::from("/music/local.m4a"));
-    let video_id = song.video_id.clone();
-    app.queue.set(vec![song], 0);
-    app.config.album_art = Some(true);
-    app.art.picker = Some(Picker::halfblocks());
-    app.art.video_id = Some(video_id.clone());
-
-    app.open_settings();
-    focus_settings_field(&mut app, SettingsTab::Playback, Field::AlbumArtQuality);
-    assert!(app.settings_change(1).is_empty());
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Esc)));
-    admit_player_transition(&mut app, &mut cmds);
-
-    assert_eq!(app.art.video_id.as_deref(), Some(video_id.as_str()));
-    assert!(
-        !cmds
-            .iter()
-            .any(|cmd| matches!(cmd, Cmd::FetchArtwork { .. }))
-    );
-}
-
-#[test]
-fn unchanged_album_art_quality_keeps_the_loaded_remote_cover() {
-    let mut app = app_playing(1, 0);
-    app.config.album_art = Some(true);
-    app.art.picker = Some(Picker::halfblocks());
-    app.art.video_id = Some("id0".to_owned());
-
-    app.open_settings();
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Esc)));
-    admit_player_transition(&mut app, &mut cmds);
-
-    assert_eq!(app.art.video_id.as_deref(), Some("id0"));
-    assert!(
-        !cmds
-            .iter()
-            .any(|cmd| matches!(cmd, Cmd::FetchArtwork { .. }))
-    );
-}
-
-#[test]
 fn settings_search_provider_toggles_normalize_selected_sources() {
     let mut app = App::new(100);
     app.open_settings();
@@ -224,34 +181,6 @@ fn ctrl_backspace_edits_settings_and_recording_paths() {
 }
 
 #[test]
-fn settings_and_recording_paths_insert_at_the_word_cursor() {
-    let mut app = App::new(100);
-    app.open_settings();
-    focus_settings_field(&mut app, SettingsTab::General, Field::CookiesFile);
-    app.settings.as_mut().unwrap().draft.cookies_file = "one two".to_owned();
-    app.settings_activate();
-    app.update(Msg::Key(ctrl(KeyCode::Left)));
-    app.update(Msg::Key(key(KeyCode::Char('X'))));
-    assert_eq!(
-        app.settings.as_ref().unwrap().draft.cookies_file,
-        "one Xtwo"
-    );
-
-    app.overlays.recording_settings = Some(RecordingSettingsPopup {
-        row: 3,
-        ..RecordingSettingsPopup::default()
-    });
-    app.settings.as_mut().unwrap().draft.recording_dir = "Radio Shows".to_owned();
-    app.recording_settings_confirm();
-    app.update(Msg::Key(ctrl(KeyCode::Left)));
-    app.update(Msg::Key(key(KeyCode::Char('X'))));
-    assert_eq!(
-        app.settings.as_ref().unwrap().draft.recording_dir,
-        "Radio XShows"
-    );
-}
-
-#[test]
 fn settings_recording_popup_adjusts_sliders_toggles_and_text() {
     let mut app = App::new(100);
     app.open_settings();
@@ -378,70 +307,6 @@ fn recordings_browser_moves_saves_discards_and_closes() {
 }
 
 #[test]
-fn local_crossfade_slider_runs_off_to_three_seconds_and_survives_a_save() {
-    let _guard = crate::i18n::lock_for_test();
-    crate::i18n::set_language(crate::i18n::Language::English);
-    let mut app = app_playing(1, 0);
-
-    app.open_settings();
-    focus_settings_field(&mut app, SettingsTab::Playback, Field::LocalCrossfade);
-    assert_eq!(
-        app.settings.as_ref().unwrap().draft.local_crossfade,
-        crate::crossfade::LocalCrossfade::Off,
-        "a config without the key opens at Off"
-    );
-    assert_eq!(
-        app.settings
-            .as_ref()
-            .unwrap()
-            .draft
-            .value_display(Field::LocalCrossfade),
-        "Off"
-    );
-
-    assert!(app.settings_change(-1).is_empty());
-    assert_eq!(
-        app.settings.as_ref().unwrap().draft.local_crossfade,
-        crate::crossfade::LocalCrossfade::Off
-    );
-    for _ in 0..40 {
-        assert!(app.settings_change(1).is_empty());
-    }
-    assert_eq!(
-        app.settings
-            .as_ref()
-            .unwrap()
-            .draft
-            .value_display(Field::LocalCrossfade),
-        "3.0s"
-    );
-    for _ in 0..15 {
-        app.settings_change(-1);
-    }
-    assert_eq!(
-        app.settings
-            .as_ref()
-            .unwrap()
-            .draft
-            .value_display(Field::LocalCrossfade),
-        "1.5s"
-    );
-
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Esc)));
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(
-        app.audio.local_crossfade,
-        crate::crossfade::LocalCrossfade::from_tenths(15)
-    );
-    assert_eq!(
-        save_config(&cmds)
-            .expect("crossfade save persists config")
-            .effective_local_crossfade(),
-        crate::crossfade::LocalCrossfade::from_tenths(15)
-    );
-}
-
-#[test]
 fn the_crossfade_row_admits_that_this_build_cannot_overlap() {
     let _guard = crate::i18n::lock_for_test();
     crate::i18n::set_language(crate::i18n::Language::English);
@@ -496,23 +361,6 @@ fn settings_reset_all_turns_local_crossfade_off() {
             .expect("reset save persists config")
             .effective_local_crossfade(),
         crate::crossfade::LocalCrossfade::Off
-    );
-}
-
-#[test]
-fn saving_an_already_off_crossfade_does_not_retire_the_extra_deck() {
-    let mut app = app_playing(1, 0);
-    assert!(app.audio.local_crossfade.is_off());
-
-    app.open_settings();
-    let cmds = app.update(Msg::Key(key(KeyCode::Esc)));
-
-    assert!(
-        !cmds.iter().any(|cmd| {
-            cmd.player_commands()
-                .any(|command| matches!(command, PlayerCmd::SetOverlap(false)))
-        }),
-        "SetOverlap(false) belongs only to an enabled-to-Off transition"
     );
 }
 

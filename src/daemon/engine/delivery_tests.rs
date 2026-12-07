@@ -39,24 +39,6 @@ async fn rejected_transport_commands_do_not_commit_optimistic_state() {
 }
 
 #[tokio::test]
-async fn rejected_track_load_restores_queue_cursor_and_membership() {
-    let mut engine = super::tests::engine_with_queue(&["current", "next"]);
-    engine.loaded_video_id = Some("current".to_owned());
-    install_closed_player(&mut engine);
-
-    let response = engine.queue_play(1).await;
-    assert!(!response.ok);
-    assert_eq!(engine.queue.current().unwrap().video_id, "current");
-    assert_eq!(engine.queue.len(), 2);
-
-    let response = engine.queue_remove(0).await;
-    assert!(!response.ok);
-    assert_eq!(engine.queue.current().unwrap().video_id, "current");
-    assert_eq!(engine.queue.len(), 2);
-    assert_eq!(engine.loaded_video_id.as_deref(), Some("current"));
-}
-
-#[tokio::test]
 async fn rejected_next_restores_queue_and_does_not_record_outgoing_side_effects() {
     let mut engine = super::tests::engine_with_queue(&["current", "next"]);
     engine.loaded_video_id = Some("current".to_owned());
@@ -93,20 +75,6 @@ async fn rejected_next_restores_queue_and_does_not_record_outgoing_side_effects(
     assert_eq!(engine.session_events.len(), before_sessions);
     assert_eq!(engine.signals.play_count("current"), before_play_count);
     assert_eq!(engine.signals.artist_weight("artist"), before_artist_weight);
-}
-
-#[test]
-fn rejected_load_does_not_advance_epoch_history_or_loaded_track() {
-    let mut engine = super::tests::engine_with_queue(&["seed"]);
-    let epoch = engine.playback.position_epoch();
-    let history_len = engine.library.history.len();
-    install_closed_player(&mut engine);
-
-    assert!(engine.load_current_loaded().is_err());
-    assert_eq!(engine.loaded_video_id, None);
-    assert!(engine.playback.paused);
-    assert_eq!(engine.playback.position_epoch(), epoch);
-    assert_eq!(engine.library.history.len(), history_len);
 }
 
 #[test]

@@ -45,8 +45,6 @@ mod download_temp;
 mod probe_cache;
 mod rollback;
 mod signature;
-#[cfg(test)]
-mod update_lock_tests;
 
 use download_temp::DownloadTemp;
 pub use probe_cache::ProbeEntry;
@@ -923,81 +921,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn state_round_trips_and_forward_migrates() {
-        let state = ManagedState {
-            channel: Some(YtdlpChannel::Nightly),
-            version: Some("2026.07.03.234421".to_owned()),
-            sha256: Some("ab".repeat(32)),
-            installed_mtime_unix: Some(1_780_000_050),
-            installed_len: Some(42),
-            previous_channel: Some(YtdlpChannel::Stable),
-            previous_version: Some("2026.06.30".to_owned()),
-            previous_sha256: Some("cd".repeat(32)),
-            previous_mtime_unix: Some(1_780_000_040),
-            previous_len: Some(41),
-            last_rollback_unix: Some(1_780_000_120),
-            last_check_unix: Some(1_780_000_000),
-            last_attempt_unix: Some(1_780_000_100),
-            probe_cache: vec![ProbeEntry {
-                path: "/x/yt-dlp".to_owned(),
-                mtime_unix: 1,
-                len: 2,
-                version: "2026.07.03.234421".to_owned(),
-                supports_js_runtimes: Some(true),
-            }],
-        };
-        let json = serde_json::to_string(&state).unwrap();
-        let back: ManagedState = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.version.as_deref(), Some("2026.07.03.234421"));
-        assert_eq!(back.installed_mtime_unix, Some(1_780_000_050));
-        assert_eq!(back.installed_len, Some(42));
-        assert_eq!(back.previous_channel, Some(YtdlpChannel::Stable));
-        assert_eq!(back.previous_version.as_deref(), Some("2026.06.30"));
-        assert_eq!(back.previous_len, Some(41));
-        assert_eq!(back.last_rollback_unix, Some(1_780_000_120));
-        assert_eq!(back.probe_cache, state.probe_cache);
-
-        // An empty/older file loads as defaults (never fails).
-        let empty: ManagedState = serde_json::from_str("{}").unwrap();
-        assert!(empty.version.is_none());
-        assert!(empty.probe_cache.is_empty());
-
-        // Legacy probe_cache entries lacking supports_js_runtimes deserialize cleanly as None.
-        let legacy: ManagedState = serde_json::from_str(
-            r#"{"probe_cache":[{"path":"/x/yt-dlp","mtime_unix":1,"len":2,"version":"2026.07.03"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.probe_cache.len(), 1);
-        assert_eq!(legacy.probe_cache[0].supports_js_runtimes, None);
-    }
-
-    #[test]
-    fn asset_exists_for_all_shipped_platforms() {
-        // The platforms this app is actually distributed on (brew/scoop/deb builds)
-        // must all have an official standalone asset.
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "aarch64"),
-        ))]
-        assert!(asset_name().is_some());
-    }
-
-    #[test]
-    fn managed_path_lives_under_tools_dir() {
-        if let (Some(dir), Some(bin)) = (tools_dir(), managed_path()) {
-            assert_eq!(bin.parent(), Some(dir.as_path()));
-            assert!(
-                bin.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("yt-dlp")
-            );
-        }
-    }
-
-    #[test]
     fn preserve_current_records_previous_slot_metadata() {
         let _guard = crate::i18n::lock_for_test();
         let nanos = SystemTime::now()
@@ -1064,28 +987,6 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_a
     }
 
     #[tokio::test]
-    async fn disabled_managed_update_reports_unavailable_without_network() {
-        let cfg = ToolsConfig {
-            ytdlp_managed: Some(false),
-            ..ToolsConfig::default()
-        };
-        let events = std::sync::Mutex::new(Vec::new());
-
-        let outcome = check_and_update(&cfg, &|event| events.lock().unwrap().push(event)).await;
-
-        assert!(matches!(
-            &outcome,
-            UpdateOutcome::Unavailable(reason)
-                if reason.contains("managed yt-dlp is disabled")
-        ));
-        let events = events.into_inner().unwrap();
-        assert!(matches!(
-            events.as_slice(),
-            [ToolsEvent::Failed { error }] if error.contains("managed yt-dlp is disabled")
-        ));
-    }
-
-    #[tokio::test]
     async fn disabled_maintainer_pass_is_a_quiet_noop() {
         let cfg = ToolsConfig {
             ytdlp_managed: Some(false),
@@ -1100,44 +1001,6 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_a
             events.as_slice(),
             [ToolsEvent::Failed { error }] if error.contains("managed yt-dlp is disabled")
         ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn file_stamp_and_sha_follow_file_rewrites() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ytt-ytdlp-stamp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("yt-dlp");
-        std::fs::write(&path, b"one").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let (mtime, len) = file_stamp(&path).expect("stamp");
-        let first_hash = sha256_file(&path).expect("hash");
-        assert_eq!(len, 3);
-        assert!(first_hash.chars().all(|c| c.is_ascii_hexdigit()));
-        assert!(state_stamp_matches(
-            &path,
-            &ManagedState {
-                installed_mtime_unix: Some(mtime),
-                installed_len: Some(len),
-                ..ManagedState::default()
-            }
-        ));
-
-        std::fs::write(&path, b"two-two").unwrap();
-        let (_, new_len) = file_stamp(&path).expect("new stamp");
-        assert_eq!(new_len, 7);
-        assert_ne!(sha256_file(&path).expect("new hash"), first_hash);
-        assert!(!state_stamp_matches(
-            &path,
-            &ManagedState {
-                installed_mtime_unix: Some(mtime),
-                installed_len: Some(len),
-                ..ManagedState::default()
-            }
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

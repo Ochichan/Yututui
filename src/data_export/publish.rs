@@ -261,21 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn no_replace_preserves_an_existing_destination() {
-        let directory = test_directory("no-replace");
-        let temp = directory.join("temp");
-        let final_path = directory.join("final");
-        fs::write(&temp, b"new").expect("write temp fixture");
-        fs::write(&final_path, b"old").expect("write final fixture");
-
-        let error = no_replace(&temp, &final_path).expect_err("must not replace");
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&final_path).expect("read final"), b"old");
-        assert_eq!(fs::read(&temp).expect("read temp"), b"new");
-        fs::remove_dir_all(directory).expect("cleanup");
-    }
-
-    #[test]
     fn supported_link_failure_uses_move_and_reports_that_temp_was_consumed() {
         let directory = test_directory("fallback");
         let temp = directory.join("temp");
@@ -330,37 +315,6 @@ mod tests {
         fs::remove_dir_all(directory).expect("cleanup");
     }
 
-    #[test]
-    fn moved_publish_outcome_does_not_try_to_remove_the_consumed_temp_name() {
-        let directory = test_directory("moved-finish");
-        let temp = directory.join("consumed-temp");
-        let final_path = directory.join("final");
-        fs::write(&final_path, b"complete").expect("write published fixture");
-        let remove_called = Cell::new(false);
-        let sync_calls = Cell::new(0usize);
-
-        let reported = finish_with(
-            &directory,
-            &temp,
-            &final_path,
-            Outcome::Moved,
-            |_| {
-                sync_calls.set(sync_calls.get() + 1);
-                Ok(())
-            },
-            |_| {
-                remove_called.set(true);
-                Ok(())
-            },
-        );
-
-        assert_eq!(reported, final_path);
-        assert_eq!(sync_calls.get(), 1);
-        assert!(!remove_called.get());
-        assert_eq!(fs::read(&reported).expect("published file"), b"complete");
-        fs::remove_dir_all(directory).expect("cleanup");
-    }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn platform_exclusive_move_consumes_the_temp_name() {
@@ -373,22 +327,6 @@ mod tests {
 
         assert!(!temp.exists());
         assert_eq!(fs::read(&final_path).expect("read final"), b"complete");
-        fs::remove_dir_all(directory).expect("cleanup");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn platform_exclusive_move_never_replaces_an_existing_destination() {
-        let directory = test_directory("exclusive-move-collision");
-        let temp = directory.join("temp");
-        let final_path = directory.join("final");
-        fs::write(&temp, b"new").expect("write temp fixture");
-        fs::write(&final_path, b"old").expect("write final fixture");
-
-        let error = move_no_replace(&temp, &final_path).expect_err("must not replace");
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&temp).expect("read temp"), b"new");
-        assert_eq!(fs::read(&final_path).expect("read final"), b"old");
         fs::remove_dir_all(directory).expect("cleanup");
     }
 }

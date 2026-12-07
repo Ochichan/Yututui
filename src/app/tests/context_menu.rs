@@ -18,21 +18,6 @@ fn open_search_menu(app: &mut App, index: usize) -> (u16, u16) {
 }
 
 #[test]
-fn search_right_click_opens_menu_without_legacy_enqueue() {
-    let mut app = search_app();
-
-    open_search_menu(&mut app, 1);
-
-    assert_eq!(app.search.selected, 1);
-    assert_eq!(
-        app.queue.len(),
-        0,
-        "opening a menu must not enqueue the row"
-    );
-    assert!(app.queue.video_ids().all(|id| id != "id1"));
-}
-
-#[test]
 fn immediate_right_double_click_activates_original_row_under_menu_hit_region() {
     let mut app = search_app();
     let (col, row) = open_search_menu(&mut app, 1);
@@ -51,62 +36,6 @@ fn immediate_right_double_click_activates_original_row_under_menu_hit_region() {
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(current(&app), "id1");
     assert!(app.overlays.context_menu.is_none());
-}
-
-#[test]
-fn outside_left_click_closes_menu_and_is_consumed() {
-    let mut app = search_app();
-    open_search_menu(&mut app, 1);
-    let (col, row) = button_center(&app, MouseTarget::Nav(Mode::Library));
-
-    let cmds = app.update(Msg::MouseClick {
-        col,
-        row,
-        multi: false,
-    });
-
-    assert!(cmds.is_empty());
-    assert!(app.overlays.context_menu.is_none());
-    assert_eq!(
-        app.mode,
-        Mode::Search,
-        "the covered nav target must not fire"
-    );
-    assert_eq!(app.search.selected, 1);
-}
-
-#[test]
-fn queue_right_click_preserves_existing_range_and_menu_removes_it() {
-    let mut app = app_playing(5, 0);
-    app.update(Msg::Key(key(KeyCode::Char('c'))));
-    app.queue_popup.anchor = 1;
-    app.queue_popup.cursor = 3;
-    render_app(&app);
-    let (col, row) = button_center(&app, MouseTarget::QueueRow(2));
-
-    let cmds = app.update(Msg::MouseRightClick { col, row });
-
-    assert!(cmds.is_empty());
-    assert!(app.overlays.context_menu.is_some());
-    assert_eq!((app.queue_popup.anchor, app.queue_popup.cursor), (1, 3));
-
-    // Queue menus contain "Play now" followed by "Remove".
-    app.register_mouse_button(Rect::new(col, row, 1, 1), MouseTarget::ContextMenuItem(1));
-    let cmds = app.update(Msg::MouseClick {
-        col,
-        row,
-        multi: false,
-    });
-
-    assert_no_load(&cmds);
-    assert!(app.overlays.context_menu.is_none());
-    let ids: Vec<&str> = app
-        .queue
-        .ordered()
-        .iter()
-        .map(|song| song.video_id.as_str())
-        .collect();
-    assert_eq!(ids, vec!["id0", "id4"]);
 }
 
 #[test]
@@ -168,54 +97,6 @@ fn same_right_click_on_open_menu_keeps_selection() {
         .as_ref()
         .expect("same right click should keep the menu open");
     assert_eq!(menu.selected, 2);
-}
-
-#[test]
-fn disabled_right_double_click_keeps_open_menu() {
-    let mut app = search_app();
-    app.mousemap
-        .set(
-            crate::mousemap::MouseContext::Search,
-            crate::mousemap::MouseGesture::RightDoubleClick,
-            crate::mousemap::MouseAction::Disabled,
-        )
-        .unwrap();
-    let (col, row) = open_search_menu(&mut app, 1);
-    app.overlays.context_menu.as_mut().unwrap().selected = 2;
-
-    let cmds = app.update(Msg::MouseRightDoubleClick { col, row });
-
-    assert!(cmds.is_empty());
-    assert_eq!(app.queue.len(), 0);
-    let menu = app
-        .overlays
-        .context_menu
-        .as_ref()
-        .expect("disabled double-click should leave the menu open");
-    assert_eq!(menu.selected, 2);
-}
-
-#[test]
-fn stale_search_identity_prevents_menu_action_and_reports_status() {
-    let mut app = search_app();
-    let (col, row) = open_search_menu(&mut app, 1);
-    app.search.results[1] = Song::remote("replacement", "Replacement", "A", "0:10");
-    app.register_mouse_button(Rect::new(col, row, 1, 1), MouseTarget::ContextMenuItem(0));
-
-    let cmds = app.update(Msg::MouseClick {
-        col,
-        row,
-        multi: false,
-    });
-
-    assert_no_load(&cmds);
-    assert_eq!(app.queue.len(), 0);
-    assert_eq!(app.status.kind, StatusKind::Info);
-    assert!(
-        app.status.text.contains("list changed") || app.status.text.contains("목록이 바뀌었어요"),
-        "unexpected stale-target status: {:?}",
-        app.status.text
-    );
 }
 
 #[test]

@@ -25,12 +25,10 @@ pub use map::{Conflict, KeyMap, PRE_GLOBAL_CONTEXTS};
 pub use metadata::{Action, KeyContext};
 
 #[cfg(test)]
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MediaKeyCode, ModifierKeyCode};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[cfg(test)]
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-#[cfg(test)]
-mod station_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

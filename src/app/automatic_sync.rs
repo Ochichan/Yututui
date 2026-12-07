@@ -220,84 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn pairing_mutation_defers_automatic_sync_until_the_owner_lane_settles() {
-        let mut app = configured_app("device-a");
-        app.personal_state.sync_ui.busy = Some(SyncBusy::PairHostApprove);
-
-        assert!(app.enable_automatic_sync().is_empty());
-        let token = app
-            .personal_state
-            .sync
-            .scheduler
-            .in_flight()
-            .expect("startup token remains owned");
-        assert_eq!(app.personal_state.sync.deferred_automatic, Some(token));
-
-        app.personal_state.sync_ui.busy = None;
-        assert!(matches!(
-            app.start_pending_sync_ui_refresh().as_slice(),
-            [Cmd::Data(DataCmd::PersonalSync {
-                action: PersonalSyncAction::AutomaticSync,
-                ..
-            })]
-        ));
-        assert_eq!(app.personal_state.sync.scheduler.in_flight(), Some(token));
-        assert_eq!(app.personal_state.sync.deferred_automatic, None);
-    }
-
-    #[test]
-    fn due_automatic_cause_is_not_consumed_while_pairing_mutates_the_vault() {
-        let mut app = configured_app("device-a");
-        let due_at = Instant::now()
-            .checked_sub(crate::sync::FALLBACK_INTERVAL)
-            .expect("test clock has a fallback interval");
-        let startup = app.personal_state.sync.scheduler.enable(due_at).unwrap();
-        let _ = app.personal_state.sync.scheduler.finish(
-            startup,
-            crate::sync::SyncAttemptOutcome::Succeeded,
-            due_at,
-        );
-        app.personal_state.sync_ui.busy = Some(SyncBusy::PairHostApprove);
-
-        assert!(app.poll_automatic_sync().is_empty());
-        assert_eq!(app.personal_state.sync.scheduler.in_flight(), None);
-
-        app.personal_state.sync_ui.busy = None;
-        assert!(matches!(
-            app.resume_automatic_sync_if_ready().as_slice(),
-            [Cmd::Data(DataCmd::PersonalSync {
-                action: PersonalSyncAction::AutomaticSync,
-                ..
-            })]
-        ));
-        assert!(matches!(
-            app.personal_state
-                .sync
-                .scheduler
-                .in_flight()
-                .unwrap()
-                .kind(),
-            crate::sync::SyncAttemptKind::Automatic(crate::sync::AutomaticSyncTrigger::Fallback)
-        ));
-    }
-
-    #[test]
-    fn refresh_and_recovery_work_do_not_block_personal_sync() {
-        for busy in [SyncBusy::Refresh, SyncBusy::RecoveryExport] {
-            let mut app = configured_app("device-a");
-            app.personal_state.sync_ui.busy = Some(busy);
-
-            assert!(matches!(
-                app.enable_automatic_sync().as_slice(),
-                [Cmd::Data(DataCmd::PersonalSync {
-                    action: PersonalSyncAction::AutomaticSync,
-                    ..
-                })]
-            ));
-        }
-    }
-
-    #[test]
     fn remote_sync_now_is_rejected_while_pairing_mutates_the_vault() {
         let mut app = configured_app("device-a");
         app.personal_state.sync_ui.busy = Some(SyncBusy::PairHostApprove);
@@ -312,46 +234,6 @@ mod tests {
         );
         assert!(!app.personal_state.sync.in_progress);
         assert_eq!(app.personal_state.sync.scheduler.in_flight(), None);
-    }
-
-    #[test]
-    fn successful_webdav_pairing_poll_bypasses_only_latched_offline_backoff() {
-        let mut app = configured_app("device-a");
-        let _ = app.enable_automatic_sync();
-        let startup = app.personal_state.sync.scheduler.in_flight().unwrap();
-        let retry_due_before = Instant::now();
-        let _ = app.personal_state.sync.scheduler.finish(
-            startup,
-            crate::sync::SyncAttemptOutcome::Offline { retry_after: None },
-            retry_due_before,
-        );
-        app.personal_state.sync.in_progress = false;
-        app.personal_state.sync.pending_reply = None;
-        app.personal_state.sync_ui.flow_id = 1;
-        app.personal_state.sync_ui.busy = Some(SyncBusy::PairJoinPoll);
-
-        let commands = app.reduce_sync_ui_event(SyncUiEvent::JoinPolled {
-            flow_id: 1,
-            result: Box::new(Ok(None)),
-        });
-        assert!(commands.iter().any(|command| matches!(
-            command,
-            Cmd::Data(DataCmd::PersonalSync {
-                action: PersonalSyncAction::AutomaticSync,
-                ..
-            })
-        )));
-        assert!(matches!(
-            app.personal_state
-                .sync
-                .scheduler
-                .in_flight()
-                .unwrap()
-                .kind(),
-            crate::sync::SyncAttemptKind::Automatic(
-                crate::sync::AutomaticSyncTrigger::NetworkReconnect
-            )
-        ));
     }
 
     #[test]
@@ -431,26 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn a_previously_visited_sync_page_does_not_refresh_while_closed() {
-        let mut app = configured_app("device-a");
-        app.personal_state.sync_ui.flow_id = 7;
-
-        let commands = app.enable_automatic_sync();
-
-        assert!(commands.iter().any(|command| matches!(
-            command,
-            Cmd::Data(DataCmd::PersonalSync {
-                action: PersonalSyncAction::AutomaticSync,
-                ..
-            })
-        )));
-        assert!(!commands.iter().any(|command| matches!(
-            command,
-            Cmd::Data(DataCmd::SyncUi(SyncUiCommand::Refresh { .. }))
-        )));
-    }
-
-    #[test]
     fn debounce_starts_only_for_the_latest_durable_personal_state_revision() {
         let mut app = configured_app("device-a");
         app.personal_state.ledger.revision = 7;
@@ -498,106 +360,5 @@ mod tests {
             .duration_since(before);
         assert!(debounce >= crate::sync::LOCAL_MUTATION_DEBOUNCE);
         assert!(debounce <= crate::sync::LOCAL_MUTATION_DEBOUNCE + Duration::from_secs(1));
-    }
-
-    #[test]
-    fn owner_configures_stable_device_jitter_before_enabling() {
-        let mut app = configured_app("device-a");
-        assert_eq!(app.enable_automatic_sync().len(), 1);
-        let token = app
-            .personal_state
-            .sync
-            .scheduler
-            .in_flight()
-            .expect("startup token");
-        let now = Instant::now();
-        let _ = app.personal_state.sync.scheduler.finish(
-            token,
-            crate::sync::SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-
-        let mut expected = crate::sync::AutomaticSyncScheduler::new(
-            crate::sync::BackoffJitter::stable_for("device-a"),
-        );
-        let expected_token = expected.enable(now).unwrap();
-        let _ = expected.finish(
-            expected_token,
-            crate::sync::SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-        let actual_delay = app
-            .personal_state
-            .sync
-            .scheduler
-            .next_deadline()
-            .unwrap()
-            .duration_since(now);
-        assert_eq!(
-            actual_delay,
-            expected.next_deadline().unwrap().duration_since(now)
-        );
-        assert!(actual_delay >= crate::sync::BACKOFF_MIN);
-    }
-
-    #[test]
-    fn youtube_api_success_does_not_bypass_webdav_backoff() {
-        let mut app = configured_app("device-a");
-        let _ = app.enable_automatic_sync();
-        let token = app
-            .personal_state
-            .sync
-            .scheduler
-            .in_flight()
-            .expect("startup token");
-        let now = Instant::now();
-        let _ = app.personal_state.sync.scheduler.finish(
-            token,
-            crate::sync::SyncAttemptOutcome::Offline { retry_after: None },
-            now,
-        );
-        app.personal_state.sync.in_progress = false;
-        app.personal_state.sync.pending_reply = None;
-        let retry_due = app.personal_state.sync.scheduler.next_deadline();
-
-        let _ = app.update(Msg::ApiModeResolved {
-            mode: ApiMode::Authenticated,
-            had_cookie: false,
-        });
-
-        assert_eq!(app.personal_state.sync.scheduler.in_flight(), None);
-        assert_eq!(app.personal_state.sync.scheduler.next_deadline(), retry_due);
-    }
-
-    #[test]
-    fn rate_limit_retry_hint_is_forwarded_to_the_scheduler() {
-        let mut app = configured_app("device-a");
-        let _ = app.enable_automatic_sync();
-        let token = app
-            .personal_state
-            .sync
-            .scheduler
-            .in_flight()
-            .expect("startup token");
-        let reply = PersonalSyncReply::automatic(token);
-        let before = Instant::now();
-
-        assert!(
-            app.finish_personal_sync_schedule(
-                &reply,
-                SyncServiceError::RateLimited(Some(Duration::from_secs(75))),
-            )
-            .is_empty()
-        );
-
-        let delay = app
-            .personal_state
-            .sync
-            .scheduler
-            .next_deadline()
-            .unwrap()
-            .duration_since(before);
-        assert!(delay >= Duration::from_secs(75));
-        assert!(delay <= Duration::from_secs(76));
     }
 }

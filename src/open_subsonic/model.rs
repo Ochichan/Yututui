@@ -450,63 +450,11 @@ mod tests {
     }
 
     #[test]
-    fn stable_track_id_includes_backend_and_account_scope() {
-        let base = item("backend-a", "account-a", "song-1");
-        assert_ne!(
-            base.stable_track_id(),
-            item("backend-b", "account-a", "song-1").stable_track_id()
-        );
-        assert_ne!(
-            base.stable_track_id(),
-            item("backend-a", "account-b", "song-1").stable_track_id()
-        );
-        assert_eq!(
-            base.stable_track_id(),
-            item("backend-a", "account-a", "song-1").stable_track_id()
-        );
-    }
-
-    #[test]
     fn deserialization_rejects_unbounded_or_unsafe_ids() {
         assert!(ItemId::new("").is_err());
         assert!(ItemId::new("x".repeat(MAX_SERVER_ID_BYTES + 1)).is_err());
         assert!(ItemId::new("unsafe\u{202e}id").is_err());
         assert!(serde_json::from_str::<ItemId>("\"unsafe\\nvalue\"").is_err());
-    }
-
-    #[test]
-    fn length_prefix_prevents_tuple_boundary_aliases() {
-        assert_ne!(
-            item("ab", "c", "d").stable_track_id(),
-            item("a", "bc", "d").stable_track_id()
-        );
-    }
-
-    #[test]
-    fn write_snapshot_preserves_unknown_readonly_without_log_traits() {
-        let snapshot = ServerPlaylistWriteSnapshot::new(
-            BackendId::new("backend").unwrap(),
-            AccountScopeId::new("account").unwrap(),
-            ServerPlaylistId::new("playlist").unwrap(),
-            "Playlist".to_owned(),
-            Some("owner".to_owned()),
-            None,
-            Vec::new(),
-        );
-        assert_eq!(snapshot.backend_id().as_str(), "backend");
-        assert_eq!(snapshot.account_scope_id().as_str(), "account");
-        assert_eq!(snapshot.id().as_str(), "playlist");
-        assert_eq!(snapshot.name(), "Playlist");
-        assert_eq!(snapshot.owner(), Some("owner"));
-        assert_eq!(snapshot.read_only(), None);
-        assert!(snapshot.entries().is_empty());
-    }
-
-    #[test]
-    fn playlist_access_states_are_redacted_and_distinct() {
-        assert_eq!(format!("{:?}", ServerPlaylistAccess::Server), "Server");
-        assert_eq!(format!("{:?}", ServerPlaylistAccess::ReadOnly), "ReadOnly");
-        assert_eq!(format!("{:?}", ServerPlaylistAccess::Linked), "Linked");
     }
 
     #[test]

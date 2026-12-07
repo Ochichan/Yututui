@@ -47,8 +47,7 @@ use event_policy::player_msg_policy as app_player_msg_policy;
 use event_policy::{app_msg_policy, video_event_policy};
 #[cfg(test)]
 use player_delivery::{
-    PENDING_PLAYER_CMDS_MAX, PENDING_PLAYER_INTENTS_MAX, PlayerRestartDecision,
-    admit_player_intent, reject_pending_player_intents, settle_player_intent,
+    PENDING_PLAYER_CMDS_MAX, PlayerRestartDecision, admit_player_intent, settle_player_intent,
 };
 use player_delivery::{PendingPlayerIntents, RuntimePlayerLifecycle, report_player_delivery};
 use task_set::RuntimeTaskSet;

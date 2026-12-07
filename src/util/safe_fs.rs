@@ -9,14 +9,14 @@ mod pinned;
 mod recovery_backups;
 pub use owner_only::*;
 pub(crate) use pinned::{OwnedGeneration, PinnedDir};
+#[cfg(test)]
+use recovery_backups::backup_by_copy;
 use recovery_backups::backup_with_label;
 pub use recovery_backups::{
     RecoveryBackup, SECRET_BACKUP_RETENTION, backup_aside, backup_aside_secret, backup_too_large,
     backup_too_large_secret, backup_unreadable_secret, enforce_secret_backup_retention,
     recovery_backups,
 };
-#[cfg(test)]
-use recovery_backups::{backup_by_copy, backup_path};
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -749,33 +749,6 @@ pub(crate) fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
     fs::rename(from, to)
-}
-
-/// Publish a complete same-volume staged file without replacing an existing destination.
-///
-/// Unix hard-links the stage so its private name remains available until the caller durably
-/// unlinks it. Windows atomically moves the stage with no replace flag; `WRITE_THROUGH` requests
-/// the strongest available metadata boundary before returning.
-#[cfg(all(not(windows), test))]
-pub(crate) fn install_file_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    ensure_process_mutation_allowed()?;
-    fs::hard_link(from, to)
-}
-
-#[cfg(all(windows, test))]
-pub(crate) fn install_file_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    ensure_process_mutation_allowed()?;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-
-    let from = wide_path(from)?;
-    let to = wide_path(to)?;
-    // SAFETY: both UTF-16 buffers are NUL-terminated and remain alive for the call. Omitting
-    // MOVEFILE_REPLACE_EXISTING makes an external destination collision fail atomically.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 impl AtomicWriteOps for RealAtomicWriteOps {

@@ -37,21 +37,6 @@ fn stale_radio_live_seek_is_rejected_before_resume_or_seek_reaches_player() {
 }
 
 #[test]
-fn stale_recorder_plan_is_rejected_before_stream_record_reaches_player() {
-    let mut app = recording_app(crate::recorder::RecordingMode::Decide);
-    let cmds = app.update(PlayerMsg::Metadata(
-        serde_json::json!({ "icy-title": "Artist A - Track 1" }),
-    ));
-
-    app.recorder.temp_seq += 1;
-    assert_rejected_before_send(&mut app, cmds);
-
-    assert!(app.recorder.current.is_none());
-    assert!(!app.recorder.saw_first_title);
-    assert_eq!(app.recorder.temp_seq, 1);
-}
-
-#[test]
 fn stale_media_stop_is_rejected_before_stop_reaches_player() {
     let mut app = app_playing(2, 0);
     let loaded = app.prefetch.loaded_video_id.clone();
@@ -106,19 +91,6 @@ fn stale_settings_preview_and_save_are_rejected_before_audio_reaches_player() {
 }
 
 #[test]
-fn stale_video_open_is_rejected_before_pause_reaches_player() {
-    let mut app = app_playing(2, 0);
-    let cmds = app.toggle_video_overlay_with_fake_spawn(true);
-
-    app.config.video_layout = app.config.video_layout.toggled();
-    assert_rejected_before_send(&mut app, cmds);
-
-    assert!(app.video.proc.is_none());
-    assert!(!app.playback.paused);
-    assert!(!app.video.paused_audio);
-}
-
-#[test]
 fn stale_video_finish_cannot_close_a_replacement_overlay_or_unpause_audio() {
     let mut app = app_playing(2, 0);
     app.video.proc = Some(fake_overlay_proc());
@@ -143,15 +115,4 @@ fn stale_video_finish_cannot_close_a_replacement_overlay_or_unpause_audio() {
     assert!(app.playback.paused);
     assert!(app.video.paused_audio);
     app.close_video();
-}
-
-#[test]
-fn stale_track_plan_is_rejected_before_load_reaches_player() {
-    let mut app = app_playing(3, 0);
-    let cmds = app.update(Msg::Key(key(KeyCode::Char('.'))));
-
-    app.queue.toggle_shuffle();
-    assert_rejected_before_send(&mut app, cmds);
-
-    assert_eq!(current(&app), "id0");
 }

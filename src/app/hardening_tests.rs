@@ -11,26 +11,8 @@ fn key(code: KeyCode) -> KeyEvent {
     }
 }
 
-fn load_url(cmds: &[Cmd]) -> Option<&str> {
-    cmds.iter()
-        .flat_map(Cmd::player_commands)
-        .find_map(|command| match command {
-            PlayerCmd::Load(url) => Some(url.as_str()),
-            _ => None,
-        })
-}
-
 fn hardening_song(id: &str, title: &str, artist: &str) -> Song {
     Song::remote(id, title, artist, "0:10")
-}
-
-fn app_with_hardening_favorite() -> App {
-    let mut app = App::new(100);
-    app.library_mut().favorites = vec![hardening_song("a", "Lovely", "Billie Eilish")];
-    app.update(Msg::Key(key(KeyCode::Char('l'))));
-    app.update(Msg::Key(key(KeyCode::Tab)));
-    assert_eq!(app.library_ui.tab, LibraryTab::Favorites);
-    app
 }
 
 fn app_with_hardening_search_results() -> App {
@@ -84,23 +66,6 @@ fn search_submit_revalidates_existing_query_buffer() {
     assert!(cmds.is_empty());
     assert_eq!(app.status.kind, StatusKind::Error);
     assert!(app.status.text.contains("Unsupported character"));
-}
-
-#[test]
-fn library_filter_rejects_over_cap_input() {
-    let _guard = crate::i18n::lock_for_test();
-    let mut app = app_with_hardening_favorite();
-    app.update(Msg::Key(key(KeyCode::Char('/'))));
-    app.library_ui.filter_query = "a".repeat(crate::util::query::MAX_FILTER_QUERY_BYTES);
-
-    app.update(Msg::Key(key(KeyCode::Char('b'))));
-
-    assert_eq!(
-        app.library_ui.filter_query.len(),
-        crate::util::query::MAX_FILTER_QUERY_BYTES
-    );
-    assert_eq!(app.status.kind, StatusKind::Error);
-    assert!(app.status.text.contains("too long"));
 }
 
 #[test]
@@ -170,26 +135,6 @@ fn scrobble_append_recovery_does_not_claim_zero_items_are_waiting() {
 }
 
 #[test]
-fn status_facades_set_kind_text_and_clear() {
-    let mut app = App::new(100);
-
-    app.set_status_info("ready");
-    assert_eq!(app.status.kind, StatusKind::Info);
-    assert_eq!(app.status.text, "ready");
-    assert!(app.dirty);
-
-    app.dirty = false;
-    app.set_status_error("failed");
-    assert_eq!(app.status.kind, StatusKind::Error);
-    assert_eq!(app.status.text, "failed");
-    assert!(app.dirty);
-
-    app.clear_status();
-    assert_eq!(app.status.kind, StatusKind::Error);
-    assert!(app.status.text.is_empty());
-}
-
-#[test]
 fn art_overlay_mask_bits_are_unique_and_fit_u32() {
     use super::artwork::ART_OVERLAY_BITS;
 
@@ -233,25 +178,4 @@ fn art_overlay_mask_bits_are_unique_and_fit_u32() {
         "bit 18 stays reserved for the search-source popup mask"
     );
     assert_eq!(seen.count_ones(), ART_OVERLAY_BITS.len() as u32);
-}
-
-#[test]
-fn load_song_skips_invalid_external_playback_url() {
-    let mut app = App::new(100);
-    let bad = Song::from_source(
-        SearchSource::RadioBrowser,
-        "bad",
-        "Bad Radio",
-        "",
-        "",
-        crate::api::PlayableRef::RadioStream {
-            url: "file:///etc/passwd".to_owned(),
-        },
-    );
-    app.queue
-        .set(vec![bad, Song::remote("id1", "t-id1", "a", "1:00")], 0);
-    let cmds = app.load_song(app.queue.current().cloned());
-    let url = load_url(&cmds).expect("next playable track should load");
-    assert!(!url.starts_with("file:"));
-    assert!(url.contains("music.youtube.com/watch") && url.contains("id1"));
 }

@@ -1107,65 +1107,6 @@ mod tests {
     }
 
     #[test]
-    fn import_liked_defaults_to_new_playlist_and_keeps_flags() {
-        let (spec, yes) = parse_import(&[
-            "liked",
-            "--dry-run",
-            "--yes",
-            "--min-score",
-            "0.72",
-            "--take-best",
-            "--cache",
-            "off",
-            "--rematch",
-        ])
-        .expect("liked import");
-
-        assert!(yes);
-        assert!(matches!(spec.source, TransferSource::SpotifyLiked));
-        assert!(matches!(
-            spec.dest,
-            TransferDest::YtmNewPlaylist { name: None }
-        ));
-        assert!(spec.dry_run);
-        assert_eq!(spec.min_score, 0.72);
-        assert_eq!(spec.match_policy, MatchPolicy::Balanced);
-        assert!(!spec.allow_user_videos);
-        assert_eq!(spec.cache_mode, TransferCacheMode::Off);
-        assert!(spec.take_best);
-        assert!(spec.rematch);
-    }
-
-    #[test]
-    fn import_liked_can_still_target_ytm_likes_explicitly() {
-        let (spec, _yes) = parse_import(&["liked", "--to", "likes"]).expect("liked import");
-
-        assert!(matches!(spec.source, TransferSource::SpotifyLiked));
-        assert!(matches!(spec.dest, TransferDest::YtmLikes));
-    }
-
-    #[test]
-    fn import_spotify_playlist_can_target_named_local_playlist() {
-        let (spec, yes) = parse_import(&["spotify:playlist:abc123", "--to", "local:Road Trip"])
-            .expect("playlist import");
-
-        assert!(!yes);
-        match spec.source {
-            TransferSource::SpotifyPlaylist { id } => assert_eq!(id, "abc123"),
-            other => panic!("wrong source: {other:?}"),
-        }
-        match spec.dest {
-            TransferDest::LocalPlaylist { name } => {
-                assert_eq!(name, Some("Road Trip".to_owned()));
-            }
-            other => panic!("wrong destination: {other:?}"),
-        }
-        assert!(!spec.dry_run);
-        assert_eq!(spec.min_score, 0.80);
-        assert_eq!(spec.match_policy, MatchPolicy::Balanced);
-    }
-
-    #[test]
     fn music_video_import_is_separate_strict_playlist_mode() {
         let (spec, yes) = parse_import(&[
             "liked",

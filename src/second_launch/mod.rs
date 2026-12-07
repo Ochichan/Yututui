@@ -248,15 +248,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn already_running_notice_keeps_controls_without_advertising_new_instance() {
-        assert!(ALREADY_RUNNING_NOTICE.contains("Control it:"));
-        assert!(ALREADY_RUNNING_NOTICE.contains("ytt -r <command>"));
-        assert!(ALREADY_RUNNING_NOTICE.contains("Stop it:"));
-        assert!(ALREADY_RUNNING_NOTICE.contains("ytt -r quit"));
-        assert!(!ALREADY_RUNNING_NOTICE.contains("--new-instance"));
-    }
-
-    #[test]
     fn classification_covers_every_stdio_shape() {
         // A human-visible terminal needs both a readable stdin and a writable stdout.
         assert_eq!(

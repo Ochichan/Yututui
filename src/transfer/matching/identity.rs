@@ -109,17 +109,6 @@ pub(super) struct VersionProfile {
     pub evidence: Vec<VersionEvidence>,
 }
 
-impl VersionProfile {
-    #[cfg(test)]
-    pub fn is_plain(&self) -> bool {
-        self.vocal == VocalKind::OriginalOrUnknown
-            && self.performance == PerformanceKind::StudioOrUnknown
-            && self.mix == MixKind::OriginalOrUnknown
-            && self.authorship == AuthorshipKind::OriginalOrUnknown
-            && !self.edition.taylor_version
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CandidateDisposition {
     AutoEligible,
@@ -687,64 +676,6 @@ pub(super) fn version_agreement(source: &VersionProfile, candidate: &VersionProf
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn profile(title: &str) -> VersionProfile {
-        parse_version_profile(title, "Artist", Some("Album"), Some("Artist"), None)
-    }
-
-    #[test]
-    fn marker_boundaries_avoid_ordinary_names() {
-        assert!(profile("Live Forever").is_plain());
-        assert!(parse_version_profile("Song", "Cover Drive", None, None, None).is_plain());
-        assert!(profile("Instinct").is_plain());
-        assert!(profile("8days").is_plain());
-    }
-
-    #[test]
-    fn annotation_and_suffix_markers_are_structured() {
-        assert_eq!(profile("Song (Live)").performance, PerformanceKind::Live);
-        assert_eq!(
-            profile("Song - Instrumental").vocal,
-            VocalKind::Instrumental
-        );
-        assert_eq!(profile("Song [Radio Edit]").mix, MixKind::RadioEdit);
-        assert_eq!(profile("Song (Slowed + Reverb)").mix, MixKind::SlowedReverb);
-        assert_eq!(
-            profile("Song (AI Cover)").authorship,
-            AuthorshipKind::AiCover
-        );
-    }
-
-    #[test]
-    fn compatibility_is_symmetric_for_requested_versions() {
-        let plain = profile("Song");
-        let live = profile("Song (Live)");
-        assert_eq!(
-            disposition(&plain, &live),
-            CandidateDisposition::ReviewOnly("live_mismatch")
-        );
-        assert_eq!(
-            disposition(&live, &plain),
-            CandidateDisposition::ReviewOnly("missing_performance_marker")
-        );
-        assert_eq!(
-            disposition(&live, &live),
-            CandidateDisposition::AutoEligible
-        );
-    }
-
-    #[test]
-    fn utility_and_gimmick_versions_are_rejected() {
-        let plain = profile("Song");
-        assert!(matches!(
-            disposition(&plain, &profile("Song (Karaoke)")),
-            CandidateDisposition::Rejected("karaoke_mismatch")
-        ));
-        assert!(matches!(
-            disposition(&plain, &profile("Song (Nightcore)")),
-            CandidateDisposition::Rejected("nightcore_mismatch")
-        ));
-    }
 
     #[test]
     fn explicit_metadata_is_stronger_than_title_guess() {

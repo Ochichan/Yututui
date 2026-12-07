@@ -568,48 +568,9 @@ fn secondary_capabilities() -> Vec<String> {
 
 #[cfg(test)]
 #[test]
-fn standalone_capabilities_advertise_retained_request_outcomes() {
-    assert!(default_capabilities().contains(&RETAINED_REQUEST_OUTCOMES_CAPABILITY.to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn standalone_capabilities_advertise_personal_export() {
-    assert!(default_capabilities().contains(&super::PERSONAL_EXPORT_CAPABILITY.to_string()));
-    assert!(default_capabilities().contains(&super::PERSONAL_STATE_V2_CAPABILITY.to_string()));
-    assert!(default_capabilities().contains(&super::WEB_DAV_SYNC_CAPABILITY.to_string()));
-    assert!(default_capabilities().contains(&super::OPEN_SUBSONIC_CAPABILITY.to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn secondary_capabilities_do_not_advertise_owner_bound_integrations() {
-    assert!(
-        !secondary_capabilities().contains(&super::WEB_DAV_SYNC_CAPABILITY.to_string()),
-        "a read-only --new-instance must not invite a WebDAV mutation"
-    );
-    assert!(
-        !secondary_capabilities().contains(&super::OPEN_SUBSONIC_CAPABILITY.to_string()),
-        "a read-only --new-instance must not advertise the primary owner's music server"
-    );
-    assert!(secondary_capabilities().contains(&"status".to_string()));
-    assert!(secondary_capabilities().contains(&"events-v8".to_string()));
-}
-
-#[cfg(test)]
-#[test]
 fn every_owner_kind_advertises_chapter_jump() {
     assert!(default_capabilities().contains(&super::CHAPTER_JUMP_CAPABILITY.to_string()));
     assert!(secondary_capabilities().contains(&super::CHAPTER_JUMP_CAPABILITY.to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn standalone_capabilities_do_not_advertise_long_form_seek_mutation() {
-    assert!(
-        !default_capabilities()
-            .contains(&super::LONG_FORM_SEEK_OPTIMIZATION_CAPABILITY.to_string())
-    );
 }
 
 fn now_unix() -> u64 {

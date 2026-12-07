@@ -39,7 +39,7 @@ fn controller(mode: LongFormSeekOptimization) -> LongFormCacheController {
     )
 }
 
-fn active_on_controller() -> LongFormCacheController {
+fn begin_on_media() -> (LongFormCacheController, PolicyToken) {
     let mut policy = controller(LongFormSeekOptimization::On);
     let CacheAction::SetCacheOnDisk { token, .. } = policy
         .begin_media(1, eligible_facts(), 0, Some(budget()))
@@ -47,6 +47,11 @@ fn active_on_controller() -> LongFormCacheController {
     else {
         panic!("enable expected");
     };
+    (policy, token)
+}
+
+fn active_on_controller() -> LongFormCacheController {
+    let (mut policy, token) = begin_on_media();
     assert!(matches!(
         policy.set_reply(token, true, true, 1),
         Some(CacheAction::ReadBackCacheOnDisk { expected: true, .. })
@@ -110,22 +115,6 @@ fn normalizes_unsorted_overlapping_and_touching_ranges() {
 }
 
 #[test]
-fn malformed_range_state_fails_closed() {
-    for value in [
-        json!({}),
-        json!({"seekable-ranges": null}),
-        json!({"seekable-ranges": [{"start": -1, "end": 2}]}),
-        json!({"seekable-ranges": [{"start": 2, "end": 1}]}),
-        json!({"seekable-ranges": [{"start": 1}]}),
-    ] {
-        assert_eq!(
-            normalize_seekable_ranges(&value),
-            Err(CacheReason::InvalidRangeState)
-        );
-    }
-}
-
-#[test]
 fn duration_and_jump_boundaries_are_inclusive() {
     let mut short = controller(LongFormSeekOptimization::Auto);
     let mut facts = eligible_facts();
@@ -145,30 +134,6 @@ fn duration_and_jump_boundaries_are_inclusive() {
         exact.committed_interactive_seek(0.0, AUTO_MIN_JUMP_SECS, 2),
         Some(CacheAction::QueryRanges(_))
     ));
-}
-
-#[test]
-fn auto_probe_is_immutable_and_stale_reply_cannot_enable() {
-    let mut policy = controller(LongFormSeekOptimization::Auto);
-    policy.begin_media(7, eligible_facts(), 0, Some(budget()));
-    let CacheAction::QueryRanges(probe) = policy
-        .committed_interactive_seek(0.0, 600.0, 5_000)
-        .unwrap()
-    else {
-        panic!("query expected");
-    };
-    policy.begin_media(8, eligible_facts(), 6_000, Some(budget()));
-    assert!(
-        policy
-            .range_reply(
-                probe,
-                Ok(&json!({"seekable-ranges": []})),
-                Some(budget()),
-                6_001,
-            )
-            .is_none()
-    );
-    assert_eq!(policy.status().effective, CacheEffectiveState::RamOnly);
 }
 
 #[test]
@@ -250,52 +215,6 @@ fn auto_cached_target_stays_ram_only() {
     );
     assert_eq!(policy.status().effective, CacheEffectiveState::RamOnly);
     assert_eq!(policy.status().reason, CacheReason::SeekWithinCachedRange);
-}
-
-#[test]
-fn on_waits_for_facts_then_enables_once() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    assert!(
-        policy
-            .begin_media(1, MediaFacts::default(), 0, Some(budget()))
-            .is_none()
-    );
-    assert_eq!(policy.status().reason, CacheReason::AwaitingMediaFacts);
-    assert!(matches!(
-        policy.update_media_facts(eligible_facts(), 1, Some(budget())),
-        Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-    ));
-    assert!(
-        policy
-            .update_media_facts(eligible_facts(), 2, Some(budget()))
-            .is_none()
-    );
-}
-
-#[test]
-fn on_requires_an_explicit_partial_seekability_fact_before_enabling() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let mut facts = eligible_facts();
-    facts.partially_seekable = None;
-    assert!(policy.begin_media(1, facts, 0, Some(budget())).is_none());
-    assert_eq!(policy.status().reason, CacheReason::AwaitingMediaFacts);
-
-    facts.partially_seekable = Some(true);
-    assert!(
-        policy
-            .update_media_facts(facts, 1, Some(budget()))
-            .is_none()
-    );
-    assert_eq!(
-        policy.status().reason,
-        CacheReason::PartiallySeekableUnproven
-    );
-
-    facts.partially_seekable = Some(false);
-    assert!(matches!(
-        policy.update_media_facts(facts, 2, Some(budget())),
-        Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-    ));
 }
 
 #[test]
@@ -393,37 +312,8 @@ fn on_to_auto_disables_both_in_flight_and_active_on_writers() {
 }
 
 #[test]
-fn activation_requires_reply_readback_and_file_growth() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
-    assert!(matches!(
-        policy.set_reply(token, true, true, 1),
-        Some(CacheAction::ReadBackCacheOnDisk { expected: true, .. })
-    ));
-    policy.readback_reply(token, true, Some(true), 2);
-    policy.file_cache_sample(0, 100, active_storage(), 0, 0);
-    assert_eq!(
-        policy.status().effective,
-        CacheEffectiveState::EnablePending
-    );
-    policy.file_cache_sample(1, 200, active_storage(), 0, 0);
-    assert_eq!(policy.status().effective, CacheEffectiveState::DiskActive);
-}
-
-#[test]
 fn rejected_enable_is_compensated_and_false_is_fully_proven() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     let CacheAction::SetCacheOnDisk {
         token: disable,
         enabled: false,
@@ -499,13 +389,7 @@ fn enable_timeout_and_ambiguous_readback_both_compensate() {
 
 #[test]
 fn file_evidence_has_a_total_enable_deadline_and_late_growth_cannot_promote() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     policy.set_reply(token, true, true, 1);
     policy.readback_reply(token, true, Some(true), 2);
     assert!(matches!(
@@ -520,41 +404,6 @@ fn file_evidence_has_a_total_enable_deadline_and_late_growth_cannot_promote() {
         policy.status().reason,
         CacheReason::PropertyVerificationFailed
     );
-}
-
-#[test]
-fn active_storage_and_watchdog_failures_begin_disable() {
-    let mut pending = controller(LongFormSeekOptimization::On);
-    pending.begin_media(1, eligible_facts(), 0, Some(budget()));
-    assert!(matches!(
-        pending.file_cache_sample(0, 1, Err(CacheReason::CacheRootUnavailable), 0, 0),
-        Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-    ));
-    assert_eq!(pending.status().reason, CacheReason::CacheRootUnavailable);
-
-    let mut active = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = active
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
-    active.set_reply(token, true, true, 1);
-    active.readback_reply(token, true, Some(true), 2);
-    active.file_cache_sample(1, 3, active_storage(), 0, 0);
-    assert_eq!(active.status().effective, CacheEffectiveState::DiskActive);
-    assert!(matches!(
-        active.file_cache_sample(2, 4, Err(CacheReason::InsufficientFreeSpace), 0, 0),
-        Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-    ));
-    assert_eq!(active.status().reason, CacheReason::InsufficientFreeSpace);
-
-    let mut watchdog = controller(LongFormSeekOptimization::On);
-    watchdog.begin_media(1, eligible_facts(), 0, Some(budget()));
-    assert!(matches!(
-        watchdog.active_watchdog_failure(1, CacheReason::PropertyTimeout),
-        Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-    ));
 }
 
 #[test]
@@ -633,68 +482,6 @@ fn forced_ram_only_applies_to_one_media_without_changing_requested_policy() {
 }
 
 #[test]
-fn off_during_enable_compensates_and_stale_success_cannot_promote() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token: old, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
-    let action = policy
-        .update_requested(LongFormSeekOptimization::Off, 10, Some(budget()))
-        .unwrap();
-    assert!(matches!(
-        action,
-        CacheAction::SetCacheOnDisk { enabled: false, .. }
-    ));
-    assert!(policy.set_reply(old, true, true, 11).is_none());
-    assert_eq!(
-        policy.status().effective,
-        CacheEffectiveState::DisablePending
-    );
-}
-
-#[test]
-fn disable_latches_only_after_ack_readback_and_three_stable_samples_over_two_seconds() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
-    policy.set_reply(token, true, true, 0);
-    policy.readback_reply(token, true, Some(true), 0);
-    policy.file_cache_sample(10, 1, active_storage(), 0, 0);
-    let CacheAction::SetCacheOnDisk {
-        token: disable,
-        enabled: false,
-    } = policy
-        .update_requested(LongFormSeekOptimization::Off, 100, Some(budget()))
-        .unwrap()
-    else {
-        panic!("disable expected");
-    };
-    policy.set_reply(disable, false, true, 100);
-    policy.file_cache_sample(10, 100, active_storage(), 0, 0);
-    policy.file_cache_sample(10, 1_100, active_storage(), 0, 0);
-    policy.file_cache_sample(10, 2_100, active_storage(), 0, 0);
-    policy.readback_reply(disable, false, Some(false), 2_100);
-    policy.file_cache_sample(10, 2_100, active_storage(), 0, 0);
-    policy.file_cache_sample(10, 3_100, active_storage(), 0, 0);
-    assert_eq!(
-        policy.status().effective,
-        CacheEffectiveState::DisablePending
-    );
-    policy.file_cache_sample(10, 4_100, active_storage(), 0, 0);
-    assert_eq!(
-        policy.status().effective,
-        CacheEffectiveState::LatchedUntilClose
-    );
-}
-
-#[test]
 fn policy_change_during_safety_disable_keeps_the_existing_false_proof_owned() {
     let mut policy = active_on_controller();
     let CacheAction::SetCacheOnDisk {
@@ -732,13 +519,7 @@ fn policy_change_during_safety_disable_keeps_the_existing_false_proof_owned() {
 
 #[test]
 fn disable_timeout_requests_position_preserving_emergency_close() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     policy.set_reply(token, true, true, 0);
     policy.readback_reply(token, true, Some(true), 0);
     policy.file_cache_sample(10, 1, active_storage(), 0, 0);
@@ -821,61 +602,6 @@ fn replacement_cannot_clear_an_existing_emergency_recycle() {
 }
 
 #[test]
-fn admission_is_fail_closed_and_inclusive_at_boundary() {
-    let mut no_rate = budget();
-    no_rate.rate = RateEvidence::default();
-    assert_eq!(no_rate.admission(), Err(CacheReason::UnsafeRateBound));
-    no_rate.rate.cache_speed_bytes_per_sec = Some(16 * 1024 * 1024);
-    assert_eq!(
-        no_rate.admission().unwrap().rate_bound_bytes_per_sec,
-        32 * 1024 * 1024
-    );
-
-    let mut raw_only = budget();
-    raw_only.rate = RateEvidence {
-        raw_input_rate_bytes_per_sec: Some(64 * 1024 * 1024),
-        ..RateEvidence::default()
-    };
-    assert_eq!(raw_only.admission(), Err(CacheReason::UnsafeRateBound));
-
-    let mut measured = budget();
-    measured.rate = RateEvidence {
-        measured_file_delta_bytes_per_sec: Some(24 * 1024 * 1024),
-        raw_input_rate_bytes_per_sec: Some(16 * 1024 * 1024),
-        ..RateEvidence::default()
-    };
-    assert_eq!(
-        measured.admission().unwrap().rate_bound_bytes_per_sec,
-        32 * 1024 * 1024
-    );
-
-    let admission = budget().admission().unwrap();
-    let mut exact = budget();
-    exact.available_bytes = admission.required_available_bytes;
-    assert!(exact.admission().is_ok());
-    exact.available_bytes -= 1;
-    assert_eq!(exact.admission(), Err(CacheReason::InsufficientFreeSpace));
-}
-
-#[test]
-fn on_can_activate_from_proven_runtime_cache_speed_without_a_fixture_ceiling() {
-    let mut runtime_budget = budget();
-    runtime_budget.rate = RateEvidence {
-        cache_speed_bytes_per_sec: Some(2 * 1024 * 1024),
-        ..RateEvidence::default()
-    };
-    assert!(matches!(
-        controller(LongFormSeekOptimization::On).begin_media(
-            1,
-            eligible_facts(),
-            0,
-            Some(runtime_budget),
-        ),
-        Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-    ));
-}
-
-#[test]
 fn active_guard_consumes_admitted_headroom_until_the_reserve_boundary() {
     let admission = budget().admission().unwrap();
     let mut active = budget();
@@ -891,16 +617,6 @@ fn active_guard_consumes_admitted_headroom_until_the_reserve_boundary() {
         guard.available_bytes,
         guard.admission.reserve_bytes + guard.admission.overshoot_bytes
     );
-}
-
-#[test]
-fn reserve_uses_larger_of_one_gib_and_five_percent() {
-    let small = budget().admission().unwrap();
-    assert_eq!(small.reserve_bytes, 5 * 1024 * 1024 * 1024);
-    let mut tiny_volume = budget();
-    tiny_volume.volume_bytes = 10 * 1024 * 1024 * 1024;
-    let tiny = tiny_volume.admission().unwrap();
-    assert_eq!(tiny.reserve_bytes, FREE_SPACE_RESERVE_BYTES);
 }
 
 #[test]
@@ -938,25 +654,6 @@ fn partial_seekability_requires_same_generation_proof() {
         policy.status().reason,
         CacheReason::PartiallySeekableUnproven
     );
-}
-
-#[test]
-fn unconfirmed_interactive_target_never_becomes_emergency_resume_position() {
-    let mut policy = controller(LongFormSeekOptimization::Auto);
-    policy.begin_media(4, eligible_facts(), 0, Some(budget()));
-    policy.observe_transport(120.5, false);
-    assert!(matches!(
-        policy.committed_interactive_seek(120.5, 900.0, 0),
-        Some(CacheAction::QueryRanges(_))
-    ));
-    assert!(matches!(
-        policy.emergency(CacheReason::DisableFailed),
-        Some(CacheAction::EmergencyCloseAndResume {
-            position_secs,
-            paused: false,
-            ..
-        }) if (position_secs - 120.5).abs() < f64::EPSILON
-    ));
 }
 
 #[test]

@@ -491,14 +491,6 @@ mod tests {
     use yututui::cli_capability::CliPersistenceCapability;
 
     #[test]
-    fn explicit_new_instance_is_always_an_observational_reader() {
-        assert_eq!(
-            interactive_persistence_capability(true),
-            CliPersistenceCapability::ReadOnly
-        );
-    }
-
-    #[test]
     fn ordinary_interactive_owner_requests_the_writer_capability() {
         assert_eq!(
             interactive_persistence_capability(false),

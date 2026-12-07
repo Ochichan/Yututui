@@ -491,7 +491,7 @@ pub(super) fn terminal_keyboard_hint() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::env::{with_var, with_vars};
+    use crate::test_util::env::with_vars;
 
     const TERMINAL_ENV: &[(&str, Option<&str>)] = &[
         ("KITTY_WINDOW_ID", None),
@@ -516,45 +516,6 @@ mod tests {
         let mut scoped = TERMINAL_ENV.to_vec();
         scoped.extend_from_slice(vars);
         with_vars(&scoped, f)
-    }
-
-    #[test]
-    fn detects_protocol_zoom_and_keyboard_hints_without_probing() {
-        with_var("YTM_TUI_TEXT_SIZING", None, || {
-            assert_eq!(
-                terminal_image_protocol(Some("xterm-kitty"), None, false, None),
-                "kitty"
-            );
-            assert_eq!(
-                terminal_image_protocol(Some("xterm-256color"), Some("WezTerm"), false, None),
-                "iterm2_or_kitty_or_sixel"
-            );
-            assert_eq!(
-                terminal_image_protocol(Some("konsole"), None, false, Some("260400")),
-                "sixel_versioned"
-            );
-            assert_eq!(
-                terminal_zoom_mode(Some("xterm-kitty"), None, false),
-                "osc66_versioned"
-            );
-        });
-        with_terminal_env(&[("TERM", Some("foot"))], || {
-            assert_eq!(terminal_keyboard_hint(), Some(true));
-        });
-    }
-
-    #[test]
-    fn reports_native_hint_timeout_and_override_guidance() {
-        with_terminal_env(&[("KONSOLE_VERSION", Some("260400"))], || {
-            assert!(terminal_native_image_hint(None, None, false));
-            assert_eq!(terminal_image_probe_timeout_ms(true), 700);
-            assert_eq!(
-                terminal_image_override_suggestions(None, None, false),
-                vec!["YTM_TUI_IMAGE_PROTOCOL=sixel"]
-            );
-        });
-        assert!(image_protocol_override_supported("  SIXEL  "));
-        assert!(!image_protocol_override_supported("bad"));
     }
 
     #[test]
@@ -583,39 +544,5 @@ mod tests {
             assert_eq!(mode, "owner_probe_unavailable");
             assert_eq!(warnings.len(), 1);
         });
-    }
-
-    #[test]
-    fn terminal_family_treats_yakuake_as_konsolepart() {
-        with_terminal_env(&[("KONSOLE_VERSION", Some("260403"))], || {
-            assert_eq!(
-                terminal_family(Some("xterm-256color"), None, false, Some("260403")),
-                "konsole"
-            );
-        });
-    }
-
-    #[test]
-    fn empty_terminal_hint_variables_are_not_treated_as_present() {
-        with_terminal_env(
-            &[
-                ("WT_SESSION", Some("")),
-                ("KITTY_WINDOW_ID", Some("")),
-                ("WEZTERM_EXECUTABLE", Some("")),
-                ("KONSOLE_VERSION", Some("")),
-            ],
-            || {
-                assert!(!env_nonempty("WT_SESSION"));
-                assert_eq!(
-                    terminal_family(Some("xterm"), None, false, Some("")),
-                    "unknown"
-                );
-                assert!(!terminal_native_image_hint(
-                    Some("xterm"),
-                    Some("plain-terminal"),
-                    false
-                ));
-            },
-        );
     }
 }

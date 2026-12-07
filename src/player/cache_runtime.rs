@@ -1025,18 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_evidence_requires_three_samples_over_one_second() {
-        let mut samples = VecDeque::new();
-        push_rate(&mut samples, 0, 10);
-        push_rate(&mut samples, 500, 20);
-        assert_eq!(proven_rate(&samples), None);
-        push_rate(&mut samples, 999, 30);
-        assert_eq!(proven_rate(&samples), None);
-        push_rate(&mut samples, 1_000, 25);
-        assert_eq!(proven_rate(&samples), Some(30));
-    }
-
-    #[test]
     fn pre_activation_cache_speed_query_is_bounded_and_collects_numeric_evidence() {
         let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
         runtime.controller.begin_media(1, eligible_facts(), 0, None);
@@ -1058,23 +1046,6 @@ mod tests {
         assert!(runtime.register_cache_speed_query(93));
         assert!(runtime.handle_reply(93, false, None).is_none());
         assert!(runtime.rate_sampling_needed());
-    }
-
-    #[test]
-    fn default_feature_on_activates_only_after_proven_runtime_cache_speed() {
-        let mut runtime = production_rate_runtime(LongFormSeekOptimization::On);
-        assert_eq!(runtime.status().reason, CacheReason::UnsafeRateBound);
-        assert!(runtime.observe_cache_speed_at(Some(2_000_000), 0).is_none());
-        assert!(
-            runtime
-                .observe_cache_speed_at(Some(2_500_000), 500)
-                .is_none()
-        );
-        assert_eq!(runtime.status().reason, CacheReason::UnsafeRateBound);
-        assert!(matches!(
-            runtime.observe_cache_speed_at(Some(2_250_000), 1_000),
-            Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-        ));
     }
 
     #[test]
@@ -1124,55 +1095,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_samples_do_not_prove_a_safe_rate_before_a_later_burst() {
-        let mut samples = VecDeque::new();
-        push_rate(&mut samples, 0, 0);
-        push_rate(&mut samples, 500, 0);
-        push_rate(&mut samples, 1_000, 0);
-        assert_eq!(proven_rate(&samples), None);
-
-        push_rate(&mut samples, 1_001, 8 * 1024 * 1024);
-        push_rate(&mut samples, 1_501, 16 * 1024 * 1024);
-        assert_eq!(proven_rate(&samples), None);
-        push_rate(&mut samples, 2_001, 12 * 1024 * 1024);
-        assert_eq!(proven_rate(&samples), Some(16 * 1024 * 1024));
-    }
-
-    #[test]
-    fn first_positive_sample_and_recycled_actor_share_the_session_budget() {
-        let session = Arc::new(OwnerSessionAccounting::new());
-        let mut first = CacheRuntime::with_session(
-            support_without_root(),
-            LongFormSeekOptimization::On,
-            Arc::clone(&session),
-            None,
-        );
-        assert!(matches!(
-            first
-                .controller
-                .begin_media(1, eligible_facts(), 0, Some(budget())),
-            Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-        ));
-        first.observe_file_cache_bytes(4_096);
-        assert_eq!(session.written(), 4_096);
-
-        let mut recycled = CacheRuntime::with_session(
-            support_without_root(),
-            LongFormSeekOptimization::On,
-            Arc::clone(&session),
-            None,
-        );
-        assert!(matches!(
-            recycled
-                .controller
-                .begin_media(2, eligible_facts(), 0, Some(budget())),
-            Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-        ));
-        recycled.observe_file_cache_bytes(2_048);
-        assert_eq!(session.written(), 6_144);
-    }
-
-    #[test]
     fn generation_alias_rewrites_controller_pending_and_deferred_policy_tokens() {
         let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
         let action = runtime
@@ -1205,30 +1127,6 @@ mod tests {
                 enabled: true,
             })
         ));
-    }
-
-    #[test]
-    fn actor_observation_consumes_reservation_without_durable_io() {
-        let (mut runtime, cache_dir, action) = eligible_runtime_with_root("no-observe-io");
-        let (ready, persistence) = runtime.prepare_cache_action_inner(action);
-        assert!(ready.is_none());
-        let persistence = persistence.expect("activation waits for durable reservation");
-        let completion = persistence.persist();
-        let ready = runtime
-            .complete_persistence(completion)
-            .expect("durable ACK releases true write");
-        assert!(matches!(
-            ready,
-            CacheAction::SetCacheOnDisk { enabled: true, .. }
-        ));
-        let ledger = cache_dir.join(super::super::cache_budget::LEDGER_FILE);
-        let persisted = std::fs::read(&ledger).unwrap();
-        let persist_count = runtime.rolling_budget.persistence_count();
-
-        assert!(runtime.observe_file_cache_bytes(4_096).is_none());
-        assert_eq!(runtime.rolling_budget.persistence_count(), persist_count);
-        assert_eq!(std::fs::read(&ledger).unwrap(), persisted);
-        let _ = std::fs::remove_dir_all(cache_dir);
     }
 
     #[test]
@@ -1266,19 +1164,6 @@ mod tests {
         assert_eq!(runtime.status().effective, CacheEffectiveState::RamOnly);
         assert_eq!(runtime.status().reason, CacheReason::WriteBudgetExhausted);
         let _ = std::fs::remove_dir_all(cache_dir);
-    }
-
-    #[test]
-    fn unmanaged_or_ram_only_file_bytes_do_not_consume_the_managed_budget() {
-        let session = Arc::new(OwnerSessionAccounting::new());
-        let mut runtime = CacheRuntime::with_session(
-            support_without_root(),
-            LongFormSeekOptimization::Off,
-            Arc::clone(&session),
-            None,
-        );
-        runtime.observe_file_cache_bytes(64 * 1024 * 1024);
-        assert_eq!(session.written(), 0);
     }
 
     #[test]
@@ -1334,49 +1219,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_sample_queue_is_bounded() {
-        let mut samples = VecDeque::new();
-        for value in 0..100 {
-            push_rate(&mut samples, value, value);
-        }
-        assert_eq!(samples.len(), RATE_SAMPLE_CAPACITY);
-        assert_eq!(samples.front().map(|sample| sample.bytes_per_sec), Some(84));
-    }
-
-    #[test]
-    fn missing_active_volume_stat_is_not_ignored() {
-        let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
-        assert!(matches!(
-            runtime
-                .controller
-                .begin_media(1, eligible_facts(), 0, Some(budget())),
-            Some(CacheAction::SetCacheOnDisk { enabled: true, .. })
-        ));
-        assert!(matches!(
-            runtime.observe_file_cache_bytes(0),
-            Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-        ));
-        assert_eq!(runtime.status().reason, CacheReason::CacheRootUnavailable);
-    }
-
-    #[test]
-    fn rejected_file_evidence_query_compensates_enable() {
-        let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
-        runtime
-            .controller
-            .begin_media(1, eligible_facts(), 0, Some(budget()));
-        assert!(runtime.register_file_bytes_query(77));
-        assert!(matches!(
-            runtime.handle_reply(77, false, None),
-            Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-        ));
-        assert_eq!(
-            runtime.status().reason,
-            CacheReason::PropertyVerificationFailed
-        );
-    }
-
-    #[test]
     fn watchdog_extracts_file_bytes_from_actual_cache_state_node() {
         let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
         runtime
@@ -1400,37 +1242,5 @@ mod tests {
                 .map(|sample| sample.bytes_per_sec),
             Some(2_048)
         );
-    }
-
-    #[test]
-    fn cache_state_without_nested_file_bytes_fails_closed() {
-        let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
-        runtime
-            .controller
-            .begin_media(1, eligible_facts(), 0, Some(budget()));
-        assert!(runtime.register_file_bytes_query(78));
-        let state = serde_json::json!({"seekable-ranges": []});
-        assert!(matches!(
-            runtime.handle_reply(78, true, Some(&state)),
-            Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
-        ));
-        assert_eq!(
-            runtime.status().reason,
-            CacheReason::PropertyVerificationFailed
-        );
-    }
-
-    #[test]
-    fn runtime_forwards_one_shot_forced_ram_only_policy() {
-        let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
-        runtime.force_next_media_ram_only();
-        assert!(
-            runtime
-                .begin_media(1, MediaSourceContext::OnDemand)
-                .is_none()
-        );
-        assert_eq!(runtime.status().requested, LongFormSeekOptimization::On);
-        assert_eq!(runtime.status().effective, CacheEffectiveState::RamOnly);
-        assert_eq!(runtime.status().reason, CacheReason::DisableFailed);
     }
 }

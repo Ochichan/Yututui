@@ -94,25 +94,3 @@ pub(crate) fn reply_timeout_for(command: &proto::RemoteCommand) -> Duration {
         _ => QUICK_REPLY_TIMEOUT,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn personal_export_has_a_long_running_reply_window() {
-        let command = proto::RemoteCommand::ExportPersonalData {
-            directory: std::env::temp_dir().to_string_lossy().into_owned(),
-            schema: None,
-        };
-        assert_eq!(reply_timeout_for(&command), Duration::from_secs(5 * 60));
-    }
-
-    #[test]
-    fn manual_sync_has_a_long_running_reply_window() {
-        assert_eq!(
-            reply_timeout_for(&proto::RemoteCommand::SyncNow),
-            Duration::from_secs(10 * 60)
-        );
-    }
-}

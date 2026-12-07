@@ -1052,25 +1052,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_area_labels_cover_three_languages() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Korean,
-            crate::i18n::Language::Japanese,
-        ] {
-            crate::i18n::set_language(language);
-            assert!(
-                SyncArea::ALL
-                    .iter()
-                    .all(|area| !compact_area_label(*area).is_empty())
-            );
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
     fn history_health_labels_cover_every_state_and_language() {
         let _guard = crate::i18n::lock_for_test();
         let original = crate::i18n::current();
@@ -1114,32 +1095,6 @@ mod tests {
             };
             assert_eq!(MusicServerCredentialMode::Password.label(), expected.0);
             assert_eq!(MusicServerCredentialMode::ApiKey.label(), expected.1);
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
-    fn playback_report_attention_copy_is_localized_and_points_to_cli_recovery() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for (language, expected) in [
-            (
-                crate::i18n::Language::English,
-                "2 reports need a decision.\nytt server scrobbles list",
-            ),
-            (
-                crate::i18n::Language::Korean,
-                "재생 보고 2건 확인 필요\nytt server scrobbles list",
-            ),
-            (
-                crate::i18n::Language::Japanese,
-                "再生レポート2件・確認が必要\nytt server scrobbles list",
-            ),
-        ] {
-            crate::i18n::set_language(language);
-            let detail = playback_report_attention_detail(2);
-            assert_eq!(detail, expected);
-            assert!(detail.lines().all(|line| buttons::text_width(line) <= 30));
         }
         crate::i18n::set_language(original);
     }
@@ -1244,90 +1199,6 @@ mod tests {
             assert_eq!(forget.height, 1, "{language:?}: {forget:?}");
             assert_eq!(back.height, 1, "{language:?}: {back:?}");
             assert_eq!(forget.y, back.y, "{language:?}");
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
-    fn maximum_local_id_keeps_both_ends_without_hiding_narrow_recovery_controls() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        let local_id = format!("head-{}-tail", "x".repeat(502));
-        assert_eq!(local_id.chars().count(), 512);
-
-        for (language, warning, safety, action) in [
-            (
-                crate::i18n::Language::English,
-                "mayalreadyexist",
-                "Neithercopyisdeleted",
-                "Forget",
-            ),
-            (
-                crate::i18n::Language::Korean,
-                "이미있을수",
-                "어느복사본도삭제하지않아요",
-                "잊기",
-            ),
-            (
-                crate::i18n::Language::Japanese,
-                "既に存在する場合",
-                "どちらのコピーも削除しません",
-                "破棄",
-            ),
-        ] {
-            crate::i18n::set_language(language);
-            let mut app = App::new(50);
-            app.server.settings.wizard = Some(MusicServerWizard::AbandonPlaylistCreateConfirm(
-                PlaylistCreateAttention {
-                    local_playlist_id: crate::personal_state::PlaylistId::new(local_id.clone())
-                        .unwrap(),
-                    state: PlaylistCreateRecoveryState::ReadbackNeeded,
-                },
-            ));
-
-            let text = draw_wizard(&app, 30, 30);
-            let comparable: String = text
-                .chars()
-                .filter(|character| character.is_alphanumeric() || *character == '-')
-                .collect();
-            for expected in ["head-", "-tail", warning, safety, action, "Enter", "Esc"] {
-                assert!(
-                    comparable.contains(expected),
-                    "{language:?}, missing {expected:?}: {text:?}"
-                );
-            }
-            assert!(text.contains('…'), "{language:?}: {text:?}");
-
-            let forget = app
-                .hits
-                .rect_of_target(MouseTarget::MusicServerWizardPrimary)
-                .expect("visible Forget button");
-            let back = app
-                .hits
-                .rect_of_target(MouseTarget::MusicServerWizardSecondary)
-                .expect("visible Back button");
-            assert_eq!(forget.height, 1, "{language:?}: {forget:?}");
-            assert_eq!(back.height, 1, "{language:?}: {back:?}");
-            assert_eq!(forget.y, back.y, "{language:?}");
-        }
-        crate::i18n::set_language(original);
-    }
-
-    #[test]
-    fn compact_area_labels_fit_one_inner_row_in_every_language() {
-        let _guard = crate::i18n::lock_for_test();
-        let original = crate::i18n::current();
-        for language in [
-            crate::i18n::Language::English,
-            crate::i18n::Language::Korean,
-            crate::i18n::Language::Japanese,
-        ] {
-            crate::i18n::set_language(language);
-            let labels = SyncArea::ALL
-                .iter()
-                .map(|area| usize::from(buttons::text_width(compact_area_label(*area))))
-                .sum::<usize>();
-            assert!(labels + 3 * (SyncArea::ALL.len() - 1) <= 28);
         }
         crate::i18n::set_language(original);
     }

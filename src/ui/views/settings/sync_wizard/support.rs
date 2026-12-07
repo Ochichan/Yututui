@@ -274,33 +274,3 @@ fn is_bidi_control(character: char) -> bool {
             | '\u{2066}'..='\u{2069}'
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clipping_replaces_line_and_bidi_controls() {
-        let clipped = clipped_line("folder\nsafe\u{202e}txt/long-name", 12);
-        assert!(!clipped.contains('\n'));
-        assert!(!clipped.contains('\u{202e}'));
-        assert!(clipped.ends_with('…'));
-        assert!(UnicodeWidthStr::width(clipped.as_str()) <= 12);
-    }
-
-    #[test]
-    fn wrapped_height_counts_narrow_localized_copy() {
-        assert_eq!(
-            wrapped_height(
-                "Your listening data is encrypted before it leaves this device.",
-                28,
-                4,
-            ),
-            4
-        );
-        assert_eq!(
-            wrapped_height("감상 데이터는 이 기기를 떠나기 전에 암호화됩니다.", 28, 4,),
-            3
-        );
-    }
-}

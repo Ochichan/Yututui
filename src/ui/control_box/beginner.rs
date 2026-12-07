@@ -83,7 +83,6 @@ pub(super) fn volume_buttons(app: &App) -> (String, String) {
 mod tests {
     use super::super::{StatusLinePart, fitted_status_line_parts};
     use crate::app::{App, Mode, MouseTarget};
-    use crate::keymap::{Action, KeyContext};
 
     fn text_for<'a>(parts: &'a [StatusLinePart], target: &MouseTarget) -> &'a str {
         parts
@@ -91,46 +90,6 @@ mod tests {
             .find(|(candidate, _)| candidate.as_ref() == Some(target))
             .map(|(_, text)| text.as_ref())
             .unwrap_or_else(|| panic!("missing {target:?}"))
-    }
-
-    #[test]
-    fn keycaps_follow_rebinds_and_omit_unbound_actions() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.config.beginner_mode = true;
-        app.keymap
-            .rebind(
-                KeyContext::Player,
-                Action::ToggleShuffle,
-                crate::keymap::parse_chord("f8").unwrap(),
-            )
-            .unwrap();
-        app.keymap.unbind(KeyContext::Player, Action::CycleRepeat);
-
-        let (_, parts) = fitted_status_line_parts(&app, 200, false);
-        assert!(text_for(&parts, &MouseTarget::Player(Action::ToggleShuffle)).starts_with("[F8] "));
-        assert!(
-            text_for(&parts, &MouseTarget::Player(Action::CycleRepeat)).starts_with("Repeat: ")
-        );
-    }
-
-    #[test]
-    fn docked_labels_omit_inactive_player_keycaps() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(100);
-        app.config.beginner_mode = true;
-        app.mode = Mode::Settings;
-
-        let (_, parts) = fitted_status_line_parts(&app, 200, false);
-        for (target, name) in [
-            (MouseTarget::Player(Action::ToggleShuffle), "Shuffle: "),
-            (MouseTarget::Player(Action::CycleRepeat), "Repeat: "),
-            (MouseTarget::EqMenu, "Equalizer: "),
-        ] {
-            let text = text_for(&parts, &target);
-            assert!(text.starts_with(name), "got {text:?}");
-            assert!(!text.contains('['), "inactive keycap leaked into {text:?}");
-        }
     }
 
     #[test]

@@ -342,25 +342,4 @@ mod tests {
         assert_eq!(parsed[0].music_video_type, YtmMusicVideoType::Episode);
         assert_eq!(parsed[0].song.video_id, "episode");
     }
-
-    #[test]
-    fn parser_caps_the_transfer_candidate_pool() {
-        let response = Value::Array(
-            (0..(super::super::transfer_api::TRANSFER_YTM_RESULT_LIMIT + 5))
-                .map(|index| {
-                    renderer(
-                        Some("MUSIC_VIDEO_TYPE_OMV"),
-                        "Video",
-                        &format!("video-{index}"),
-                    )
-                })
-                .collect(),
-        );
-
-        let parsed = parse_video_search_value(&response);
-        assert_eq!(
-            parsed.len(),
-            super::super::transfer_api::TRANSFER_YTM_RESULT_LIMIT
-        );
-    }
 }

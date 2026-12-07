@@ -61,14 +61,12 @@ use engine_session::SESSION_EVENTS_CAP;
 use engine_session::{DaemonOutcome, DaemonSessionEvent, data_dir};
 #[cfg(test)]
 pub(in crate::daemon) use persistence_gate::fail_store_saves_for_test;
-#[cfg(test)]
-use transport::TransportRecovery;
 use transport::TransportRecoveryState;
 
 // Autoplay/streaming policy + volume bounds are single-sourced with the TUI App in
 // `crate::playback_policy`, so a threshold can't drift between the two playback owners.
 #[cfg(test)]
-use crate::playback_policy::{AUTOPLAY_MAX_FAILURES, AUTOPLAY_THRESHOLD, STREAMING_POOL_COUNT};
+use crate::playback_policy::AUTOPLAY_MAX_FAILURES;
 use crate::playback_policy::{
     MAX_CONSECUTIVE_PLAY_ERRORS, PlaybackModeAction, PlaybackModeState, PlaybackModeTransition,
     PlaybackModeTransitionError, VOLUME_MAX, VOLUME_STEP,

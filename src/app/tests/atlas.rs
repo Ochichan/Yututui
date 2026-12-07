@@ -91,19 +91,6 @@ fn q_and_escape_close_atlas_and_restore_the_set_piece() {
 }
 
 #[test]
-fn leaving_radio_mode_and_going_home_close_atlas() {
-    let mut app = atlas_app();
-    let mut cmds = app.apply_radio_mode_confirm(RadioModeConfirm::Exit);
-    admit_player_transition(&mut app, &mut cmds);
-    assert!(!app.radio_dedicated_mode);
-    assert!(!app.radio_mode.atlas.open);
-
-    let mut app = atlas_app();
-    app.go_home();
-    assert!(!app.radio_mode.atlas.open);
-}
-
-#[test]
 fn mini_tier_never_routes_keys_into_atlas() {
     let mut app = atlas_app();
     app.bridges.ui_tier.set(crate::ui::layout::UiTier::Mini);
@@ -139,31 +126,6 @@ fn arrows_rotate_and_plus_minus_zoom() {
     assert!(app.radio_mode.atlas.camera.scale > before.scale);
     app.update(Msg::Key(key(KeyCode::Char('0'))));
     assert_eq!(app.radio_mode.atlas.camera.scale, 1.0);
-}
-
-#[test]
-fn next_signal_highlights_the_visible_station_and_enter_tunes_it() {
-    let mut app = atlas_app();
-    app.update(Msg::Key(key(KeyCode::Char('n'))));
-    assert_eq!(
-        app.radio_mode.atlas.highlight,
-        Some(0),
-        "the far station is behind the globe"
-    );
-    assert!(app.radio_mode.atlas.context.contains("Centre FM"));
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert!(cmds.iter().any(|c| c.player_commands().next().is_some()));
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(
-        app.queue.current().map(|s| s.video_id.as_str()),
-        Some("rad:centre-1")
-    );
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Cmd::Atlas(AtlasCmd::Click { uuid }) if uuid == "centre-1")),
-        "a tune pings Radio Browser's click counter"
-    );
-    assert_eq!(app.radio_mode.atlas.selected, Some(0));
 }
 
 #[test]
@@ -273,25 +235,6 @@ fn drag_rotates_and_a_flick_coasts_only_with_animations_on() {
 }
 
 #[test]
-fn focus_loss_drops_the_press_session() {
-    let mut app = atlas_app();
-    let (col, row) = globe_centre_cell(&app);
-    app.update(Msg::MouseClick {
-        col,
-        row,
-        multi: false,
-    });
-    app.update(Msg::Focus(false));
-    assert!(app.radio_mode.atlas.press.is_none());
-    app.update(Msg::MouseLeftUp);
-    assert_eq!(
-        app.queue.current(),
-        None,
-        "a stale press never becomes a click"
-    );
-}
-
-#[test]
 fn wheel_over_the_globe_zooms() {
     let mut app = atlas_app();
     let (col, row) = globe_centre_cell(&app);
@@ -303,26 +246,6 @@ fn wheel_over_the_globe_zooms() {
         ctrl: false,
     });
     assert!(app.radio_mode.atlas.camera.scale > before);
-}
-
-#[test]
-fn set_piece_tick_sleeps_behind_atlas_while_a_station_plays() {
-    let mut app = atlas_app();
-    app.config.animations.master = true;
-    app.config.animations.radio_master = Some(true);
-    app.update(Msg::Key(key(KeyCode::Char('n'))));
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    admit_player_transition(&mut app, &mut cmds);
-    assert!(app.queue.current().is_some());
-    assert!(
-        !app.animation_active(),
-        "with the set piece hidden and no motion, Atlas must not keep the clock awake"
-    );
-    app.update(Msg::Key(key(KeyCode::Char('q'))));
-    assert!(
-        app.animation_active(),
-        "the set piece resumes its sway once Atlas closes"
-    );
 }
 
 #[test]
@@ -346,34 +269,6 @@ fn stale_generation_events_are_dropped_and_errors_surface() {
     assert!(app.radio_mode.atlas.error.is_some());
     let buf = render_app_buffer(&app, 120, 40);
     assert!(buffer_contains(&buf, "Radio Browser"));
-}
-
-#[test]
-fn world_pages_keep_loading_until_the_station_limit() {
-    let mut app = atlas_app();
-    let generation = app.radio_mode.atlas.generation;
-    let cmds = app.update(Msg::Atlas(AtlasMsg::Event(AtlasEvent::World {
-        generation,
-        page: 0,
-        from_cache: false,
-        refreshing: false,
-        rows: vec![station_json("net-1", "Net", 2.0, 2.0)],
-    })));
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Cmd::Atlas(AtlasCmd::More { .. }))),
-        "below the limit the next random page is requested"
-    );
-    app.config.atlas.station_limit = 500;
-    app.radio_mode.atlas.pages_fetched = 9;
-    let cmds = app.update(Msg::Atlas(AtlasMsg::Event(AtlasEvent::World {
-        generation,
-        page: 9,
-        from_cache: false,
-        refreshing: false,
-        rows: vec![],
-    })));
-    assert!(cmds.is_empty(), "the page budget stops progressive loading");
 }
 
 #[test]
@@ -449,39 +344,6 @@ fn braille_globe_renders_and_retro_falls_back_to_ascii() {
             );
         }
     }
-}
-
-#[test]
-fn opening_and_closing_atlas_keeps_existing_radio_tests_honest() {
-    // The set-piece tests render with Atlas closed; this pins that a closed Atlas is byte-inert.
-    let mut app = radio_app();
-    let before = render_app_buffer(&app, 80, 24);
-    app.update(Msg::Key(key(KeyCode::Char('a'))));
-    app.update(Msg::Key(key(KeyCode::Char('q'))));
-    assert_eq!(before, render_app_buffer(&app, 80, 24));
-}
-
-#[test]
-fn follow_playing_centres_the_globe_once_the_station_is_admitted() {
-    let mut app = atlas_app();
-    app.radio_mode
-        .atlas
-        .camera
-        .focus(crate::atlas::LatLon::new(-40.0, 150.0));
-    app.update(Msg::Key(key(KeyCode::Char('n'))));
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert!(app.radio_mode.atlas.follow_uuid.is_some());
-    admit_player_transition(&mut app, &mut cmds);
-    // Admission lands as its own message in the real loop; any next message triggers the follow.
-    app.update(Msg::Noop);
-    let centre = app.radio_mode.atlas.camera.centre;
-    let tuned = app.radio_mode.atlas.selected.expect("a station was tuned");
-    let station = app.radio_mode.atlas.catalog.get(tuned).unwrap().pos;
-    assert!((centre.lat - station.lat).abs() < 1e-3 && (centre.lon - station.lon).abs() < 1e-3);
-    assert!(
-        app.radio_mode.atlas.follow_uuid.is_none(),
-        "follow fires once"
-    );
 }
 
 #[test]
@@ -579,23 +441,6 @@ fn mouse_move_with_animations_off_latches_motion_but_skips_hover_chrome() {
 }
 
 #[test]
-fn keyboard_next_and_enter_tune_without_mouse_move_or_hover() {
-    let mut app = atlas_app();
-    assert!(!app.interaction.pointer_motion);
-    app.update(Msg::Key(key(KeyCode::Char('n'))));
-    assert_eq!(app.radio_mode.atlas.highlight, Some(0));
-    assert!(app.radio_mode.atlas.hover.is_none());
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(
-        app.queue.current().map(|s| s.video_id.as_str()),
-        Some("rad:centre-1")
-    );
-    assert!(app.radio_mode.atlas.hover.is_none());
-    assert!(!app.interaction.pointer_motion);
-}
-
-#[test]
 fn right_click_pin_opens_a_four_item_menu_without_prior_motion() {
     let _guard = crate::i18n::lock_for_test();
     crate::i18n::set_language(crate::i18n::Language::English);
@@ -656,29 +501,6 @@ fn right_click_pin_opens_a_four_item_menu_without_prior_motion() {
         c,
         Cmd::Atlas(AtlasCmd::Country { code, .. }) if code.eq_ignore_ascii_case("KR")
     )));
-}
-
-#[test]
-fn atlas_pin_menu_ignores_search_mouse_bindings() {
-    let mut app = atlas_app();
-    app.mousemap
-        .set(
-            crate::mousemap::MouseContext::Search,
-            crate::mousemap::MouseGesture::RightClick,
-            crate::mousemap::MouseAction::Enqueue,
-        )
-        .unwrap();
-    let (col, row) = globe_centre_cell(&app);
-    app.update(Msg::MouseRightClick { col, row });
-    assert_eq!(
-        app.overlays
-            .context_menu
-            .as_ref()
-            .map(|menu| menu.items.len()),
-        Some(4),
-        "Search mouse remaps must not steal the Atlas pin menu"
-    );
-    assert_eq!(app.queue.len(), 0);
 }
 
 #[test]

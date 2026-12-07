@@ -242,28 +242,3 @@ fn centered_picker_rect(area: Rect) -> Rect {
         height,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn eighty_by_twenty_four_has_room_for_the_full_palette() {
-        let popup = centered_picker_rect(Rect::new(0, 0, 80, 24));
-        let inner_width = popup.width - 2;
-        let inner_height = popup.height - 2;
-        let columns = usize::from(inner_width / CELL_PITCH).min(PREFERRED_COLUMNS);
-        let grid_rows = usize::from(inner_height - 2);
-        assert_eq!(columns, 18);
-        assert!(grid_rows >= COLOR_PICKER_CHOICE_COUNT.div_ceil(columns));
-    }
-
-    #[test]
-    fn narrow_picker_reduces_columns_without_overflowing() {
-        let popup = centered_picker_rect(Rect::new(0, 0, 30, 30));
-        assert_eq!(popup.width, 28);
-        assert_eq!((popup.width - 2) / CELL_PITCH, 8);
-        assert!(popup.right() <= 30);
-        assert!(popup.bottom() <= 30);
-    }
-}

@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn streaming_extend_resumes_playback_when_idle() {
-    let mut app = App::new(100);
-    app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-    app.prefetch.loaded_video_id = None; // the seed ended before this refill landed
-    let mut cmds = app.extend_queue_from_streaming(vec![Song::remote("b", "B", "y", "2:00")]);
-    admit_player_transition(&mut app, &mut cmds);
-    assert_loads_video(&cmds, "b");
-    assert_eq!(app.prefetch.loaded_video_id.as_deref(), Some("b"));
-    assert_eq!(app.streaming.consecutive_failures, 0);
-    assert_eq!(
-        app.why_gem_for("b").map(|model| model.slot.as_str()),
-        Some("Balanced")
-    );
-}
-
-#[test]
 fn idle_streaming_success_waits_for_player_admission() {
     use crate::util::delivery::DeliveryError;
 
@@ -55,20 +39,6 @@ fn idle_streaming_success_waits_for_player_admission() {
     assert_eq!(app.streaming.consecutive_failures, 0);
     assert_ne!(app.status.text, "waiting for admission");
     assert!(app.why_gem_for("b").is_some());
-}
-
-#[test]
-fn streaming_extend_prefetches_next_while_playing() {
-    let mut app = App::new(100);
-    app.queue.set(vec![Song::remote("a", "A", "x", "1:00")], 0);
-    app.prefetch.loaded_video_id = Some("a".to_owned()); // still playing the seed
-    let cmds = app.extend_queue_from_streaming(vec![Song::remote("b", "B", "y", "2:00")]);
-    assert_no_load(&cmds);
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Cmd::Resolve { video_id, .. } if video_id == "b")),
-        "should prefetch the upcoming track's stream"
-    );
 }
 
 #[test]

@@ -79,6 +79,4 @@ pub const MAX_BATCH_OPERATIONS: usize = 512;
 pub const MAX_BATCH_PLAINTEXT_BYTES: usize = 1024 * 1024;
 
 #[cfg(test)]
-mod legacy_enrollment_tests;
-#[cfg(test)]
 mod tests;

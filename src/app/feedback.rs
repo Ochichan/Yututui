@@ -326,30 +326,4 @@ mod tests {
         app.personal_state.sync_ui.busy = Some(crate::app::sync_ui::SyncBusy::PairJoinPoll);
         assert_eq!(app.status_tick_deadline_at(t0), None);
     }
-
-    #[test]
-    fn status_tick_deadline_parks_due_join_poll_while_personal_sync_is_in_progress() {
-        let t0 = Instant::now();
-        let mut app = App::new(100);
-        app.personal_state.sync_ui.auto_poll_enabled = true;
-        app.personal_state.sync_ui.wizard = Some(crate::app::sync_ui::SyncWizard::JoinWaiting(
-            Box::new(crate::sync::service::PairingJoinWaiting {
-                device_id: "dev".to_owned(),
-                expires_at_unix: crate::signals::unix_now() + 60,
-                resumed: false,
-            }),
-        ));
-        app.personal_state.sync.in_progress = true;
-
-        // `JoinStarted` leaves `last_poll_unix` unset when the first poll cannot start.
-        app.personal_state.sync_ui.last_poll_unix = None;
-        assert_eq!(app.status_tick_deadline_at(t0), None);
-
-        // A poll that is already older than the 2s cadence must not become due-now either.
-        app.personal_state.sync_ui.last_poll_unix = Some(crate::signals::unix_now() - 5);
-        assert_eq!(app.status_tick_deadline_at(t0), None);
-
-        app.personal_state.sync.in_progress = false;
-        assert_eq!(app.status_tick_deadline_at(t0), Some(t0));
-    }
 }

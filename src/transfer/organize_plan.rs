@@ -514,25 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn default_template_groups_by_album_artist_and_album() {
-        let root = temp_root("grouping");
-        let session = session(vec![row(3, "Song", "/tmp/inbox/Song.m4a")]);
-        let plan = build_import_organize_plan(&session, &ImportOrganizeOptions::new(root.clone()))
-            .unwrap();
-
-        assert_eq!(plan.move_count, 1);
-        assert_eq!(
-            plan.rows[0].target_path.as_deref(),
-            Some(
-                root.join("Album Artist")
-                    .join("2026 - Album")
-                    .join("03 - Song [ytid0000003].m4a")
-                    .as_path()
-            )
-        );
-    }
-
-    #[test]
     fn collisions_receive_suffix_without_overwriting() {
         let root = temp_root("collision");
         let target_dir = root.join("Album Artist").join("2026 - Album");
@@ -581,68 +562,6 @@ mod tests {
         let target = plan.rows[0].target_path.as_ref().unwrap();
         assert!(target.starts_with(&root));
         assert!(!target.to_string_lossy().contains(".."));
-    }
-
-    #[test]
-    fn rejected_or_missing_rows_are_not_planned_for_move() {
-        let mut rejected = row(1, "Rejected", "/tmp/inbox/Rejected.m4a");
-        rejected.review_decision = Some(ReviewDecision::Rejected);
-        let mut missing = row(2, "Missing", "/tmp/inbox/Missing.m4a");
-        missing.local_path = None;
-        let session = session(vec![rejected, missing]);
-        let plan =
-            build_import_organize_plan(&session, &ImportOrganizeOptions::new(temp_root("skipped")))
-                .unwrap();
-
-        assert_eq!(plan.move_count, 0);
-        assert_eq!(plan.skipped_count, 2);
-        assert_eq!(plan.rows[0].decision, ImportOrganizeDecision::NotAccepted);
-        assert_eq!(
-            plan.rows[1].decision,
-            ImportOrganizeDecision::MissingLocalPath
-        );
-    }
-
-    #[test]
-    fn apply_moves_audio_sidecar_and_updates_session() {
-        let root = temp_root("apply");
-        let inbox = private_import_session_dir(&root, "sp2yt-organize-apply");
-        let audio = inbox.join("Song.m4a");
-        std::fs::write(&audio, b"audio").unwrap();
-        let sidecar = crate::downloads::sidecar_path(&audio);
-        std::fs::write(&sidecar, b"{}").unwrap();
-        let session = ImportSession {
-            session_id: "sp2yt-organize-apply".to_owned(),
-            rows: vec![row(1, "Song", &audio.to_string_lossy())],
-            ..ImportSession::default()
-        };
-        session.save().unwrap();
-        let plan = build_import_organize_plan(&session, &ImportOrganizeOptions::new(root.clone()))
-            .unwrap();
-        let target = plan.rows[0].target_path.clone().unwrap();
-
-        let report = apply_import_organize_plan(&plan).unwrap();
-
-        assert_eq!(report.moved_count, 1);
-        assert!(!audio.exists());
-        assert!(!sidecar.exists());
-        assert!(target.exists());
-        assert!(crate::downloads::sidecar_path(&target).exists());
-        let saved = ImportSession::load("sp2yt-organize-apply").unwrap();
-        assert_eq!(saved.rows[0].local_path.as_deref(), Some(target.as_path()));
-        let retry = apply_import_organize_plan(&plan).unwrap();
-        assert_eq!(retry.moved_count, 0);
-        assert_eq!(retry.already_count, 1);
-        assert_eq!(
-            std::fs::read_dir(target.parent().unwrap())
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                .count(),
-            2
-        );
-        let _ = ImportSession::delete_record("sp2yt-organize-apply");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

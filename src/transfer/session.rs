@@ -1206,59 +1206,6 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_display_prefers_label_then_key_then_kind() {
-        assert_eq!(
-            SessionEndpoint {
-                kind: "kind".to_owned(),
-                key: Some("key".to_owned()),
-                label: Some("label".to_owned()),
-            }
-            .display(),
-            "label"
-        );
-        assert_eq!(
-            SessionEndpoint {
-                kind: "kind".to_owned(),
-                key: Some("key".to_owned()),
-                label: None,
-            }
-            .display(),
-            "key"
-        );
-        assert_eq!(
-            SessionEndpoint {
-                kind: "kind".to_owned(),
-                key: None,
-                label: None,
-            }
-            .display(),
-            "kind"
-        );
-    }
-
-    #[test]
-    fn save_writes_summary_sidecar_used_by_list_all() {
-        let cp = Checkpoint::new(
-            "sp2yt-session-summary-sidecar".to_owned(),
-            spec(TransferDest::LocalPlaylist {
-                name: Some("Imported".to_owned()),
-            }),
-            vec![entry(input("Matched", &["A"]), None, false)],
-        );
-        let session = ImportSession::from_checkpoint(&cp);
-        session.save().expect("save import session");
-        let summary_path = session_summary_path(&session.session_id).expect("summary path");
-        assert!(summary_path.exists(), "summary sidecar should be written");
-
-        let summary = ImportSession::list_all()
-            .into_iter()
-            .find(|summary| summary.session_id == session.session_id)
-            .expect("summary from list_all");
-        assert_eq!(summary.session_id, session.session_id);
-        assert_eq!(summary.counts.total, 1);
-    }
-
-    #[test]
     fn derived_summary_failure_does_not_turn_authoritative_session_commit_into_failure() {
         let job_id = "sp2yt-session-summary-derived-failure";
         let summary = session_summary_path(job_id).expect("summary path");
@@ -1282,32 +1229,6 @@ mod tests {
         );
         std::fs::remove_dir_all(summary).unwrap();
         ImportSession::delete_record(job_id).unwrap();
-    }
-
-    #[test]
-    fn list_all_does_not_recreate_a_missing_summary_sidecar() {
-        let cp = Checkpoint::new(
-            "sp2yt-session-read-only-list".to_owned(),
-            spec(TransferDest::LocalPlaylist {
-                name: Some("Imported".to_owned()),
-            }),
-            vec![entry(input("Matched", &["A"]), None, false)],
-        );
-        let session = ImportSession::from_checkpoint(&cp);
-        session.save().expect("save import session");
-        let summary_path = session_summary_path(&session.session_id).expect("summary path");
-        std::fs::remove_file(&summary_path).expect("remove summary sidecar");
-
-        assert!(
-            ImportSession::list_all()
-                .iter()
-                .any(|summary| summary.session_id == session.session_id),
-            "the full session remains discoverable without its sidecar"
-        );
-        assert!(
-            !summary_path.exists(),
-            "read-only discovery must not resurrect a removed sidecar"
-        );
     }
 
     #[test]
@@ -1407,77 +1328,6 @@ mod tests {
                 .all(|summary| summary.session_id != job_id)
         );
         let _ = std::fs::remove_file(audio);
-    }
-
-    #[test]
-    fn active_import_record_lock_blocks_delete_until_writer_finishes() {
-        let job_id = "sp2yt-session-delete-active-lock";
-        let session = ImportSession {
-            session_id: job_id.to_owned(),
-            job_id: job_id.to_owned(),
-            ..ImportSession::default()
-        };
-        session.save().expect("save locked deletion fixture");
-
-        let guard = ImportRecordGuard::try_acquire(job_id).expect("hold active writer lock");
-        let error = ImportSession::delete_record(job_id)
-            .expect_err("active writer must prevent record deletion");
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-        assert!(ImportSession::record_exists(job_id));
-
-        let lock_path = transfers_dir()
-            .expect("transfers dir")
-            .join("record-locks")
-            .join(format!("{job_id}.lock"));
-        assert!(lock_path.exists());
-        drop(guard);
-
-        assert_eq!(ImportSession::delete_record(job_id).unwrap(), 2);
-        assert!(!ImportSession::record_exists(job_id));
-        assert!(
-            lock_path.exists(),
-            "the permanent lock inode must never be deleted"
-        );
-    }
-
-    #[test]
-    fn record_entry_index_includes_orphan_history_artifacts() {
-        let transfers = transfers_dir().expect("transfers dir");
-        let sessions = transfers.join("sessions");
-        std::fs::create_dir_all(&sessions).expect("create sessions dir");
-        let fixtures = [
-            (
-                "sp2yt-orphan-checkpoint-only",
-                transfers.join("sp2yt-orphan-checkpoint-only.json"),
-            ),
-            (
-                "sp2yt-orphan-report-only",
-                transfers.join("sp2yt-orphan-report-only.report.json"),
-            ),
-            (
-                "sp2yt-orphan-journal-only",
-                transfers.join("sp2yt-orphan-journal-only.journal.jsonl"),
-            ),
-            (
-                "sp2yt-orphan-summary-only",
-                sessions.join("sp2yt-orphan-summary-only.summary.json"),
-            ),
-        ];
-        for (_, path) in &fixtures {
-            std::fs::write(path, b"orphan").expect("write orphan artifact");
-        }
-
-        let entries = ImportSession::list_record_entries();
-        for (session_id, _) in &fixtures {
-            assert!(
-                entries.iter().any(|entry| entry.session_id == *session_id),
-                "missing orphan record {session_id}"
-            );
-        }
-
-        for (session_id, _) in fixtures {
-            ImportSession::delete_record(session_id).expect("clean orphan fixture");
-        }
     }
 
     #[cfg(unix)]

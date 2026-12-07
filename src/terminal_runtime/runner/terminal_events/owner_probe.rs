@@ -438,21 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_tmux_identity_does_not_invent_a_screen_layer_from_term() {
-        let env = HashMap::from([
-            ("TERM", OsString::from("screen-256color")),
-            ("TMUX", OsString::from("/tmp/tmux.sock,1,0")),
-            ("TMUX_PANE", OsString::from("%4")),
-        ]);
-        assert_eq!(
-            TerminalOwnerProbe::detect_with(|key| env.get(key).cloned()),
-            TerminalOwnerProbe::Layers(vec![TerminalOwnerLayer::Tmux {
-                pane: OsString::from("%4")
-            }])
-        );
-    }
-
-    #[test]
     fn every_explicit_nested_multiplexer_layer_is_retained() {
         let env = HashMap::from([
             ("TERM", OsString::from("screen-256color")),

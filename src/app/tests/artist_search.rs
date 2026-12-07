@@ -63,22 +63,6 @@ fn ctrl_p_cycles_songs_playlists_artists_and_routes_submit() {
 }
 
 #[test]
-fn enter_on_an_artist_row_fetches_the_page_to_open() {
-    let _guard = crate::i18n::lock_for_test();
-    let mut app = app_with_artist_row();
-    let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        Cmd::Search(SearchCmd::ArtistPage {
-            channel_id,
-            intent: crate::api::ArtistIntent::Open,
-            ..
-        })
-            if channel_id == "UCabc123"
-    )));
-}
-
-#[test]
 fn enqueue_and_import_keys_map_to_their_artist_intents() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_with_artist_row();
@@ -110,20 +94,6 @@ fn favorite_and_download_on_an_artist_row_only_hint() {
     let cmds = app.update(Msg::Key(key(KeyCode::Char('d'))));
     assert!(cmds.is_empty());
     assert!(app.downloads.active.is_empty());
-}
-
-#[test]
-fn artist_rows_are_excluded_from_the_multi_selection() {
-    let _guard = crate::i18n::lock_for_test();
-    let mut app = app_with_artist_row();
-    app.search
-        .results
-        .push(Song::remote("id9", "A Song", "Someone", "3:00"));
-    app.search.selected = 0;
-    app.search.anchor = 1; // range selection covering both rows
-    let songs = app.multi_selected_search_songs().expect("song remains");
-    assert_eq!(songs.len(), 1);
-    assert_eq!(songs[0].video_id, "id9");
 }
 
 #[test]

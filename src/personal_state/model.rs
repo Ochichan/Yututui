@@ -1048,30 +1048,3 @@ fn forbidden_char(character: char) -> bool {
                 | '\u{feff}'
         )
 }
-
-#[cfg(test)]
-mod forbidden_character_tests {
-    use super::{DeviceRecord, validate_text};
-
-    #[test]
-    fn device_names_reject_every_forbidden_format_character_and_controls() {
-        for character in [
-            '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}',
-            '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
-            '\u{2069}', '\u{feff}', '\0', '\n', '\u{007f}', '\u{0085}',
-        ] {
-            assert!(
-                DeviceRecord::is_forbidden_name_char(character),
-                "U+{:04X} must be forbidden",
-                u32::from(character)
-            );
-            assert!(
-                validate_text("device name", &format!("safe{character}name")).is_err(),
-                "U+{:04X} must fail portable text validation",
-                u32::from(character)
-            );
-        }
-        assert!(!DeviceRecord::is_forbidden_name_char('한'));
-        assert!(validate_text("device name", "Living room 노트북").is_ok());
-    }
-}

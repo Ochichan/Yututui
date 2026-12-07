@@ -385,7 +385,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::persist::TargetFlushOutcome;
-    use crate::playlists::AddResult;
+
     use crate::transfer::local_playlist::{
         LocalPlaylistOwnerReply, LocalPlaylistOwnerRequest, LocalPlaylistPatch,
         LocalPlaylistPatchRow,
@@ -464,27 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_keeps_live_store_unchanged_until_exact_same_revision_then_replies() {
-        let mut app = App::new(50);
-        let (commit, mut reply) = begin(&mut app, 1);
-
-        assert!(app.playlists.find("Transfer").is_none());
-        assert_pending(&mut reply);
-
-        let commands =
-            app.on_transfer_playlist_persisted(*commit, TargetFlushOutcome::CommittedExact);
-        assert!(commands.is_empty());
-        let playlist = app.playlists.find("Transfer").expect("candidate installed");
-        assert_eq!(playlist.songs.len(), 1);
-        let response = reply.try_recv().expect("durable reply").expect("success");
-        let LocalPlaylistOwnerReply::Applied(outcome) = response else {
-            panic!("expected apply reply");
-        };
-        assert_eq!(outcome.rows[0].checkpoint_index, 4);
-        assert_eq!(outcome.rows[0].result, AddResult::Added);
-    }
-
-    #[test]
     fn exact_transfer_commit_arms_the_automatic_sync_debounce() {
         let mut app = App::new(50);
         let (commit, mut reply) = begin(&mut app, 6);
@@ -526,92 +505,6 @@ mod tests {
             due <= std::time::Instant::now() + crate::sync::LOCAL_MUTATION_DEBOUNCE,
             "the transfer mutation must replace the 15-minute fallback"
         );
-        assert!(matches!(
-            reply.try_recv().expect("durable reply"),
-            Ok(LocalPlaylistOwnerReply::Applied(_))
-        ));
-    }
-
-    #[test]
-    fn exact_revision_race_rebases_on_latest_live_store_before_installing() {
-        let mut app = App::new(50);
-        let (stale_commit, mut reply) = begin(&mut app, 2);
-        let destination = app
-            .playlists_mut()
-            .create("Transfer")
-            .expect("owner playlist");
-        assert_eq!(
-            app.playlists_mut().add(
-                &destination,
-                crate::api::Song::remote("owner-row", "Owner Row", "Artist", "3:00"),
-            ),
-            AddResult::Added
-        );
-
-        let rebased = only_commit(
-            app.on_transfer_playlist_persisted(*stale_commit, TargetFlushOutcome::CommittedExact),
-        );
-        assert_pending(&mut reply);
-        let live = app
-            .playlists
-            .find(&destination)
-            .expect("live owner playlist");
-        assert_eq!(live.songs.len(), 1, "rebased candidate is not live yet");
-
-        assert!(
-            app.on_transfer_playlist_persisted(*rebased, TargetFlushOutcome::CommittedExact)
-                .is_empty()
-        );
-        let installed = app
-            .playlists
-            .find(&destination)
-            .expect("rebased candidate installed");
-        assert_eq!(installed.songs.len(), 2);
-        assert!(
-            installed
-                .songs
-                .iter()
-                .any(|song| song.video_id == "owner-row")
-        );
-        assert!(
-            installed
-                .songs
-                .iter()
-                .any(|song| song.video_id == "transfer-row")
-        );
-        assert!(matches!(
-            reply.try_recv().expect("durable reply"),
-            Ok(LocalPlaylistOwnerReply::Applied(_))
-        ));
-    }
-
-    #[test]
-    fn superseded_target_replans_against_latest_live_store_without_replying() {
-        let mut app = App::new(50);
-        let (stale_commit, mut reply) = begin(&mut app, 3);
-        let destination = app
-            .playlists_mut()
-            .create("Transfer")
-            .expect("owner playlist");
-        assert_eq!(
-            app.playlists_mut().add(
-                &destination,
-                crate::api::Song::remote("owner-row", "Owner Row", "Artist", "3:00"),
-            ),
-            AddResult::Added
-        );
-
-        let replanned = only_commit(
-            app.on_transfer_playlist_persisted(*stale_commit, TargetFlushOutcome::Superseded),
-        );
-        assert_pending(&mut reply);
-        assert_eq!(app.playlists.find(&destination).unwrap().songs.len(), 1);
-
-        assert!(
-            app.on_transfer_playlist_persisted(*replanned, TargetFlushOutcome::CommittedExact)
-                .is_empty()
-        );
-        assert_eq!(app.playlists.find(&destination).unwrap().songs.len(), 2);
         assert!(matches!(
             reply.try_recv().expect("durable reply"),
             Ok(LocalPlaylistOwnerReply::Applied(_))

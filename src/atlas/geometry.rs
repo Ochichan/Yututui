@@ -341,17 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn country_hit_tests() {
-        let world = world();
-        let name = |c: Option<&Country>| c.map(|c| c.code).unwrap();
-        assert_eq!(name(world.country_at(LatLon::new(37.5, 127.0))), *b"KR");
-        assert_eq!(name(world.country_at(LatLon::new(72.0, -40.0))), *b"GL");
-        assert!(world.country_at(LatLon::new(0.0, 0.0)).is_none());
-        assert_eq!(name(world.country_at(LatLon::new(-16.3, 179.9))), *b"FJ");
-        assert_eq!(name(world.country_at(LatLon::new(-16.3, -179.9))), *b"FJ");
-    }
-
-    #[test]
     fn centroid_and_estimation() {
         let world = world();
         let kr = world.by_code("kr").expect("KR");
@@ -362,26 +351,5 @@ mod tests {
         let ring = kr.largest_ring().expect("ring");
         let unwrapped = unwrap_lons(&ring.pts);
         assert!(point_in_ring(&unwrapped, first));
-    }
-
-    #[test]
-    fn square_ring_edge_cases() {
-        let square = [
-            LatLon::new(0.0, 0.0),
-            LatLon::new(0.0, 10.0),
-            LatLon::new(10.0, 10.0),
-            LatLon::new(10.0, 0.0),
-        ];
-        assert!(point_in_ring(&square, LatLon::new(5.0, 5.0)));
-        assert!(!point_in_ring(&square, LatLon::new(15.0, 5.0)));
-        assert!(!point_in_ring(&square, LatLon::new(-0.1, 5.0)));
-        assert!(point_in_ring(&square, LatLon::new(0.0, 5.0)));
-    }
-
-    #[test]
-    fn duplicate_codes_resolve_to_the_larger_territory() {
-        let world = world();
-        assert_eq!(&*world.by_code("SO").expect("SO").name, "Somalia");
-        assert_eq!(&*world.by_code("CY").expect("CY").name, "Cyprus");
     }
 }

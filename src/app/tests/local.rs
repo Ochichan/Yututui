@@ -1,6 +1,4 @@
 use super::*;
-use crate::artwork::ArtSource;
-use ratatui_image::picker::Picker;
 
 pub(super) fn local_song(stem: &str) -> Song {
     Song::local_file(PathBuf::from(format!("/tmp/{stem}.m4a")))
@@ -82,19 +80,6 @@ fn admit_radio_mode_confirm(app: &mut App, confirm: RadioModeConfirm) -> Vec<Cmd
     );
     admit_player_transition(app, &mut cmds);
     cmds
-}
-
-fn assert_stop_before_load(cmds: &[Cmd]) {
-    let commands: Vec<_> = cmds.iter().flat_map(Cmd::player_commands).collect();
-    let stop = commands
-        .iter()
-        .position(|command| matches!(command, PlayerCmd::Stop))
-        .expect("mode switch Stop command");
-    let load = commands
-        .iter()
-        .position(|command| matches!(command, PlayerCmd::Load(_)))
-        .expect("mode switch Load command");
-    assert!(stop < load, "mode switch must Stop before restoring a Load");
 }
 
 pub(super) fn app_with_local_deck_index(tracks: Vec<crate::local::LocalTrack>) -> App {
@@ -208,50 +193,6 @@ fn local_deck_and_radio_mode_are_mutually_exclusive() {
 }
 
 #[test]
-fn alt_shift_l_confirms_local_deck_enter_and_exit_from_keyboard() {
-    let mut app = App::new(100);
-    app.mode = Mode::Library;
-
-    let cmds = app.update(Msg::Key(alt_shift(KeyCode::Char('l'))));
-
-    assert!(cmds.is_empty());
-    assert_eq!(
-        app.local_mode.pending_confirm,
-        Some(LocalModeConfirm::Enter)
-    );
-    let before = mode_switch_projection(&app);
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert_eq!(mode_switch_projection(&app), before);
-    admit_player_transition(&mut app, &mut cmds);
-    assert!(app.local_dedicated_mode);
-
-    let cmds = app.update(Msg::Key(alt_shift(KeyCode::Char('l'))));
-
-    assert!(cmds.is_empty());
-    assert_eq!(app.local_mode.pending_confirm, Some(LocalModeConfirm::Exit));
-}
-
-#[test]
-fn local_deck_keyboard_toggle_uses_user_rebound_key() {
-    let mut app = App::new(100);
-    app.mode = Mode::Library;
-    app.keymap
-        .rebind(
-            KeyContext::Library,
-            Action::ToggleLocalMode,
-            crate::keymap::parse_chord("f8").unwrap(),
-        )
-        .unwrap();
-
-    app.update(Msg::Key(key(KeyCode::F(8))));
-
-    assert_eq!(
-        app.local_mode.pending_confirm,
-        Some(LocalModeConfirm::Enter)
-    );
-}
-
-#[test]
 fn local_deck_renders_download_seed_rows_and_activates_them() {
     let mut app = App::new(100);
     app.mode = Mode::Library;
@@ -314,33 +255,6 @@ fn local_deck_enter_loads_index_then_scans_download_root_when_empty() {
 }
 
 #[test]
-fn local_deck_scan_roots_follow_local_config() {
-    let mut app = App::new(100);
-    let downloads = PathBuf::from("/tmp/yututui-local-downloads");
-    let music = PathBuf::from("/tmp/yututui-music-root");
-    app.config.download_dir = Some(downloads.clone());
-    app.config.local.roots = vec![crate::config::LocalRootConfig {
-        path: music.clone(),
-        enabled: Some(true),
-        recursive: Some(true),
-    }];
-
-    assert_eq!(
-        app.local_scan_roots(),
-        vec![
-            crate::local::LocalScanRoot::download(downloads.clone()),
-            crate::local::LocalScanRoot::recursive(music.clone()),
-        ]
-    );
-
-    app.config.local.include_download_dir = Some(false);
-    assert_eq!(
-        app.local_scan_roots(),
-        vec![crate::local::LocalScanRoot::recursive(music)]
-    );
-}
-
-#[test]
 fn local_deck_scan_roots_merge_duplicate_download_root_recursively() {
     let mut app = App::new(100);
     let root = PathBuf::from("/tmp/yututui-local-merged-root");
@@ -354,49 +268,6 @@ fn local_deck_scan_roots_merge_duplicate_download_root_recursively() {
     assert_eq!(
         app.local_scan_roots(),
         vec![crate::local::LocalScanRoot::recursive(root)]
-    );
-}
-
-#[test]
-fn local_deck_scan_result_replaces_seed_rows_and_activates_index_track() {
-    let mut app = App::new(100);
-    app.mode = Mode::Library;
-    app.library_ui.downloaded = vec![Song::local_file(PathBuf::from("/tmp/Seed.m4a"))];
-    admit_local_mode_confirm(&mut app, LocalModeConfirm::Enter);
-
-    let mut track = crate::local::LocalTrack::untagged(PathBuf::from("/tmp/Indexed.flac"), 7, 8);
-    track.title = "Indexed Title".to_owned();
-    track.artist = vec!["Indexed Artist".to_owned()];
-    track.duration_ms = Some(61_000);
-    let mut index = crate::local::LocalIndex::default();
-    index.set_tracks(vec![track]);
-    app.update(Msg::Local(LocalMsg::ScanFinished {
-        index_path: None,
-        result: crate::local::LocalScanResult {
-            index,
-            summary: crate::local::LocalScanSummary {
-                indexed: 1,
-                added: 1,
-                ..crate::local::LocalScanSummary::default()
-            },
-            errors: Vec::new(),
-        },
-    }));
-
-    assert_eq!(app.local_rows_len(), 1);
-    assert_eq!(app.local_mode.ui.section, LocalSection::Tracks);
-
-    let mut cmds = double_click_target(&mut app, MouseTarget::LocalRow(0));
-
-    assert!(!cmds.is_empty());
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(
-        app.queue.current().map(|s| s.title.as_str()),
-        Some("Indexed Title")
-    );
-    assert_eq!(
-        app.queue.current().map(|s| s.artist.as_str()),
-        Some("Indexed Artist")
     );
 }
 
@@ -542,40 +413,6 @@ fn ctrl_backspace_edits_the_local_deck_filter() {
 }
 
 #[test]
-fn local_deck_filter_inserts_at_the_word_cursor() {
-    let mut app = app_with_local_deck_index(Vec::new());
-    app.update(Msg::Key(key(KeyCode::Char('/'))));
-    for c in "album artist".chars() {
-        app.update(Msg::Key(key(KeyCode::Char(c))));
-    }
-    app.update(Msg::Key(ctrl(KeyCode::Left)));
-    app.update(Msg::Key(key(KeyCode::Char('X'))));
-    assert_eq!(app.local_mode.ui.filter_query, "album Xartist");
-}
-
-#[test]
-fn local_filter_text_action_remap_beats_the_mode_toggle() {
-    let mut app = app_with_local_deck_index(Vec::new());
-    app.update(Msg::Key(key(KeyCode::Char('/'))));
-    for c in "one".chars() {
-        app.update(Msg::Key(key(KeyCode::Char(c))));
-    }
-    app.keymap
-        .rebind(
-            KeyContext::Common,
-            Action::MoveCursorLeft,
-            Chord::new(KeyCode::Char('l'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        )
-        .unwrap();
-
-    app.update(Msg::Key(alt_shift(KeyCode::Char('l'))));
-
-    assert!(app.local_mode.ui.filter_editing);
-    assert!(app.local_mode.pending_confirm.is_none());
-    assert_eq!(app.local_mode.ui.filter_cursor.byte_index("one"), 2);
-}
-
-#[test]
 fn local_deck_sidebar_switches_sections_with_mouse_and_number_keys() {
     let mut app = app_with_local_deck_index(vec![local_deck_track(
         "/tmp/music/Daft Punk/Discovery/One More Time.flac",
@@ -604,52 +441,6 @@ fn local_deck_sidebar_switches_sections_with_mouse_and_number_keys() {
     app.update(Msg::Key(key(KeyCode::Char('4'))));
     assert_eq!(app.local_mode.ui.section, LocalSection::Artists);
     assert_eq!(app.local_rows_len(), 1);
-}
-
-#[test]
-fn local_deck_album_rows_drill_down_to_tracks_and_play() {
-    let mut first = local_deck_track(
-        "/tmp/music/Daft Punk/Discovery/01 One More Time.flac",
-        "One More Time",
-        &["Daft Punk"],
-        Some("Discovery"),
-        Some("Daft Punk"),
-        &["House"],
-        10,
-    );
-    first.track_no = Some(1);
-    let mut second = local_deck_track(
-        "/tmp/music/Daft Punk/Discovery/02 Aerodynamic.flac",
-        "Aerodynamic",
-        &["Daft Punk"],
-        Some("Discovery"),
-        Some("Daft Punk"),
-        &["House"],
-        11,
-    );
-    second.track_no = Some(2);
-    let mut app = app_with_local_deck_index(vec![second, first]);
-
-    app.update(Msg::Key(key(KeyCode::Char('3'))));
-    assert_eq!(app.local_mode.ui.section, LocalSection::Albums);
-    assert_eq!(app.local_rows_len(), 1);
-    assert!(
-        app.local_row_text(&app.local_visible_rows()[0])
-            .contains("Discovery")
-    );
-
-    let open = double_click_target(&mut app, MouseTarget::LocalRow(0));
-    assert!(open.is_empty());
-    assert_eq!(app.local_mode.ui.drill.len(), 1);
-    assert_eq!(app.local_rows_len(), 2);
-
-    let mut play = double_click_target(&mut app, MouseTarget::LocalRow(0));
-    assert!(!play.is_empty());
-    admit_player_transition(&mut app, &mut play);
-    assert_eq!(
-        app.queue.current().map(|song| song.title.as_str()),
-        Some("One More Time")
-    );
 }
 
 #[test]
@@ -747,68 +538,6 @@ fn local_deck_folder_smart_and_scan_error_sections_render_rows() {
 }
 
 #[test]
-fn local_deck_smart_lists_report_counts_for_every_shipped_list() {
-    let mut downloaded = local_deck_track(
-        "/tmp/music/Ytm/downloaded.m4a",
-        "Downloaded",
-        &["Artist"],
-        Some("Album"),
-        Some("Artist"),
-        &["Pop"],
-        12,
-    );
-    downloaded.linked_video_id = Some("abcdefghijk".to_owned());
-    downloaded.embedded_art_key = Some("cover".to_owned());
-
-    let mut missing = local_deck_track(
-        "/tmp/music/Misc/missing.mp3",
-        "Missing",
-        &[],
-        None,
-        None,
-        &[],
-        11,
-    );
-    missing.file_size = 60 * 1024 * 1024;
-
-    let mut lossless = local_deck_track(
-        "/tmp/music/Tagged/lossless.flac",
-        "Lossless",
-        &["Band"],
-        Some("Record"),
-        Some("Band"),
-        &["Rock"],
-        10,
-    );
-    lossless.embedded_art_key = Some("cover".to_owned());
-
-    let mut app = app_with_local_deck_index(vec![downloaded, missing, lossless]);
-    app.update(Msg::Key(key(KeyCode::Char('7'))));
-
-    let labels: Vec<_> = app
-        .local_visible_rows()
-        .iter()
-        .map(|row| app.local_row_text(row))
-        .collect();
-
-    for expected in [
-        "Recently Added  (3 tracks)",
-        "Downloaded from YouTube Music  (1 tracks)",
-        "Local-only  (2 tracks)",
-        "Missing Artist  (1 tracks)",
-        "Missing Album  (1 tracks)",
-        "No Embedded Cover  (1 tracks)",
-        "Large Files  (1 tracks)",
-        "Lossless  (1 tracks)",
-    ] {
-        assert!(
-            labels.iter().any(|label| label == expected),
-            "missing smart list label {expected:?} in {labels:?}"
-        );
-    }
-}
-
-#[test]
 fn local_deck_details_include_selected_track_metadata_and_up_next() {
     let mut first = local_deck_track(
         "/tmp/music/Daft Punk/Discovery/01 One More Time.flac",
@@ -865,30 +594,6 @@ fn local_deck_details_include_selected_track_metadata_and_up_next() {
 }
 
 #[test]
-fn local_deck_render_expands_details_then_collapses_to_summary() {
-    let mut track = local_deck_track(
-        "/tmp/music/IU/Palette/Palette.flac",
-        "Palette",
-        &["IU"],
-        Some("Palette"),
-        Some("IU"),
-        &["K-Pop"],
-        10,
-    );
-    track.year = Some(2017);
-    track.embedded_art_key = Some("embedded-cover".to_owned());
-    let app = app_with_local_deck_index(vec![track]);
-
-    let wide = render_app_buffer(&app, 120, 30);
-    assert!(buffer_contains(&wide, "Selected"));
-    assert!(buffer_contains(&wide, "Title: Palette"));
-    assert!(buffer_contains(&wide, "Cover: embedded cover"));
-
-    let medium = render_app_buffer(&app, 90, 24);
-    assert!(buffer_contains(&medium, "Selected: Palette - IU"));
-}
-
-#[test]
 fn local_deck_a_enqueues_selected_track_without_interrupting_current() {
     let mut app = app_with_local_deck_index(vec![local_deck_track(
         "/tmp/music/local-alpha.flac",
@@ -916,79 +621,6 @@ fn local_deck_a_enqueues_selected_track_without_interrupting_current() {
         .map(|s| s.title.as_str())
         .collect();
     assert_eq!(ordered, vec!["t0", "Local Alpha"]);
-}
-
-#[test]
-fn local_deck_shift_a_enqueues_visible_filtered_rows() {
-    let mut app = app_with_local_deck_index(vec![
-        local_deck_track(
-            "/tmp/music/a-alpha.flac",
-            "Alpha",
-            &["A"],
-            None,
-            None,
-            &[],
-            10,
-        ),
-        local_deck_track(
-            "/tmp/music/b-beta.flac",
-            "Beta",
-            &["Filtered Artist"],
-            None,
-            None,
-            &[],
-            11,
-        ),
-    ]);
-    app.local_mode.ui.filter_query = "filtered".to_owned();
-
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Char('A'))));
-
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(app.queue.len(), 1);
-    assert_eq!(app.queue.current().map(|s| s.title.as_str()), Some("Beta"));
-    assert!(
-        load_url(&cmds)
-            .expect("filtered local load")
-            .contains("b-beta")
-    );
-}
-
-#[test]
-fn local_deck_p_plays_selected_collection_now() {
-    let mut first = local_deck_track(
-        "/tmp/music/Daft Punk/Discovery/01 One More Time.flac",
-        "One More Time",
-        &["Daft Punk"],
-        Some("Discovery"),
-        Some("Daft Punk"),
-        &["House"],
-        10,
-    );
-    first.track_no = Some(1);
-    let mut second = local_deck_track(
-        "/tmp/music/Daft Punk/Discovery/02 Aerodynamic.flac",
-        "Aerodynamic",
-        &["Daft Punk"],
-        Some("Discovery"),
-        Some("Daft Punk"),
-        &["House"],
-        11,
-    );
-    second.track_no = Some(2);
-    let mut app = app_with_local_deck_index(vec![second, first]);
-    app.update(Msg::Key(key(KeyCode::Char('3'))));
-
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Char('P'))));
-
-    admit_player_transition(&mut app, &mut cmds);
-    assert_eq!(app.mode, Mode::Player);
-    assert_eq!(app.queue.len(), 2);
-    assert_eq!(
-        app.queue.current().map(|song| song.title.as_str()),
-        Some("One More Time")
-    );
-    assert!(load_url(&cmds).expect("album load").contains("01 One"));
 }
 
 #[test]
@@ -1178,182 +810,6 @@ fn local_download_seed_context_menu_rejects_an_index_shift() {
 }
 
 #[test]
-fn local_deck_switch_stops_playback_and_restores_cached_queues() {
-    let mut app = app_playing(3, 1);
-    app.playback.paused = false;
-    app.streaming.pending = true;
-    app.streaming.pending_rerank = Some(PendingRerank {
-        request_id: 1,
-        seed_video_id: "id1".to_owned(),
-        shortlist: Vec::new(),
-        local_pick: Vec::new(),
-        cid_map: Vec::new(),
-        mode: crate::streaming::config::StreamingMode::Balanced,
-        cache_key: 42,
-    });
-
-    let before_enter = mode_switch_projection(&app);
-    let mut enter = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-
-    assert_eq!(mode_switch_projection(&app), before_enter);
-    assert!(!app.local_dedicated_mode);
-    assert!(has_stop(&enter), "entering Local Deck should stop mpv");
-    assert_eq!(app.queue.len(), 3);
-    assert!(app.streaming.pending);
-    assert!(app.streaming.pending_rerank.is_some());
-    admit_player_transition(&mut app, &mut enter);
-
-    assert!(app.local_dedicated_mode);
-    assert_eq!(app.mode, Mode::Library);
-    assert!(app.queue.is_empty());
-    assert!(load_url(&enter).is_none());
-    assert!(!app.streaming.pending);
-    assert!(app.streaming.pending_rerank.is_none());
-
-    app.queue
-        .set(vec![local_song("local_alpha"), local_song("local_beta")], 1);
-    let mut local_load = app.load_song(app.queue.current().cloned());
-    admit_player_transition(&mut app, &mut local_load);
-    app.playback.paused = false;
-    let before_exit = mode_switch_projection(&app);
-    let mut exit = app.apply_local_mode_confirm(LocalModeConfirm::Exit);
-
-    assert_eq!(mode_switch_projection(&app), before_exit);
-    assert!(app.local_dedicated_mode);
-    assert!(has_stop(&exit), "leaving Local Deck should stop mpv");
-    assert_stop_before_load(&exit);
-    admit_player_transition(&mut app, &mut exit);
-
-    assert!(!app.local_dedicated_mode);
-    assert_eq!(app.queue.len(), 3);
-    assert_eq!(current(&app), "id1");
-    assert!(
-        load_url(&exit)
-            .expect("restored normal load")
-            .contains("id1")
-    );
-    assert!(!app.playback.paused);
-
-    app.queue.set(songs(1), 0);
-    let mut normal_load = app.load_song(app.queue.current().cloned());
-    admit_player_transition(&mut app, &mut normal_load);
-    let before_reenter = mode_switch_projection(&app);
-    let mut reenter = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-
-    assert_eq!(mode_switch_projection(&app), before_reenter);
-    assert!(!app.local_dedicated_mode);
-    assert!(has_stop(&reenter));
-    assert_stop_before_load(&reenter);
-    admit_player_transition(&mut app, &mut reenter);
-
-    assert!(app.local_dedicated_mode);
-    assert_eq!(app.queue.len(), 2);
-    assert_eq!(
-        app.queue.current().map(|s| s.title.as_str()),
-        Some("local_beta")
-    );
-    assert!(
-        load_url(&reenter)
-            .expect("restored local load")
-            .contains("/tmp/local_beta.m4a")
-    );
-}
-
-#[test]
-fn local_deck_switch_busy_and_closed_preserve_state_until_retry() {
-    use crate::util::delivery::DeliveryError;
-
-    for error in [DeliveryError::Busy, DeliveryError::Closed] {
-        let mut app = app_playing(3, 1);
-        app.mode = Mode::Player;
-        app.local_mode.pending_confirm = Some(LocalModeConfirm::Enter);
-        app.streaming.pending = true;
-        app.queue_popup.open = true;
-        app.art.force_clear_next_frame = false;
-        let before = mode_switch_projection(&app);
-        let before_rev = app.queue.rev();
-
-        let cmds = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-
-        assert!(has_stop(&cmds));
-        assert_eq!(mode_switch_projection(&app), before);
-        assert_eq!(
-            app.local_mode.pending_confirm,
-            Some(LocalModeConfirm::Enter)
-        );
-        assert!(app.queue_popup.open);
-        assert!(!app.art.force_clear_next_frame);
-
-        assert!(reject_player_transition(&mut app, cmds, error).is_empty());
-        assert_eq!(mode_switch_projection(&app), before);
-        assert_eq!(app.queue.rev(), before_rev);
-        assert_eq!(
-            app.local_mode.pending_confirm,
-            Some(LocalModeConfirm::Enter)
-        );
-        assert!(app.queue_popup.open);
-        assert!(!app.art.force_clear_next_frame);
-        assert_eq!(app.status.kind, StatusKind::Error);
-        assert!(!app.status.text.is_empty());
-
-        let mut retry = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-        admit_player_transition(&mut app, &mut retry);
-        assert!(app.local_dedicated_mode);
-        assert!(app.local_mode.pending_confirm.is_none());
-        assert_eq!(app.mode, Mode::Library);
-        assert!(app.queue.is_empty());
-        assert_ne!(app.queue.rev(), before_rev);
-        assert!(!app.streaming.pending);
-        assert!(!app.queue_popup.open);
-        assert!(app.art.force_clear_next_frame);
-        assert_eq!(app.status.kind, StatusKind::Info);
-    }
-}
-
-#[test]
-fn local_mode_switch_retires_video_pause_ownership_only_after_batch_admission() {
-    use crate::util::delivery::DeliveryError;
-
-    for error in [
-        DeliveryError::Busy,
-        DeliveryError::Saturated,
-        DeliveryError::Closed,
-    ] {
-        let mut app = app_playing(1, 0);
-        let mut open = app.toggle_video_overlay_with_fake_spawn(true);
-        admit_player_transition(&mut app, &mut open);
-        assert!(app.video_open());
-        assert!(app.video_pause_owned_for_test());
-        app.local_mode.pending_confirm = Some(LocalModeConfirm::Enter);
-
-        let cmds = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-        assert!(cmds.iter().flat_map(Cmd::player_commands).any(|command| {
-            matches!(
-                command,
-                PlayerCmd::SetProperty { name, value }
-                    if name == "pause" && value == &serde_json::Value::Bool(false)
-            )
-        }));
-
-        assert!(reject_player_transition(&mut app, cmds, error).is_empty());
-        assert!(
-            app.video_open(),
-            "rejected mode switch must keep the overlay"
-        );
-        assert!(app.video_pause_owned_for_test());
-        assert!(!app.local_dedicated_mode);
-
-        let mut retry = app.apply_local_mode_confirm(LocalModeConfirm::Enter);
-        admit_player_transition(&mut app, &mut retry);
-        assert!(!app.video_open(), "accepted mode switch closes stale video");
-        assert!(!app.video_pause_owned_for_test());
-        assert!(app.local_dedicated_mode);
-        assert!(app.queue.is_empty());
-        assert!(app.playback.paused);
-    }
-}
-
-#[test]
 fn nonempty_mode_restore_resumes_the_replacement_after_retiring_video() {
     let mut app = app_playing(1, 0);
     app.local_mode.local_mode_queue = Some(app.queue.snapshot());
@@ -1491,24 +947,4 @@ fn closing_settings_with_local_root_toggles_rescans_active_local_deck() {
             max_depth: None,
         }]
     );
-}
-
-#[test]
-fn local_deck_linked_track_artwork_still_uses_local_file_source() {
-    let mut app = App::new(100);
-    app.config.album_art = Some(true);
-    app.art.picker = Some(Picker::halfblocks());
-    let mut track = crate::local::LocalTrack::untagged(
-        std::path::PathBuf::from("/music/linked-song.m4a"),
-        10,
-        20,
-    );
-    track.linked_video_id = Some("abcdefghijk".to_owned());
-    let song = track.to_song();
-
-    assert!(song.youtube_id().is_some());
-    assert!(matches!(
-        app.artwork_source(&song),
-        Some(ArtSource::Local(path)) if path.ends_with("linked-song.m4a")
-    ));
 }

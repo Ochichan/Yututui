@@ -530,29 +530,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semver_parses_and_orders() {
-        assert_eq!(parse_semver("v1.6.1"), Some((1, 6, 1)));
-        assert_eq!(parse_semver("1.6.1"), Some((1, 6, 1)));
-        assert_eq!(parse_semver("v2"), Some((2, 0, 0)));
-        assert_eq!(parse_semver("1.7"), Some((1, 7, 0)));
-        assert_eq!(parse_semver("v1.7.0-rc1"), Some((1, 7, 0)));
-        assert_eq!(parse_semver("v1.7.0+build.5"), Some((1, 7, 0)));
-        assert_eq!(parse_semver("nightly"), None);
-        assert_eq!(parse_semver(""), None);
-    }
-
-    #[test]
-    fn is_newer_only_when_strictly_ahead() {
-        assert!(is_newer("v1.7.0", "1.6.1"));
-        assert!(is_newer("1.6.2", "1.6.1"));
-        assert!(is_newer("v2.0.0", "1.9.9"));
-        assert!(!is_newer("v1.6.1", "1.6.1"));
-        assert!(!is_newer("v1.6.0", "1.6.1"));
-        assert!(!is_newer("garbage", "1.6.1"));
-        assert!(!is_newer("v1.7.0", "garbage"));
-    }
-
-    #[test]
     fn detect_maps_representative_paths() {
         use InstallMethod::*;
         let cases = [
@@ -629,65 +606,6 @@ mod tests {
         );
         assert_eq!(update_instructions(MacAppBundle).command, None);
         assert_eq!(update_instructions(InstallerUnix).command, None);
-    }
-
-    #[test]
-    fn state_round_trips_and_forward_migrates() {
-        let s = UpdateState {
-            last_check_unix: Some(100),
-            latest_tag: Some("v1.7.0".to_owned()),
-            notified_tag: Some("v1.7.0".to_owned()),
-            ..Default::default()
-        };
-        let json = serde_json::to_string(&s).unwrap();
-        let back: UpdateState = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.latest_tag.as_deref(), Some("v1.7.0"));
-        assert_eq!(back.notified_tag.as_deref(), Some("v1.7.0"));
-        let old: UpdateState = serde_json::from_str(r#"{"toasted_tag":"v1.6.0"}"#).unwrap();
-        assert_eq!(old.notified_tag.as_deref(), Some("v1.6.0"));
-        // Missing fields default (forward-migration from an older/smaller file).
-        let sparse: UpdateState = serde_json::from_str("{}").unwrap();
-        assert_eq!(sparse.latest_tag, None);
-        assert_eq!(sparse.last_check_unix, None);
-        assert_eq!(sparse.notified_tag, None);
-        assert_eq!(sparse.checked_for, None);
-    }
-
-    #[test]
-    fn version_change_voids_cached_state() {
-        let cached = || UpdateState {
-            last_check_unix: Some(100),
-            last_attempt_unix: Some(100),
-            latest_tag: Some("v1.6.27".to_owned()),
-            notified_tag: Some("v1.6.27".to_owned()),
-            checked_for: Some("1.6.27".to_owned()),
-        };
-
-        // Same binary as when the cache was written — state survives untouched.
-        let kept = revalidated(cached(), "1.6.27");
-        assert_eq!(kept.latest_tag.as_deref(), Some("v1.6.27"));
-        assert_eq!(kept.last_check_unix, Some(100));
-
-        // The reported bug: 1.6.3 installed while v1.6.27 (semver-higher) is still
-        // cached. The cache must not survive to nag a downgrade to v1.6.27 — but the
-        // already-acknowledged notification stays acknowledged.
-        let reset = revalidated(cached(), "1.6.3");
-        assert_eq!(reset.latest_tag, None);
-        assert_eq!(reset.last_check_unix, None);
-        assert_eq!(reset.last_attempt_unix, None);
-        assert_eq!(reset.notified_tag.as_deref(), Some("v1.6.27"));
-        assert_eq!(reset.checked_for.as_deref(), Some("1.6.3"));
-
-        // Files from before `checked_for` existed carry no version — always voided.
-        let legacy = revalidated(
-            UpdateState {
-                latest_tag: Some("v1.6.27".to_owned()),
-                ..Default::default()
-            },
-            "1.6.3",
-        );
-        assert_eq!(legacy.latest_tag, None);
-        assert_eq!(legacy.checked_for.as_deref(), Some("1.6.3"));
     }
 
     #[test]

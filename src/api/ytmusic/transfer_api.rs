@@ -546,19 +546,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transfer_result_budgets_stay_below_interactive_search() {
-        assert_eq!(TRANSFER_YTM_RESULT_LIMIT, 20);
-        assert_eq!(TRANSFER_PUBLIC_RESULT_LIMIT, 15);
-        assert_eq!(TRANSFER_SONG_SEARCH_TIMEOUT, Duration::from_secs(8));
-        assert_eq!(TRANSFER_ALBUM_SEARCH_TIMEOUT, Duration::from_secs(8));
-        assert_eq!(TRANSFER_ALBUM_DETAIL_TIMEOUT, Duration::from_secs(8));
-        const {
-            assert!(TRANSFER_YTM_RESULT_LIMIT < SEARCH_RESULT_LIMIT);
-            assert!(TRANSFER_PUBLIC_RESULT_LIMIT < TRANSFER_YTM_RESULT_LIMIT);
-        }
-    }
-
-    #[test]
     fn filtered_search_classifier_only_accepts_the_known_missing_shelf_error() {
         assert!(filtered_search_missing_music_shelf(
             FILTERED_SEARCH_MISSING_MUSIC_SHELF

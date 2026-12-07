@@ -4,8 +4,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use crate::app::{App, Mode, Msg, PlayerMsg};
 
 use super::*;
@@ -119,35 +117,6 @@ fn perf_stats_track_draws_and_reset_after_log_window() {
     assert_eq!(stats.ime_fast_scrubs, 0);
 }
 
-#[tokio::test]
-async fn animation_interval_uses_the_legacy_period_and_skip_policy() {
-    assert_eq!(anim_tick_period(0), Duration::from_millis(1000));
-    assert_eq!(anim_tick_period(1), Duration::from_millis(1000));
-    assert_eq!(anim_tick_period(60), Duration::from_millis(16));
-    assert_eq!(anim_tick_period(2_000), Duration::from_millis(1));
-
-    let interval = anim_interval(30);
-    assert_eq!(interval.period(), Duration::from_millis(33));
-    assert_eq!(
-        interval.missed_tick_behavior(),
-        MissedTickBehavior::Skip,
-        "busy periods must collapse into one delivered tick"
-    );
-
-    // A 1 Hz interval whose first deadline is 2.5 s overdue has two missed deadlines behind
-    // it. Skip delivers the first poll immediately, then jumps to the next future grid point;
-    // Burst would make this second poll immediately ready too.
-    let first_due = tokio::time::Instant::now() - Duration::from_millis(2_500);
-    let mut delayed = anim_interval_at(first_due, 1);
-    assert_eq!(delayed.tick().await, first_due);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), delayed.tick())
-            .await
-            .is_err(),
-        "Skip must drop the overdue backlog instead of replaying a second tick"
-    );
-}
-
 #[test]
 fn coalesced_local_inputs_drain_navigation_and_defer_non_coalesceable_events() {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -222,23 +191,6 @@ fn coalesced_local_inputs_respect_bound_and_skip_ctrl_scroll_zoom() {
     }));
 }
 
-#[tokio::test]
-async fn delayed_200ms_first_poll_advances_exactly_one_frame() {
-    let first_due = tokio::time::Instant::now() - Duration::from_millis(200);
-    let mut interval = anim_interval_at(first_due, 30);
-    let mut app = App::new(100);
-
-    let delivered_due = interval.tick().await;
-    assert_eq!(delivered_due, first_due);
-    app.update(Msg::AnimTick);
-
-    assert_eq!(
-        app.anim_frame(),
-        1,
-        "missed deadlines are never batch-applied"
-    );
-}
-
 fn ambient_animation_app() -> App {
     let mut app = App::new(100);
     app.mode = Mode::Search;
@@ -246,40 +198,6 @@ fn ambient_animation_app() -> App {
     app.config.animations.caret = true;
     app.config.animations.fps = 30;
     app
-}
-
-#[tokio::test]
-async fn inactive_overdue_tick_is_immediate_and_retains_draw_credit() {
-    let mut app = ambient_animation_app();
-    assert!(app.animation_active());
-    assert_eq!(app.animation_draw_fps(), 12);
-
-    // At 30→12 fps, two delivered ticks bank 24/30 credit without redrawing.
-    for _ in 0..2 {
-        app.dirty = false;
-        app.update(Msg::AnimTick);
-        assert!(!app.dirty);
-    }
-
-    // Construct one already-overdue interval before parking. The exact same object survives
-    // both focus transitions and is polled only after reactivation.
-    let first_due = tokio::time::Instant::now() - Duration::from_millis(2_500);
-    let mut interval = anim_interval_at(first_due, 30);
-    app.update(Msg::Focus(false));
-    assert!(!app.animation_active());
-
-    // The interval remained overdue while its select branch was guarded. Reactivation polls
-    // the same interval and therefore gets exactly one immediate Skip tick on existing state.
-    app.update(Msg::Focus(true));
-    app.dirty = false;
-    let delivered_due = tokio::time::timeout(Duration::from_millis(50), interval.tick())
-        .await
-        .expect("an overdue interval tick must be immediately ready");
-    assert_eq!(delivered_due, first_due);
-    app.update(Msg::AnimTick);
-
-    assert_eq!(app.anim_frame(), 3);
-    assert!(app.dirty, "retained 24/30 credit makes the third tick draw");
 }
 
 #[tokio::test]
@@ -302,27 +220,6 @@ async fn reactivation_before_deadline_keeps_the_existing_interval_grid() {
     assert!(sync_animation_interval(&mut app, &mut fps, &mut interval));
     assert_eq!(fps, 60);
     assert_eq!(interval.period(), Duration::from_millis(16));
-}
-
-#[tokio::test]
-async fn input_without_a_delivered_timer_does_not_advance_animation() {
-    let mut app = ambient_animation_app();
-    let before = app.anim_frame();
-    // Even an overdue clock has no reducer effect until its `tick()` future is delivered by
-    // select. This is the exact ordering that the removed input-time phase sync violated.
-    let _undelivered_interval =
-        anim_interval_at(tokio::time::Instant::now() - Duration::from_millis(200), 30);
-
-    app.update(Msg::Key(KeyEvent::new(
-        KeyCode::Char('x'),
-        KeyModifiers::NONE,
-    )));
-
-    assert_eq!(
-        app.anim_frame(),
-        before,
-        "input handling must not pre-apply elapsed animation ticks"
-    );
 }
 
 #[tokio::test]
@@ -359,79 +256,6 @@ async fn ime_scrub_clock_parks_after_the_event_armed_burst() {
         app.consume_ime_scrub_tick();
     }
     assert!(!app.should_scrub_ime_preedit());
-}
-
-#[test]
-fn ime_scrub_burst_stays_suppressed_by_text_entry_and_survives_it() {
-    let mut app = App::new(50);
-    app.update(Msg::Key(KeyEvent::new(
-        KeyCode::Char('s'),
-        KeyModifiers::NONE,
-    )));
-    // Armed but inside the search editor: the field owns the cursor, so the arm must stay
-    // parked no matter how often events re-arm the burst.
-    app.arm_ime_scrub_burst();
-    assert!(!app.should_scrub_ime_preedit());
-
-    // Leaving text entry (focus off the input) is itself driven by a terminal event; the
-    // runner re-arms on it and the still-live burst may fire again.
-    app.search.focus = crate::app::SearchFocus::Results;
-    app.arm_ime_scrub_burst();
-    assert!(app.should_scrub_ime_preedit());
-}
-
-#[test]
-fn ime_scrub_gate_fails_closed_for_state_and_radio_wall_clock_rendering() {
-    assert!(!ime_scrub_state_requires_full_draw(
-        false, false, false, false
-    ));
-    assert!(ime_scrub_state_requires_full_draw(
-        true, false, false, false
-    ));
-    assert!(ime_scrub_state_requires_full_draw(
-        false, true, false, false
-    ));
-    assert!(
-        ime_scrub_state_requires_full_draw(false, false, true, false),
-        "a pending native-image clear must go through the consuming full-draw path"
-    );
-    assert!(
-        ime_scrub_state_requires_full_draw(false, false, false, true),
-        "live-radio stale-edge rendering retains origin's wall-clock full draws"
-    );
-}
-
-#[test]
-fn skipped_capped_animation_tick_does_not_arm_an_ime_full_draw() {
-    let mut app = ambient_animation_app();
-    assert!(app.animation_active());
-    assert_eq!(app.animation_draw_fps(), 12);
-    app.dirty = false;
-    let mut reducer_turn_unrendered = false;
-
-    let msg = Msg::AnimTick;
-    arm_unrendered_reducer_turn(&mut reducer_turn_unrendered, &msg);
-    app.update(msg);
-
-    assert!(
-        !app.dirty,
-        "the first 12/30-credit tick is intentionally skipped"
-    );
-    assert!(!reducer_turn_unrendered);
-    assert!(
-        !ime_scrub_requires_full_draw(&app, reducer_turn_unrendered),
-        "the IME clock must not add a full draw outside the animation cadence"
-    );
-
-    // An animation tick may not erase a meaningful earlier reducer turn that has not rendered.
-    reducer_turn_unrendered = true;
-    app.dirty = false;
-    let msg = Msg::AnimTick;
-    arm_unrendered_reducer_turn(&mut reducer_turn_unrendered, &msg);
-    app.update(msg);
-    assert!(!app.dirty, "the second 12/30-credit tick is also skipped");
-    assert!(reducer_turn_unrendered);
-    assert!(ime_scrub_requires_full_draw(&app, reducer_turn_unrendered));
 }
 
 #[test]

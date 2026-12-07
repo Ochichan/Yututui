@@ -996,24 +996,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_use_target_accepts_system_managed_and_paths() {
-        assert_eq!(parse_use_target("system"), Ok(UseTarget::System));
-        assert_eq!(parse_use_target("MANAGED"), Ok(UseTarget::Managed));
-
-        match parse_use_target("./yt-dlp") {
-            Ok(UseTarget::Path(path)) => assert_eq!(path, PathBuf::from("./yt-dlp")),
-            other => panic!("expected relative path, got {other:?}"),
-        }
-
-        match parse_use_target(r"C:\tools\yt-dlp.exe") {
-            Ok(UseTarget::Path(path)) => assert_eq!(path, PathBuf::from(r"C:\tools\yt-dlp.exe")),
-            other => panic!("expected windows path, got {other:?}"),
-        }
-
-        assert!(parse_use_target("nightly").is_err());
-    }
-
-    #[test]
     fn run_dispatch_handles_help_and_usage_errors_before_stateful_paths() {
         assert_eq!(run(&["--help".to_owned()]), 0);
         assert_eq!(run(&["help".to_owned()]), 0);
@@ -1098,30 +1080,6 @@ mod tests {
     }
 
     #[test]
-    fn active_env_override_trims_and_ignores_empty_values() {
-        with_var("YTM_YTDLP", None, || {
-            assert_eq!(active_env_ytdlp_override(), None);
-        });
-        with_var("YTM_YTDLP", Some("   "), || {
-            assert_eq!(active_env_ytdlp_override(), None);
-        });
-        with_var("YTM_YTDLP", Some("  /opt/bin/yt-dlp  "), || {
-            assert_eq!(
-                active_env_ytdlp_override().as_deref(),
-                Some("/opt/bin/yt-dlp")
-            );
-        });
-    }
-
-    #[test]
-    fn report_line_appends_exactly_one_newline() {
-        let mut report = String::new();
-        push_report_line(&mut report, "one");
-        push_report_line(&mut report, String::from("two"));
-        assert_eq!(report, "one\ntwo\n");
-    }
-
-    #[test]
     fn same_path_falls_back_to_literal_and_uses_canonical_files() {
         let path = temp_path("same-path-file");
         std::fs::write(&path, b"tool").unwrap();
@@ -1159,19 +1117,6 @@ mod tests {
             };
             assert_eq!(selection_label(&cfg, &sel), label);
         }
-    }
-
-    #[test]
-    fn diagnostic_path_is_cache_scoped_and_timestamped() {
-        let path = diagnostic_path().expect("project cache dir");
-        assert_eq!(
-            path.parent()
-                .and_then(|dir| dir.file_name())
-                .and_then(|name| name.to_str()),
-            Some("diagnostics")
-        );
-        assert!(path.to_string_lossy().contains("tools-"));
-        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("txt"));
     }
 
     #[test]

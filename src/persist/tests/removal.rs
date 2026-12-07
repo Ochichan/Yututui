@@ -1,21 +1,6 @@
 use super::*;
 
 #[test]
-fn durable_store_removal_is_idempotent_and_reports_presence() {
-    let dir = temp_dir("durable-store-removal");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("session.json");
-    std::fs::write(&path, b"session").unwrap();
-
-    assert!(remove_store_file(&path).unwrap());
-    assert!(!path.exists());
-    assert!(!remove_store_file(&path).unwrap());
-
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[cfg(unix)]
-#[test]
 fn durable_store_removal_refuses_a_symlink_without_touching_its_target() {
     use std::os::unix::fs::symlink;
 

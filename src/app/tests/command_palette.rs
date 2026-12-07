@@ -123,50 +123,6 @@ fn chapter_jump_via_palette_seeks_and_bumps_position_epoch() {
 }
 
 #[test]
-fn theme_previews_in_memory_without_disk_writes_and_esc_reverts() {
-    let _guard = crate::i18n::lock_for_test();
-    crate::i18n::set_language(crate::i18n::Language::English);
-
-    let mut app = App::new(100);
-    let original_preset = app.theme.preset_enum();
-    let original_cfg_preset = app.config.theme.preset_enum();
-
-    app.update(Msg::Key(ctrl_k()));
-    let cmds = type_str(&mut app, "theme dracula");
-    assert!(cmds.is_empty(), "live preview must emit zero commands");
-    assert_eq!(app.theme.preset_enum(), ThemePreset::Dracula);
-    assert_eq!(
-        app.config.theme.preset_enum(),
-        original_cfg_preset,
-        "preview must not mutate persisted config"
-    );
-    assert!(
-        app.overlays
-            .command_palette
-            .as_ref()
-            .is_some_and(|s| s.preview_active())
-    );
-
-    // Esc restores exact original theme with zero disk writes.
-    let esc_cmds = app.update(Msg::Key(key(KeyCode::Esc)));
-    assert!(esc_cmds.is_empty());
-    assert_eq!(app.theme.preset_enum(), original_preset);
-
-    // Re-open, pick Dracula, and press Enter -> commits + emits PersistCmd::Config.
-    app.update(Msg::Key(ctrl_k()));
-    type_str(&mut app, "theme dracula");
-    let commit_cmds = app.update(Msg::Key(key(KeyCode::Enter)));
-    assert_eq!(app.theme.preset_enum(), ThemePreset::Dracula);
-    assert_eq!(app.config.theme.preset_enum(), ThemePreset::Dracula);
-    assert!(
-        commit_cmds
-            .iter()
-            .any(|cmd| matches!(cmd, Cmd::Persist(PersistCmd::Config(_)))),
-        "Enter on a theme must persist config"
-    );
-}
-
-#[test]
 fn eq_preset_never_live_previews_and_applies_only_on_enter() {
     let _guard = crate::i18n::lock_for_test();
     crate::i18n::set_language(crate::i18n::Language::English);

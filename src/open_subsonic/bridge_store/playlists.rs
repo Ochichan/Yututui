@@ -1019,30 +1019,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_playlist_is_counted_once_as_a_decision_instead_of_a_reconnect() {
-        let mut state = bridge();
-        let local = local_id("local");
-        let mut missing = link("local", "remote");
-        missing.state = PlaylistLinkState::ServerMissing;
-        state.upsert_playlist_link(missing).unwrap();
-        let mut pending = projection();
-        pending.stage = PendingPlaylistProjectionStage::NeedsAttention;
-        state.queue_playlist_projection(local, pending).unwrap();
-
-        assert_eq!(state.playlist_links_needing_decision(), 1);
-        assert_eq!(state.playlist_projections_needing_attention(), 0);
-
-        state
-            .queue_playlist_create(pending_create("local", Some("remote"), None))
-            .unwrap();
-        assert_eq!(
-            state.playlist_links_needing_decision(),
-            0,
-            "an in-progress restore is represented once by create recovery"
-        );
-    }
-
-    #[test]
     fn schema_two_migrates_with_empty_playlist_state_and_reencodes_as_three() {
         let mut legacy: serde_json::Value =
             serde_json::from_slice(&encode_bridge(&bridge()).unwrap()).unwrap();

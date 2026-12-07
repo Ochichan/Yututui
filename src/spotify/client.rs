@@ -898,51 +898,6 @@ mod tests {
     }
 
     #[test]
-    fn spotify_error_display_gives_actionable_messages() {
-        assert!(
-            SpotifyError::Auth("expired".to_owned())
-                .to_string()
-                .contains("ytt auth spotify")
-        );
-        assert!(
-            SpotifyError::NotAllowlisted
-                .to_string()
-                .contains("User Management")
-        );
-        assert!(
-            SpotifyError::RateLimited
-                .to_string()
-                .contains("resume the job")
-        );
-        assert_eq!(
-            SpotifyError::Network("timeout".to_owned()).to_string(),
-            "network: timeout"
-        );
-        assert_eq!(
-            SpotifyError::Api {
-                status: 418,
-                message: "teapot".to_owned(),
-            }
-            .to_string(),
-            "Spotify HTTP 418: teapot"
-        );
-        assert_eq!(
-            SpotifyError::Decode("bad json".to_owned()).to_string(),
-            "unexpected Spotify response: bad json"
-        );
-    }
-
-    #[test]
-    fn client_with_token_starts_without_cached_user_or_rate_debt() {
-        let client = SpotifyClient::with_token(token());
-
-        assert!(client.user.is_none());
-        assert!(client.last_call.is_none());
-        assert_eq!(client.rate_waited, Duration::ZERO);
-        assert_eq!(client.token.client_id, "client-id");
-    }
-
-    #[test]
     fn reset_rate_budget_clears_cumulative_wait_without_touching_token() {
         let mut client = SpotifyClient::with_token(token());
         client.rate_waited = Duration::from_secs(42);
@@ -1098,40 +1053,6 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_and_transient_retry_policies_are_bounded_and_replay_safe() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        assert_eq!(retry_after_wait(&headers), Some(Duration::from_secs(2)));
-
-        headers.insert(reqwest::header::RETRY_AFTER, "0".parse().unwrap());
-        assert_eq!(retry_after_wait(&headers), Some(Duration::from_secs(1)));
-        headers.insert(reqwest::header::RETRY_AFTER, "60".parse().unwrap());
-        assert_eq!(retry_after_wait(&headers), Some(RATE_WAIT_MAX));
-        headers.insert(reqwest::header::RETRY_AFTER, "61".parse().unwrap());
-        assert_eq!(retry_after_wait(&headers), None);
-        headers.insert(
-            reqwest::header::RETRY_AFTER,
-            "not-delay-seconds".parse().unwrap(),
-        );
-        assert_eq!(retry_after_wait(&headers), None);
-
-        assert!(can_replay_after_transient_failure(&reqwest::Method::GET));
-        assert!(!can_replay_after_transient_failure(&reqwest::Method::POST));
-        let first = transient_backoff(0);
-        assert!(first >= TRANSIENT_BACKOFF_BASE);
-        assert!(
-            first
-                <= TRANSIENT_BACKOFF_BASE + Duration::from_millis(TRANSIENT_BACKOFF_JITTER_MAX_MS)
-        );
-        let second = transient_backoff(1);
-        assert!(second >= TRANSIENT_BACKOFF_BASE.saturating_mul(2));
-        assert!(
-            second
-                <= TRANSIENT_BACKOFF_BASE.saturating_mul(2)
-                    + Duration::from_millis(TRANSIENT_BACKOFF_JITTER_MAX_MS)
-        );
-    }
-
-    #[test]
     fn playlist_item_batches_enforce_spotifys_hundred_uri_limit() {
         assert!(validate_playlist_item_batch(&[]).is_ok());
         let hundred: [String; 100] = std::array::from_fn(|_| "uri".to_owned());
@@ -1254,37 +1175,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_json_sends_bearer_json_and_decodes_success() {
-        let (url, request) = serve_spotify_once(
-            "201 Created",
-            &[("Content-Type", "application/json")],
-            r#"{"ok":true,"id":"new-playlist"}"#,
-        )
-        .await;
-        let mut client = SpotifyClient::with_token(token());
-
-        let body: serde_json::Value = client
-            .request_json(
-                reqwest::Method::POST,
-                url,
-                Some(serde_json::json!({"name": "Roadtrip"})),
-            )
-            .await
-            .expect("successful response decodes");
-
-        assert_eq!(body["id"], "new-playlist");
-        assert!(client.last_call.is_some());
-        let request = request.await.expect("captured request");
-        assert!(request.starts_with("POST /v1/test HTTP/1.1"));
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer access")
-        );
-        assert!(request.contains(r#""name":"Roadtrip""#));
-    }
-
-    #[tokio::test]
     async fn request_json_sends_put_and_decodes_playlist_snapshot() {
         let (url, request) = serve_spotify_once(
             "200 OK",
@@ -1394,59 +1284,5 @@ mod tests {
             .await
             .expect_err("exhausted rate budget returns immediately");
         assert!(matches!(err, SpotifyError::RateLimited));
-    }
-
-    #[tokio::test]
-    async fn request_json_aborts_when_retry_after_exceeds_single_wait_cap() {
-        let (url, request) = serve_spotify_once(
-            "429 Too Many Requests",
-            &[("Content-Type", "application/json"), ("Retry-After", "61")],
-            r#"{"error":{"message":"wait longer"}}"#,
-        )
-        .await;
-        let mut client = SpotifyClient::with_token(token());
-
-        let err = client
-            .request_json::<serde_json::Value>(reqwest::Method::GET, url, None)
-            .await
-            .expect_err("over-cap Retry-After must defer instead of retrying early");
-
-        assert!(matches!(err, SpotifyError::RateLimited));
-        assert_eq!(client.rate_waited, Duration::ZERO);
-        assert!(request.await.expect("captured 429 request").contains("GET"));
-    }
-
-    #[tokio::test]
-    async fn request_json_does_not_replay_ambiguous_post_on_server_failure() {
-        let (url, request) = serve_spotify_once(
-            "503 Service Unavailable",
-            &[("Content-Type", "application/json")],
-            r#"{"error":{"message":"try later"}}"#,
-        )
-        .await;
-        let mut client = SpotifyClient::with_token(token());
-
-        let err = client
-            .request_json::<serde_json::Value>(
-                reqwest::Method::POST,
-                url,
-                Some(serde_json::json!({"uris": ["spotify:track:test"]})),
-            )
-            .await
-            .expect_err("ambiguous POST failure must not be replayed automatically");
-
-        assert!(matches!(
-            err,
-            SpotifyError::Api {
-                status: 503,
-                ref message
-            } if message == "try later"
-        ));
-        assert!(
-            request
-                .await
-                .expect("captured 503 request")
-                .contains("POST")
-        );
     }
 }

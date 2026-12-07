@@ -131,11 +131,6 @@ impl PendingOperation {
         &self.publication
     }
 
-    #[cfg(test)]
-    pub(super) fn resolve_journal_for_test(&mut self) {
-        self.publication.resolve_journal();
-    }
-
     pub(super) fn debounce(&self) -> Duration {
         match self.action.as_ref() {
             PendingAction::Save(_) => debounce(self.kind),

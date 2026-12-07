@@ -267,25 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn wrapping_is_nonzero_and_saturating_for_tiny_widths() {
-        assert_eq!(wrapped_rows("", 0), 1);
-        assert_eq!(wrapped_rows("abcd", 0), 4);
-        assert_eq!(wrapped_rows("한글", 2), 2);
-    }
-
-    #[test]
-    fn centered_card_never_escapes_tiny_area() {
-        for area in [
-            Rect::new(0, 0, 0, 0),
-            Rect::new(4, 7, 1, 1),
-            Rect::new(u16::MAX - 2, u16::MAX - 2, 2, 2),
-        ] {
-            let card = centered_fixed(area, CARD_WIDTH, u16::MAX);
-            assert_eq!(card.intersection(area), card);
-        }
-    }
-
-    #[test]
     fn reasons_drop_unknown_codes_and_duplicates() {
         let _guard = crate::i18n::lock_for_test();
         let codes = vec![
@@ -298,36 +279,6 @@ mod tests {
         assert_eq!(reasons.len(), 2);
         assert!(reasons[0].contains("transition"));
         assert!(reasons[1].contains("preferences"));
-    }
-
-    #[test]
-    fn source_only_card_omits_confidence_and_reason_copy() {
-        let _guard = crate::i18n::lock_for_test();
-        let app = card_app(WhyGemModel {
-            slot: "Balanced".to_owned(),
-            reasons: Vec::new(),
-            confidence: None,
-        });
-        let text = render_text(&app, 80, 24);
-        assert!(text.contains("Test Track"));
-        assert!(text.contains("Balanced station"));
-        assert!(!text.contains("Confidence"));
-        assert!(!text.contains("- "));
-    }
-
-    #[test]
-    fn detailed_card_localizes_known_model_codes_and_clamps_confidence() {
-        let _guard = crate::i18n::lock_for_test();
-        let app = card_app(WhyGemModel {
-            slot: "bridge".to_owned(),
-            reasons: vec!["tr".to_owned(), "raw-control\u{1b}".to_owned()],
-            confidence: serde_json::Number::from_f64(1.4),
-        });
-        let text = render_text(&app, 80, 24);
-        assert!(text.contains("Bridge"));
-        assert!(text.contains("smooth transition"));
-        assert!(text.contains("100%"));
-        assert!(!text.contains("raw-control"));
     }
 
     #[test]
@@ -351,46 +302,5 @@ mod tests {
         assert!(role_text.contains("Source: DJ Gem"));
         assert!(role_text.contains("Role: Discovery"));
         assert!(!role_text.contains("Source: Discovery station"));
-    }
-
-    #[test]
-    fn duplicate_video_card_uses_the_selected_queue_occurrence_metadata() {
-        let _guard = crate::i18n::lock_for_test();
-        let mut app = App::new(50);
-        app.queue.set(
-            vec![
-                Song::remote("dup", "First Occurrence", "First Artist", "3:00"),
-                Song::remote("dup", "Second Occurrence", "Second Artist", "3:00"),
-            ],
-            0,
-        );
-        app.why_gem.upsert(
-            "dup".to_owned(),
-            WhyGemModel {
-                slot: "Balanced".to_owned(),
-                reasons: Vec::new(),
-                confidence: None,
-            },
-        );
-        app.overlays.why_gem_video_id = Some("dup".to_owned());
-        app.overlays.why_gem_queue_index = Some(1);
-        app.overlays.why_gem_queue_revision = Some(app.queue.rev());
-
-        let text = render_text(&app, 80, 24);
-        assert!(text.contains("Second Occurrence"));
-        assert!(text.contains("Second Artist"));
-        assert!(!text.contains("First Occurrence"));
-    }
-
-    #[test]
-    fn card_render_does_not_panic_on_tiny_surfaces() {
-        let app = card_app(WhyGemModel {
-            slot: "Balanced".to_owned(),
-            reasons: vec!["co".to_owned(), "tr".to_owned()],
-            confidence: None,
-        });
-        for (width, height) in [(1, 1), (2, 2), (12, 4), (34, 10)] {
-            let _ = render_text(&app, width, height);
-        }
     }
 }

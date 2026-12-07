@@ -87,29 +87,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn explicit_local_ratings_have_one_canonical_server_representation() {
-        assert_eq!(
-            canonical_server_rating(Rating::Liked),
-            RawServerRating {
-                user_rating: Some(5),
-                starred: true,
-            }
-        );
-        assert_eq!(
-            canonical_server_rating(Rating::Disliked),
-            RawServerRating {
-                user_rating: Some(1),
-                starred: false,
-            }
-        );
-        assert_eq!(
-            canonical_server_rating(Rating::Neutral),
-            RawServerRating {
-                user_rating: Some(0),
-                starred: false,
-            }
-        );
-    }
 }

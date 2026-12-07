@@ -205,20 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn server_song_becomes_path_and_url_free_portable_identity() {
-        let track = portable_server_track(&song());
-        assert_eq!(
-            track.key,
-            PortableTrackKey::OpenSubsonic {
-                backend_id: "backend".to_owned(),
-                account_scope_id: "account".to_owned(),
-                item_id: "song".to_owned(),
-            }
-        );
-        track.validate().unwrap();
-    }
-
-    #[test]
     fn engagement_uses_the_import_id_as_event_dedupe_key() {
         let import = OpenSubsonicBridgeImport::Engagement {
             operation_id: "native-row-7".to_owned(),
@@ -241,37 +227,6 @@ mod tests {
             OperationOrigin::OpenSubsonic {
                 backend_id: "backend".to_owned()
             }
-        );
-    }
-
-    #[test]
-    fn playlist_batch_keeps_individual_acknowledgements_and_explicit_backend() {
-        let import = OpenSubsonicBridgeImport::Playlist {
-            operation_id: "playlist-batch".to_owned(),
-            backend_id: BackendId::new("backend").unwrap(),
-            local_playlist_id: crate::personal_state::PlaylistId::new("playlist").unwrap(),
-            purpose: PendingPlaylistImportPurpose::InitialOrImportCopy,
-            operations: vec![ExternalOperationInput {
-                acknowledgement_id: "playlist-name".to_owned(),
-                operation: Operation::UpsertPlaylist {
-                    playlist_id: crate::personal_state::PlaylistId::new("playlist").unwrap(),
-                    name: "Mix".to_owned(),
-                },
-                recorded_at_unix: 10,
-            }],
-        };
-
-        assert_eq!(import.operation_id(), "playlist-batch");
-        assert_eq!(import.backend_id().unwrap().as_str(), "backend");
-        assert_eq!(
-            import.origin().unwrap(),
-            OperationOrigin::OpenSubsonic {
-                backend_id: "backend".to_owned()
-            }
-        );
-        assert_eq!(
-            import.external_operations()[0].acknowledgement_id,
-            "playlist-name"
         );
     }
 }

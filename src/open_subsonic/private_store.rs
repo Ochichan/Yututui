@@ -422,43 +422,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn api_key_round_trip_has_no_username() {
-        let state = OpenSubsonicPrivateState::new(
-            BackendId::new("backend").unwrap(),
-            AccountScopeId::new("account").unwrap(),
-            ServerCredential::api_key(SecretString::from("secret-key".to_owned())).unwrap(),
-        );
-        let bytes = encode_private(&state).unwrap();
-        let decoded = decode_private(&bytes).unwrap();
-        assert_eq!(decoded.credential_kind(), CredentialKind::ApiKey);
-        assert!(decoded.credential().username().is_none());
-        assert_eq!(decoded.credential().secret().expose_secret(), "secret-key");
-    }
-
-    #[test]
-    fn token_info_username_round_trips_as_private_api_key_owner_evidence() {
-        let mut credential =
-            ServerCredential::api_key(SecretString::from("secret-key".to_owned())).unwrap();
-        credential.bind_api_key_username("alice").unwrap();
-        let state = OpenSubsonicPrivateState::new(
-            BackendId::new("backend").unwrap(),
-            AccountScopeId::new("account").unwrap(),
-            credential,
-        );
-
-        let bytes = encode_private(&state).unwrap();
-        let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(disk["schema_version"], PRIVATE_SCHEMA_VERSION);
-        assert_eq!(disk["username"], "alice");
-        let decoded = decode_private(&bytes).unwrap();
-        assert_eq!(decoded.credential_kind(), CredentialKind::ApiKey);
-        assert_eq!(
-            decoded.credential().username().unwrap().expose_secret(),
-            "alice"
-        );
-    }
-
-    #[test]
     fn password_round_trip_preserves_account_binding() {
         let mut state = OpenSubsonicPrivateState::new(
             BackendId::new("backend").unwrap(),

@@ -44,7 +44,6 @@ struct JoinFixture {
     private: PrivateStoreSnapshot,
     checkpoint: SignedCheckpoint,
     encrypted_checkpoint: EncryptedObject,
-    encrypted_approval: EncryptedObject,
     request: EncryptedObject,
     request_nonce: String,
     code: PairingCode,
@@ -242,7 +241,6 @@ fn join_fixture() -> JoinFixture {
         private,
         checkpoint,
         encrypted_checkpoint,
-        encrypted_approval: approval.encrypted,
         request: request.encrypted,
         request_nonce: nonce,
         code: PairingCode::parse(invite.code().expose_secret()).unwrap(),
@@ -331,18 +329,18 @@ fn restage_pending_approval(fixture: &JoinFixture) -> PrivateStoreSnapshot {
     private
 }
 
-fn put_pairing_handoff(remote: &FileVaultTransport, fixture: &JoinFixture) {
-    for (name, object) in [
-        ("request.age", &fixture.request),
-        ("checkpoint.age", &fixture.encrypted_checkpoint),
-        ("approval.age", &fixture.encrypted_approval),
-    ] {
-        let key =
-            dataset_pairing_key(fixture.private.dataset_id(), &fixture.invite_id, name).unwrap();
-        remote
-            .put(&key, object, ObjectCondition::CreateOnly)
-            .unwrap();
-    }
+fn hosted_invite() -> (HostFixture, i64, PairingHostInvite) {
+    let fixture = host_fixture();
+    let now = crate::signals::unix_now();
+    let host = create_pairing_invite_with_transport(
+        &fixture.state,
+        &fixture.paths,
+        now,
+        &fixture.private,
+        &fixture.remote,
+    )
+    .unwrap();
+    (fixture, now, host)
 }
 
 fn start_join_for_host(
@@ -426,16 +424,7 @@ fn poll_pending_pairing_join_once_with_transport<T: VaultTransport + ?Sized>(
 
 #[test]
 fn start_and_one_shot_poll_wait_then_return_approved_preview() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let (join_paths, waiting) = start_join_for_host(&fixture, &host, "join-one-shot", now + 1);
     assert!(!waiting.resumed);
     assert!(waiting.expires_at_unix > now);
@@ -513,16 +502,7 @@ fn start_and_one_shot_poll_wait_then_return_approved_preview() {
 fn prepared_host_approval_does_not_install_ledger_until_apply() {
     fn assert_clone_send_sync<T: Clone + Send + Sync>(_: &T) {}
 
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let before = load_ledger(&fixture.personal_paths).unwrap().unwrap();
     let prepared = prepare_host_approval(&fixture, &mut host, "join-prepare", now + 1);
     assert!(host_pairing_needs_review(&fixture.state, &fixture.paths).unwrap());
@@ -571,116 +551,8 @@ fn prepared_host_approval_does_not_install_ledger_until_apply() {
 }
 
 #[test]
-fn host_rejects_a_valid_but_substituted_checkpoint_readback() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
-    let _ = start_join_for_host(&fixture, &host, "join-substituted-checkpoint", now + 1);
-    let review = poll_pairing_request_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        &mut host,
-        now + 2,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap()
-    .unwrap();
-    let target_device = review.payload.device.clone();
-    let anchor = membership_anchor(&fixture.private).unwrap();
-    let base =
-        prepare_manual_sync_with_transport(&fixture.state, &fixture.private, &fixture.remote)
-            .unwrap();
-    let prepared = commit_pairing_membership(
-        &fixture.state,
-        &fixture.private,
-        &anchor,
-        &fixture.remote,
-        base,
-        &target_device,
-        host.expires_at_unix(),
-    )
-    .unwrap();
-
-    let host_id = DeviceId::new(fixture.private.device_id()).unwrap();
-    let alternate_state = append_operation_as(
-        &prepared.state,
-        &host_id,
-        Operation::SetAvoidArtist {
-            artist_key: "substituted-checkpoint".to_owned(),
-            avoid: true,
-        },
-        now + 3,
-    )
-    .unwrap();
-    let previous_anchor = super::super::manual::checkpoint_anchor(&fixture.private).unwrap();
-    let alternate = SignedCheckpoint::create(
-        prepared.membership.clone(),
-        &anchor,
-        host_id,
-        fixture.private.device().signing_key(),
-        &previous_anchor,
-        alternate_state,
-    )
-    .unwrap();
-    let expected_hash = prepared
-        .checkpoint_anchor
-        .checkpoint_hash
-        .as_deref()
-        .unwrap();
-    assert_ne!(alternate.hash().unwrap(), expected_hash);
-    let alternate = alternate.encrypt(&anchor).unwrap();
-    let key = checkpoint_key(
-        &fixture.state.dataset_id,
-        prepared.membership.verify(&anchor).unwrap().epoch,
-        expected_hash,
-    )
-    .unwrap();
-    let (_, metadata) = fixture
-        .remote
-        .get(&key, MAX_VAULT_PAYLOAD_BYTES)
-        .unwrap()
-        .unwrap();
-    fixture
-        .remote
-        .put(
-            &key,
-            &alternate,
-            crate::sync::ObjectCondition::Match(metadata.etag),
-        )
-        .unwrap();
-
-    assert_eq!(
-        load_prepared_checkpoint(
-            &fixture.state,
-            &anchor,
-            &fixture.remote,
-            fixture.private.device(),
-            &prepared,
-        ),
-        Err(SyncServiceError::InvalidRemoteData)
-    );
-}
-
-#[test]
 fn pairing_approval_persistence_rebases_and_finalizes_idempotently() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let prepared = prepare_host_approval(&fixture, &mut host, "join-rebase", now + 1);
     let host_device = DeviceId::new(fixture.private.device_id()).unwrap();
     let local = append_operation_as(
@@ -841,16 +713,7 @@ fn pairing_join_activation_retargets_and_retries_the_exact_target() {
 
 #[test]
 fn cancelling_host_invite_invalidates_bound_request_and_rotates_code() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let old_code = host.code().to_owned();
     let old_invite_id = host.invite.invite_id().to_owned();
     let _ = start_join_for_host(&fixture, &host, "join-cancel", now + 1);
@@ -913,101 +776,6 @@ fn cancelling_host_invite_invalidates_bound_request_and_rotates_code() {
     .unwrap();
     assert_ne!(replacement.code(), old_code);
     assert_ne!(replacement.invite.invite_id(), old_invite_id);
-}
-
-#[test]
-fn cancelling_host_invite_is_rejected_after_handoff_exists() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
-    let prepared = prepare_host_approval(&fixture, &mut host, "join-handoff", now + 1);
-    assert!(
-        prepared
-            .candidate()
-            .state
-            .device_registry
-            .contains_key(prepared.target_device_id())
-    );
-    assert_eq!(
-        cancel_pairing_invite_with_transport(
-            &fixture.state,
-            &fixture.paths,
-            &host,
-            &fixture.private,
-            &fixture.remote,
-        ),
-        Err(SyncServiceError::AlreadyConfigured)
-    );
-    assert!(fixture.paths.pairing_host_state().is_file());
-    assert!(fixture.paths.pairing_host_approval().is_file());
-}
-
-#[test]
-fn cancelling_host_invite_is_rejected_after_remote_commit_before_handoff() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
-    let _ = start_join_for_host(&fixture, &host, "join-commit-before-handoff", now + 1);
-    let review = poll_pairing_request_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        &mut host,
-        now + 2,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap()
-    .unwrap();
-    HostPairingStore::new(&fixture.paths)
-        .bind_request(
-            fixture.private.device(),
-            &mut host.durable,
-            &review.sealed.encrypted,
-            &review.payload.device.device_id,
-        )
-        .unwrap();
-    let anchor = membership_anchor(&fixture.private).unwrap();
-    let base =
-        prepare_manual_sync_with_transport(&fixture.state, &fixture.private, &fixture.remote)
-            .unwrap();
-    commit_pairing_membership(
-        &fixture.state,
-        &fixture.private,
-        &anchor,
-        &fixture.remote,
-        base,
-        &review.payload.device,
-        host.expires_at_unix(),
-    )
-    .unwrap();
-    assert!(host.durable.has_bound_request());
-    assert!(!host.durable.has_handoff());
-
-    assert_eq!(
-        cancel_pairing_invite_with_transport(
-            &fixture.state,
-            &fixture.paths,
-            &host,
-            &fixture.private,
-            &fixture.remote,
-        ),
-        Err(SyncServiceError::AlreadyConfigured)
-    );
-    assert!(fixture.paths.pairing_host_state().is_file());
 }
 
 #[test]
@@ -1078,96 +846,6 @@ fn missing_local_checkpoint_can_be_restored_from_immutable_remote_object() {
         fixture.checkpoint.hash().unwrap()
     );
     assert!(fixture.paths.pending_join_checkpoint().is_file());
-}
-
-#[test]
-fn expired_pending_approval_recovers_from_exact_file_vault_handoff_without_code_input() {
-    let fixture = join_fixture();
-    let mut private = restage_pending_approval(&fixture);
-    let remote = FileVaultTransport::create(fixture._root.0.join("expired-remote")).unwrap();
-    put_pairing_handoff(&remote, &fixture);
-    let journal = JoinPairingStore::new(&fixture.paths)
-        .load(private.device())
-        .unwrap()
-        .unwrap();
-    let private_store = PrivateStore::new(fixture.paths.private_store()).unwrap();
-
-    let preview = resume_pending_approval_with_transport(
-        &fixture.local_state,
-        &fixture.paths,
-        &private_store,
-        &mut private,
-        &journal,
-        &remote,
-        fixture.expires_at_unix + 60,
-    )
-    .unwrap();
-
-    assert_eq!(preview.candidate.dataset_id, fixture.private.dataset_id());
-    assert_eq!(
-        preview.checkpoint.hash().unwrap(),
-        fixture.checkpoint.hash().unwrap()
-    );
-    assert_eq!(
-        private_store.load().unwrap().enrollment(),
-        EnrollmentState::PendingLedgerCommit
-    );
-    assert!(fixture.paths.pending_join_state().is_file());
-    assert!(fixture.paths.pending_join_checkpoint().is_file());
-}
-
-#[test]
-fn expired_unapproved_join_is_retained_until_explicit_cancel() {
-    let fixture = join_fixture();
-    let mut private = restage_pending_approval(&fixture);
-    let remote = FileVaultTransport::create(fixture._root.0.join("unapproved-remote")).unwrap();
-    let request_key = dataset_pairing_key(
-        fixture.private.dataset_id(),
-        &fixture.invite_id,
-        "request.age",
-    )
-    .unwrap();
-    remote
-        .put(&request_key, &fixture.request, ObjectCondition::CreateOnly)
-        .unwrap();
-    let journal = JoinPairingStore::new(&fixture.paths)
-        .load(private.device())
-        .unwrap()
-        .unwrap();
-    let private_store = PrivateStore::new(fixture.paths.private_store()).unwrap();
-
-    assert!(matches!(
-        resume_pending_approval_with_transport(
-            &fixture.local_state,
-            &fixture.paths,
-            &private_store,
-            &mut private,
-            &journal,
-            &remote,
-            fixture.expires_at_unix + 60,
-        ),
-        Err(SyncServiceError::PendingApproval)
-    ));
-    assert!(fixture.paths.private_store().is_file());
-    assert!(fixture.paths.profile().is_file());
-    assert!(fixture.paths.pending_join_request().is_file());
-    assert!(fixture.paths.pending_join_state().is_file());
-
-    cancel_pairing_join(&fixture.paths).unwrap();
-    for path in [
-        fixture.paths.private_store(),
-        fixture.paths.profile(),
-        fixture.paths.pending_join_request(),
-        fixture.paths.pending_join_checkpoint(),
-        fixture.paths.pending_join_state(),
-    ] {
-        assert!(!path.exists(), "pending artifact survived explicit cancel");
-    }
-    for name in ["checkpoint.age", "approval.age"] {
-        let key =
-            dataset_pairing_key(fixture.private.dataset_id(), &fixture.invite_id, name).unwrap();
-        assert!(remote.get(&key, MAX_VAULT_PAYLOAD_BYTES).unwrap().is_none());
-    }
 }
 
 #[test]

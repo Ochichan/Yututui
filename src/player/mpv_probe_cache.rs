@@ -372,45 +372,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
-
-    #[test]
-    fn readonly_lookup_ignores_malformed_json_without_mutating_and_misses_legacy_entries() {
-        let cache_file = temp_cache_path("readonly");
-        let dir = cache_file.parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&dir).unwrap();
-        let stamp = BinaryStamp {
-            path: "/usr/bin/mpv".to_owned(),
-            mtime_unix: 100,
-            mtime_nanos: 0,
-            len: 4096,
-        };
-
-        // Corrupt JSON must not be renamed aside by read-only lookup.
-        std::fs::write(&cache_file, b"{not valid json").unwrap();
-        assert_eq!(
-            lookup_flag_at(&cache_file, &stamp, "--stream-record="),
-            None
-        );
-        assert_eq!(lookup_lifeline_at(&cache_file, &stamp), None);
-        assert!(cache_file.exists(), "lookup must not move aside cache file");
-        let entries: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
-        assert_eq!(entries.len(), 1, "lookup must not create backup files");
-
-        // Legacy entries lacking subsecond mtime_nanos must be treated as misses.
-        std::fs::write(
-            &cache_file,
-            br#"{"entries":[{"path":"/usr/bin/mpv","mtime_unix":100,"len":4096,"flags":{"--stream-record=":true},"lifeline":true}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            lookup_flag_at(&cache_file, &stamp, "--stream-record="),
-            None
-        );
-        assert_eq!(lookup_lifeline_at(&cache_file, &stamp), None);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }

@@ -89,14 +89,6 @@ impl PrefetchCache {
         self.insert_inner(video_id, url, inserted_at);
     }
 
-    #[cfg(test)]
-    pub(in crate::app) fn insert_expired(&mut self, video_id: String, url: String) {
-        self.insert_inner(video_id.clone(), url, Instant::now());
-        if let Some(entry) = self.entries.get_mut(&video_id) {
-            entry.force_expired = true;
-        }
-    }
-
     fn insert_inner(&mut self, video_id: String, url: String, inserted_at: Instant) {
         self.prune_expired();
         self.order.retain(|existing| existing != &video_id);

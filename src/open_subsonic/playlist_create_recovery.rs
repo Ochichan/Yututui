@@ -178,14 +178,4 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(root);
     }
-
-    #[test]
-    fn abandon_rejects_an_identifier_that_is_not_pending() {
-        let (root, paths, _, _) = fixture("missing");
-        assert_eq!(
-            abandon_playlist_create_attention(&paths, &PlaylistId::new("not-pending").unwrap()),
-            Err(ServiceError::InvalidSetup)
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
 }

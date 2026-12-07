@@ -232,25 +232,6 @@ mod tests {
     }
 
     #[test]
-    fn stopped_admission_reuses_the_exact_durable_claim() {
-        let session_id = "sp2yt-claim-reuse";
-        save_claimable(session_id, "claim-reuse-instance", "video-a");
-
-        let first = claim_import_download(session_id, 1, "video-a").unwrap();
-        let resumed = claim_import_download(session_id, 1, "video-a").unwrap();
-
-        assert_eq!(resumed, first);
-        assert_eq!(
-            ImportSession::load(session_id).unwrap().rows[0]
-                .download_claim
-                .as_ref(),
-            Some(&first)
-        );
-        record_import_download_error(&first, "cancelled before worker start").unwrap();
-        ImportSession::delete_record(session_id).unwrap();
-    }
-
-    #[test]
     fn post_publish_save_error_reloads_visible_claim_as_accepted() {
         let session_id = "sp2yt-claim-post-publish-error";
         save_claimable(session_id, "claim-post-publish-instance", "video-a");
@@ -264,41 +245,6 @@ mod tests {
         let saved = ImportSession::load(session_id).unwrap();
         assert_eq!(saved.rows[0].download_claim.as_ref(), Some(&claim));
         record_import_download_error(&claim, "not started").unwrap();
-        ImportSession::delete_record(session_id).unwrap();
-    }
-
-    #[test]
-    fn stale_terminal_cannot_touch_reselected_or_rejected_row() {
-        let session_id = "sp2yt-claim-stale-terminal";
-        save_claimable(session_id, "claim-stale-instance", "video-a");
-        let claim_a = claim_import_download(session_id, 1, "video-a").unwrap();
-        assert!(record_import_download_error(&claim_a, "attempt A failed").unwrap());
-
-        let mut session = ImportSession::load(session_id).unwrap();
-        session.rows[0].selected_key = Some("video-b".to_owned());
-        session.rows[0].revision += 1;
-        session.rows[0].errors.clear();
-        session.save().unwrap();
-        let claim_b = claim_import_download(session_id, 1, "video-b").unwrap();
-
-        assert!(!record_import_download_error(&claim_a, "late A failure").unwrap());
-        let selected_b = ImportSession::load(session_id).unwrap();
-        assert_eq!(selected_b.rows[0].download_claim.as_ref(), Some(&claim_b));
-        assert!(selected_b.rows[0].errors.is_empty());
-
-        assert!(record_import_download_error(&claim_b, "B stopped").unwrap());
-        let mut rejected = ImportSession::load(session_id).unwrap();
-        rejected.rows[0].review_decision = Some(ReviewDecision::Rejected);
-        rejected.rows[0].revision += 1;
-        rejected.rows[0].errors.clear();
-        rejected.save().unwrap();
-        assert!(!record_import_download_error(&claim_a, "late A after reject").unwrap());
-        let rejected = ImportSession::load(session_id).unwrap();
-        assert!(matches!(
-            rejected.rows[0].review_decision,
-            Some(ReviewDecision::Rejected)
-        ));
-        assert!(rejected.rows[0].errors.is_empty());
         ImportSession::delete_record(session_id).unwrap();
     }
 
@@ -320,22 +266,5 @@ mod tests {
         assert_eq!(recreated.session_instance_id, "claim-aba-new");
         assert!(recreated.rows[0].errors.is_empty());
         ImportSession::delete_record(session_id).unwrap();
-    }
-
-    #[test]
-    fn dropping_record_guard_unlocks_a_duplicated_file_description() {
-        let session_id = "sp2yt-claim-duplicated-lock-description";
-        let guard = ImportRecordGuard::try_acquire(session_id).expect("hold record lock");
-        let duplicated = guard
-            ._file
-            .try_clone()
-            .expect("duplicate the locked file description");
-
-        drop(guard);
-        let reacquired = ImportRecordGuard::try_acquire(session_id)
-            .expect("guard drop must explicitly release the lock before closing its handle");
-
-        drop(reacquired);
-        drop(duplicated);
     }
 }

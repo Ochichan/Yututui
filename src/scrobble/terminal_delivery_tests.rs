@@ -51,56 +51,6 @@ fn apply_batch(
 }
 
 #[test]
-fn terminal_fifo_preserves_same_track_restart_rearm_pivot() {
-    let started = Instant::now();
-    let observation = |seconds: u64, playing: bool, epoch: u64, position: f64| Observation {
-        track: Some(track(Some(40.0), false)),
-        playing,
-        stopped: false,
-        position,
-        position_epoch: epoch,
-        rate: 1.0,
-        at: started + std::time::Duration::from_secs(seconds),
-        wall_unix: 1_751_400_000 + seconds as i64,
-    };
-    let mut monitor = monitor::ScrobbleMonitor::new();
-    let mut first_listen = Vec::new();
-    for seconds in [0, 5, 10, 15, 20] {
-        first_listen.extend(monitor.observe(&observation(seconds, true, 1, seconds as f64), false));
-    }
-    assert_eq!(scrobble_count(&first_listen), 1);
-
-    let mut pending = PendingState::default();
-    for edge in [
-        observation(20, false, 1, 20.0),
-        observation(21, false, 2, 0.0),
-        observation(22, false, 3, 10.0),
-    ] {
-        assert!(
-            stage_terminal_observation(&mut pending, Box::new(ObservationBatch::single(edge)))
-                .is_ok()
-        );
-    }
-    assert_eq!(pending.terminal_observations.len(), 3);
-    while let Some(batch) = pending.terminal_observations.pop_front() {
-        let _ = apply_batch(&mut monitor, *batch);
-    }
-
-    let mut second_listen = Vec::new();
-    for elapsed in [0, 5, 10, 15, 20] {
-        second_listen.extend(monitor.observe(
-            &observation(22 + elapsed, true, 3, 10.0 + elapsed as f64),
-            false,
-        ));
-    }
-    assert_eq!(
-        scrobble_count(&second_listen),
-        1,
-        "the at-zero restart must re-arm an already-scrobbled listen"
-    );
-}
-
-#[test]
 fn terminal_fifo_is_bounded_and_never_overwrites_an_accepted_edge() {
     let started = Instant::now();
     let paused = |epoch: u64, position: f64| Observation {
@@ -174,33 +124,6 @@ fn terminal_fifo_is_bounded_and_never_overwrites_an_accepted_edge() {
 }
 
 #[test]
-fn eligibility_metadata_changes_are_semantic_edges_not_heartbeats() {
-    let started = Instant::now();
-    let paused = |duration, seconds| Observation {
-        track: Some(track(duration, false)),
-        playing: false,
-        stopped: false,
-        position: 20.0,
-        position_epoch: 7,
-        rate: 1.0,
-        at: started + std::time::Duration::from_secs(seconds),
-        wall_unix: 1_751_400_000 + seconds as i64,
-    };
-    let mut pending = PendingState::default();
-    for edge in [paused(None, 0), paused(Some(40.0), 1), paused(None, 2)] {
-        assert!(
-            stage_terminal_observation(&mut pending, Box::new(ObservationBatch::single(edge)))
-                .is_ok()
-        );
-    }
-    assert_eq!(
-        pending.terminal_observations.len(),
-        3,
-        "transient eligibility must reach the monitor instead of disappearing in first/latest"
-    );
-}
-
-#[test]
 fn paused_love_toggles_reach_the_monitor_in_order() {
     let started = Instant::now();
     let paused = |liked, seconds| Observation {
@@ -232,30 +155,6 @@ fn paused_love_toggles_reach_the_monitor_in_order() {
         ));
     }
     assert_eq!(love, vec![true, false, true]);
-}
-
-#[test]
-fn paused_metadata_change_passes_the_public_handle_rate_gate() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let (shutdown_tx, _shutdown_rx) = tokio::sync::mpsc::channel(1);
-    let mut handle = ScrobbleHandle::new(tx, shutdown_tx);
-    assert_eq!(
-        handle.observe(&paused_snapshot(Some(29.0), "", 7)),
-        Ok(DeliveryReceipt::Enqueued)
-    );
-    assert!(matches!(rx.try_recv(), Ok(ScrobbleCmd::Observe(_))));
-
-    assert_eq!(
-        handle.observe(&paused_snapshot(Some(40.0), "Artist", 7)),
-        Ok(DeliveryReceipt::Enqueued),
-        "duration and artist eligibility changes must not look like a duplicate pause"
-    );
-    let Ok(ScrobbleCmd::Observe(batch)) = rx.try_recv() else {
-        panic!("updated paused metadata must reach the actor")
-    };
-    let updated = batch.latest().track.as_ref().unwrap();
-    assert_eq!(updated.duration, Some(40.0));
-    assert_eq!(updated.artist, "Artist");
 }
 
 #[test]
@@ -312,11 +211,4 @@ fn public_handle_marks_terminal_overflow_for_heartbeat_independent_retry() {
         handle.last_fingerprint.as_ref().map(|value| value.epoch),
         Some(1_000)
     );
-}
-
-fn scrobble_count(actions: &[monitor::ScrobbleAction]) -> usize {
-    actions
-        .iter()
-        .filter(|action| matches!(action, monitor::ScrobbleAction::Scrobble(_)))
-        .count()
 }

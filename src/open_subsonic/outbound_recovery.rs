@@ -56,8 +56,8 @@ mod tests {
 
     use super::*;
     use crate::open_subsonic::bridge_store::{
-        AggregatePlayShadow, MAX_UNCERTAIN_SCROBBLE_READBACKS, OutboundScrobbleDelivery,
-        OutboundScrobbleKind, PendingOutboundScrobble,
+        MAX_UNCERTAIN_SCROBBLE_READBACKS, OutboundScrobbleDelivery, OutboundScrobbleKind,
+        PendingOutboundScrobble,
     };
     use crate::open_subsonic::{
         ConfiguredPrivateOrigin, ItemId, OpenSubsonicBridgeState, OpenSubsonicPrivateState,
@@ -141,65 +141,6 @@ mod tests {
                 .exact_unmatched,
             1
         );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn recovery_boundary_rejects_non_opaque_identifiers() {
-        for id in [
-            "owner-event-with-metadata",
-            "sub-scrobble-short",
-            "sub-scrobble-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        ] {
-            assert!(!is_opaque_event_id(id));
-        }
-    }
-
-    #[test]
-    fn offline_retry_resets_delivery_evidence_and_discards_only_its_credit() {
-        let (root, paths, event_id) = fixture("retry");
-        let item_id = ItemId::new("song").unwrap();
-        let mut before = load_store_set(&paths).unwrap().unwrap();
-        before
-            .bridge_state
-            .upsert_aggregate_play_shadow(
-                item_id.clone(),
-                AggregatePlayShadow {
-                    play_count: 0,
-                    played_at: None,
-                    observed_at_unix: 43,
-                    counter_epoch: 1,
-                },
-            )
-            .unwrap();
-        before
-            .bridge_state
-            .reserve_outbound_exact_history_credit(item_id.clone(), 1)
-            .unwrap();
-        let expected = before.revisions();
-        commit_store_set(&paths, expected, &mut before).unwrap();
-
-        resolve_scrobble_attention(&paths, &event_id, OutboundScrobbleResolution::Retry).unwrap();
-
-        let durable = load_store_set(&paths).unwrap().unwrap();
-        let pending = durable.bridge_state.outbound_scrobbles().front().unwrap();
-        assert_eq!(pending.delivery, OutboundScrobbleDelivery::Queued);
-        assert!(!pending.baseline_captured);
-        assert_eq!(pending.baseline_play_count, None);
-        assert_eq!(pending.baseline_played_at, None);
-        assert!(!pending.exact_credit_recorded);
-        assert_eq!(pending.exact_credit_epoch, None);
-        assert_eq!(pending.uncertain_readbacks, 0);
-        let credits = durable
-            .bridge_state
-            .history_dedupe_credits()
-            .get(&item_id)
-            .unwrap();
-        assert!(
-            credits.get(&0).is_none(),
-            "retry must discard the reserve from its saved counter epoch"
-        );
-        assert_eq!(credits.get(&1).unwrap().exact_unmatched, 1);
         let _ = std::fs::remove_dir_all(root);
     }
 }

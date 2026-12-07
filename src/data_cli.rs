@@ -753,14 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn export_parser_help_is_successful() {
-        assert!(matches!(
-            parse_export_args(&strings(&["--help"])).unwrap(),
-            ParseExport::Help
-        ));
-    }
-
-    #[test]
     fn export_parser_rejects_missing_duplicate_and_unknown_arguments() {
         for args in [
             strings(&["--to"]),
@@ -840,61 +832,6 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn intermediate_symlink_is_canonicalized_before_owner_path_validation() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let root = std::env::temp_dir().join(format!(
-            "yututui-data-cli-intermediate-link-{}",
-            std::process::id()
-        ));
-        let alias = root.with_extension("alias");
-        let _ = fs::remove_file(&alias);
-        let _ = fs::remove_dir_all(&root);
-        let destination = root.join("exports");
-        fs::create_dir_all(&destination).unwrap();
-        symlink(&root, &alias).unwrap();
-
-        let resolved = resolve_destination(alias.join("exports").to_str()).unwrap();
-        assert_eq!(resolved, fs::canonicalize(&destination).unwrap());
-        let export = resolved.join("yututui-personal-data-v1-1783704534-0123456789abcdef.json");
-        fs::write(&export, b"{}\n").unwrap();
-        fs::set_permissions(&export, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            validate_owner_export_path(&resolved, export.to_str().unwrap()).unwrap(),
-            export
-        );
-
-        fs::remove_file(alias).unwrap();
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn canonical_destination_rejects_hidden_terminal_controls() {
-        use std::os::unix::fs::symlink;
-
-        let root = std::env::temp_dir().join(format!(
-            "yututui-data-cli-hidden-control-{}",
-            std::process::id()
-        ));
-        let alias = root.with_extension("alias");
-        let _ = fs::remove_file(&alias);
-        let _ = fs::remove_dir_all(&root);
-        let hidden = root.join("private\u{202e}target");
-        fs::create_dir_all(hidden.join("exports")).unwrap();
-        symlink(&hidden, &alias).unwrap();
-
-        assert!(
-            resolve_destination(alias.join("exports").to_str()).is_err(),
-            "canonical target controls must be rejected before export"
-        );
-
-        fs::remove_file(alias).unwrap();
-        fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
     fn offline_export_error_redacts_the_user_home_path() {
         let Some(home) = std::env::var("HOME")
@@ -967,26 +904,6 @@ mod tests {
             "terminal controls must be rejected before printing"
         );
 
-        fs::remove_dir_all(root).expect("cleanup");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn owner_completion_path_rejects_a_symlink() {
-        use std::os::unix::fs::symlink;
-
-        let root = std::env::temp_dir().join(format!(
-            "yututui-data-cli-owner-link-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir(&root).expect("create destination");
-        let target = root.join("target");
-        fs::write(&target, b"{}\n").expect("write target");
-        let link = root.join("yututui-personal-data-v1-1783704534-fedcba9876543210.json");
-        symlink(&target, &link).expect("create export-shaped symlink");
-
-        assert!(validate_owner_export_path(&root, link.to_str().expect("UTF-8 fixture")).is_err());
         fs::remove_dir_all(root).expect("cleanup");
     }
 

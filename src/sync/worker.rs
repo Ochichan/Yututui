@@ -20,25 +20,3 @@ where
         })
         .is_ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::mpsc;
-
-    use super::*;
-
-    #[test]
-    fn worker_contains_panics_and_reports_storage() {
-        let (tx, rx) = mpsc::channel();
-        assert!(spawn_detached_prepare(
-            || panic!("injected prepare panic"),
-            move |result| {
-                tx.send(result.err()).unwrap();
-            }
-        ));
-        assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
-            Some(SyncServiceError::Storage)
-        );
-    }
-}

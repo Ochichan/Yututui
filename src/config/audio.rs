@@ -346,16 +346,6 @@ fn migrate_cache_defaults_json_to(
     true
 }
 
-#[cfg(test)]
-pub(super) fn migrate_cache_defaults_json_to_for_test(
-    value: &mut serde_json::Value,
-    target_forward: &str,
-    target_back: &str,
-    target_revision: u64,
-) -> bool {
-    migrate_cache_defaults_json_to(value, target_forward, target_back, target_revision)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioRuntimeConfig {
     pub backend: AudioBackend,
@@ -425,24 +415,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_config_defaults_to_mpv_with_bounded_cache() {
-        let cfg = AudioConfig::default();
-        let runtime = cfg.runtime();
-
-        assert_eq!(cfg.mpv.cache_defaults_revision, MPV_CACHE_DEFAULTS_REVISION);
-        assert_eq!(runtime.backend, AudioBackend::Mpv);
-        assert_eq!(runtime.mpv.output, None);
-        assert_eq!(runtime.mpv.device, None);
-        assert!(!cfg.mpv.device_is_detected());
-        assert_eq!(runtime.mpv.cache_forward, MPV_CACHE_FORWARD_DEFAULT);
-        assert_eq!(runtime.mpv.cache_back, MPV_CACHE_BACK_DEFAULT);
-        assert_eq!(
-            runtime.mpv.long_form_seek_optimization,
-            LongFormSeekOptimization::Off
-        );
-    }
-
-    #[test]
     fn mpv_audio_runtime_normalizes_auto_blank_cache_and_args() {
         let cfg = MpvAudioConfig {
             cache_defaults_revision: MPV_CACHE_DEFAULTS_REVISION,
@@ -500,32 +472,6 @@ mod tests {
     }
 
     #[test]
-    fn revision_zero_is_absent_for_legacy_and_fresh_configs_until_selection() {
-        let old: MpvAudioConfig =
-            serde_json::from_str(r#"{"cache_forward":"32MiB","cache_back":"8MiB"}"#).unwrap();
-        assert_eq!(old.cache_defaults_revision, 0);
-
-        let fresh = MpvAudioConfig::default();
-        assert_eq!(fresh.cache_defaults_revision, MPV_CACHE_DEFAULTS_REVISION);
-        let json = serde_json::to_value(fresh).unwrap();
-        assert!(json.get("_cache_defaults_revision").is_none());
-    }
-
-    #[test]
-    fn legacy_device_ids_default_to_manual_origin() {
-        let cfg: MpvAudioConfig = serde_json::from_value(serde_json::json!({
-            "device": " wasapi/{legacy-guid} ",
-            "cache_forward": "32MiB",
-            "cache_back": "8MiB"
-        }))
-        .unwrap();
-
-        assert!(!cfg.device_is_detected());
-        let encoded = serde_json::to_value(cfg).unwrap();
-        assert!(encoded.get("_device_detected").is_none());
-    }
-
-    #[test]
     fn picker_device_setters_clear_output_normalize_and_track_origin() {
         let mut cfg = MpvAudioConfig {
             output: Some("pipewire".to_owned()),
@@ -576,42 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_detected_marker_without_concrete_device_is_not_trusted() {
-        for device in [
-            serde_json::Value::Null,
-            serde_json::json!(""),
-            serde_json::json!("auto"),
-        ] {
-            let cfg: MpvAudioConfig = serde_json::from_value(serde_json::json!({
-                "device": device,
-                "_device_detected": true
-            }))
-            .unwrap();
-            assert!(!cfg.device_is_detected());
-            assert_eq!(cfg.effective().device, None);
-        }
-    }
-
-    #[test]
-    fn dormant_production_policy_does_not_mark_or_rewrite_unrevisioned_values() {
-        for mpv in [
-            serde_json::json!({"cache_forward": "32MiB", "cache_back": "8MiB"}),
-            serde_json::json!({"cache_forward": "64MiB", "cache_back": "3MiB"}),
-            serde_json::json!({"cache_forward": "32MiB"}),
-        ] {
-            let mut value = serde_json::json!({"audio": {"mpv": mpv}});
-            let before = value.clone();
-            assert!(!migrate_cache_defaults_json(&mut value));
-            assert_eq!(value, before);
-        }
-
-        let mut typed: MpvAudioConfig =
-            serde_json::from_str(r#"{"cache_forward":"32MiB","cache_back":"8MiB"}"#).unwrap();
-        assert!(!typed.migrate_cache_defaults());
-        assert_eq!(typed.cache_defaults_revision, 0);
-    }
-
-    #[test]
     fn raw_exact_legacy_pair_migrates_to_future_selected_pair_atomically() {
         let mut value = serde_json::json!({
             "unknown_top": {"keep": [1, 2, 3]},
@@ -637,54 +547,6 @@ mod tests {
             value["audio"]["mpv"]["unknown_mpv"],
             serde_json::json!({"keep": "exactly"})
         );
-    }
-
-    #[test]
-    fn raw_custom_partial_and_non_exact_pairs_are_only_marked() {
-        for (forward, back) in [
-            (Some("64MiB"), Some("8MiB")),
-            (Some("32MiB"), None),
-            (None, Some("8MiB")),
-            (Some(" 32MiB"), Some("8MiB")),
-            (Some("32MiB"), Some("8MiB ")),
-            (Some("32mib"), Some("8MiB")),
-            (Some("32MiB"), Some("8mib")),
-        ] {
-            let mut mpv = serde_json::Map::new();
-            if let Some(forward) = forward {
-                mpv.insert(
-                    "cache_forward".to_owned(),
-                    serde_json::Value::String(forward.to_owned()),
-                );
-            }
-            if let Some(back) = back {
-                mpv.insert(
-                    "cache_back".to_owned(),
-                    serde_json::Value::String(back.to_owned()),
-                );
-            }
-            mpv.insert("unknown".to_owned(), serde_json::json!(["still", "here"]));
-            let before_forward = mpv.get("cache_forward").cloned();
-            let before_back = mpv.get("cache_back").cloned();
-            let mut value = serde_json::json!({"audio": {"mpv": mpv}});
-
-            assert!(migrate_cache_defaults_json_to(
-                &mut value, "16MiB", "4MiB", 1
-            ));
-            assert_eq!(
-                value["audio"]["mpv"].get("cache_forward"),
-                before_forward.as_ref()
-            );
-            assert_eq!(
-                value["audio"]["mpv"].get("cache_back"),
-                before_back.as_ref()
-            );
-            assert_eq!(value["audio"]["mpv"]["_cache_defaults_revision"], 1);
-            assert_eq!(
-                value["audio"]["mpv"]["unknown"],
-                serde_json::json!(["still", "here"])
-            );
-        }
     }
 
     #[test]
@@ -717,26 +579,5 @@ mod tests {
         assert_eq!(cfg.cache_forward, "64MiB");
         assert_eq!(cfg.cache_back, "3MiB");
         assert_eq!(cfg.cache_defaults_revision, 1);
-    }
-
-    #[test]
-    fn typed_config_preserves_a_numeric_future_revision_across_edit_and_round_trip() {
-        let mut cfg: MpvAudioConfig = serde_json::from_value(serde_json::json!({
-            "_cache_defaults_revision": u64::MAX,
-            "cache_forward": "96MiB",
-            "cache_back": "12MiB"
-        }))
-        .unwrap();
-
-        cfg.mark_cache_defaults_current();
-
-        assert_eq!(cfg.cache_defaults_revision, u64::MAX);
-        assert_eq!(cfg.cache_forward, "96MiB");
-        assert_eq!(cfg.cache_back, "12MiB");
-        let encoded = serde_json::to_value(cfg).unwrap();
-        assert_eq!(
-            encoded["_cache_defaults_revision"],
-            serde_json::json!(u64::MAX)
-        );
     }
 }

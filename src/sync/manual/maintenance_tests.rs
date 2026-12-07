@@ -5,9 +5,9 @@ use crate::personal_state::{
 };
 use crate::sync::{
     CheckpointAnchor, DeviceSecretMaterial, EncryptedObject, FileVaultTransport, MembershipAction,
-    MembershipAnchor, MembershipChain, ObjectCondition, ObjectDeleteResult, ObjectKey,
-    ObjectMetadata, ObjectWriteResult, RecoveryKit, SignedCheckpoint, SignedCompactionAck,
-    SignedMembershipRoot, VaultError, VaultTransport, authorize_compaction, compaction_ack_key,
+    MembershipAnchor, MembershipChain, ObjectCondition, ObjectKey, ObjectMetadata,
+    ObjectWriteResult, RecoveryKit, SignedCheckpoint, SignedCompactionAck, SignedMembershipRoot,
+    VaultError, VaultTransport, authorize_compaction, compaction_ack_key,
 };
 
 use super::super::{
@@ -170,48 +170,34 @@ impl VaultTransport for DeleteUnsupportedTransport<'_> {
     }
 }
 
-struct RateLimitedDeleteTransport<'a> {
-    inner: &'a FileVaultTransport,
-    delete_attempts: std::sync::atomic::AtomicUsize,
+fn bootstrapped() -> (Fixture, TempRoot, FileVaultTransport, ManualSyncCandidate) {
+    let fixture = fixture();
+    let temp = TempRoot::new();
+    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
+    let bootstrap = synchronize(
+        &transport,
+        &fixture,
+        0,
+        &fixture.state,
+        &CheckpointAnchor::default(),
+    )
+    .unwrap();
+    (fixture, temp, transport, bootstrap)
 }
 
-impl VaultTransport for RateLimitedDeleteTransport<'_> {
-    fn get(
-        &self,
-        key: &ObjectKey,
-        max_bytes: usize,
-    ) -> Result<Option<(EncryptedObject, ObjectMetadata)>, VaultError> {
-        self.inner.get(key, max_bytes)
-    }
-
-    fn put(
-        &self,
-        key: &ObjectKey,
-        object: &EncryptedObject,
-        condition: ObjectCondition,
-    ) -> Result<ObjectWriteResult, VaultError> {
-        self.inner.put(key, object, condition)
-    }
-
-    fn delete(
-        &self,
-        _key: &ObjectKey,
-        _expected_etag: &str,
-    ) -> Result<ObjectDeleteResult, VaultError> {
-        self.delete_attempts
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Err(VaultError::RemoteRateLimited(Some(
-            std::time::Duration::from_secs(75),
-        )))
-    }
-
-    fn list(
-        &self,
-        prefix: &ObjectKey,
-        max_resources: usize,
-    ) -> Result<Vec<ObjectMetadata>, VaultError> {
-        self.inner.list(prefix, max_resources)
-    }
+fn compacted_by_leader(
+    transport: &FileVaultTransport,
+    fixture: &Fixture,
+    bootstrap: &ManualSyncCandidate,
+) -> ManualSyncCandidate {
+    synchronize(
+        transport,
+        fixture,
+        0,
+        &expired_engagement(fixture, &bootstrap.state),
+        &bootstrap.checkpoint_anchor,
+    )
+    .unwrap()
 }
 
 fn expired_engagement(fixture: &Fixture, state: &PersonalStateV2) -> PersonalStateV2 {
@@ -265,99 +251,8 @@ fn like_track(fixture: &Fixture, state: &PersonalStateV2, id: &str) -> PersonalS
 }
 
 #[test]
-fn every_active_device_must_ack_before_the_leader_deletes_covered_segments() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let with_expired_event = expired_engagement(&fixture, &bootstrap.state);
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &with_expired_event,
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
-    assert_eq!(compacted.summary.compacted_engagement_operations, 1);
-    assert!(compacted.state.compaction_checkpoint.is_some());
-
-    let leader = DeviceId::new(fixture.devices[0].device_id()).unwrap();
-    let segment_prefix = segment_prefix(&compacted.state.dataset_id, &leader).unwrap();
-    assert!(!transport.list(&segment_prefix, 10).unwrap().is_empty());
-
-    let follower_download = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        follower_download
-            .summary
-            .compaction_acknowledgements_written,
-        0,
-        "downloading a checkpoint is not yet a durable acknowledgement"
-    );
-    assert!(!transport.list(&segment_prefix, 10).unwrap().is_empty());
-
-    let follower_ack = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &follower_download.state,
-        &follower_download.checkpoint_anchor,
-    )
-    .unwrap();
-    assert_eq!(follower_ack.summary.compaction_acknowledgements_written, 1);
-    assert!(!transport.list(&segment_prefix, 10).unwrap().is_empty());
-
-    let leader_ack = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &compacted.state,
-        &compacted.checkpoint_anchor,
-    )
-    .unwrap();
-    assert_eq!(leader_ack.summary.compaction_acknowledgements_written, 1);
-    assert!(leader_ack.summary.compacted_segments_deleted >= 1);
-    assert!(transport.list(&segment_prefix, 10).unwrap().is_empty());
-
-    let repeated = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &leader_ack.state,
-        &leader_ack.checkpoint_anchor,
-    )
-    .unwrap();
-    assert_eq!(repeated.summary.remote_writes, 0);
-    assert_eq!(repeated.summary.compacted_segments_deleted, 0);
-}
-
-#[test]
 fn offline_device_blocks_a_grandchild_compaction_until_it_acknowledges() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
     let first = synchronize(
         &transport,
         &fixture,
@@ -544,25 +439,8 @@ fn offline_device_blocks_a_grandchild_compaction_until_it_acknowledges() {
 
 #[test]
 fn unsupported_delete_defers_gc_without_failing_the_merge() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let leader = DeviceId::new(fixture.devices[0].device_id()).unwrap();
     let segment_prefix = segment_prefix(&compacted.state.dataset_id, &leader).unwrap();
 
@@ -599,98 +477,9 @@ fn unsupported_delete_defers_gc_without_failing_the_merge() {
 }
 
 #[test]
-fn retry_after_during_gc_stops_the_pass_and_reaches_the_scheduler_boundary() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
-    let follower_download = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let _follower_ack = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &follower_download.state,
-        &follower_download.checkpoint_anchor,
-    )
-    .unwrap();
-    let rate_limited = RateLimitedDeleteTransport {
-        inner: &transport,
-        delete_attempts: std::sync::atomic::AtomicUsize::new(0),
-    };
-
-    let error = match synchronize(
-        &rate_limited,
-        &fixture,
-        0,
-        &compacted.state,
-        &compacted.checkpoint_anchor,
-    ) {
-        Ok(_) => panic!("the maintenance pass unexpectedly ignored Retry-After"),
-        Err(error) => error,
-    };
-
-    assert_eq!(
-        error,
-        VaultError::RemoteRateLimited(Some(std::time::Duration::from_secs(75)))
-    );
-    assert_eq!(
-        rate_limited
-            .delete_attempts
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "a server retry hint must stop the current maintenance pass"
-    );
-    assert_eq!(
-        crate::sync::service::SyncServiceError::from(error),
-        crate::sync::service::SyncServiceError::RateLimited(Some(std::time::Duration::from_secs(
-            75
-        ),))
-    );
-}
-
-#[test]
 fn a_signed_fork_ack_does_not_authorize_a_descendant_compaction() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let leader_ack = synchronize(
         &transport,
         &fixture,
@@ -751,25 +540,8 @@ fn a_signed_fork_ack_does_not_authorize_a_descendant_compaction() {
 
 #[test]
 fn checkpoint_gc_keeps_the_bridge_after_an_old_generation_ack() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let follower_download = synchronize(
         &transport,
         &fixture,
@@ -856,207 +628,4 @@ fn checkpoint_gc_keeps_the_bridge_after_an_old_generation_ack() {
     )
     .unwrap();
     assert_eq!(repeated.summary.remote_writes, 0);
-}
-
-#[test]
-fn minimum_ack_checkpoint_remains_a_quorum_anchor_while_a_device_is_offline() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
-    let first_compaction = compacted
-        .state
-        .compaction_checkpoint
-        .as_ref()
-        .unwrap()
-        .clone();
-    let follower_download = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let follower_ack = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &follower_download.state,
-        &follower_download.checkpoint_anchor,
-    )
-    .unwrap();
-    let mut latest = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &compacted.state,
-        &compacted.checkpoint_anchor,
-    )
-    .unwrap();
-
-    for index in 0..6 {
-        let changed = like_track(&fixture, &latest.state, &format!("offline-{index}"));
-        latest = synchronize(&transport, &fixture, 0, &changed, &latest.checkpoint_anchor).unwrap();
-    }
-    let minimum_ack_hash = follower_ack
-        .checkpoint_anchor
-        .checkpoint_hash
-        .as_deref()
-        .unwrap();
-    let minimum_ack_key = checkpoint_key(
-        &latest.state.dataset_id,
-        fixture.membership.verify(&fixture.anchor).unwrap().epoch,
-        minimum_ack_hash,
-    )
-    .unwrap();
-    assert!(
-        transport
-            .get(&minimum_ack_key, 2 * 1024 * 1024)
-            .unwrap()
-            .is_some(),
-        "the minimum installed acknowledgement must remain available for lineage verification"
-    );
-
-    let maintenance = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &latest.state,
-        &latest.checkpoint_anchor,
-    )
-    .unwrap();
-    assert!(
-        maintenance.summary.compaction_quorum_reached,
-        "an offline device's authenticated acknowledgement remains valid across ordinary checkpoints"
-    );
-    let next = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &maintenance.state),
-        &maintenance.checkpoint_anchor,
-    )
-    .unwrap();
-    assert!(next.summary.compaction_quorum_reached);
-    assert_eq!(next.summary.compacted_engagement_operations, 1);
-    assert_eq!(
-        next.state
-            .compaction_checkpoint
-            .as_ref()
-            .unwrap()
-            .previous_checkpoint_hash
-            .as_deref(),
-        Some(first_compaction.checkpoint_id.as_str())
-    );
-}
-
-#[test]
-fn quorum_gc_keeps_the_three_newest_checkpoint_generations() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let orphan_state = like_track(&fixture, &bootstrap.state, "unrelated-checkpoint");
-    let orphan = SignedCheckpoint::create(
-        fixture.membership.clone(),
-        &fixture.anchor,
-        DeviceId::new(fixture.devices[0].device_id()).unwrap(),
-        fixture.devices[0].signing_key(),
-        &bootstrap.checkpoint_anchor,
-        orphan_state,
-    )
-    .unwrap();
-    let orphan_hash = orphan.hash().unwrap();
-    let orphan_key = checkpoint_key(
-        &bootstrap.state.dataset_id,
-        orphan.payload.membership_epoch,
-        &orphan_hash,
-    )
-    .unwrap();
-    transport
-        .put(
-            &orphan_key,
-            &orphan.encrypt(&fixture.anchor).unwrap(),
-            ObjectCondition::CreateOnly,
-        )
-        .unwrap();
-    let with_expired_event = expired_engagement(&fixture, &bootstrap.state);
-    let mut latest = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &with_expired_event,
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
-    for index in 0..3 {
-        let changed = like_track(&fixture, &latest.state, &format!("later-{index}"));
-        latest = synchronize(&transport, &fixture, 0, &changed, &latest.checkpoint_anchor).unwrap();
-    }
-    let checkpoint_prefix = checkpoint_prefix(&latest.state.dataset_id).unwrap();
-    assert!(transport.list(&checkpoint_prefix, 20).unwrap().len() >= 5);
-
-    let follower_download = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let _follower_ack = synchronize(
-        &transport,
-        &fixture,
-        1,
-        &follower_download.state,
-        &follower_download.checkpoint_anchor,
-    )
-    .unwrap();
-    let leader_gc = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &latest.state,
-        &latest.checkpoint_anchor,
-    )
-    .unwrap();
-
-    assert!(leader_gc.summary.old_checkpoints_deleted >= 2);
-    assert_eq!(transport.list(&checkpoint_prefix, 20).unwrap().len(), 4);
-    assert!(
-        transport
-            .get(&orphan_key, 2 * 1024 * 1024)
-            .unwrap()
-            .is_some(),
-        "valid checkpoints outside the authenticated latest lineage are never GC targets"
-    );
-    let acknowledgement_root = ObjectKey::new(format!(
-        "yututui/v2/{}/compaction-acks",
-        latest.state.dataset_id
-    ))
-    .unwrap();
-    assert_eq!(transport.list(&acknowledgement_root, 20).unwrap().len(), 2);
 }

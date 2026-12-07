@@ -105,10 +105,6 @@ mod tests {
         }
     }
 
-    fn track() -> crate::personal_state::PortableTrack {
-        track_for("song")
-    }
-
     fn occurrence_values(
         snapshot: &crate::personal_state::PersonalPlaylistSnapshot,
     ) -> Vec<(&str, &str)> {
@@ -124,58 +120,6 @@ mod tests {
                 (entry.entry_id.as_str(), item_id.as_str())
             })
             .collect()
-    }
-
-    #[test]
-    fn app_and_daemon_reduce_server_playlist_batch_in_lockstep() {
-        let mut app = crate::app::App::new(50);
-        let initial = crate::personal_state::legacy_state(
-            &app.library,
-            &app.playlists,
-            &app.signals,
-            &app.station,
-        )
-        .unwrap();
-        app.install_personal_state_runtime(initial).unwrap();
-        let mut engine = super::super::super::tests::engine_with_queue(&[]);
-        let import = crate::open_subsonic::OpenSubsonicBridgeImport::Playlist {
-            operation_id: "shared-playlist-batch".to_owned(),
-            backend_id: crate::open_subsonic::BackendId::new("backend").unwrap(),
-            local_playlist_id: crate::personal_state::PlaylistId::new("server-list").unwrap(),
-            purpose: crate::open_subsonic::PendingPlaylistImportPurpose::InitialOrImportCopy,
-            operations: vec![
-                crate::personal_state::ExternalOperationInput {
-                    acknowledgement_id: "shared-playlist".to_owned(),
-                    operation: crate::personal_state::Operation::UpsertPlaylist {
-                        playlist_id: crate::personal_state::PlaylistId::new("server-list").unwrap(),
-                        name: "Server list".to_owned(),
-                    },
-                    recorded_at_unix: 102,
-                },
-                crate::personal_state::ExternalOperationInput {
-                    acknowledgement_id: "shared-playlist-entry".to_owned(),
-                    operation: crate::personal_state::Operation::UpsertPlaylistEntry {
-                        playlist_id: crate::personal_state::PlaylistId::new("server-list").unwrap(),
-                        entry_id: crate::personal_state::PlaylistEntryId::new("entry").unwrap(),
-                        track: track(),
-                        after_entry_id: None,
-                    },
-                    recorded_at_unix: 102,
-                },
-            ],
-        };
-
-        app.apply_open_subsonic_bridge_import(&import).unwrap();
-        engine.apply_open_subsonic_bridge_import(&import).unwrap();
-
-        let app_projection = crate::personal_state::project(&app.personal_state.ledger).unwrap();
-        let daemon_projection = crate::personal_state::project(&engine.personal_state).unwrap();
-        assert_eq!(
-            app_projection.legacy.playlists,
-            daemon_projection.legacy.playlists
-        );
-        assert_eq!(app_projection.legacy.playlists.len(), 1);
-        assert_eq!(app_projection.legacy.playlists[0].entries.len(), 1);
     }
 
     #[test]

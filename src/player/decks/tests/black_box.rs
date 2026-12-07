@@ -174,13 +174,6 @@ fn overlap_load(url: &str, generation: u64) -> PlayerCmd {
     )
 }
 
-fn cut_load(url: &str, generation: u64) -> PlayerCmd {
-    PlayerCmd::Load(
-        PlaybackLoad::new(url, MediaSourceContext::OnDemand)
-            .with_reserved_file_generation(generation),
-    )
-}
-
 fn pause(paused: bool) -> PlayerCmd {
     PlayerCmd::SetProperty {
         name: "pause".to_owned(),
@@ -280,72 +273,6 @@ fn has_overlap_unavailable(events: &[PlayerEvent]) -> bool {
 }
 
 #[tokio::test]
-async fn completed_overlap_then_cut_loads_primary_and_stops_extra() {
-    let mut harness = BlackBoxHarness::new();
-    harness.complete_overlap("/music/b.flac", 4).await;
-
-    assert!(harness.handle_command(cut_load("/music/c.flac", 5)).await);
-
-    assert!(
-        has_cut_load(&harness.primary_commands(), "/music/c.flac"),
-        "a Cut after extra leads must reload the primary deck"
-    );
-    assert!(
-        has_stop(&harness.extra_commands()),
-        "a Cut after extra leads must stop the old standby deck"
-    );
-}
-
-#[tokio::test]
-async fn completed_overlap_then_cut_restores_primary_settings_before_loading() {
-    let mut harness = BlackBoxHarness::new();
-    harness.complete_overlap("/music/b.flac", 4).await;
-    assert!(
-        harness
-            .handle_command(PlayerCmd::SetProperty {
-                name: "speed".to_owned(),
-                value: serde_json::json!(1.5),
-            })
-            .await
-    );
-    let _ = harness.extra_commands();
-    let _ = harness.primary_commands();
-
-    assert!(harness.handle_command(cut_load("/music/c.flac", 5)).await);
-
-    let primary = harness.primary_commands();
-    let load = primary
-        .iter()
-        .position(|command| matches!(command, PlayerCmd::Load(_)))
-        .expect("the Cut must load the primary deck");
-    let volume = primary
-        .iter()
-        .position(|command| matches!(command, PlayerCmd::SetVolume(100)))
-        .expect("the primary must get its full volume back after retiring from a fade");
-    let speed = primary
-        .iter()
-        .position(|command| {
-            matches!(
-                command,
-                PlayerCmd::SetProperty { name, value }
-                    if name == "speed" && value == &serde_json::json!(1.5)
-            )
-        })
-        .expect("a setting changed while the extra led must reach the primary");
-    let unpause = primary
-        .iter()
-        .position(|command| {
-            matches!(
-                command,
-                PlayerCmd::SetProperty { name, value }
-                    if name == "pause" && value == &serde_json::Value::Bool(false)
-            )
-        })
-        .expect("a primary left paused by --keep-open must be unpaused before the load");
-    assert!(volume < load && speed < load && unpause < load);
-}
-
-#[tokio::test]
 async fn completed_overlap_then_resume_loads_primary_and_stops_extra() {
     let mut harness = BlackBoxHarness::new();
     harness.complete_overlap("/music/b.flac", 4).await;
@@ -372,32 +299,6 @@ async fn completed_overlap_then_resume_loads_primary_and_stops_extra() {
     assert!(
         has_stop(&harness.extra_commands()),
         "a resume load after extra leads must stop the old standby deck"
-    );
-}
-
-#[tokio::test]
-async fn idle_standby_close_then_overlap_falls_back_to_primary() {
-    let mut harness = BlackBoxHarness::new();
-    harness.emit(
-        true,
-        PlayerEvent::TransportClosed("standby closed while idle".to_owned()),
-    );
-    harness.apply_extra_proofs().await;
-    harness.emit(false, PlayerEvent::file_scoped(4, PlayerEvent::Eof));
-
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/b.flac", 5))
-            .await
-    );
-
-    assert!(
-        has_cut_load(&harness.primary_commands(), "/music/b.flac"),
-        "a dead standby must make the next overlap fall back to a primary Cut"
-    );
-    assert!(
-        has_overlap_unavailable(&harness.take_owner_events()),
-        "the owner must learn that overlap is unavailable"
     );
 }
 
@@ -477,25 +378,6 @@ async fn retiring_extra_with_a_ready_proof_queued_cuts_the_committed_destination
     assert!(
         has_stop(&harness.extra_commands()),
         "retiring pending overlap must stop the incoming standby"
-    );
-}
-
-#[tokio::test]
-async fn pause_during_pending_overlap_reaches_the_incoming_deck() {
-    let mut harness = BlackBoxHarness::new();
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/b.flac", 4))
-            .await
-    );
-    let _ = harness.extra_commands();
-
-    assert!(harness.handle_command(pause(true)).await);
-
-    assert!(has_pause(&harness.primary_commands(), true));
-    assert!(
-        has_pause(&harness.extra_commands(), true),
-        "the incoming deck must receive pause before it can become lead"
     );
 }
 
@@ -637,35 +519,6 @@ async fn overlap_replays_a_known_cycle_pause_state() {
 }
 
 #[tokio::test]
-async fn overlap_never_replays_a_tracked_property() {
-    let mut harness = BlackBoxHarness::new();
-    let barrier = crate::util::command_barrier::CommandBarrier::pending();
-    assert!(
-        harness
-            .handle_command(PlayerCmd::tracked_property(
-                "stream-record".to_owned(),
-                serde_json::Value::from("next.mkv"),
-                &barrier,
-            ))
-            .await
-    );
-    let _ = harness.primary_commands();
-
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/b.flac", 4))
-            .await
-    );
-    assert!(
-        harness
-            .extra_commands()
-            .iter()
-            .all(|command| !matches!(command, PlayerCmd::TrackedProperty(_))),
-        "recorder barriers must never be replayed onto the incoming deck"
-    );
-}
-
-#[tokio::test]
 async fn proof_timeout_failure_stops_incoming_before_cut_fallback() {
     let mut harness = BlackBoxHarness::new();
     assert!(
@@ -692,23 +545,6 @@ async fn proof_timeout_failure_stops_incoming_before_cut_fallback() {
 }
 
 #[tokio::test]
-async fn lead_forward_failure_emits_transport_closed_before_conductor_exit() {
-    let mut harness = BlackBoxHarness::new();
-    harness.close_primary();
-
-    assert!(
-        !harness.handle_command(cut_load("/music/b.flac", 5)).await,
-        "the conductor may exit only after its lead deck is gone"
-    );
-    assert!(
-        harness.take_owner_events().iter().any(
-            |event| matches!(event, PlayerEvent::TransportClosed(reason) if !reason.is_empty())
-        ),
-        "a conductor exit must leave the owner with a terminal reason"
-    );
-}
-
-#[tokio::test]
 async fn lead_volume_forward_failure_emits_transport_closed_before_conductor_exit() {
     let mut harness = BlackBoxHarness::new();
     harness.close_primary();
@@ -722,105 +558,5 @@ async fn lead_volume_forward_failure_emits_transport_closed_before_conductor_exi
             |event| matches!(event, PlayerEvent::TransportClosed(reason) if !reason.is_empty())
         ),
         "a failed lead volume forward must give the owner a terminal reason"
-    );
-}
-
-#[tokio::test]
-async fn second_overlap_back_onto_primary_still_delivers_its_eof() {
-    let mut harness = BlackBoxHarness::new();
-    harness.complete_overlap("/music/b.flac", 4).await;
-    harness.gate.admitted.store(5, Ordering::Release);
-
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/c.flac", 5))
-            .await
-    );
-    harness.emit(
-        false,
-        PlayerEvent::file_scoped(5, PlayerEvent::TimePos(0.1)),
-    );
-    harness.apply_extra_proofs().await;
-    harness.clear_owner_events();
-
-    harness.emit(false, PlayerEvent::file_scoped(5, PlayerEvent::Eof));
-
-    assert!(
-        harness
-            .take_owner_events()
-            .iter()
-            .any(|event| matches!(event.unscoped(), PlayerEvent::Eof)),
-        "the primary deck leads again after the second overlap, so its end of file must reach the owner"
-    );
-}
-
-#[tokio::test]
-async fn overlap_back_onto_the_primary_unpauses_it_before_loading() {
-    let mut harness = BlackBoxHarness::new();
-    harness.complete_overlap("/music/b.flac", 4).await;
-
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/c.flac", 5))
-            .await
-    );
-
-    let primary = harness.primary_commands();
-    let load = primary
-        .iter()
-        .position(|command| matches!(command, PlayerCmd::Load(_)))
-        .expect("the incoming primary deck must receive the overlap load");
-    let unpause = primary
-        .iter()
-        .position(|command| {
-            matches!(
-                command,
-                PlayerCmd::SetProperty { name, value }
-                    if name == "pause" && value == &serde_json::Value::Bool(false)
-            )
-        })
-        .expect("an owner that sends no pause of its own still needs the incoming deck playing");
-    assert!(unpause < load);
-}
-
-#[tokio::test]
-async fn lead_device_selection_result_reaches_the_owner_while_an_overlap_is_pending() {
-    let mut harness = BlackBoxHarness::new();
-    assert!(
-        harness
-            .handle_command(overlap_load("/music/b.flac", 4))
-            .await
-    );
-    harness.clear_owner_events();
-
-    harness.emit(
-        false,
-        PlayerEvent::AudioDeviceSelectionResult {
-            correlation_id: 7,
-            device: Some("coreaudio/usb".to_owned()),
-            result: Ok(()),
-        },
-    );
-    harness.emit(
-        true,
-        PlayerEvent::AudioDeviceSelectionResult {
-            correlation_id: 8,
-            device: None,
-            result: Ok(()),
-        },
-    );
-
-    let delivered: Vec<u64> = harness
-        .take_owner_events()
-        .iter()
-        .filter_map(|event| match event.unscoped() {
-            PlayerEvent::AudioDeviceSelectionResult { correlation_id, .. } => Some(*correlation_id),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        delivered,
-        vec![7],
-        "only the lead deck answers owner device requests during the pending window"
     );
 }

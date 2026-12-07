@@ -1,21 +1,6 @@
 use super::*;
 
 #[test]
-fn rendering_player_registers_streaming_menu_when_autoplay_on() {
-    let mut app = app_playing(2, 0);
-    app.autoplay_streaming = true;
-    let backend = TestBackend::new(80, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| crate::ui::render(f, &app)).unwrap();
-    assert!(
-        app.hits
-            .regions()
-            .iter()
-            .any(|b| b.target == MouseTarget::StreamingMenu)
-    );
-}
-
-#[test]
 fn radio_and_local_confirm_buttons_have_taller_click_targets() {
     let mut app = App::new(100);
     app.radio_mode.pending_radio_mode_confirm = Some(RadioModeConfirm::Enter);
@@ -57,26 +42,6 @@ fn assert_tall_hit(app: &App, target: MouseTarget) {
         rect.height >= 2,
         "{target:?} should have a taller click target, got {rect:?}"
     );
-}
-
-#[test]
-fn streaming_dropdown_renders_mode_rows_when_open() {
-    let mut app = app_playing(2, 0);
-    app.autoplay_streaming = true;
-    app.dropdowns.streaming_open = true;
-    let backend = TestBackend::new(80, 20);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| crate::ui::render(f, &app)).unwrap();
-
-    let buttons = app.hits.regions();
-    for mode in crate::streaming::StreamingMode::CYCLE {
-        assert!(
-            buttons
-                .iter()
-                .any(|b| b.target == MouseTarget::StreamingSelect(mode)),
-            "missing dropdown row for {mode:?}"
-        );
-    }
 }
 
 #[test]

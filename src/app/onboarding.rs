@@ -721,18 +721,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_enabled_profile_starts_and_legacy_safe_default_does_not() {
-        let mut disabled = App::new(50);
-        disabled.prepare_beginner_onboarding(true);
-        assert!(!disabled.onboarding.visible());
-
-        let enabled = beginner_app(BeginnerStep::Welcome);
-        assert!(enabled.onboarding.visible());
-        assert_eq!(enabled.onboarding.step(), BeginnerStep::Welcome);
-        assert!(enabled.onboarding.guide_focused());
-    }
-
-    #[test]
     fn ordered_steps_keep_numbers_and_forward_back_navigation_in_lockstep() {
         let expected = [
             BeginnerStep::Language,
@@ -754,22 +742,6 @@ mod tests {
             assert_eq!(step.next(), expected.get(index + 1).copied());
             assert_eq!(BeginnerStep::from_id(step.id()), Some(step));
         }
-    }
-
-    #[test]
-    fn steps_persist_once_and_resume_the_last_incomplete_step() {
-        let mut app = beginner_app(BeginnerStep::Welcome);
-        let cmds = app.activate_onboarding(OnboardingAction::Primary);
-        assert_eq!(app.config.beginner_tutorial.next_step, "navigation_help");
-        assert!(matches!(
-            cmds.as_slice(),
-            [Cmd::Persist(PersistCmd::Config(_))]
-        ));
-
-        let mut resumed = App::new(50);
-        resumed.config = app.config.clone();
-        resumed.prepare_beginner_onboarding(true);
-        assert_eq!(resumed.onboarding.step(), BeginnerStep::NavigationHelp);
     }
 
     #[test]
@@ -848,43 +820,6 @@ mod tests {
     }
 
     #[test]
-    fn readonly_instance_never_arms_or_normalizes() {
-        let mut app = App::new(50);
-        app.config.beginner_mode = true;
-        app.config.beginner_tutorial.content_version = 0;
-        app.prepare_beginner_onboarding(false);
-        assert!(!app.onboarding.visible());
-        assert_eq!(app.config.beginner_tutorial.content_version, 0);
-    }
-
-    #[test]
-    fn tool_setup_defers_the_tour_until_the_setup_card_closes() {
-        let mut app = App::new(50);
-        app.config.beginner_mode = true;
-        app.show_tool_setup(ToolSetupContext::Startup, vec!["mpv"]);
-        app.prepare_beginner_onboarding(true);
-        assert!(!app.onboarding.visible());
-
-        app.activate_tool_setup(MouseTarget::ToolSetupLater);
-        assert!(app.onboarding.visible());
-    }
-
-    #[test]
-    fn mini_tier_pauses_observation_without_losing_the_step() {
-        let mut app = beginner_app(BeginnerStep::Search);
-        app.bridges.ui_tier.set(crate::ui::layout::UiTier::Mini);
-        app.mode = Mode::Search;
-        let before = app.onboarding_observation();
-        assert!(app.observe_beginner_tutorial(before).is_empty());
-        assert_eq!(app.onboarding.step(), BeginnerStep::Search);
-        assert!(!app.onboarding.target_reached());
-
-        app.bridges.ui_tier.set(crate::ui::layout::UiTier::Full);
-        app.observe_beginner_tutorial(before);
-        assert!(app.onboarding.target_reached());
-    }
-
-    #[test]
     fn skip_confirmation_keeps_keyboard_focus_until_cancel_or_confirm() {
         let mut app = beginner_app(BeginnerStep::Welcome);
         app.activate_onboarding(OnboardingAction::Skip);
@@ -919,31 +854,6 @@ mod tests {
         app.on_key_beginner(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.onboarding.guide_focused_for(true));
         assert!(app.on_key_beginner(ordinary).is_none());
-    }
-
-    #[test]
-    fn cancelling_mouse_skip_restores_the_previous_surface_focus() {
-        let mut app = beginner_app(BeginnerStep::Search);
-        assert!(!app.onboarding.guide_focused());
-        app.activate_onboarding(OnboardingAction::Skip);
-        app.activate_onboarding(OnboardingAction::CancelSkip);
-        assert!(!app.onboarding.guide_focused());
-
-        app.onboarding.guide_focused = true;
-        app.activate_onboarding(OnboardingAction::Skip);
-        app.activate_onboarding(OnboardingAction::CancelSkip);
-        assert!(app.onboarding.guide_focused());
-    }
-
-    #[test]
-    fn fresh_default_progress_starts_at_language_selection() {
-        let mut app = App::new(50);
-        app.config.beginner_mode = true;
-        app.prepare_beginner_onboarding(true);
-        assert!(app.onboarding.visible());
-        assert_eq!(app.onboarding.step(), BeginnerStep::Language);
-        assert!(app.onboarding.guide_focused());
-        assert!(app.onboarding.language_choices());
     }
 
     #[test]

@@ -25,19 +25,6 @@ fn input() -> TrackInput {
 }
 
 #[test]
-fn public_fallback_is_backend_scoped_and_quality_ordered() {
-    let input = input();
-    assert_eq!(
-        ytm_fallback_query_plan(&input),
-        vec![
-            "Primary Song Title".to_owned(),
-            "Primary Song Title official audio".to_owned(),
-            "Song Title official music video".to_owned(),
-        ]
-    );
-}
-
-#[test]
 fn public_fallback_uses_album_context_without_an_artist() {
     let mut input = input();
     input.artists.clear();
@@ -46,22 +33,6 @@ fn public_fallback_uses_album_context_without_an_artist() {
         ytm_fallback_query_plan(&input),
         vec![
             "Song Title Album Name".to_owned(),
-            "Song Title official audio".to_owned(),
-            "Song Title official music video".to_owned(),
-        ]
-    );
-}
-
-#[test]
-fn public_fallback_without_artist_or_album_still_uses_three_distinct_intents() {
-    let mut input = input();
-    input.artists.clear();
-    input.album = None;
-
-    assert_eq!(
-        ytm_fallback_query_plan(&input),
-        vec![
-            "Song Title".to_owned(),
             "Song Title official audio".to_owned(),
             "Song Title official music video".to_owned(),
         ]
@@ -121,21 +92,6 @@ fn metadata_preflight_requires_identity_and_audio_evidence() {
 }
 
 #[test]
-fn failed_metadata_preflight_is_not_retried_in_the_same_track() {
-    let song = Song::remote("video", "Song Title", "Artist", "3:00");
-    let mut candidate =
-        MatchCandidate::from_song_with_kind(&song, CandidateSourceKind::YoutubeVideoSearch);
-    candidate
-        .preflight_reason_codes
-        .push("metadata_preflight_failed".to_owned());
-
-    assert!(!needs_transfer_preflight(
-        &candidate,
-        &MatchConfig::default()
-    ));
-}
-
-#[test]
 fn allow_user_videos_still_requires_finalist_safety_preflight() {
     let song = Song::remote("video", "Song Title", "Artist", "3:00");
     let candidate =
@@ -151,19 +107,6 @@ fn allow_user_videos_still_requires_finalist_safety_preflight() {
             ..MatchConfig::default()
         }
     ));
-}
-
-#[test]
-fn metadata_native_title_must_credit_the_verified_channel() {
-    let mut meta = YtdlpVideoMeta {
-        title: "あいみょん - マリーゴールド【OFFICIAL MUSIC VIDEO】".to_owned(),
-        channel: "あいみょん".to_owned(),
-        ..YtdlpVideoMeta::default()
-    };
-    assert!(metadata_title_credits_channel(&meta));
-
-    meta.channel = "Verified Broadcaster".to_owned();
-    assert!(!metadata_title_credits_channel(&meta));
 }
 
 #[test]

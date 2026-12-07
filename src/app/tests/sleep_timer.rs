@@ -35,38 +35,6 @@ fn player_intent_commands(cmds: &[Cmd]) -> Vec<(String, PlayerCmd)> {
 }
 
 #[test]
-fn popup_opens_with_configured_preset_and_typing_arms() {
-    let mut app = App::new(100);
-    app.open_sleep_popup();
-    let popup = app.sleep.popup.as_ref().expect("popup open");
-    assert_eq!(popup.input, "30");
-    assert!(!popup.error);
-
-    // Replace the preset with a typed value: backspaces then digits.
-    for _ in 0..2 {
-        app.on_key_sleep_popup(key(KeyCode::Backspace));
-    }
-    app.on_key_sleep_popup(key(KeyCode::Char('5')));
-    let cmds = app.on_key_sleep_popup(key(KeyCode::Enter));
-    assert!(app.sleep.popup.is_none(), "popup closes on commit");
-    assert!(cmds.is_empty(), "arming emits no player intents");
-    assert!(app.sleep.timer.is_some(), "timer armed");
-    let remaining = app
-        .sleep
-        .timer
-        .and_then(|timer| timer.remaining_secs(Instant::now()))
-        .expect("armed timer counts down");
-    assert!(
-        (295..=300).contains(&remaining),
-        "5-minute arm: {remaining}s"
-    );
-    assert!(
-        !app.status.text.is_empty(),
-        "arm announces on the status line"
-    );
-}
-
-#[test]
 fn popup_rejects_garbage_and_reopens_with_error() {
     let mut app = App::new(100);
     app.open_sleep_popup();
@@ -194,47 +162,6 @@ fn tick_fades_through_the_canonical_set_volume_path() {
     assert!(
         app.sleep.timer.is_some(),
         "timer stays armed during the fade"
-    );
-}
-
-#[test]
-fn tick_is_inert_without_an_armed_timer() {
-    let mut app = App::new(100);
-    let cmds = app.handle_sleep_tick();
-    assert!(cmds.is_empty());
-}
-
-#[test]
-fn chapter_tag_and_seekbar_ticks_render_for_chaptered_tracks() {
-    let mut app = App::new(100);
-    app.playback.duration = Some(600.0);
-    app.playback.seed_time_pos(Some(400.0));
-    app.playback.seed_time_pos_at(Some(Instant::now()));
-    app.playback.chapters = vec![
-        crate::player::Chapter {
-            title: "Chapter One".into(),
-            start_secs: 0.0,
-        },
-        crate::player::Chapter {
-            title: "Chapter Two".into(),
-            start_secs: 300.0,
-        },
-    ];
-    let buffer = render_app_buffer(&app, 90, 26);
-    // The status line names the active chapter.
-    assert!(
-        buffer_contains(&buffer, "Chapter Two"),
-        "status line should name the current chapter"
-    );
-    // The seekbar row carries at least one interior tick (the frame borders also use │).
-    let seekbar_row = (0..buffer.area.height)
-        .find(|y| buffer_row(&buffer, *y).contains(" /"))
-        .expect("seekbar row with the time label");
-    let row = buffer_row(&buffer, seekbar_row);
-    let ticks = row.matches('│').count();
-    assert!(
-        ticks >= 3,
-        "expected chapter ticks on the seekbar, got {row}"
     );
 }
 

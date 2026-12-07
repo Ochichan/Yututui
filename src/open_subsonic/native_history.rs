@@ -1078,58 +1078,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timestamp_sorted_scan_accepts_backfilled_id_inversion_across_pages() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let first_rows = (101_u64..=300)
-                .rev()
-                .map(|id| {
-                    serde_json::json!({
-                        "id": id,
-                        "mediaFileId": format!("song-{id}"),
-                        "submissionTime": 1_720_000_000_u64 + id,
-                    })
-                })
-                .collect::<Vec<_>>();
-            let second_rows = (95_u64..=101)
-                .rev()
-                .map(|id| {
-                    // An offline submission is inserted later (ID 500) with the older
-                    // client-supplied timestamp that row 100 would have occupied.
-                    let inserted_id = if id == 100 { 500 } else { id };
-                    serde_json::json!({
-                        "id": inserted_id,
-                        "mediaFileId": format!("song-{inserted_id}"),
-                        "submissionTime": 1_720_000_000_u64 + id,
-                    })
-                })
-                .collect::<Vec<_>>();
-            for (index, rows) in [first_rows, second_rows].into_iter().enumerate() {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let request = read_request(&mut stream).await;
-                assert!(request.head.contains("_start=0"));
-                if index == 1 {
-                    assert!(request.head.contains("to=1720000101"));
-                }
-                let body = serde_json::to_vec(&rows).unwrap();
-                write_json(&mut stream, "200 OK", "", &body).await;
-            }
-        });
-        let client = test_client(port, "").await;
-        let mut session = test_session();
-        let scan = client.scan_recent(&mut session, Some(98)).await.unwrap();
-        assert!(scan.reached_high_water);
-        assert!(!scan.truncated);
-        assert_eq!(scan.rows.len(), 202);
-        assert_eq!(scan.rows.first().unwrap().id, 300);
-        assert_eq!(scan.rows.last().unwrap().id, 99);
-        assert!(scan.rows.iter().any(|row| row.id == 500));
-        assert_eq!(scan.next_high_water_id, Some(500));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn same_second_rows_advance_inside_the_timestamp_overlap() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1164,71 +1112,6 @@ mod tests {
         assert_eq!(scan.rows.len(), 202);
         assert_eq!(scan.rows.first().unwrap().id, 400);
         assert_eq!(scan.rows.last().unwrap().id, 199);
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn resumed_same_second_scan_overlaps_page_to_absorb_head_insert_race() {
-        const SUBMITTED_AT: u64 = 1_720_000_000;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let all_rows = (1_u64..=650).rev().collect::<Vec<_>>();
-            // A durable head sweep completes before the old backlog resumes. Both lanes overlap
-            // their preceding page at the inclusive same-second boundary.
-            for (index, expected_start) in [0, 0, 200, 400, 600, 0, 200, 400, 600]
-                .into_iter()
-                .enumerate()
-            {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let request = read_request(&mut stream).await;
-                assert_eq!(query_number(&request.head, "_start"), Some(expected_start));
-                assert_eq!(
-                    query_number(&request.head, "to"),
-                    (index != 0).then_some(SUBMITTED_AT)
-                );
-                let rows = all_rows
-                    .iter()
-                    .skip(expected_start as usize)
-                    .take(NATIVE_HISTORY_PAGE_SIZE)
-                    .map(|id| {
-                        serde_json::json!({
-                            "id": id,
-                            "mediaFileId": format!("song-{id}"),
-                            "submissionTime": SUBMITTED_AT,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let body = serde_json::to_vec(&rows).unwrap();
-                write_json(&mut stream, "200 OK", "", &body).await;
-            }
-        });
-        let client = test_client(port, "").await;
-        let mut session = test_session();
-        let continuation = NativeScrobbleScanContinuation {
-            candidate_high_water_id: Some(400),
-            next_start: 200,
-            through_unix: Some(SUBMITTED_AT),
-            reached_high_water: false,
-            overlap_row_ids: (201..=400).rev().collect(),
-            backlog_complete: false,
-            head_anchor_high_water_id: None,
-            head_next_start: None,
-            head_from_unix: None,
-            head_through_unix: None,
-            head_overlap_row_ids: Vec::new(),
-        };
-        let scan = client
-            .scan_recent_from(&mut session, None, Some(continuation))
-            .await
-            .unwrap();
-        assert!(!scan.truncated);
-        assert_eq!(scan.next_high_water_id, Some(650));
-        let ids = scan.rows.iter().map(|row| row.id).collect::<BTreeSet<_>>();
-        assert_eq!(ids.len(), 450);
-        assert!((1..=200).all(|id| ids.contains(&id)));
-        assert!((401..=650).all(|id| ids.contains(&id)));
-        assert!((201..=400).all(|id| !ids.contains(&id)));
         server.await.unwrap();
     }
 

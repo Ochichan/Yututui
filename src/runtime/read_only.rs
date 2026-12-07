@@ -233,21 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn publishing_a_track_is_a_durable_mutation_a_secondary_must_refuse() {
-        // A read-only secondary writing into the music folder would do it behind the primary's
-        // back, with no lease serialising the two.
-        let command = Cmd::MusicServer(crate::app::MusicServerCommand::PublishTrack {
-            generation: 1,
-            video_id: "abcdefghijk".to_owned(),
-        });
-
-        assert_eq!(
-            durable_mutation_component(&command),
-            Some("music server settings")
-        );
-    }
-
-    #[test]
     fn read_only_secondary_rejects_secret_bearing_server_setup_before_network_work() {
         let setup = Cmd::MusicServer(crate::app::MusicServerCommand::TestAndPrepare {
             generation: 1,

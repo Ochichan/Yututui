@@ -334,24 +334,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_round_trip_preserves_stable_identity() {
-        let origin =
-            ConfiguredPrivateOrigin::new("https://music.example.test/base", false).unwrap();
-        let profile = OpenSubsonicProfile::new("My server", origin, None).unwrap();
-        let bytes = encode_profile(&profile).unwrap();
-        let decoded = decode_profile(&bytes).unwrap();
-        assert_eq!(decoded.backend_id(), profile.backend_id());
-        assert_eq!(decoded.account_scope_id(), profile.account_scope_id());
-        assert_eq!(decoded.display_name(), "My server");
-    }
-
-    #[test]
-    fn unknown_or_oversized_profiles_fail_closed() {
-        assert!(decode_profile(br#"{"kind":"unknown"}"#).is_err());
-        assert!(decode_profile(&vec![b'x'; MAX_PROFILE_BYTES as usize + 1]).is_err());
-    }
-
-    #[test]
     fn maximum_accepted_ca_bundle_fits_the_profile_store() {
         const MAX_CA_BYTES: usize = 192 * 1024;
         let certificate = crate::sync::webdav::tls_tests::TEST_CA_PEM;

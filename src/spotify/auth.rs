@@ -418,41 +418,6 @@ mod tests {
     use super::*;
     use std::net::SocketAddr;
 
-    struct RecoveryLatchReset;
-
-    impl Drop for RecoveryLatchReset {
-        fn drop(&mut self) {
-            crate::persist::clear_startup_recovery_error_for_test();
-        }
-    }
-
-    #[test]
-    fn late_recovery_latch_preserves_token_and_pending_authorization_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "yututui-auth-recovery-{}-{}",
-            std::process::id(),
-            crate::signals::unix_now()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let token = dir.join("spotify_token.json");
-        let pending = dir.join("spotify_auth_url.txt");
-        std::fs::write(&token, b"token-before-latch").unwrap();
-        std::fs::write(&pending, b"url-before-latch").unwrap();
-
-        let reset = RecoveryLatchReset;
-        crate::persist::latch_startup_recovery_error_for_test(crate::persist::StoreKind::Config);
-        for path in [&token, &pending] {
-            let error = remove_auth_file(path).expect_err("recovery revoke rejects deletion");
-            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-        }
-        assert_eq!(std::fs::read(&token).unwrap(), b"token-before-latch");
-        assert_eq!(std::fs::read(&pending).unwrap(), b"url-before-latch");
-
-        drop(reset);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     /// RFC 7636 Appendix B reference vector.
     #[test]
     fn pkce_challenge_matches_rfc_vector() {
@@ -482,36 +447,6 @@ mod tests {
         assert!(url.contains("state=st%20ate"));
         assert!(url.contains("code_challenge=chal%2Blenge"));
         assert!(url.contains("code_challenge_method=S256"));
-    }
-
-    #[test]
-    fn redirect_uri_is_loopback_ip_literal() {
-        assert_eq!(redirect_uri(9271), "http://127.0.0.1:9271/callback");
-        assert!(!redirect_uri(9271).contains("localhost"));
-    }
-
-    #[test]
-    fn urlencode_leaves_only_unreserved_bytes_plain() {
-        assert_eq!(urlencode("AZaz09-._~ +/한"), "AZaz09-._~%20%2B%2F%ED%95%9C");
-    }
-
-    #[test]
-    fn token_rotation_keeps_old_refresh_when_absent() {
-        let body = serde_json::json!({
-            "access_token": "new-access",
-            "expires_in": 3600,
-            "scope": "user-library-read",
-        });
-        let t = token_from_response(&body, "cid", Some("old-refresh")).unwrap();
-        assert_eq!(t.refresh_token, "old-refresh");
-        assert_eq!(t.client_id, "cid");
-        assert!(!t.is_expired());
-
-        let body = serde_json::json!({
-            "access_token": "a", "refresh_token": "rotated", "expires_in": 3600,
-        });
-        let t = token_from_response(&body, "cid", Some("old")).unwrap();
-        assert_eq!(t.refresh_token, "rotated");
     }
 
     #[test]

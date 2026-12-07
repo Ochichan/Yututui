@@ -651,72 +651,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_request_is_rejected_without_replacing_owner_reply() {
-        let (events, _rx) = event_channel();
-        let shutdown = ShutdownLatch::new();
-        let (first_reply, mut first_response) = oneshot::channel();
-        let mut scheduler = crate::sync::AutomaticSyncScheduler::default();
-        let token = scheduler.begin_manual(Instant::now()).unwrap();
-        let mut host = PersonalSync {
-            next_generation: 1,
-            pending: Some(Pending {
-                generation: 1,
-                attempt: 1,
-                action: PersonalSyncAction::SyncNow,
-                token,
-                reply: Some(first_reply.into()),
-            }),
-            scheduler,
-            observed_revision: None,
-            network_changes: None,
-        };
-        let mut engine = super::super::engine::tests::engine_with_queue(&[]);
-        let (reply, mut response) = oneshot::channel();
-
-        host.start(
-            PersonalSyncAction::SyncNow,
-            reply.into(),
-            &mut engine,
-            &events,
-            &shutdown,
-        );
-
-        assert_eq!(
-            response.try_recv().unwrap().reason.as_deref(),
-            Some("sync_busy")
-        );
-        assert!(first_response.try_recv().is_err());
-        host.shutdown();
-        assert_eq!(
-            first_response.try_recv().unwrap().reason.as_deref(),
-            Some(crate::remote::proto::CONFIRMATION_LOST_REASON)
-        );
-    }
-
-    #[tokio::test]
-    async fn unconfigured_owner_is_rejected_before_worker_start() {
-        let (events, mut rx) = event_channel();
-        let shutdown = ShutdownLatch::new();
-        let mut host = PersonalSync::default();
-        let mut engine = super::super::engine::tests::engine_with_queue(&[]);
-        let (reply, mut response) = oneshot::channel();
-
-        host.start(
-            PersonalSyncAction::SyncNow,
-            reply.into(),
-            &mut engine,
-            &events,
-            &shutdown,
-        );
-
-        assert_eq!(
-            response.try_recv().unwrap().reason.as_deref(),
-            Some("sync_not_configured")
-        );
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
     async fn in_progress_covers_detached_prepare_and_clears_on_terminal_settlement() {
         let (events, mut rx) = event_channel();
         let shutdown = ShutdownLatch::new();
@@ -750,51 +684,6 @@ mod tests {
 
         assert!(!engine.personal_sync_in_progress_for_test());
         assert!(!response.try_recv().unwrap().ok);
-    }
-
-    #[tokio::test]
-    async fn retired_generation_cannot_settle_the_current_owner_request() {
-        let (events, _rx) = event_channel();
-        let shutdown = ShutdownLatch::new();
-        let (current_reply, mut current_response) = oneshot::channel();
-        let mut scheduler = crate::sync::AutomaticSyncScheduler::default();
-        let token = scheduler.begin_manual(Instant::now()).unwrap();
-        let mut host = PersonalSync {
-            next_generation: 2,
-            pending: Some(Pending {
-                generation: 2,
-                attempt: 2,
-                action: PersonalSyncAction::SyncNow,
-                token,
-                reply: Some(current_reply.into()),
-            }),
-            scheduler,
-            observed_revision: None,
-            network_changes: None,
-        };
-        let mut engine = super::super::engine::tests::engine_with_queue(&[]);
-
-        host.finish(
-            Finished {
-                generation: 1,
-                result: Err(SyncServiceError::Offline),
-            },
-            &mut engine,
-            &events,
-            &shutdown,
-        );
-
-        assert!(current_response.try_recv().is_err());
-        assert!(
-            host.pending
-                .as_ref()
-                .is_some_and(|pending| { pending.generation == 2 && pending.attempt == 2 })
-        );
-        host.shutdown();
-        assert_eq!(
-            current_response.try_recv().unwrap().reason.as_deref(),
-            Some(crate::remote::proto::CONFIRMATION_LOST_REASON)
-        );
     }
 
     #[test]

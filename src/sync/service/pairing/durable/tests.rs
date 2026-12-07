@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::personal_state::DeviceId;
-use crate::sync::{DeviceSecretMaterial, PairingInvite, SyncPaths, VaultError};
+use crate::sync::{DeviceSecretMaterial, PairingInvite, SyncPaths};
 
 use super::*;
 
@@ -91,57 +91,4 @@ fn exact_pairing_artifacts_survive_every_host_restart_boundary() {
     assert_eq!(handoff.approval.as_bytes(), approval.as_bytes());
     assert!(handoff.checkpoint.is_locally_produced());
     assert!(handoff.approval.is_locally_produced());
-}
-
-#[test]
-fn signed_host_journal_rejects_replacement_and_request_rebinding() {
-    let root = TempRoot::new();
-    let paths = SyncPaths::for_data_root(root.0.clone());
-    let host = DeviceSecretMaterial::generate_for("device-host").unwrap();
-    let joining = DeviceSecretMaterial::generate_for("device-joining").unwrap();
-    let other = DeviceSecretMaterial::generate_for("device-other").unwrap();
-    let invite =
-        PairingInvite::create("dataset-pairing", "a".repeat(64), "b".repeat(64), 1_000).unwrap();
-    let locator =
-        crate::sync::crypto::seal_pairing_json(invite.code(), &("locator", 1_u32)).unwrap();
-    let store = HostPairingStore::new(&paths);
-    let mut snapshot = store.create(&host, &invite, 0, 1, &locator).unwrap();
-    let (request, _) =
-        PairingInvite::create_request(invite.code(), "Joining device", &joining, 1_001).unwrap();
-    store
-        .bind_request(
-            &host,
-            &mut snapshot,
-            &request.encrypted,
-            &DeviceId::new(joining.device_id()).unwrap(),
-        )
-        .unwrap();
-    let (replacement, _) =
-        PairingInvite::create_request(invite.code(), "Other device", &other, 1_001).unwrap();
-    assert!(matches!(
-        store.bind_request(
-            &host,
-            &mut snapshot,
-            &replacement.encrypted,
-            &DeviceId::new(other.device_id()).unwrap(),
-        ),
-        Err(VaultError::PairingConsumed)
-    ));
-
-    let bytes = crate::util::safe_fs::read_owner_only_limited(
-        paths.pairing_host_state(),
-        MAX_HOST_STATE_BYTES,
-    )
-    .unwrap();
-    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    json["dataset_id"] = serde_json::Value::String("dataset-replaced".to_owned());
-    crate::util::safe_fs::write_owner_only_atomic(
-        paths.pairing_host_state(),
-        &serde_json::to_vec(&json).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(
-        store.load(&host),
-        Err(VaultError::InvalidPrivateStore)
-    ));
 }

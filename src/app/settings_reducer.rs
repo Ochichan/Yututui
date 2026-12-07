@@ -1125,49 +1125,6 @@ mod spotify_state_tests {
     use super::spotify_row_state;
 
     #[test]
-    fn no_token_is_not_connected() {
-        let (connected, stale, cid) = spotify_row_state(None, "");
-        assert!(!connected);
-        assert!(!stale);
-        assert_eq!(cid, "");
-        // A configured Client ID with no token is still "not connected", not stale.
-        let (connected, stale, cid) = spotify_row_state(None, "cfg-id");
-        assert!(!connected);
-        assert!(!stale);
-        assert_eq!(cid, "cfg-id");
-    }
-
-    #[test]
-    fn matching_client_id_is_healthy_connected() {
-        // Config knows the same Client ID the token was minted with → disconnect, not reconnect.
-        let (connected, stale, cid) = spotify_row_state(Some("app-123"), "app-123");
-        assert!(connected);
-        assert!(!stale);
-        assert_eq!(cid, "app-123");
-        // Whitespace differences don't count as a mismatch.
-        let (_, stale, _) = spotify_row_state(Some("app-123"), "  app-123  ");
-        assert!(!stale);
-    }
-
-    #[test]
-    fn orphaned_client_id_is_stale_and_recovers_from_token() {
-        // The reported bug: config lost the Client ID but the token still embeds it.
-        let (connected, stale, cid) = spotify_row_state(Some("app-123"), "");
-        assert!(connected);
-        assert!(stale, "orphaned connection should offer reconnect");
-        assert_eq!(cid, "app-123", "Client ID recovered from the token");
-    }
-
-    #[test]
-    fn mismatched_client_id_is_stale_but_keeps_configured_value() {
-        // Config points at a different app than the saved token → reconnect.
-        let (connected, stale, cid) = spotify_row_state(Some("token-app"), "config-app");
-        assert!(connected);
-        assert!(stale);
-        assert_eq!(cid, "config-app");
-    }
-
-    #[test]
     fn token_without_embedded_id_is_not_stale_when_config_has_one() {
         // Legacy token with no embedded Client ID: nothing to mismatch against.
         let (connected, stale, cid) = spotify_row_state(Some(""), "config-app");

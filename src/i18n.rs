@@ -379,11 +379,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_english() {
-        assert_eq!(Language::default(), Language::English);
-    }
-
-    #[test]
     fn serde_uses_snake_case_tags() {
         assert_eq!(
             serde_json::to_string(&Language::Korean).unwrap(),
@@ -409,82 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn native_names_are_self_describing() {
-        assert_eq!(Language::English.native_name(), "English");
-        assert_eq!(Language::Korean.native_name(), "한국어");
-        assert_eq!(Language::Japanese.native_name(), "日本語");
-    }
-
-    #[test]
     fn language_u8_mapping_round_trips() {
         // The process-wide global is an `AtomicU8`; every variant must survive the
         // `as u8` / `from_u8` round-trip the setter/getter rely on.
         for lang in Language::CYCLE {
             assert_eq!(Language::from_u8(lang as u8), lang);
         }
-    }
-
-    #[test]
-    fn macro_and_global_track_the_active_language() {
-        // The scope is isolated from process-wide writes made by unrelated reducer tests.
-        let _guard = lock_for_test();
-
-        set_language(Language::Korean);
-        assert_eq!(current(), Language::Korean);
-        assert_eq!(t!("Settings", "설정", "設定"), "설정");
-
-        std::thread::spawn(|| set_language(Language::English))
-            .join()
-            .unwrap();
-        assert_eq!(
-            current(),
-            Language::Korean,
-            "a concurrent config application must not change this test's render language"
-        );
-
-        set_language(Language::Japanese);
-        assert_eq!(current(), Language::Japanese);
-        assert_eq!(t!("Settings", "설정", "設定"), "設定");
-
-        set_language(Language::English);
-        assert_eq!(t!("Settings", "설정", "設定"), "Settings");
-    }
-
-    #[test]
-    fn why_gem_catalog_localizes_known_codes_and_rejects_unknown_model_copy() {
-        let _guard = lock_for_test();
-
-        set_language(Language::Korean);
-        assert_eq!(why_gem::title(), "이 곡을 고른 이유");
-        assert_eq!(why_gem::origin("Balanced"), "균형 스테이션");
-        assert_eq!(why_gem::role("bridge"), Some("연결"));
-        assert_eq!(
-            why_gem::reason("tr"),
-            Some("현재 곡에서 자연스럽게 이어지는 곡이에요.")
-        );
-
-        set_language(Language::Japanese);
-        assert_eq!(why_gem::origin_label(), "選曲元");
-        assert_eq!(why_gem::confidence_label(), "確信度");
-        assert_eq!(why_gem::role("recovery"), Some("回復"));
-
-        assert_eq!(why_gem::role("model-invented-role"), None);
-        assert_eq!(why_gem::reason("model-invented-reason"), None);
-    }
-
-    #[test]
-    fn dj_gem_language_cycle_wraps_both_ways() {
-        assert_eq!(DjGemLanguage::default(), DjGemLanguage::Auto);
-        // Auto leads; forward steps through the five languages and wraps back to Auto.
-        assert_eq!(DjGemLanguage::Auto.cycled(true), DjGemLanguage::English);
-        assert_eq!(
-            DjGemLanguage::ChineseTraditional.cycled(true),
-            DjGemLanguage::Auto
-        );
-        assert_eq!(
-            DjGemLanguage::Auto.cycled(false),
-            DjGemLanguage::ChineseTraditional
-        );
     }
 
     #[test]

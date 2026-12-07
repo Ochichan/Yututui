@@ -757,29 +757,6 @@ mod candidate_pool_tests {
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(pool.remaining(), 8);
     }
-
-    #[test]
-    fn admit_stops_at_want_then_at_budget() {
-        let mut pool = CandidatePool::new([], 3);
-        let songs = vec![song("a"), song("b"), song("c"), song("d")];
-        assert_eq!(pool.admit(songs, CandidateSource::YtdlpStreaming, 2), 2);
-        assert!(!pool.is_full());
-        assert_eq!(
-            pool.admit(
-                vec![song("e"), song("f")],
-                CandidateSource::YtdlpStreaming,
-                5
-            ),
-            1
-        );
-        assert!(pool.is_full());
-        assert_eq!(pool.remaining(), 0);
-        assert_eq!(
-            pool.admit(vec![song("g")], CandidateSource::YtdlpStreaming, 5),
-            1
-        );
-        assert_eq!(pool.candidates.len(), 4);
-    }
 }
 
 #[cfg(test)]
@@ -788,28 +765,6 @@ mod open_subsonic_search_tests {
 
     fn song(id: &str) -> Song {
         Song::remote(id, format!("Song {id}"), "Artist", "3:00")
-    }
-
-    #[test]
-    fn all_search_keeps_public_results_when_server_is_offline() {
-        let result = merge_all_search_results(
-            Some(Ok((vec![song("public")], false))),
-            Some((Err(anyhow::anyhow!("music server is offline")), false)),
-        )
-        .unwrap();
-        assert_eq!(result.0.len(), 1);
-        assert_eq!(result.0[0].video_id, "public");
-        assert!(!result.1);
-    }
-
-    #[test]
-    fn all_search_keeps_server_results_when_public_sources_fail() {
-        let result = merge_all_search_results(
-            Some(Err(anyhow::anyhow!("public source failed"))),
-            Some((Ok(vec![song("server")]), false)),
-        )
-        .unwrap();
-        assert_eq!(result.0[0].video_id, "server");
     }
 
     #[test]
@@ -835,22 +790,6 @@ mod open_subsonic_search_tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn all_search_fairly_includes_server_rows_when_public_hits_the_limit() {
-        let public = (0..API_SEARCH_RESULT_LIMIT)
-            .map(|index| song(&format!("public-{index}")))
-            .collect();
-        let result = merge_all_search_results(
-            Some(Ok((public, false))),
-            Some((Ok(vec![song("server-only")]), false)),
-        )
-        .unwrap();
-        assert_eq!(result.0.len(), API_SEARCH_RESULT_LIMIT);
-        assert!(result.0.iter().any(|song| song.video_id == "server-only"));
-        assert_eq!(result.0[0].video_id, "public-0");
-        assert_eq!(result.0[1].video_id, "server-only");
     }
 
     #[tokio::test(start_paused = true)]

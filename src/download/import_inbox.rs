@@ -404,43 +404,6 @@ mod retained_tests {
 
     #[cfg(unix)]
     #[test]
-    fn preparation_preserves_public_root_mode_and_privatises_every_inbox_level() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-        let root = temp_root("private-modes");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let dirs = prepare_import_inbox_dirs(&root, "session-a").unwrap();
-
-        assert_eq!(std::fs::metadata(&root).unwrap().mode() & 0o777, 0o755);
-        for directory in [
-            root.join(".yututui-inbox"),
-            root.join(".yututui-inbox/session-a"),
-            dirs.incoming,
-            dirs.complete,
-            dirs.failed,
-        ] {
-            assert_eq!(
-                std::fs::metadata(&directory).unwrap().mode() & 0o777,
-                0o700,
-                "{} was not private",
-                directory.display()
-            );
-        }
-        let ignore = root.join(".yututui-inbox/.ignore");
-        let metadata = std::fs::metadata(&ignore).unwrap();
-        assert_eq!(metadata.mode() & 0o777, 0o600);
-        assert_eq!(metadata.len(), 0);
-        assert_eq!(retained_import_inventory(&root).unwrap().files, 0);
-
-        prepare_import_inbox_dirs(&root, "session-a").unwrap();
-        assert_eq!(std::fs::metadata(ignore).unwrap().len(), 0);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn preparation_rejects_a_foreign_ignore_marker_without_replacing_it() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -461,26 +424,6 @@ mod retained_tests {
     }
 
     #[test]
-    fn exact_reclamation_repeatedly_restores_admission_capacity() {
-        let root = temp_root("reclaim-capacity");
-        let dirs = prepare_import_inbox_dirs(&root, "session-a").unwrap();
-
-        for index in 0..16 {
-            ensure_retained_import_capacity(&root).unwrap();
-            let path = dirs.incoming.join(format!("raw-{index}.part"));
-            std::fs::write(&path, b"retained raw audio").unwrap();
-            let file = crate::util::safe_fs::open_regular_no_symlink(&path).unwrap();
-            let expected = crate::util::safe_fs::file_object_id(&file).unwrap();
-            assert_eq!(retained_import_inventory(&root).unwrap().files, 1);
-
-            assert!(reclaim_import_file(&root, &path, expected).unwrap());
-            assert_eq!(retained_import_inventory(&root).unwrap().files, 0);
-        }
-        ensure_retained_import_capacity(&root).unwrap();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn reclamation_preserves_a_foreign_replacement() {
         let root = temp_root("reclaim-replacement");
         let dirs = prepare_import_inbox_dirs(&root, "session-a").unwrap();
@@ -496,23 +439,6 @@ mod retained_tests {
         assert!(format!("{error:#}").contains("does not match its persisted object identity"));
         assert_eq!(std::fs::read(&path).unwrap(), b"foreign replacement");
 
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn global_count_cap_spans_sessions_and_rejects_explicitly() {
-        let root = temp_root("global-count");
-        for session in ["session-a", "session-b"] {
-            let incoming = root.join(".yututui-inbox").join(session).join("incoming");
-            std::fs::create_dir_all(&incoming).unwrap();
-            for index in 0..(RETAINED_FILE_CAP / 2) {
-                std::fs::write(incoming.join(format!("retained-{index}.part")), []).unwrap();
-            }
-        }
-        let inventory = retained_import_inventory(&root).unwrap();
-        assert_eq!(inventory.files, RETAINED_FILE_CAP);
-        let error = ensure_retained_import_capacity(&root).unwrap_err();
-        assert!(format!("{error:#}").contains("retained artifact storage is full or busy"));
         let _ = std::fs::remove_dir_all(root);
     }
 

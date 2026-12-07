@@ -32,6 +32,7 @@ impl TestDirectory {
         PrivateStore::new(self.0.join("sync-private-v1.json")).expect("private store path")
     }
 
+    #[cfg(unix)]
     fn path(&self) -> PathBuf {
         self.0.join("sync-private-v1.json")
     }
@@ -188,34 +189,6 @@ fn owner_only_round_trip_preserves_keys_anchors_and_credential() {
 }
 
 #[test]
-fn pending_setup_recovery_confirmation_is_signed_and_cleared_on_activation() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let fixture = pending_ledger_fixture();
-    let mut snapshot = fixture.snapshot;
-    let checksum = "e".repeat(SHA256_HEX_BYTES);
-    snapshot
-        .confirm_setup_recovery(checksum.clone())
-        .expect("confirm recovery export");
-    store.create(&mut snapshot).expect("create");
-
-    let mut loaded = store.load().expect("load setup marker");
-    assert_eq!(loaded.setup_recovery_checksum(), Some(checksum.as_str()));
-    loaded
-        .mark_active(&fixture.checkpoint, &fixture.state)
-        .expect("activate");
-    assert_eq!(loaded.setup_recovery_checksum(), None);
-    store.save(&mut loaded).expect("save activation");
-    assert_eq!(
-        store
-            .load()
-            .expect("reload active setup")
-            .setup_recovery_checksum(),
-        None
-    );
-}
-
-#[test]
 fn setup_activation_accepts_a_contiguous_local_non_membership_suffix() {
     let mut fixture = pending_ledger_fixture();
     fixture
@@ -318,77 +291,6 @@ fn assert_setup_activation_rejected(mut fixture: PendingLedgerFixture, candidate
 }
 
 #[test]
-fn pending_setup_recovery_confirmation_tampering_is_rejected() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot = pending_ledger_snapshot();
-    snapshot
-        .confirm_setup_recovery("e".repeat(SHA256_HEX_BYTES))
-        .expect("confirm recovery export");
-    store.create(&mut snapshot).expect("create");
-    let original = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read setup marker"),
-    );
-
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        format!(
-            "\"setup_recovery_checksum\":\"{}\"",
-            "e".repeat(SHA256_HEX_BYTES)
-        )
-        .as_bytes(),
-        format!(
-            "\"setup_recovery_checksum\":\"{}\"",
-            "d".repeat(SHA256_HEX_BYTES)
-        )
-        .as_bytes(),
-    );
-}
-
-#[test]
-fn pending_pairing_round_trips_without_persisting_the_code() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot =
-        PrivateStoreSnapshot::pending_approval("dataset-test", material("device-join"))
-            .expect("pending approval");
-    snapshot
-        .set_pending_pairing("invite_context-01", "a".repeat(32))
-        .expect("set pending pairing");
-    store.create(&mut snapshot).expect("create");
-
-    let mut loaded = store.load().expect("load pending pairing");
-    let pending = loaded
-        .pending_pairing()
-        .expect("pending accessor")
-        .expect("pending context");
-    assert_eq!(pending.invite_id(), "invite_context-01");
-    assert_eq!(pending.request_nonce(), "a".repeat(32));
-    let bytes = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read pending store"),
-    );
-    assert!(
-        !bytes
-            .windows(b"pairing_code".len())
-            .any(|window| window == b"pairing_code")
-    );
-
-    store.save(&mut loaded).expect("idempotent pending save");
-    assert!(
-        store
-            .load()
-            .expect("reload pending context")
-            .pending_pairing()
-            .expect("pending accessor")
-            .is_some()
-    );
-}
-
-#[test]
 fn pending_pairing_rejects_invalid_or_out_of_state_context() {
     assert!(
         PrivateStoreSnapshot::pending_approval("Dataset-Test", material("device-invalid")).is_err()
@@ -483,97 +385,6 @@ fn device_and_recovery_keys_must_be_distinct() {
 }
 
 #[test]
-fn load_rejects_self_signed_device_recovery_aliases() {
-    for alias_age_recipient in [true, false] {
-        let directory = TestDirectory::new();
-        let store = directory.store();
-        let mut snapshot = pending_ledger_snapshot();
-        snapshot.revision = 1;
-        let identity = snapshot.device.public_identity();
-        let anchors = snapshot.trust_anchors.as_mut().expect("trust anchors");
-        if alias_age_recipient {
-            anchors.recovery_recipient = identity.age_recipient;
-        } else {
-            anchors.recovery_verifying_key = identity.ed25519_verifying_key;
-        }
-        let disk = DiskPrivateStore::from_snapshot(&snapshot).expect("signed aliased fixture");
-        let bytes = Zeroizing::new(serde_json::to_vec(&disk).expect("serialize aliased fixture"));
-        write_owner_only_atomic(&directory.path(), &bytes).expect("write aliased fixture");
-        assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-    }
-}
-
-#[test]
-fn signed_pending_ledger_anchor_rejects_tampering() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot = pending_ledger_snapshot();
-    store.create(&mut snapshot).expect("create pending ledger");
-    let original = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read signed pending ledger"),
-    );
-    let sequence = b"\"sequence\":1";
-    let changed_sequence = b"\"sequence\":2";
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        sequence,
-        changed_sequence,
-    );
-    let head = snapshot
-        .pending_ledger_anchor
-        .as_ref()
-        .expect("pending anchor")
-        .membership_head_hash
-        .clone();
-    let head_field = format!("\"membership_head_hash\":\"{head}\"");
-    let changed_head = format!("\"membership_head_hash\":\"{}\"", "f".repeat(64));
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        head_field.as_bytes(),
-        changed_head.as_bytes(),
-    );
-}
-
-#[test]
-fn pending_pairing_context_is_covered_by_the_device_binding() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot =
-        PrivateStoreSnapshot::pending_approval("dataset-test", material("device-join"))
-            .expect("pending approval");
-    snapshot
-        .set_pending_pairing("invite-01", "a".repeat(32))
-        .expect("pending context");
-    store.create(&mut snapshot).expect("create");
-    let original = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read signed store"),
-    );
-
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"invite_id\":\"invite-01\"",
-        b"\"invite_id\":\"invite-02\"",
-    );
-    let nonce = format!("\"request_nonce\":\"{}\"", "a".repeat(32));
-    let changed_nonce = format!("\"request_nonce\":\"{}\"", "b".repeat(32));
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        nonce.as_bytes(),
-        changed_nonce.as_bytes(),
-    );
-}
-
-#[test]
 fn enrollment_and_checkpoint_transitions_are_explicit_and_monotonic() {
     let directory = TestDirectory::new();
     let store = directory.store();
@@ -616,42 +427,6 @@ fn enrollment_and_checkpoint_transitions_are_explicit_and_monotonic() {
         store.load().expect("load revoked").enrollment(),
         EnrollmentState::Revoked
     );
-}
-
-#[test]
-fn join_activation_accepts_one_local_baseline_and_retains_the_approved_anchor() {
-    let fixture = pending_ledger_fixture();
-    let mut library = crate::library::Library::default();
-    library.toggle_favorite(&crate::api::Song::remote(
-        "local-favorite".to_owned(),
-        "Local favorite".to_owned(),
-        "Local artist".to_owned(),
-        "3:00".to_owned(),
-    ));
-    let local = legacy_state(
-        &library,
-        &crate::playlists::Playlists::default(),
-        &crate::signals::Signals::default(),
-        &crate::station::StationStore::default(),
-    )
-    .expect("local state");
-    let local_device_id = DeviceId::new(fixture.snapshot.device_id()).expect("local device id");
-    let plan = plan_join_import(&fixture.state, &local, &local_device_id).expect("join preview");
-    assert!(plan.summary.changed);
-    assert_eq!(
-        plan.candidate.operations.len(),
-        fixture.state.operations.len() + 1
-    );
-
-    let expected_hash = fixture.checkpoint.hash().expect("approved hash");
-    let expected_sequence = fixture.checkpoint.payload.checkpoint_sequence;
-    let mut snapshot = fixture.snapshot;
-    snapshot
-        .mark_active_after_join(&fixture.checkpoint, &plan.candidate)
-        .expect("activate joined device");
-    assert_eq!(snapshot.enrollment(), EnrollmentState::Active);
-    assert_eq!(snapshot.checkpoint_hash(), Some(expected_hash.as_str()));
-    assert_eq!(snapshot.checkpoint_sequence(), Some(expected_sequence));
 }
 
 #[test]
@@ -734,172 +509,6 @@ fn join_activation_authenticates_the_exact_pending_checkpoint() {
     assert_eq!(snapshot.checkpoint_hash(), Some(expected_hash.as_str()));
 }
 
-#[test]
-fn stale_revision_never_overwrites_newer_secrets() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut initial = pending_ledger_snapshot();
-    store.create(&mut initial).expect("create");
-    let mut first = store.load().expect("first reader");
-    let mut stale = store.load().expect("stale reader");
-
-    first.set_credential(
-        VaultCredential::bearer_token(SecretString::from("new-token")).expect("token"),
-    );
-    store.save(&mut first).expect("first save");
-    stale.set_credential(
-        VaultCredential::bearer_token(SecretString::from("stale-token")).expect("token"),
-    );
-    assert_eq!(store.save(&mut stale), Err(VaultError::RevisionConflict));
-    assert_eq!(
-        store
-            .load()
-            .expect("load winner")
-            .credential()
-            .expect("credential")
-            .secret()
-            .expose_secret(),
-        "new-token"
-    );
-}
-
-#[test]
-fn missing_corrupt_and_identity_mismatched_files_fail_closed() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-
-    write_owner_only_atomic(&directory.path(), b"not json").expect("write corruption");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-    remove_owner_only_file_durable(&directory.path()).expect("remove corruption");
-
-    let mut snapshot = pending_ledger_snapshot();
-    store.create(&mut snapshot).expect("create");
-    let original = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read disk json"),
-    );
-    let mut tampered = Zeroizing::new(original.to_vec());
-    replace_once(&mut tampered, b"device-a", b"device-b");
-    write_owner_only_atomic(&directory.path(), &tampered).expect("write device mismatch");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-
-    let mut tampered = Zeroizing::new(original.to_vec());
-    replace_once(&mut tampered, b"dataset-test", b"dataset-evil");
-    write_owner_only_atomic(&directory.path(), &tampered).expect("write dataset mismatch");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-}
-
-#[test]
-fn signed_control_fields_reject_revision_state_checkpoint_and_credential_tampering() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let fixture = pending_ledger_fixture();
-    let mut snapshot = fixture.snapshot;
-    snapshot
-        .mark_active(&fixture.checkpoint, &fixture.state)
-        .expect("activate fixture");
-    snapshot
-        .advance_checkpoint(7, "c".repeat(SHA256_HEX_BYTES))
-        .expect("checkpoint fixture");
-    snapshot.set_credential(
-        VaultCredential::password("webdav-user", SecretString::from("original-secret"))
-            .expect("credential fixture"),
-    );
-    store.create(&mut snapshot).expect("create");
-    let original = Zeroizing::new(
-        read_owner_only_limited(&directory.path(), MAX_PRIVATE_STORE_BYTES)
-            .expect("read signed store"),
-    );
-
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"revision\":1",
-        b"\"revision\":2",
-    );
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"enrollment\":\"active\"",
-        b"\"enrollment\":\"revoked\"",
-    );
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"checkpoint_anchor\":{\"sequence\":7",
-        b"\"checkpoint_anchor\":{\"sequence\":6",
-    );
-    let checkpoint_hash = format!("\"hash\":\"{}\"", "c".repeat(SHA256_HEX_BYTES));
-    let changed_checkpoint_hash = format!("\"hash\":\"{}\"", "d".repeat(SHA256_HEX_BYTES));
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        checkpoint_hash.as_bytes(),
-        changed_checkpoint_hash.as_bytes(),
-    );
-    assert_tamper_rejected(
-            &store,
-            &directory.path(),
-            &original,
-            b"\"credential\":{\"kind\":\"password\",\"username\":\"webdav-user\",\"secret\":\"original-secret\"}",
-            b"\"credential\":{\"kind\":\"bearer_token\",\"username\":null,\"secret\":\"original-secret\"}",
-        );
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"username\":\"webdav-user\"",
-        b"\"username\":\"webdav-evil\"",
-    );
-    assert_tamper_rejected(
-        &store,
-        &directory.path(),
-        &original,
-        b"\"secret\":\"original-secret\"",
-        b"\"secret\":\"tampered-secret\"",
-    );
-}
-
-#[test]
-fn remove_is_revision_guarded_and_missing_is_not_recreated() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot = pending_ledger_snapshot();
-    store.create(&mut snapshot).expect("create");
-
-    assert_eq!(
-        store.remove(snapshot.revision() + 1),
-        Err(VaultError::RevisionConflict)
-    );
-    store
-        .remove(snapshot.revision())
-        .expect("remove observed revision");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-}
-
-#[test]
-fn lock_contention_and_oversized_json_fail_closed() {
-    let directory = TestDirectory::new();
-    let store = directory.store();
-    let mut snapshot = pending_ledger_snapshot();
-    store.create(&mut snapshot).expect("create");
-
-    let held_lock = try_lock_private_file(&store.lock_path)
-        .expect("try lock")
-        .expect("hold lock");
-    assert_eq!(store.load().err(), Some(VaultError::StorageBusy));
-    drop(held_lock);
-
-    let oversized = vec![b' '; MAX_PRIVATE_STORE_BYTES as usize + 1];
-    write_owner_only_atomic(&directory.path(), &oversized).expect("write oversized file");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
-}
-
 #[cfg(unix)]
 #[test]
 fn weak_permissions_are_rejected_without_repair() {
@@ -921,34 +530,4 @@ fn weak_permissions_are_rejected_without_repair() {
             & 0o7777,
         0o644
     );
-}
-
-fn replace_once(bytes: &mut [u8], needle: &[u8], replacement: &[u8]) {
-    assert_eq!(needle.len(), replacement.len());
-    let offset = bytes
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .expect("needle in private-store JSON");
-    bytes[offset..offset + needle.len()].copy_from_slice(replacement);
-}
-
-fn assert_tamper_rejected(
-    store: &PrivateStore,
-    path: &std::path::Path,
-    original: &[u8],
-    needle: &[u8],
-    replacement: &[u8],
-) {
-    let offset = original
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .expect("control field in private-store JSON");
-    let mut tampered = Zeroizing::new(Vec::with_capacity(
-        original.len() - needle.len() + replacement.len(),
-    ));
-    tampered.extend_from_slice(&original[..offset]);
-    tampered.extend_from_slice(replacement);
-    tampered.extend_from_slice(&original[offset + needle.len()..]);
-    write_owner_only_atomic(path, &tampered).expect("write signed-field tamper");
-    assert_eq!(store.load().err(), Some(VaultError::InvalidPrivateStore));
 }

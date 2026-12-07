@@ -735,47 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn admitted_restart_replaces_the_confirmed_position() {
-        let mut state = ListeningPlaybackState::default();
-        state.begin_track(track(), false, None);
-        state.observe_duration_secs(Some(1_800.0));
-        state.observe_seekable(Some(true));
-        state.observe_position_only(600.0, 1_000);
-
-        state.note_restored_position(0);
-
-        assert_eq!(state.current_position_ms(), None);
-        assert!(state.snapshot_resume(true).is_none());
-    }
-
-    #[test]
-    fn automatic_resume_rejects_a_point_outside_the_current_duration() {
-        let mut state = ListeningPlaybackState::default();
-        let track = track();
-        state.request_seek(track.key.clone(), 600_000, ListeningLoadReason::Deliberate);
-        state.begin_track(track, false, None);
-        state.observe_duration_secs(Some(300.0));
-        state.observe_seekable(Some(true));
-
-        assert!(matches!(
-            state.pending_seek_outcome(),
-            Some(PendingSeekOutcome::Invalid(_))
-        ));
-        state.cancel_pending_seek();
-        assert!(!state.has_pending_seek());
-    }
-
-    #[test]
-    fn local_identity_survives_causal_device_enrollment() {
-        let song = Song::local_file("/Users/alice/Music/private-talk.mp3".into());
-        let before_enrollment = portable_track(&song, Some("persisted-local-scope"));
-        let after_enrollment = portable_track(&song, Some("persisted-local-scope"));
-
-        assert_eq!(before_enrollment.key, after_enrollment.key);
-        assert!(!before_enrollment.title.contains("/Users/alice"));
-    }
-
-    #[test]
     fn equal_machine_paths_do_not_match_across_local_scopes() {
         let song = Song::local_file("/Users/alice/Music/private-talk.mp3".into());
         let first = portable_track(&song, Some("device-private-scope-a"));

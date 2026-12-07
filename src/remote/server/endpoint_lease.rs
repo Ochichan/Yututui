@@ -98,7 +98,7 @@ impl EndpointLease {
     }
 
     /// Complete the post-spawn publication phase and honor an accept failure that raced it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn finish_publication(&self, advertisement: Option<PublishedInstance>) {
         let cleanup = {
             let mut state = self.lock_state();

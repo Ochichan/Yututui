@@ -87,32 +87,12 @@ impl LocalImportFilesFingerprintCache {
     }
 
     #[cfg(test)]
-    pub(in crate::app) fn reset_probe(&mut self) {
-        self.probe = LocalImportFingerprintProbe::default();
-    }
-
-    #[cfg(test)]
-    pub(in crate::app) fn probe(&self) -> LocalImportFingerprintProbe {
-        self.probe
-    }
-
-    #[cfg(test)]
     pub(in crate::app) fn fail_next_transfers_read_dir_for_test(
         &mut self,
         kind: std::io::ErrorKind,
     ) {
         self.transfers.membership_valid = false;
         self.transfers.next_read_dir_error = Some(kind);
-    }
-
-    #[cfg(test)]
-    pub(in crate::app) fn retained_path_count_for_test(&self) -> usize {
-        self.transfers.retained_paths.len() + self.sessions.retained_paths.len()
-    }
-
-    #[cfg(test)]
-    pub(in crate::app) fn retained_path_capacity_for_test(&self) -> usize {
-        self.transfers.retained_paths.capacity() + self.sessions.retained_paths.capacity()
     }
 }
 
@@ -249,23 +229,6 @@ pub(super) fn local_import_files_fingerprint(
             && sessions_fingerprint.reliable
             && !global_overflow,
     }
-}
-
-#[cfg(test)]
-pub(in crate::app) fn local_import_files_fingerprint_for_test(
-    cache: &mut LocalImportFilesFingerprintCache,
-) -> (u64, bool) {
-    let fingerprint = local_import_files_fingerprint(cache);
-    (fingerprint.digest, fingerprint.reliable)
-}
-
-#[cfg(test)]
-pub(in crate::app) fn stable_import_cache_key_for_test(
-    before: Option<(u64, bool)>,
-    after: Option<(u64, bool)>,
-) -> Option<Option<u64>> {
-    let fingerprint = |(digest, reliable)| LocalImportFilesFingerprint { digest, reliable };
-    stable_import_cache_key(before.map(fingerprint), after.map(fingerprint))
 }
 
 fn fingerprint_import_directory(
