@@ -41,6 +41,10 @@ fn status_never_contains_origin_or_credentials() {
     assert!(!rendered.contains("sentinel-secret"));
 }
 
+fn alice_password() -> ServerCredential {
+    ServerCredential::password("alice", SecretString::from("server-password".to_owned())).unwrap()
+}
+
 fn playlist_summary_for_access(
     owner: Option<&str>,
     owner_evidence: Option<&str>,
@@ -70,9 +74,7 @@ fn empty_playlist_bridge_state() -> OpenSubsonicBridgeState {
 
 #[test]
 fn actor_exposes_server_access_only_for_exact_credential_owner() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut page = ServerLibraryPage {
         section: ServerLibrarySection::Playlists,
         rows: vec![
@@ -152,9 +154,7 @@ fn actor_exposes_server_access_only_for_exact_credential_owner() {
 
 #[test]
 fn actor_applies_the_same_access_rule_to_playlist_detail() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut detail = ServerLibraryDetail::PlaylistEntries(crate::open_subsonic::ServerPlaylist {
         summary: playlist_summary_for_access(Some("alice"), Some("alice"), Some(false)),
         entries: Vec::new(),
@@ -174,9 +174,7 @@ fn actor_applies_the_same_access_rule_to_playlist_detail() {
 
 #[test]
 fn actor_marks_linked_rows_and_surfaces_missing_server_recovery_rows() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut bridge_state = empty_playlist_bridge_state();
     bridge_state
         .upsert_playlist_link(PlaylistLink {
@@ -222,9 +220,7 @@ fn actor_marks_linked_rows_and_surfaces_missing_server_recovery_rows() {
 
 #[test]
 fn actor_keeps_server_missing_recovery_action_when_content_also_needs_attention() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut bridge_state = empty_playlist_bridge_state();
     bridge_state
         .upsert_playlist_link(PlaylistLink {
@@ -265,9 +261,7 @@ fn actor_keeps_server_missing_recovery_action_when_content_also_needs_attention(
 
 #[test]
 fn actor_surfaces_a_dormant_projection_as_link_attention() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut bridge_state = empty_playlist_bridge_state();
     let local_playlist_id = crate::personal_state::PlaylistId::new("local").unwrap();
     bridge_state
@@ -321,9 +315,7 @@ fn actor_surfaces_a_dormant_projection_as_link_attention() {
 
 #[test]
 fn actor_surfaces_current_and_durable_playlist_access_attention() {
-    let password =
-        ServerCredential::password("alice", SecretString::from("server-password".to_owned()))
-            .unwrap();
+    let password = alice_password();
     let mut bridge_state = empty_playlist_bridge_state();
     let local_playlist_id = crate::personal_state::PlaylistId::new("local").unwrap();
     let mut link = PlaylistLink {

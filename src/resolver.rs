@@ -1125,7 +1125,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_uses_fake_ytdlp_stdout() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let fake = write_executable(
             &dir,
             "yt-dlp",
@@ -1149,7 +1148,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_passes_cookie_file_to_ytdlp() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("args.txt");
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
@@ -1187,7 +1185,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_falls_back_to_audio_containing_format() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("args.txt");
         let fake = write_executable(
             &dir,
@@ -1218,7 +1215,6 @@ mod tests {
     #[tokio::test]
     async fn cookie_resolve_skips_exclusive_bestaudio_and_excludes_tv_clients() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("args.txt");
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
@@ -1260,7 +1256,6 @@ mod tests {
     #[tokio::test]
     async fn cookie_resolve_retries_fallback_without_pinned_clients() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("args.txt");
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
@@ -1301,7 +1296,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_rejects_non_http_scheme() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         // A broken/hostile yt-dlp emitting a local path or file: URL must not reach mpv.
         let fake = write_executable(
             &dir,
@@ -1318,7 +1312,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_flags_rejected_cookies_even_when_it_resolves() {
         let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
         let cookies = dir.join("cookies.txt");
         fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
         let fake = write_executable(
@@ -1372,9 +1365,11 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             "yututui-resolver-test-{}-{nanos}-{seq}",
             std::process::id()
-        ))
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

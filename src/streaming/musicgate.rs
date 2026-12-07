@@ -361,18 +361,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_reaction_video() {
-        assert_eq!(
-            non_music_reason("Artist - Song (Reaction)", "Reactor"),
-            Some("reaction video")
-        );
-        assert_eq!(
-            non_music_reason("My reaction to this", "X"),
-            Some("reaction video")
-        );
-    }
-
-    #[test]
     fn word_boundary_passes_chain_reaction() {
         // "Chain Reaction" contains the substring "reaction" but is a real song — must pass.
         assert_eq!(non_music_reason("Chain Reaction", "Diana Ross"), None);
@@ -381,37 +369,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_podcast_in_title_and_channel() {
-        assert_eq!(
-            non_music_reason("The Joe Show Podcast #12", "Some Channel"),
-            Some("podcast")
-        );
-        assert_eq!(
-            non_music_reason("Episode 5", "The Music Podcast"),
-            Some("podcast channel")
-        );
-    }
-
-    #[test]
-    fn rejects_tutorial_interview_vlog() {
-        assert_eq!(
-            non_music_reason("Guitar Tutorial for Beginners", "X"),
-            Some("tutorial")
-        );
-        assert_eq!(non_music_reason("How to play piano", "X"), Some("tutorial"));
-        assert_eq!(
-            non_music_reason("Exclusive Interview", "X"),
-            Some("interview")
-        );
-        assert_eq!(non_music_reason("Tour Vlog day 3", "X"), Some("vlog"));
-    }
-
-    #[test]
-    fn rejects_shorts() {
-        assert_eq!(
-            non_music_reason("Cool dance #shorts", "X"),
-            Some("youtube shorts")
-        );
+    fn rejects_non_music_keyword_hits() {
+        let cases = [
+            ("Artist - Song (Reaction)", "Reactor", "reaction video"),
+            ("My reaction to this", "X", "reaction video"),
+            ("The Joe Show Podcast #12", "Some Channel", "podcast"),
+            ("Episode 5", "The Music Podcast", "podcast channel"),
+            ("Guitar Tutorial for Beginners", "X", "tutorial"),
+            ("How to play piano", "X", "tutorial"),
+            ("Exclusive Interview", "X", "interview"),
+            ("Tour Vlog day 3", "X", "vlog"),
+            ("Cool dance #shorts", "X", "youtube shorts"),
+        ];
+        for (title, channel, want) in cases {
+            assert_eq!(
+                non_music_reason(title, channel),
+                Some(want),
+                "{title:?} / {channel:?}"
+            );
+        }
     }
 
     #[test]

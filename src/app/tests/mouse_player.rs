@@ -459,53 +459,43 @@ fn esc_closes_mouse_help_overlay() {
 }
 
 #[test]
-fn click_closes_help_overlay_before_buttons() {
-    let mut app = app_playing(1, 0);
-    app.overlays.help_visible = true;
-    app.playback.volume = 40;
-    app.register_mouse_button(
-        Rect {
-            x: 0,
-            y: 1,
-            width: 8,
-            height: 1,
-        },
-        MouseTarget::Player(Action::VolUp),
-    );
-    assert!(
-        app.update(Msg::MouseClick {
-            col: 3,
-            row: 1,
-            multi: false
-        })
-        .is_empty()
-    );
-    assert!(!app.overlays.help_visible);
-    assert_eq!(app.playback.volume, 40);
-}
-
-#[test]
-fn click_closes_mouse_help_overlay_before_buttons() {
-    let mut app = app_playing(1, 0);
-    app.overlays.mouse_help_visible = true;
-    app.playback.volume = 40;
-    app.register_mouse_button(
-        Rect {
-            x: 0,
-            y: 1,
-            width: 8,
-            height: 1,
-        },
-        MouseTarget::Player(Action::VolUp),
-    );
-    assert!(
-        app.update(Msg::MouseClick {
-            col: 3,
-            row: 1,
-            multi: false
-        })
-        .is_empty()
-    );
-    assert!(!app.overlays.mouse_help_visible);
-    assert_eq!(app.playback.volume, 40);
+fn click_closes_help_overlays_before_buttons() {
+    type Overlay = (&'static str, fn(&mut App), fn(&App) -> bool);
+    let cases: [Overlay; 2] = [
+        (
+            "click_closes_help_overlay_before_buttons",
+            |app| app.overlays.help_visible = true,
+            |app| app.overlays.help_visible,
+        ),
+        (
+            "click_closes_mouse_help_overlay_before_buttons",
+            |app| app.overlays.mouse_help_visible = true,
+            |app| app.overlays.mouse_help_visible,
+        ),
+    ];
+    for (label, open, is_open) in cases {
+        let mut app = app_playing(1, 0);
+        open(&mut app);
+        app.playback.volume = 40;
+        app.register_mouse_button(
+            Rect {
+                x: 0,
+                y: 1,
+                width: 8,
+                height: 1,
+            },
+            MouseTarget::Player(Action::VolUp),
+        );
+        assert!(
+            app.update(Msg::MouseClick {
+                col: 3,
+                row: 1,
+                multi: false
+            })
+            .is_empty(),
+            "{label}"
+        );
+        assert!(!is_open(&app), "{label}");
+        assert_eq!(app.playback.volume, 40, "{label}");
+    }
 }

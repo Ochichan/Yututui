@@ -90,6 +90,13 @@ fn open_and_install_corpus(app: &mut App) -> Arc<LocalFindCorpus> {
     corpus
 }
 
+fn find_app_in_scope(scope: LocalFindScope) -> App {
+    let mut app = local_app_before_find();
+    open_and_install_corpus(&mut app);
+    app.local_mode.find.scope = scope;
+    app
+}
+
 fn evaluate_command(
     commands: &[Cmd],
 ) -> (
@@ -432,9 +439,7 @@ fn clearing_a_live_query_cancels_its_obsolete_worker() {
 
 #[test]
 fn enter_drills_into_collections_but_activates_tracks() {
-    let mut collection_app = local_app_before_find();
-    open_and_install_corpus(&mut collection_app);
-    collection_app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut collection_app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut collection_app, "Aurora");
     collection_app.local_mode.find.focus = LocalFindFocus::Results;
 
@@ -454,9 +459,7 @@ fn enter_drills_into_collections_but_activates_tracks() {
     );
     assert_eq!(collection_app.mode, Mode::Search);
 
-    let mut track_app = local_app_before_find();
-    open_and_install_corpus(&mut track_app);
-    track_app.local_mode.find.scope = LocalFindScope::Tracks;
+    let mut track_app = find_app_in_scope(LocalFindScope::Tracks);
     submit_and_apply(&mut track_app, "t:\"Palette Jam\"");
     track_app.local_mode.find.focus = LocalFindFocus::Results;
 
@@ -481,9 +484,7 @@ fn enter_drills_into_collections_but_activates_tracks() {
 
 #[test]
 fn escape_unwinds_drill_then_query_then_find_while_q_exits_directly() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.update(Msg::Key(key(KeyCode::Enter)));
@@ -559,9 +560,7 @@ fn reopening_find_in_the_same_local_session_preserves_find_scroll() {
 
 #[test]
 fn local_navigation_round_trip_preserves_query_scope_drill_cursor_and_scroll() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.update(Msg::Key(key(KeyCode::Enter)));
@@ -583,9 +582,7 @@ fn local_navigation_round_trip_preserves_query_scope_drill_cursor_and_scroll() {
 
 #[test]
 fn stale_generation_stamped_mouse_row_cannot_redirect_selection() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Tracks;
+    let mut app = find_app_in_scope(LocalFindScope::Tracks);
     let first = submit_and_apply(&mut app, "al:Aurora");
     let second = submit_and_apply(&mut app, "al:Aurora");
     assert_eq!(first.total_hits, 2);
@@ -613,9 +610,7 @@ fn stale_generation_stamped_mouse_row_cannot_redirect_selection() {
 
 #[test]
 fn grouped_result_row_stamp_cannot_redirect_a_new_drill_view() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     let grouped_stamp = app.local_find_pointer_stamp();
@@ -640,9 +635,7 @@ fn grouped_result_row_stamp_cannot_redirect_a_new_drill_view() {
 
 #[test]
 fn result_refresh_retains_selected_stable_id_and_stale_generation_cannot_move_it() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Tracks;
+    let mut app = find_app_in_scope(LocalFindScope::Tracks);
     let first = submit_and_apply(&mut app, "IU");
     assert_eq!(first.total_hits, 2);
     app.local_mode.find.selected = 1;
@@ -1049,9 +1042,7 @@ fn active_find_proactively_rebuilds_for_playlist_and_option_revisions() {
 
 #[test]
 fn source_refresh_keeps_a_live_drill_and_selected_track_when_still_resolvable() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.update(Msg::Key(key(KeyCode::Enter)));
@@ -1130,9 +1121,7 @@ fn scan_requested_during_index_load_is_serialized_and_failure_is_retained() {
 
 #[test]
 fn over_capacity_bulk_requires_confirmation_and_never_partially_mutates_early() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.queue.set(songs(Queue::max_len() - 1), 0);
@@ -1172,9 +1161,7 @@ fn over_capacity_bulk_requires_confirmation_and_never_partially_mutates_early() 
 
 #[test]
 fn bulk_confirmation_rechecks_queue_capacity_and_requires_unchanged_second_confirm() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.queue.set(songs(Queue::max_len() - 1), 0);
@@ -1212,9 +1199,7 @@ fn bulk_confirmation_rechecks_queue_capacity_and_requires_unchanged_second_confi
 
 #[test]
 fn bulk_confirmation_rejects_changed_result_generation_without_mutation() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.queue.set(songs(Queue::max_len() - 1), 0);
@@ -1233,9 +1218,7 @@ fn bulk_confirmation_rejects_changed_result_generation_without_mutation() {
 
 #[test]
 fn local_find_modals_capture_right_click_and_wheel_before_the_result_list() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Tracks;
+    let mut app = find_app_in_scope(LocalFindScope::Tracks);
     submit_and_apply(&mut app, "IU");
     app.local_mode.find.focus = LocalFindFocus::Results;
     app.register_mouse_button(
@@ -1281,9 +1264,7 @@ fn local_find_modals_capture_right_click_and_wheel_before_the_result_list() {
 
 #[test]
 fn local_find_context_menu_uses_stable_identity_and_supports_keyboard_fallback() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Tracks;
+    let mut app = find_app_in_scope(LocalFindScope::Tracks);
     submit_and_apply(&mut app, "Palette");
     app.local_mode.find.focus = LocalFindFocus::Results;
     render_app(&app);
@@ -1344,9 +1325,7 @@ fn local_find_context_menu_uses_stable_identity_and_supports_keyboard_fallback()
 
 #[test]
 fn local_find_collection_context_activate_drills_play_now_loads_and_command_is_activate_only() {
-    let mut app = local_app_before_find();
-    open_and_install_corpus(&mut app);
-    app.local_mode.find.scope = LocalFindScope::Albums;
+    let mut app = find_app_in_scope(LocalFindScope::Albums);
     submit_and_apply(&mut app, "Aurora");
     app.local_mode.find.focus = LocalFindFocus::Results;
     render_app(&app);

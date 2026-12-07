@@ -365,41 +365,35 @@ async fn old_v8_owner_without_retained_outcome_capability_is_not_retried() {
 }
 
 #[tokio::test]
-async fn quiescing_owner_rejection_does_not_overwrite_ambiguous_mutation() {
-    let endpoint = test_endpoint("retry-quiescing-owner");
-    let listener = bind_test_listener(&endpoint);
-    let server = tokio::spawn(serve_eof_then_fresh_response(
-        listener,
-        RemoteResponse::err("shutting_down"),
-    ));
+async fn fresh_rejection_does_not_overwrite_ambiguous_mutation() {
+    for (label, endpoint_name, reason) in [
+        (
+            "quiescing_owner_rejection_does_not_overwrite_ambiguous_mutation",
+            "retry-quiescing-owner",
+            "shutting_down",
+        ),
+        (
+            "successor_bad_token_rejection_does_not_overwrite_ambiguous_mutation",
+            "retry-successor-bad-token",
+            "bad_token",
+        ),
+    ] {
+        let endpoint = test_endpoint(endpoint_name);
+        let listener = bind_test_listener(&endpoint);
+        let server = tokio::spawn(serve_eof_then_fresh_response(
+            listener,
+            RemoteResponse::err(reason),
+        ));
 
-    let err = send_to_instance(test_instance(endpoint.clone()), RemoteCommand::TogglePause)
-        .await
-        .unwrap_err();
-    let request_ids = server.await.unwrap();
-    let _ = std::fs::remove_file(endpoint);
+        let err = send_to_instance(test_instance(endpoint.clone()), RemoteCommand::TogglePause)
+            .await
+            .unwrap_err();
+        let request_ids = server.await.unwrap();
+        let _ = std::fs::remove_file(endpoint);
 
-    assert_eq!(err, ClientError::ConfirmationLost);
-    assert_eq!(request_ids[0], request_ids[1]);
-}
-
-#[tokio::test]
-async fn successor_bad_token_rejection_does_not_overwrite_ambiguous_mutation() {
-    let endpoint = test_endpoint("retry-successor-bad-token");
-    let listener = bind_test_listener(&endpoint);
-    let server = tokio::spawn(serve_eof_then_fresh_response(
-        listener,
-        RemoteResponse::err("bad_token"),
-    ));
-
-    let err = send_to_instance(test_instance(endpoint.clone()), RemoteCommand::TogglePause)
-        .await
-        .unwrap_err();
-    let request_ids = server.await.unwrap();
-    let _ = std::fs::remove_file(endpoint);
-
-    assert_eq!(err, ClientError::ConfirmationLost);
-    assert_eq!(request_ids[0], request_ids[1]);
+        assert_eq!(err, ClientError::ConfirmationLost, "{label}");
+        assert_eq!(request_ids[0], request_ids[1], "{label}");
+    }
 }
 
 #[tokio::test]

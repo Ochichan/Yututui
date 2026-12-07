@@ -435,6 +435,19 @@ fn synchronize(
     synchronize_result(transport, fixture, device_index, state, checkpoint_anchor).unwrap()
 }
 
+fn bootstrapped(device_count: usize) -> (Fixture, MemoryTransport, ManualSyncCandidate) {
+    let fixture = fixture(device_count);
+    let transport = MemoryTransport::new();
+    let bootstrap = synchronize(
+        &transport,
+        &fixture,
+        0,
+        &fixture.state,
+        &CheckpointAnchor::default(),
+    );
+    (fixture, transport, bootstrap)
+}
+
 fn leave_unpublished_two_operation_head(
     transport: &MemoryTransport,
     fixture: &Fixture,
@@ -458,15 +471,7 @@ fn leave_unpublished_two_operation_head(
 
 #[test]
 fn interrupted_schema_three_manifest_publication_retries_without_rewriting_schema_two_manifest() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
     let upgraded = crate::personal_state::append_listening(
         &bootstrap.state,
@@ -518,15 +523,7 @@ fn interrupted_schema_three_manifest_publication_retries_without_rewriting_schem
 
 #[test]
 fn two_clients_converge_and_a_no_op_sync_writes_nothing() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let initial_anchor = bootstrap.checkpoint_anchor.clone();
     let first = rate(
         &bootstrap.state,
@@ -574,15 +571,7 @@ fn two_clients_converge_and_a_no_op_sync_writes_nothing() {
 
 #[test]
 fn two_clients_converge_listening_records_through_the_encrypted_vault() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let initial_anchor = bootstrap.checkpoint_anchor.clone();
     let first_device = DeviceId::new(fixture.devices[0].device_id()).unwrap();
     let second_device = DeviceId::new(fixture.devices[1].device_id()).unwrap();
@@ -775,15 +764,7 @@ fn two_clients_converge_listening_records_through_the_encrypted_vault() {
 
 #[test]
 fn three_clients_converge_across_a_checkpoint_gap() {
-    let fixture = fixture(3);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(3);
     let initial_anchor = bootstrap.checkpoint_anchor.clone();
     let states = [
         rate(
@@ -904,15 +885,7 @@ fn stale_revision_is_rejected_before_any_remote_write() {
 
 #[test]
 fn live_owner_content_change_at_same_revision_stops_subsequent_remote_mutations() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let changed = rate(
         &bootstrap.state,
         &fixture.devices[0],
@@ -971,15 +944,7 @@ fn expired_whole_sync_deadline_fails_before_transport_io() {
 
 #[test]
 fn interpreted_payload_budget_is_enforced_across_remote_reads() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     transport.report_next_length(MAX_VAULT_PAYLOAD_BYTES as u64 + 1);
     let input = ManualSyncInput {
         local_state: &bootstrap.state,
@@ -1000,15 +965,7 @@ fn interpreted_payload_budget_is_enforced_across_remote_reads() {
 
 #[test]
 fn more_than_512_operations_are_split_into_bounded_segments() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let mut changed = bootstrap.state.clone();
     for index in 0..513 {
         changed = rate(
@@ -1031,15 +988,7 @@ fn more_than_512_operations_are_split_into_bounded_segments() {
 
 #[test]
 fn same_device_concurrent_head_cannot_be_overwritten_backwards() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     leave_unpublished_two_operation_head(&transport, &fixture, &bootstrap);
 
     let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
@@ -1078,15 +1027,7 @@ fn same_device_concurrent_head_cannot_be_overwritten_backwards() {
 
 #[test]
 fn same_sequence_head_fork_cannot_supply_the_upload_etag() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let advanced = leave_unpublished_two_operation_head(&transport, &fixture, &bootstrap);
     let membership = fixture.membership.verify(&fixture.anchor).unwrap();
     let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
@@ -1133,15 +1074,7 @@ fn same_sequence_head_fork_cannot_supply_the_upload_etag() {
 
 #[test]
 fn signed_head_must_name_the_terminal_segment() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     let advanced = leave_unpublished_two_operation_head(&transport, &fixture, &bootstrap);
     let membership = fixture.membership.verify(&fixture.anchor).unwrap();
     let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
@@ -1195,15 +1128,7 @@ fn signed_head_must_name_the_terminal_segment() {
 
 #[test]
 fn unreadable_head_with_uncheckpointed_segments_is_rejected() {
-    let fixture = fixture(2);
-    let transport = MemoryTransport::new();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    );
+    let (fixture, transport, bootstrap) = bootstrapped(2);
     leave_unpublished_two_operation_head(&transport, &fixture, &bootstrap);
     let device_id = DeviceId::new(fixture.devices[0].device_id()).unwrap();
     let head_key = device_head_key(&bootstrap.state.dataset_id, &device_id).unwrap();

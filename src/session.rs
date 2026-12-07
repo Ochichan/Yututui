@@ -251,46 +251,30 @@ mod tests {
 
     #[test]
     fn old_v2_cache_without_local_queue_still_loads() {
-        let path = std::env::temp_dir().join(format!(
-            "ytm-tui-session-old-v2-no-local-{}",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            format!(
-                r#"{{"schema_version":2,"app_version":"{}","last_mode":"normal","normal_queue":null,"radio_queue":null}}"#,
-                env!("CARGO_PKG_VERSION")
-            ),
-        )
-        .unwrap();
+        let cases = [
+            ("no-local", "normal", LastMode::Normal),
+            ("radio-no-local", "radio", LastMode::Radio),
+        ];
+        for (label, last_mode, want) in cases {
+            let path = std::env::temp_dir().join(format!(
+                "ytm-tui-session-old-v2-{label}-{}",
+                std::process::id()
+            ));
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"schema_version":2,"app_version":"{}","last_mode":"{last_mode}","normal_queue":null,"radio_queue":null}}"#,
+                    env!("CARGO_PKG_VERSION")
+                ),
+            )
+            .unwrap();
 
-        let cache = SessionCache::load_from_path(&path);
+            let cache = SessionCache::load_from_path(&path);
 
-        assert_eq!(cache.last_mode, LastMode::Normal);
-        assert!(cache.local_queue.is_none());
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn old_v2_radio_cache_without_local_queue_still_loads() {
-        let path = std::env::temp_dir().join(format!(
-            "ytm-tui-session-old-v2-radio-no-local-{}",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            format!(
-                r#"{{"schema_version":2,"app_version":"{}","last_mode":"radio","normal_queue":null,"radio_queue":null}}"#,
-                env!("CARGO_PKG_VERSION")
-            ),
-        )
-        .unwrap();
-
-        let cache = SessionCache::load_from_path(&path);
-
-        assert_eq!(cache.last_mode, LastMode::Radio);
-        assert!(cache.local_queue.is_none());
-        let _ = std::fs::remove_file(&path);
+            assert_eq!(cache.last_mode, want, "{label}");
+            assert!(cache.local_queue.is_none(), "{label}");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     #[test]

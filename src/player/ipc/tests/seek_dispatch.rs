@@ -148,10 +148,7 @@ fn known_unseekable_ack_cannot_prove_an_interactive_off_cache_seek() {
 
 #[test]
 fn rejected_recovery_exact_clears_quarantine_and_owned_pause() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 9,
         active_file_generation: Some(9),
@@ -651,10 +648,7 @@ fn zero_position_emergency_resume_does_not_create_a_noop_seek_flight() {
 
 #[test]
 fn recovery_quarantines_initial_zero_until_exact_completion_releases_near_target() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 9,
         active_file_generation: Some(9),
@@ -695,10 +689,7 @@ fn recovery_quarantines_initial_zero_until_exact_completion_releases_near_target
 
 #[test]
 fn short_recovery_target_never_accepts_transient_zero_as_resume_proof() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(4);
     let request = recovery_request(1.0, false);
     let mut state = DispatchState {
         issued_file_generation: 9,
@@ -730,10 +721,7 @@ fn short_recovery_target_never_accepts_transient_zero_as_resume_proof() {
 
 #[test]
 fn newly_merged_target_rejects_old_position_overshoot_as_resume_proof() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(4);
     let request = recovery_request(3_600.0, false);
     let mut state = DispatchState {
         issued_file_generation: 9,
@@ -780,10 +768,7 @@ fn newly_merged_target_rejects_old_position_overshoot_as_resume_proof() {
 
 #[test]
 fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let request = recovery_request(3_600.25, true);
     let mut state = DispatchState {
         issued_file_generation: 9,
@@ -896,10 +881,7 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
 
 #[test]
 fn replaced_old_end_file_cannot_clear_new_recovery_quarantine() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let request = recovery_request(3_600.25, false);
     let mut state = DispatchState {
         issued_file_generation: 9,
@@ -937,10 +919,7 @@ fn replaced_old_end_file_cannot_clear_new_recovery_quarantine() {
 
 #[test]
 fn paused_recovery_exact_holds_under_target_position_until_bounded_failure() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(4);
     let request = recovery_request(3_600.25, true);
     let pause_restore = PlayerCmd::SetProperty {
         name: "pause".to_owned(),

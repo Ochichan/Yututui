@@ -214,6 +214,36 @@ impl VaultTransport for RateLimitedDeleteTransport<'_> {
     }
 }
 
+fn bootstrapped() -> (Fixture, TempRoot, FileVaultTransport, ManualSyncCandidate) {
+    let fixture = fixture();
+    let temp = TempRoot::new();
+    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
+    let bootstrap = synchronize(
+        &transport,
+        &fixture,
+        0,
+        &fixture.state,
+        &CheckpointAnchor::default(),
+    )
+    .unwrap();
+    (fixture, temp, transport, bootstrap)
+}
+
+fn compacted_by_leader(
+    transport: &FileVaultTransport,
+    fixture: &Fixture,
+    bootstrap: &ManualSyncCandidate,
+) -> ManualSyncCandidate {
+    synchronize(
+        transport,
+        fixture,
+        0,
+        &expired_engagement(fixture, &bootstrap.state),
+        &bootstrap.checkpoint_anchor,
+    )
+    .unwrap()
+}
+
 fn expired_engagement(fixture: &Fixture, state: &PersonalStateV2) -> PersonalStateV2 {
     append_operation_as(
         state,
@@ -266,17 +296,7 @@ fn like_track(fixture: &Fixture, state: &PersonalStateV2, id: &str) -> PersonalS
 
 #[test]
 fn every_active_device_must_ack_before_the_leader_deletes_covered_segments() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
     let with_expired_event = expired_engagement(&fixture, &bootstrap.state);
     let compacted = synchronize(
         &transport,
@@ -347,17 +367,7 @@ fn every_active_device_must_ack_before_the_leader_deletes_covered_segments() {
 
 #[test]
 fn offline_device_blocks_a_grandchild_compaction_until_it_acknowledges() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
     let first = synchronize(
         &transport,
         &fixture,
@@ -544,25 +554,8 @@ fn offline_device_blocks_a_grandchild_compaction_until_it_acknowledges() {
 
 #[test]
 fn unsupported_delete_defers_gc_without_failing_the_merge() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let leader = DeviceId::new(fixture.devices[0].device_id()).unwrap();
     let segment_prefix = segment_prefix(&compacted.state.dataset_id, &leader).unwrap();
 
@@ -600,25 +593,8 @@ fn unsupported_delete_defers_gc_without_failing_the_merge() {
 
 #[test]
 fn retry_after_during_gc_stops_the_pass_and_reaches_the_scheduler_boundary() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let follower_download = synchronize(
         &transport,
         &fixture,
@@ -672,25 +648,8 @@ fn retry_after_during_gc_stops_the_pass_and_reaches_the_scheduler_boundary() {
 
 #[test]
 fn a_signed_fork_ack_does_not_authorize_a_descendant_compaction() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let leader_ack = synchronize(
         &transport,
         &fixture,
@@ -751,25 +710,8 @@ fn a_signed_fork_ack_does_not_authorize_a_descendant_compaction() {
 
 #[test]
 fn checkpoint_gc_keeps_the_bridge_after_an_old_generation_ack() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let follower_download = synchronize(
         &transport,
         &fixture,
@@ -860,25 +802,8 @@ fn checkpoint_gc_keeps_the_bridge_after_an_old_generation_ack() {
 
 #[test]
 fn minimum_ack_checkpoint_remains_a_quorum_anchor_while_a_device_is_offline() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
-    let compacted = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &expired_engagement(&fixture, &bootstrap.state),
-        &bootstrap.checkpoint_anchor,
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
+    let compacted = compacted_by_leader(&transport, &fixture, &bootstrap);
     let first_compaction = compacted
         .state
         .compaction_checkpoint
@@ -968,17 +893,7 @@ fn minimum_ack_checkpoint_remains_a_quorum_anchor_while_a_device_is_offline() {
 
 #[test]
 fn quorum_gc_keeps_the_three_newest_checkpoint_generations() {
-    let fixture = fixture();
-    let temp = TempRoot::new();
-    let transport = FileVaultTransport::create(temp.0.clone()).unwrap();
-    let bootstrap = synchronize(
-        &transport,
-        &fixture,
-        0,
-        &fixture.state,
-        &CheckpointAnchor::default(),
-    )
-    .unwrap();
+    let (fixture, _temp, transport, bootstrap) = bootstrapped();
     let orphan_state = like_track(&fixture, &bootstrap.state, "unrelated-checkpoint");
     let orphan = SignedCheckpoint::create(
         fixture.membership.clone(),

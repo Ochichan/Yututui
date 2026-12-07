@@ -938,6 +938,20 @@ mod tests {
         line.spans.iter().map(|sp| sp.content.as_ref()).collect()
     }
 
+    fn mouse_help_group(app: &App, title: &str) -> Vec<(String, String)> {
+        mouse_help_groups(app)
+            .into_iter()
+            .find_map(|(group, rows)| (group == title).then_some(rows))
+            .unwrap_or_else(|| panic!("missing mouse help group {title:?}"))
+    }
+
+    fn help_group(app: &App, title: &str) -> Vec<(String, String)> {
+        help_groups(app)
+            .into_iter()
+            .find_map(|(group, rows)| (group == title).then_some(rows))
+            .unwrap_or_else(|| panic!("missing help group {title:?}"))
+    }
+
     #[test]
     fn roomy_group_wraps_long_description_and_spaces_items() {
         use unicode_width::UnicodeWidthStr;
@@ -1000,10 +1014,7 @@ mod tests {
         let _guard = crate::i18n::lock_for_test();
         crate::i18n::set_language(crate::i18n::Language::English);
         let app = App::new(100);
-        let station = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Radio station (while streaming)").then_some(rows))
-            .expect("station group");
+        let station = help_group(&app, "Radio station (while streaming)");
         for row in [
             ("⇧B".to_owned(), "Ban this track".to_owned()),
             ("⇧A".to_owned(), "Ban this artist".to_owned()),
@@ -1118,10 +1129,7 @@ mod tests {
     fn library_lists_play_add_to_queue_and_play_whole_tab() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let library = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Library").then_some(rows))
-            .expect("library group");
+        let library = help_group(&app, "Library");
         for row in [
             ("Enter".to_owned(), "Play selected".to_owned()),
             ("M-⇧l".to_owned(), "Enter / exit Local Deck".to_owned()),
@@ -1196,10 +1204,7 @@ mod tests {
     fn local_deck_group_lists_accept_all_import_candidates() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let local_deck = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Local Deck").then_some(rows))
-            .expect("local deck group");
+        let local_deck = help_group(&app, "Local Deck");
         assert!(local_deck.contains(&("⇧A".to_owned(), "Mark all import tracks Ready".to_owned())));
     }
 
@@ -1207,10 +1212,7 @@ mod tests {
     fn local_deck_group_lists_the_crossfade_nudge_keys() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let local_deck = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Local Deck").then_some(rows))
-            .expect("local deck group");
+        let local_deck = help_group(&app, "Local Deck");
         for row in [
             ("[".to_owned(), "Crossfade −0.1s".to_owned()),
             ("]".to_owned(), "Crossfade +0.1s".to_owned()),
@@ -1228,10 +1230,7 @@ mod tests {
         let mut app = App::new(100);
         app.local_dedicated_mode = true;
         app.mode = Mode::Search;
-        let local_find = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Local Find").then_some(rows))
-            .expect("contextual Local Find group");
+        let local_find = help_group(&app, "Local Find");
         for row in [
             ("Enter".to_owned(), "Search / open / play".to_owned()),
             ("/".to_owned(), "Refine scope and sort".to_owned()),
@@ -1249,10 +1248,7 @@ mod tests {
     fn player_lists_delete_current_queue_binding() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let player = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Player").then_some(rows))
-            .expect("player group");
+        let player = help_group(&app, "Player");
 
         assert!(player.contains(&("Del".to_owned(), "Remove current from queue".to_owned())));
     }
@@ -1261,10 +1257,7 @@ mod tests {
     fn page_and_jump_keys_appear_in_the_cheatsheet() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let nav = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Common navigation & text editing").then_some(rows))
-            .expect("navigation group");
+        let nav = help_group(&app, "Common navigation & text editing");
         for row in [
             ("PgUp".to_owned(), "Page up".to_owned()),
             ("PgDn".to_owned(), "Page down".to_owned()),
@@ -1281,10 +1274,7 @@ mod tests {
         let app = App::new(100);
 
         // Keyboard sheet: the Global group lists both zoom chords via the keymap table.
-        let global = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Global").then_some(rows))
-            .expect("global group");
+        let global = help_group(&app, "Global");
         for row in [
             ("^=".to_owned(), "Text size up".to_owned()),
             ("^-".to_owned(), "Text size down".to_owned()),
@@ -1293,10 +1283,7 @@ mod tests {
         }
 
         // Mouse sheet: the Common group explains Ctrl+wheel.
-        let common = mouse_help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Common").then_some(rows))
-            .expect("common group");
+        let common = mouse_help_group(&app, "Common");
         assert!(
             common
                 .iter()
@@ -1309,10 +1296,7 @@ mod tests {
     fn player_mouse_help_lists_lyric_navigation_and_sync_controls() {
         let _guard = crate::i18n::lock_for_test();
         let app = App::new(100);
-        let player = mouse_help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Player").then_some(rows))
-            .expect("player mouse group");
+        let player = mouse_help_group(&app, "Player");
 
         for gesture in ["Lyric line", "Lyrics [±]", "Lyrics −/+"] {
             assert!(
@@ -1327,10 +1311,7 @@ mod tests {
         let _guard = crate::i18n::lock_for_test();
         crate::i18n::set_language(crate::i18n::Language::English);
         let app = App::new(100);
-        let atlas = mouse_help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Atlas").then_some(rows))
-            .expect("atlas mouse group");
+        let atlas = mouse_help_group(&app, "Atlas");
 
         for gesture in ["Hover pin", "Right click pin"] {
             assert!(
@@ -1368,16 +1349,10 @@ mod tests {
             Some(f8),
             "the committed keymap remains unchanged until Settings closes"
         );
-        let global = help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Global").then_some(rows))
-            .expect("Global keyboard group");
+        let global = help_group(&app, "Global");
         assert!(global.contains(&("F8".to_owned(), "Open context menu".to_owned())));
 
-        let common = mouse_help_groups(&app)
-            .into_iter()
-            .find_map(|(title, rows)| (title == "Common").then_some(rows))
-            .expect("Common mouse group");
+        let common = mouse_help_group(&app, "Common");
         assert!(
             common
                 .iter()

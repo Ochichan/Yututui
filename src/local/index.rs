@@ -359,28 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_schema_version_loads_empty_and_preserves_bad_copy() {
-        let dir = temp_dir("unsupported-schema");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("local-index.json");
-        let contents = br#"{"schema_version":999,"tracks":[],"updated_at":1}"#;
-        std::fs::write(&path, contents).unwrap();
-
-        let loaded = LocalIndex::load_with_diagnostics(&path);
-
-        assert!(loaded.index.tracks.is_empty());
-        assert_eq!(loaded.warnings.len(), 1);
-        assert!(loaded.warnings[0].message.contains("newer than supported"));
-        let backup = loaded.warnings[0]
-            .backup_path
-            .as_ref()
-            .expect("unsupported index should preserve a bad copy");
-        assert_eq!(std::fs::read(backup).unwrap(), contents);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn oversized_index_loads_empty_and_moves_original_aside() {
         let dir = temp_dir("oversized");
         std::fs::create_dir_all(&dir).unwrap();
@@ -443,25 +421,37 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_schema_version_above_u32_max_loads_empty_and_preserves_bad_copy() {
-        let dir = temp_dir("unsupported-schema-u64");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("local-index.json");
-        let contents = br#"{"schema_version":5000000000,"tracks":[],"updated_at":1}"#;
-        std::fs::write(&path, contents).unwrap();
+    fn unsupported_schema_version_loads_empty_and_preserves_bad_copy() {
+        let cases: [(&str, &[u8], &str, &str); 2] = [
+            (
+                "unsupported-schema",
+                br#"{"schema_version":999,"tracks":[],"updated_at":1}"#,
+                "newer than supported",
+                "unsupported index should preserve a bad copy",
+            ),
+            (
+                "unsupported-schema-u64",
+                br#"{"schema_version":5000000000,"tracks":[],"updated_at":1}"#,
+                "5000000000",
+                "oversized schema_version should preserve a bad copy",
+            ),
+        ];
+        for (label, contents, needle, expect) in cases {
+            let dir = temp_dir(label);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("local-index.json");
+            std::fs::write(&path, contents).unwrap();
 
-        let loaded = LocalIndex::load_with_diagnostics(&path);
+            let loaded = LocalIndex::load_with_diagnostics(&path);
 
-        assert!(loaded.index.tracks.is_empty());
-        assert_eq!(loaded.warnings.len(), 1);
-        assert!(loaded.warnings[0].message.contains("5000000000"));
-        let backup = loaded.warnings[0]
-            .backup_path
-            .as_ref()
-            .expect("oversized schema_version should preserve a bad copy");
-        assert_eq!(std::fs::read(backup).unwrap(), contents);
+            assert!(loaded.index.tracks.is_empty(), "{label}");
+            assert_eq!(loaded.warnings.len(), 1, "{label}");
+            assert!(loaded.warnings[0].message.contains(needle), "{label}");
+            let backup = loaded.warnings[0].backup_path.as_ref().expect(expect);
+            assert_eq!(std::fs::read(backup).unwrap(), contents, "{label}");
 
-        let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

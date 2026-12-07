@@ -1,23 +1,18 @@
 use super::*;
 
 #[test]
-fn s_enters_search_and_q_is_typed_not_quit() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('s'))));
-    assert_eq!(app.mode, Mode::Search);
-    app.update(Msg::Key(key(KeyCode::Char('q'))));
-    assert!(!app.should_quit);
-    assert_eq!(app.search.input, "q");
-}
-
-#[test]
-fn korean_letters_still_type_in_search_input() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('s'))));
-    assert_eq!(app.mode, Mode::Search);
-    app.update(Msg::Key(key(KeyCode::Char('ㅂ'))));
-    assert!(!app.should_quit);
-    assert_eq!(app.search.input, "ㅂ");
+fn letters_type_in_search_input_instead_of_quitting() {
+    for (label, ch) in [
+        ("s_enters_search_and_q_is_typed_not_quit", 'q'),
+        ("korean_letters_still_type_in_search_input", 'ㅂ'),
+    ] {
+        let mut app = App::new(100);
+        app.update(Msg::Key(key(KeyCode::Char('s'))));
+        assert_eq!(app.mode, Mode::Search, "{label}");
+        app.update(Msg::Key(key(KeyCode::Char(ch))));
+        assert!(!app.should_quit, "{label}");
+        assert_eq!(app.search.input, ch.to_string(), "{label}");
+    }
 }
 
 #[test]

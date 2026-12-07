@@ -39,7 +39,7 @@ fn controller(mode: LongFormSeekOptimization) -> LongFormCacheController {
     )
 }
 
-fn active_on_controller() -> LongFormCacheController {
+fn begin_on_media() -> (LongFormCacheController, PolicyToken) {
     let mut policy = controller(LongFormSeekOptimization::On);
     let CacheAction::SetCacheOnDisk { token, .. } = policy
         .begin_media(1, eligible_facts(), 0, Some(budget()))
@@ -47,6 +47,11 @@ fn active_on_controller() -> LongFormCacheController {
     else {
         panic!("enable expected");
     };
+    (policy, token)
+}
+
+fn active_on_controller() -> LongFormCacheController {
+    let (mut policy, token) = begin_on_media();
     assert!(matches!(
         policy.set_reply(token, true, true, 1),
         Some(CacheAction::ReadBackCacheOnDisk { expected: true, .. })
@@ -394,13 +399,7 @@ fn on_to_auto_disables_both_in_flight_and_active_on_writers() {
 
 #[test]
 fn activation_requires_reply_readback_and_file_growth() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     assert!(matches!(
         policy.set_reply(token, true, true, 1),
         Some(CacheAction::ReadBackCacheOnDisk { expected: true, .. })
@@ -417,13 +416,7 @@ fn activation_requires_reply_readback_and_file_growth() {
 
 #[test]
 fn rejected_enable_is_compensated_and_false_is_fully_proven() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     let CacheAction::SetCacheOnDisk {
         token: disable,
         enabled: false,
@@ -499,13 +492,7 @@ fn enable_timeout_and_ambiguous_readback_both_compensate() {
 
 #[test]
 fn file_evidence_has_a_total_enable_deadline_and_late_growth_cannot_promote() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     policy.set_reply(token, true, true, 1);
     policy.readback_reply(token, true, Some(true), 2);
     assert!(matches!(
@@ -634,13 +621,7 @@ fn forced_ram_only_applies_to_one_media_without_changing_requested_policy() {
 
 #[test]
 fn off_during_enable_compensates_and_stale_success_cannot_promote() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token: old, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, old) = begin_on_media();
     let action = policy
         .update_requested(LongFormSeekOptimization::Off, 10, Some(budget()))
         .unwrap();
@@ -657,13 +638,7 @@ fn off_during_enable_compensates_and_stale_success_cannot_promote() {
 
 #[test]
 fn disable_latches_only_after_ack_readback_and_three_stable_samples_over_two_seconds() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     policy.set_reply(token, true, true, 0);
     policy.readback_reply(token, true, Some(true), 0);
     policy.file_cache_sample(10, 1, active_storage(), 0, 0);
@@ -732,13 +707,7 @@ fn policy_change_during_safety_disable_keeps_the_existing_false_proof_owned() {
 
 #[test]
 fn disable_timeout_requests_position_preserving_emergency_close() {
-    let mut policy = controller(LongFormSeekOptimization::On);
-    let CacheAction::SetCacheOnDisk { token, .. } = policy
-        .begin_media(1, eligible_facts(), 0, Some(budget()))
-        .unwrap()
-    else {
-        panic!("enable expected");
-    };
+    let (mut policy, token) = begin_on_media();
     policy.set_reply(token, true, true, 0);
     policy.readback_reply(token, true, Some(true), 0);
     policy.file_cache_sample(10, 1, active_storage(), 0, 0);

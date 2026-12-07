@@ -495,6 +495,26 @@ mod tests {
         }
     }
 
+    fn offline_after_startup(now: Instant, retry_after: Duration) -> AutomaticSyncScheduler {
+        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
+        let startup = scheduler.enable(now).unwrap();
+        let _ = scheduler.finish(
+            startup,
+            SyncAttemptOutcome::Offline {
+                retry_after: Some(retry_after),
+            },
+            now,
+        );
+        scheduler
+    }
+
+    fn succeeded_after_startup(now: Instant) -> AutomaticSyncScheduler {
+        let mut scheduler = AutomaticSyncScheduler::default();
+        let startup = scheduler.enable(now).unwrap();
+        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
+        scheduler
+    }
+
     #[test]
     fn enabled_startup_is_immediate_and_success_arms_the_fallback() {
         let now = Instant::now();
@@ -516,9 +536,7 @@ mod tests {
     #[test]
     fn local_mutations_use_a_trailing_thirty_second_debounce() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
+        let mut scheduler = succeeded_after_startup(now);
 
         assert_eq!(scheduler.local_mutation(now + Duration::from_secs(3)), None);
         assert_eq!(
@@ -543,9 +561,7 @@ mod tests {
     #[test]
     fn fallback_runs_every_fifteen_minutes_without_other_causes() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
+        let mut scheduler = succeeded_after_startup(now);
 
         assert_eq!(
             scheduler.poll(now + FALLBACK_INTERVAL - Duration::from_nanos(1)),
@@ -606,15 +622,7 @@ mod tests {
     #[test]
     fn retry_after_is_an_unclamped_lower_bound() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(75)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(75));
         assert_eq!(
             scheduler.next_deadline(),
             Some(now + Duration::from_secs(75))
@@ -638,15 +646,7 @@ mod tests {
     fn manual_failure_cannot_shorten_an_existing_server_embargo() {
         let now = Instant::now();
         let embargo = now + Duration::from_secs(600);
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(600)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(600));
 
         let manual = scheduler
             .begin_manual(now + Duration::from_secs(1))
@@ -669,15 +669,7 @@ mod tests {
     #[test]
     fn a_successful_manual_override_clears_the_server_embargo() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(600)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(600));
         let manual = scheduler
             .begin_manual(now + Duration::from_secs(1))
             .unwrap();
@@ -710,15 +702,7 @@ mod tests {
     fn local_mutations_cannot_bypass_an_offline_retry_hint() {
         let now = Instant::now();
         let server_hint = BACKOFF_MAX + Duration::from_secs(3_600);
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(server_hint),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, server_hint);
         let retry_due = now + server_hint;
 
         assert_eq!(scheduler.local_mutation(now + Duration::from_secs(1)), None);
@@ -734,15 +718,7 @@ mod tests {
     #[test]
     fn reconnect_cannot_bypass_a_server_retry_hint() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(75)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(75));
         let retry_due = now + Duration::from_secs(75);
         assert!(scheduler.waiting_for_connectivity());
 
@@ -769,15 +745,7 @@ mod tests {
     #[test]
     fn reconnect_bypasses_only_the_transport_backoff_after_a_short_server_hint() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::new(BackoffJitter::none());
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(
-            startup,
-            SyncAttemptOutcome::Offline {
-                retry_after: Some(Duration::from_secs(1)),
-            },
-            now,
-        );
+        let mut scheduler = offline_after_startup(now, Duration::from_secs(1));
         assert_eq!(
             scheduler.next_deadline(),
             Some(now + BACKOFF_MIN),
@@ -898,9 +866,7 @@ mod tests {
     #[test]
     fn manual_attempts_share_single_flight_and_cover_existing_causes() {
         let now = Instant::now();
-        let mut scheduler = AutomaticSyncScheduler::default();
-        let startup = scheduler.enable(now).unwrap();
-        let _ = scheduler.finish(startup, SyncAttemptOutcome::Succeeded, now);
+        let mut scheduler = succeeded_after_startup(now);
         let _ = scheduler.local_mutation(now + Duration::from_secs(1));
 
         let manual = scheduler

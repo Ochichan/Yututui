@@ -1,6 +1,14 @@
 use super::*;
 use crate::player::video::VideoEvent;
 
+fn paused_overlay_app(total: usize, start: usize) -> App {
+    let mut app = app_playing(total, start);
+    app.video.proc = Some(fake_overlay_proc());
+    app.playback.paused = true;
+    app.video.paused_audio = true;
+    app
+}
+
 #[test]
 fn video_open_waits_for_absolute_pause_admission() {
     for error in [
@@ -103,10 +111,7 @@ fn video_finish_rejection_keeps_process_and_pause_ownership_retryable() {
         crate::util::delivery::DeliveryError::Busy,
         crate::util::delivery::DeliveryError::Closed,
     ] {
-        let mut app = app_playing(2, 0);
-        app.video.proc = Some(fake_overlay_proc());
-        app.playback.paused = true;
-        app.video.paused_audio = true;
+        let mut app = paused_overlay_app(2, 0);
 
         let cmds = app.toggle_video_overlay();
         assert!(app.video.proc.is_some());
@@ -122,10 +127,7 @@ fn video_finish_rejection_keeps_process_and_pause_ownership_retryable() {
 
 #[test]
 fn video_ipc_failure_releases_overlay_owned_audio_pause_after_admission() {
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
     let generation = app.video.generation;
 
     let mut cmds = app.update(PlayerMsg::VideoOverlay {
@@ -152,10 +154,7 @@ fn video_ipc_failure_releases_overlay_owned_audio_pause_after_admission() {
 
 #[test]
 fn failed_layout_respawn_reuses_retryable_finish_admission() {
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
 
     let cmds = app.toggle_video_layout_with_fake_spawn(false);
 
@@ -255,10 +254,7 @@ fn video_event_after_close_is_ignored() {
 
 #[test]
 fn video_eof_with_toggle_off_closes_and_resumes_audio() {
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
 
     let generation = app.video.generation;
     let mut cmds = app.update(PlayerMsg::VideoOverlay {
@@ -325,58 +321,44 @@ fn video_event_from_an_older_generation_is_ignored() {
 }
 
 #[test]
-fn video_next_key_skips_and_shows_the_next_video() {
-    let mut app = app_playing(3, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+fn video_next_and_prev_keys_land_on_the_adjacent_video() {
+    for (label, start, event, landed) in [
+        (
+            "video_next_key_skips_and_shows_the_next_video",
+            0,
+            VideoEvent::Next,
+            "id1",
+        ),
+        (
+            "video_prev_key_goes_back_a_video",
+            1,
+            VideoEvent::Prev,
+            "id0",
+        ),
+    ] {
+        let mut app = paused_overlay_app(3, start);
 
-    let generation = app.video.generation;
-    let mut cmds = app.update(PlayerMsg::VideoOverlay {
-        generation,
-        event: VideoEvent::Next,
-    });
-    admit_player_transition(&mut app, &mut cmds);
+        let generation = app.video.generation;
+        let mut cmds = app.update(PlayerMsg::VideoOverlay { generation, event });
+        admit_player_transition(&mut app, &mut cmds);
 
-    assert_eq!(current(&app), "id1");
-    // Audio stays pinned paused under the video; the window shows the landed track.
-    assert!(app.playback.paused && app.video.paused_audio);
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        Cmd::VideoLoad(url) if url == "https://www.youtube.com/watch?v=id1"
-    )));
-    app.close_video();
-}
-
-#[test]
-fn video_prev_key_goes_back_a_video() {
-    let mut app = app_playing(3, 1);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
-
-    let generation = app.video.generation;
-    let mut cmds = app.update(PlayerMsg::VideoOverlay {
-        generation,
-        event: VideoEvent::Prev,
-    });
-    admit_player_transition(&mut app, &mut cmds);
-
-    assert_eq!(current(&app), "id0");
-    assert!(app.playback.paused && app.video.paused_audio);
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        Cmd::VideoLoad(url) if url == "https://www.youtube.com/watch?v=id0"
-    )));
-    app.close_video();
+        assert_eq!(current(&app), landed, "{label}");
+        // Audio stays pinned paused under the video; the window shows the landed track.
+        assert!(app.playback.paused && app.video.paused_audio, "{label}");
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                Cmd::VideoLoad(url) if *url == format!("https://www.youtube.com/watch?v={landed}")
+            )),
+            "{label}"
+        );
+        app.close_video();
+    }
 }
 
 #[test]
 fn video_toggle_pause_event_emits_overlay_pause_command() {
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
 
     let generation = app.video.generation;
     let cmds = app.update(PlayerMsg::VideoOverlay {
@@ -392,10 +374,7 @@ fn video_toggle_pause_event_emits_overlay_pause_command() {
 #[test]
 fn video_pause_property_updates_status_without_resuming_audio() {
     let _guard = crate::i18n::lock_for_test();
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
 
     let generation = app.video.generation;
     let cmds = app.update(PlayerMsg::VideoOverlay {
@@ -412,10 +391,7 @@ fn video_pause_property_updates_status_without_resuming_audio() {
 
 #[test]
 fn video_close_key_uses_normal_finish_path() {
-    let mut app = app_playing(2, 0);
-    app.video.proc = Some(fake_overlay_proc());
-    app.playback.paused = true;
-    app.video.paused_audio = true;
+    let mut app = paused_overlay_app(2, 0);
 
     let generation = app.video.generation;
     let mut cmds = app.update(PlayerMsg::VideoOverlay {

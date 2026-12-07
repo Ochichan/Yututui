@@ -345,6 +345,20 @@ fn put_pairing_handoff(remote: &FileVaultTransport, fixture: &JoinFixture) {
     }
 }
 
+fn hosted_invite() -> (HostFixture, i64, PairingHostInvite) {
+    let fixture = host_fixture();
+    let now = crate::signals::unix_now();
+    let host = create_pairing_invite_with_transport(
+        &fixture.state,
+        &fixture.paths,
+        now,
+        &fixture.private,
+        &fixture.remote,
+    )
+    .unwrap();
+    (fixture, now, host)
+}
+
 fn start_join_for_host(
     fixture: &HostFixture,
     host: &PairingHostInvite,
@@ -426,16 +440,7 @@ fn poll_pending_pairing_join_once_with_transport<T: VaultTransport + ?Sized>(
 
 #[test]
 fn start_and_one_shot_poll_wait_then_return_approved_preview() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let (join_paths, waiting) = start_join_for_host(&fixture, &host, "join-one-shot", now + 1);
     assert!(!waiting.resumed);
     assert!(waiting.expires_at_unix > now);
@@ -513,16 +518,7 @@ fn start_and_one_shot_poll_wait_then_return_approved_preview() {
 fn prepared_host_approval_does_not_install_ledger_until_apply() {
     fn assert_clone_send_sync<T: Clone + Send + Sync>(_: &T) {}
 
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let before = load_ledger(&fixture.personal_paths).unwrap().unwrap();
     let prepared = prepare_host_approval(&fixture, &mut host, "join-prepare", now + 1);
     assert!(host_pairing_needs_review(&fixture.state, &fixture.paths).unwrap());
@@ -572,16 +568,7 @@ fn prepared_host_approval_does_not_install_ledger_until_apply() {
 
 #[test]
 fn host_rejects_a_valid_but_substituted_checkpoint_readback() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let _ = start_join_for_host(&fixture, &host, "join-substituted-checkpoint", now + 1);
     let review = poll_pairing_request_with_transport(
         &fixture.state,
@@ -671,16 +658,7 @@ fn host_rejects_a_valid_but_substituted_checkpoint_readback() {
 
 #[test]
 fn pairing_approval_persistence_rebases_and_finalizes_idempotently() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let prepared = prepare_host_approval(&fixture, &mut host, "join-rebase", now + 1);
     let host_device = DeviceId::new(fixture.private.device_id()).unwrap();
     let local = append_operation_as(
@@ -841,16 +819,7 @@ fn pairing_join_activation_retargets_and_retries_the_exact_target() {
 
 #[test]
 fn cancelling_host_invite_invalidates_bound_request_and_rotates_code() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let old_code = host.code().to_owned();
     let old_invite_id = host.invite.invite_id().to_owned();
     let _ = start_join_for_host(&fixture, &host, "join-cancel", now + 1);
@@ -917,16 +886,7 @@ fn cancelling_host_invite_invalidates_bound_request_and_rotates_code() {
 
 #[test]
 fn cancelling_host_invite_is_rejected_after_handoff_exists() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let prepared = prepare_host_approval(&fixture, &mut host, "join-handoff", now + 1);
     assert!(
         prepared
@@ -951,16 +911,7 @@ fn cancelling_host_invite_is_rejected_after_handoff_exists() {
 
 #[test]
 fn cancelling_host_invite_is_rejected_after_remote_commit_before_handoff() {
-    let fixture = host_fixture();
-    let now = crate::signals::unix_now();
-    let mut host = create_pairing_invite_with_transport(
-        &fixture.state,
-        &fixture.paths,
-        now,
-        &fixture.private,
-        &fixture.remote,
-    )
-    .unwrap();
+    let (fixture, now, mut host) = hosted_invite();
     let _ = start_join_for_host(&fixture, &host, "join-commit-before-handoff", now + 1);
     let review = poll_pairing_request_with_transport(
         &fixture.state,

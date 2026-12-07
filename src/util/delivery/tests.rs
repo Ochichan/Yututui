@@ -66,6 +66,16 @@ impl OwnerEvent for TestEvent {
     }
 }
 
+fn full_owner(
+    prefilled_control: u16,
+    deferred_capacity: usize,
+) -> (OwnerEventIngress<TestEvent>, mpsc::Receiver<TestEvent>) {
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(TestEvent::Control(prefilled_control)).unwrap();
+    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, deferred_capacity);
+    (ingress, rx)
+}
+
 fn wait_for_blocked_drainer(ingress: &OwnerEventIngress<TestEvent>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -97,9 +107,7 @@ fn reply_or_busy_reports_saturation() {
 
 #[test]
 fn owned_must_deliver_rejection_returns_the_exact_payload_for_retry() {
-    let (tx, _rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, _rx) = full_owner(1, 0);
 
     let rejected = ingress
         .emit_must_deliver_owned(TestEvent::Work(77))
@@ -124,9 +132,7 @@ fn owned_terminal_api_rejects_non_must_deliver_without_consuming_it() {
 
 #[test]
 fn callback_terminal_event_waits_with_owned_payload_until_capacity_returns() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, mut rx) = full_owner(1, 0);
     let callback_ingress = ingress.clone();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
 
@@ -155,9 +161,7 @@ fn callback_terminal_event_waits_with_owned_payload_until_capacity_returns() {
 
 #[test]
 fn callback_backpressure_stops_when_owner_closes() {
-    let (tx, rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, rx) = full_owner(1, 0);
     drop(rx);
 
     assert_eq!(
@@ -168,9 +172,7 @@ fn callback_backpressure_stops_when_owner_closes() {
 
 #[test]
 fn callback_generation_cancellation_returns_the_exact_payload_with_owner_open() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, mut rx) = full_owner(1, 0);
     let callback_ingress = ingress.clone();
     let cancellation = CallbackCancellation::new();
     let callback_cancellation = cancellation.clone();
@@ -206,9 +208,7 @@ fn callback_generation_cancellation_returns_the_exact_payload_with_owner_open() 
 
 #[test]
 fn callback_cancellation_admission_race_has_one_owned_outcome() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, mut rx) = full_owner(1, 0);
     let cancellation = CallbackCancellation::new();
     let callback_cancellation = cancellation.clone();
     let callback = std::thread::spawn(move || {
@@ -274,9 +274,7 @@ fn cancellable_callback_keeps_nonterminal_policy_nonblocking() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn callback_backpressure_yields_a_runtime_worker_to_the_owner() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(1)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, mut rx) = full_owner(1, 0);
 
     let callback = tokio::spawn(async move { ingress.emit_callback_blocking(TestEvent::Work(77)) });
     tokio::task::yield_now().await;
@@ -293,31 +291,31 @@ async fn callback_backpressure_yields_a_runtime_worker_to_the_owner() {
 }
 
 #[test]
-fn telemetry_cannot_evict_a_protected_control_value() {
-    let (tx, mut rx) = mpsc::channel(1);
-    let ingress = OwnerEventIngress::new("test", tx, 1);
-    assert!(ingress.emit(TestEvent::Protected(7)).is_ok());
+fn lower_priority_event_cannot_evict_a_protected_control_value() {
+    for (label, event, want) in [
+        (
+            "telemetry_cannot_evict_a_protected_control_value",
+            TestEvent::Telemetry(9),
+            DeliveryError::Saturated,
+        ),
+        (
+            "stale_work_result_cannot_evict_a_control_value",
+            TestEvent::Stale(9),
+            DeliveryError::StaleOrFull,
+        ),
+    ] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let ingress = OwnerEventIngress::new("test", tx, 1);
+        assert!(ingress.emit(TestEvent::Protected(7)).is_ok(), "{label}");
 
-    assert_eq!(
-        ingress.emit(TestEvent::Telemetry(9)),
-        Err(DeliveryError::Saturated)
-    );
-    assert_eq!(rx.try_recv(), Ok(TestEvent::Wake));
-    assert_eq!(ingress.drain_coalesced(), vec![TestEvent::Protected(7)]);
-}
-
-#[test]
-fn stale_work_result_cannot_evict_a_control_value() {
-    let (tx, mut rx) = mpsc::channel(1);
-    let ingress = OwnerEventIngress::new("test", tx, 1);
-    assert!(ingress.emit(TestEvent::Protected(7)).is_ok());
-
-    assert_eq!(
-        ingress.emit(TestEvent::Stale(9)),
-        Err(DeliveryError::StaleOrFull)
-    );
-    assert_eq!(rx.try_recv(), Ok(TestEvent::Wake));
-    assert_eq!(ingress.drain_coalesced(), vec![TestEvent::Protected(7)]);
+        assert_eq!(ingress.emit(event), Err(want), "{label}");
+        assert_eq!(rx.try_recv(), Ok(TestEvent::Wake), "{label}");
+        assert_eq!(
+            ingress.drain_coalesced(),
+            vec![TestEvent::Protected(7)],
+            "{label}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -365,9 +363,7 @@ async fn newer_stale_result_cannot_overtake_a_deferred_wake() {
 
 #[tokio::test]
 async fn one_drainer_delivers_deferred_control_in_order() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -383,9 +379,7 @@ async fn one_drainer_delivers_deferred_control_in_order() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn closing_producer_admission_preserves_already_accepted_deferred_work() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -410,9 +404,7 @@ async fn closing_producer_admission_preserves_already_accepted_deferred_work() {
 
 #[test]
 fn deferred_idle_barrier_does_not_wait_on_a_live_receiver_after_the_last_send() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -455,9 +447,7 @@ fn deferred_idle_barrier_does_not_wait_on_a_live_receiver_after_the_last_send() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn later_control_cannot_overtake_a_deferred_control() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -473,9 +463,7 @@ async fn later_control_cannot_overtake_a_deferred_control() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn reply_or_busy_cannot_overtake_an_earlier_deferred_control() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -488,9 +476,7 @@ async fn reply_or_busy_cannot_overtake_an_earlier_deferred_control() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn saturated_work_cannot_consume_the_reserved_control_slot() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 4);
+    let (ingress, mut rx) = full_owner(0, 4);
     assert_eq!(
         ingress.emit(TestEvent::Work(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -521,9 +507,7 @@ async fn saturated_work_cannot_consume_the_reserved_control_slot() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_shot_coalesced_result_keeps_a_wake_when_both_queues_are_full() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 1);
+    let (ingress, mut rx) = full_owner(0, 1);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -540,9 +524,7 @@ async fn one_shot_coalesced_result_keeps_a_wake_when_both_queues_are_full() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn latched_wake_keeps_its_sequence_point_ahead_of_later_control() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     assert!(ingress.emit(TestEvent::Control(1)).is_ok());
     assert!(ingress.emit(TestEvent::Control(2)).is_ok());
     assert!(ingress.emit(TestEvent::Telemetry(9)).is_ok());
@@ -574,9 +556,7 @@ fn must_deliver_reports_a_closed_owner() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn active_drainer_does_not_admit_after_owner_closes() {
-    let (tx, rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -594,9 +574,7 @@ async fn active_drainer_does_not_admit_after_owner_closes() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_drainer_observes_owner_close_and_latches_it() {
-    let (tx, rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, rx) = full_owner(0, 2);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Ok(DeliveryReceipt::Deferred)
@@ -612,9 +590,7 @@ async fn blocked_drainer_observes_owner_close_and_latches_it() {
 
 #[test]
 fn deferred_capacity_returns_saturated_without_spawning_fallback_work() {
-    let (tx, _rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 0);
+    let (ingress, _rx) = full_owner(0, 0);
     assert_eq!(
         ingress.emit(TestEvent::Control(1)),
         Err(DeliveryError::Saturated)
@@ -623,9 +599,7 @@ fn deferred_capacity_returns_saturated_without_spawning_fallback_work() {
 
 #[test]
 fn drainer_spawn_failure_releases_non_control_capacity_for_retry() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     ingress.deferred.fail_next_drainer_spawn();
     assert_eq!(
         ingress.emit(TestEvent::Work(1)),
@@ -681,9 +655,7 @@ fn coalesced_update_reports_closed_even_while_an_old_wake_is_pending() {
 
 #[test]
 fn deferred_drainer_survives_the_admitting_tokio_runtime() {
-    let (tx, mut rx) = mpsc::channel(1);
-    tx.try_send(TestEvent::Control(0)).unwrap();
-    let ingress = OwnerEventIngress::with_deferred_capacity("test", tx, 4, 2);
+    let (ingress, mut rx) = full_owner(0, 2);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("test runtime");

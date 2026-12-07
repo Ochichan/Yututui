@@ -271,20 +271,6 @@ mod tests {
     }
 
     #[test]
-    fn command_reply_parses() {
-        let line = r#"{"error":"success","request_id":11}"#;
-        match parse_line(line) {
-            Some(MpvIncoming::CommandReply {
-                request_id, error, ..
-            }) => {
-                assert_eq!(request_id, 11);
-                assert_eq!(error, "success");
-            }
-            _ => panic!("expected command reply"),
-        }
-    }
-
-    #[test]
     fn command_reply_preserves_nested_cache_state_data() {
         let line = r#"{"error":"success","request_id":13,"data":{"raw-input-rate":42,"seekable-ranges":[{"start":0,"end":1},{"start":2,"end":3}]}}"#;
         match parse_line(line) {
@@ -302,16 +288,30 @@ mod tests {
     }
 
     #[test]
-    fn failed_command_reply_parses() {
-        let line = r#"{"error":"invalid parameter","request_id":12}"#;
-        match parse_line(line) {
-            Some(MpvIncoming::CommandReply {
-                request_id, error, ..
-            }) => {
-                assert_eq!(request_id, 12);
-                assert_eq!(error, "invalid parameter");
+    fn command_reply_parses() {
+        for (label, line, want_id, want_error) in [
+            (
+                "command_reply_parses",
+                r#"{"error":"success","request_id":11}"#,
+                11,
+                "success",
+            ),
+            (
+                "failed_command_reply_parses",
+                r#"{"error":"invalid parameter","request_id":12}"#,
+                12,
+                "invalid parameter",
+            ),
+        ] {
+            match parse_line(line) {
+                Some(MpvIncoming::CommandReply {
+                    request_id, error, ..
+                }) => {
+                    assert_eq!(request_id, want_id, "{label}");
+                    assert_eq!(error, want_error, "{label}");
+                }
+                _ => panic!("expected command reply: {label}"),
             }
-            _ => panic!("expected command reply"),
         }
     }
 

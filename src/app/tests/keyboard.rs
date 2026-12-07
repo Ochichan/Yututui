@@ -23,40 +23,29 @@ fn begin_key_capture(app: &mut App, ctx: KeyContext, action: Action) {
 }
 
 #[test]
-fn q_is_back_in_player_mode_without_quitting() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('q'))));
-    assert_eq!(app.mode, Mode::Player);
-    assert!(!app.should_quit);
+fn q_key_is_back_in_player_mode_without_quitting() {
+    for (label, ch) in [
+        ("q_is_back_in_player_mode_without_quitting", 'q'),
+        ("korean_q_key_is_back_without_quitting", 'ㅂ'),
+    ] {
+        let mut app = App::new(100);
+        app.update(Msg::Key(key(KeyCode::Char(ch))));
+        assert_eq!(app.mode, Mode::Player, "{label}");
+        assert!(!app.should_quit, "{label}");
+    }
 }
 
 #[test]
-fn ctrl_q_quits_in_player_mode() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(ctrl(KeyCode::Char('q'))));
-    assert!(app.should_quit);
-}
-
-#[test]
-fn korean_q_key_is_back_without_quitting() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('ㅂ'))));
-    assert_eq!(app.mode, Mode::Player);
-    assert!(!app.should_quit);
-}
-
-#[test]
-fn korean_ctrl_q_key_quits_in_player_mode() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(ctrl(KeyCode::Char('ㅂ'))));
-    assert!(app.should_quit);
-}
-
-#[test]
-fn korean_ctrl_c_still_quits() {
-    let mut app = App::new(100);
-    app.update(Msg::Key(ctrl(KeyCode::Char('ㅊ'))));
-    assert!(app.should_quit);
+fn ctrl_quit_keys_quit_in_player_mode() {
+    for (label, ch) in [
+        ("ctrl_q_quits_in_player_mode", 'q'),
+        ("korean_ctrl_q_key_quits_in_player_mode", 'ㅂ'),
+        ("korean_ctrl_c_still_quits", 'ㅊ'),
+    ] {
+        let mut app = App::new(100);
+        app.update(Msg::Key(ctrl(KeyCode::Char(ch))));
+        assert!(app.should_quit, "{label}");
+    }
 }
 
 #[test]

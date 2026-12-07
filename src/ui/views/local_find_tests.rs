@@ -83,33 +83,21 @@ fn responsive_width_boundaries_are_stable() {
 }
 
 #[test]
-fn renders_results_at_each_supported_width() {
-    let app = result_app();
-    for width in [110, 80, 72, 48, 32] {
-        let text = draw(&app, width, 24);
-        assert!(
-            text.contains("Blue Moon"),
-            "missing result at width {width}"
-        );
-        assert!(text.contains("All▾"), "missing scope chip at width {width}");
-        app.clear_mouse_regions();
-    }
-}
-
-#[test]
-fn minimum_height_keeps_results_and_scope_chip_at_each_supported_width() {
-    let app = result_app();
-    for width in [110, 80, 72, 48, 32] {
-        let text = draw(&app, width, 14);
-        assert!(
-            text.contains("Blue Moon"),
-            "missing dense result at width {width}"
-        );
-        assert!(
-            text.contains("All▾"),
-            "missing dense scope chip at width {width}"
-        );
-        app.clear_mouse_regions();
+fn results_and_scope_chip_render_at_each_supported_width_and_height() {
+    for (height, label) in [(24, ""), (14, "dense ")] {
+        let app = result_app();
+        for width in [110, 80, 72, 48, 32] {
+            let text = draw(&app, width, height);
+            assert!(
+                text.contains("Blue Moon"),
+                "missing {label}result at width {width}"
+            );
+            assert!(
+                text.contains("All▾"),
+                "missing {label}scope chip at width {width}"
+            );
+            app.clear_mouse_regions();
+        }
     }
 }
 

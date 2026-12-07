@@ -2,10 +2,7 @@ use super::*;
 
 #[test]
 fn audio_device_properties_emit_sanitized_cross_platform_state() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
@@ -44,10 +41,7 @@ fn audio_device_properties_emit_sanitized_cross_platform_state() {
 
 #[test]
 fn audio_device_selection_inspects_then_clears_forced_ao_before_setting_device() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     let selection = PendingAudioDeviceSelection {
         correlation_id: 41,
@@ -110,10 +104,7 @@ fn audio_device_selection_inspects_then_clears_forced_ao_before_setting_device()
 
 #[test]
 fn zero_correlation_device_replay_has_no_owner_selection_result() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     remember_pending_audio_device_selection(
         &mut state,
@@ -137,10 +128,7 @@ fn zero_correlation_device_replay_has_no_owner_selection_result() {
 
 #[test]
 fn failed_ao_clear_ends_selection_without_scheduling_device_command() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     let selection = PendingAudioDeviceSelection {
         correlation_id: 42,
@@ -214,10 +202,7 @@ fn audio_device_selection_commands_preserve_exact_phase_order_and_restore_value(
 
 #[test]
 fn rejected_device_restores_forced_output_before_emitting_one_terminal_result() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     state.audio_output.prior_output = Some(serde_json::Value::from("pipewire"));
     remember_pending_audio_device_selection(
@@ -268,10 +253,7 @@ fn rejected_device_restores_forced_output_before_emitting_one_terminal_result() 
 
 #[test]
 fn set_device_timeout_emits_once_and_does_not_start_a_late_rollback() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     state.audio_output.prior_output = Some(serde_json::Value::from("wasapi"));
     remember_pending_audio_device_selection(
@@ -305,10 +287,7 @@ fn set_device_timeout_emits_once_and_does_not_start_a_late_rollback() {
 
 #[test]
 fn refresh_reply_emits_the_normal_device_list_event() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     assert!(remember_pending_audio_device_refresh(&mut state, 50));
 
@@ -330,10 +309,7 @@ fn refresh_reply_emits_the_normal_device_list_event() {
 
 #[test]
 fn refresh_failure_uses_a_non_playback_error_event_and_is_sanitized() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     assert!(remember_pending_audio_device_refresh(&mut state, 51));
 

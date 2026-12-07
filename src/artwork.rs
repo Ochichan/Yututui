@@ -289,40 +289,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decode_scaled_keeps_small_images_at_original_size() {
-        let img = decode_scaled(png_bytes(64, 32), Some(HIGH_MAX_DIM))
-            .await
-            .unwrap();
+    async fn decode_scaled_sizes_images_by_the_selected_dimension() {
+        let cases = [
+            (
+                "small image keeps its size",
+                (64, 32),
+                Some(HIGH_MAX_DIM),
+                (64, 32),
+            ),
+            (
+                "large image downscales to the selected dimension",
+                (1024, 512),
+                Some(HIGH_MAX_DIM),
+                (HIGH_MAX_DIM, HIGH_MAX_DIM / 2),
+            ),
+            (
+                "standard quality caps the longest side at 640px",
+                (960, 480),
+                Some(STANDARD_MAX_DIM),
+                (640, 320),
+            ),
+            (
+                "original quality preserves source dimensions",
+                (1024, 512),
+                None,
+                (1024, 512),
+            ),
+        ];
+        for (label, (width, height), max_dim, want) in cases {
+            let img = decode_scaled(png_bytes(width, height), max_dim)
+                .await
+                .unwrap();
 
-        assert_eq!((img.width(), img.height()), (64, 32));
-    }
-
-    #[tokio::test]
-    async fn decode_scaled_downscales_large_images_to_selected_dimension() {
-        let img = decode_scaled(png_bytes(1024, 512), Some(HIGH_MAX_DIM))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            (img.width(), img.height()),
-            (HIGH_MAX_DIM, HIGH_MAX_DIM / 2)
-        );
-    }
-
-    #[tokio::test]
-    async fn standard_quality_caps_the_longest_side_at_640px() {
-        let img = decode_scaled(png_bytes(960, 480), Some(STANDARD_MAX_DIM))
-            .await
-            .unwrap();
-
-        assert_eq!((img.width(), img.height()), (640, 320));
-    }
-
-    #[tokio::test]
-    async fn original_quality_preserves_source_dimensions() {
-        let img = decode_scaled(png_bytes(1024, 512), None).await.unwrap();
-
-        assert_eq!((img.width(), img.height()), (1024, 512));
+            assert_eq!((img.width(), img.height()), want, "{label}");
+        }
     }
 
     #[test]

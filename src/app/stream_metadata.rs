@@ -174,18 +174,21 @@ mod tests {
 
     #[test]
     fn unwraps_streamtitle_assignment() {
-        let meta = json!({ "StreamTitle": "StreamTitle='The Artist - The Track';" });
-        let parsed = parse_stream_now_playing(&meta, &[]).expect("metadata parsed");
+        for (label, raw) in [
+            (
+                "unwraps_streamtitle_assignment",
+                "StreamTitle='The Artist - The Track';",
+            ),
+            (
+                "unwraps_streamtitle_from_icy_metadata_block",
+                "StreamTitle='The Artist - The Track';StreamUrl='';",
+            ),
+        ] {
+            let meta = json!({ "StreamTitle": raw });
+            let parsed = parse_stream_now_playing(&meta, &[]).expect("metadata parsed");
 
-        assert_eq!(parsed.label(), "The Track — The Artist");
-    }
-
-    #[test]
-    fn unwraps_streamtitle_from_icy_metadata_block() {
-        let meta = json!({ "StreamTitle": "StreamTitle='The Artist - The Track';StreamUrl='';" });
-        let parsed = parse_stream_now_playing(&meta, &[]).expect("metadata parsed");
-
-        assert_eq!(parsed.label(), "The Track — The Artist");
+            assert_eq!(parsed.label(), "The Track — The Artist", "{label}");
+        }
     }
 
     #[test]

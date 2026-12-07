@@ -511,81 +511,51 @@ async fn sends_ping_and_suppresses_pong() {
 }
 
 #[tokio::test]
-async fn rejects_event_sequence_gap() {
-    let (client, server) = tokio::io::duplex(16 * 1024);
-    let mut emit = |_line: &str| Ok(());
-    let client_fut = run_session(
-        client,
-        config(vec![Topic::System]),
-        pending::<Result<(), WatchError>>(),
-        &mut emit,
-    );
-    let server_fut = async move {
-        let (_reader, mut writer) = server_handshake(server, &[Topic::System]).await;
-        write_test_line(
-            &mut writer,
-            &system_event(
-                1,
-                PushEvent::OwnerChanged {
-                    mode: InstanceMode::Daemon,
+async fn rejects_non_consecutive_event_sequence() {
+    for (label, second_seq) in [
+        ("rejects_event_sequence_gap", 3),
+        ("rejects_duplicate_event_sequence", 1),
+    ] {
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let mut emit = |_line: &str| Ok(());
+        let client_fut = run_session(
+            client,
+            config(vec![Topic::System]),
+            pending::<Result<(), WatchError>>(),
+            &mut emit,
+        );
+        let server_fut = async move {
+            let (_reader, mut writer) = server_handshake(server, &[Topic::System]).await;
+            write_test_line(
+                &mut writer,
+                &system_event(
+                    1,
+                    PushEvent::OwnerChanged {
+                        mode: InstanceMode::Daemon,
+                    },
+                ),
+            )
+            .await;
+            write_test_line(
+                &mut writer,
+                &ServerFrame::Reply {
+                    id: SUBSCRIBE_ID,
+                    resp: RemoteResponse::ok("subscribed".to_string()),
                 },
-            ),
-        )
-        .await;
-        write_test_line(
-            &mut writer,
-            &ServerFrame::Reply {
-                id: SUBSCRIBE_ID,
-                resp: RemoteResponse::ok("subscribed".to_string()),
-            },
-        )
-        .await;
-        write_test_line(&mut writer, &system_event(3, PushEvent::ShuttingDown)).await;
-    };
+            )
+            .await;
+            write_test_line(
+                &mut writer,
+                &system_event(second_seq, PushEvent::ShuttingDown),
+            )
+            .await;
+        };
 
-    let (result, ()) = tokio::join!(client_fut, server_fut);
-    let error = result.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Transport);
-    assert!(error.message.contains("sequence gap"));
-}
-
-#[tokio::test]
-async fn rejects_duplicate_event_sequence() {
-    let (client, server) = tokio::io::duplex(16 * 1024);
-    let mut emit = |_line: &str| Ok(());
-    let client_fut = run_session(
-        client,
-        config(vec![Topic::System]),
-        pending::<Result<(), WatchError>>(),
-        &mut emit,
-    );
-    let server_fut = async move {
-        let (_reader, mut writer) = server_handshake(server, &[Topic::System]).await;
-        write_test_line(
-            &mut writer,
-            &system_event(
-                1,
-                PushEvent::OwnerChanged {
-                    mode: InstanceMode::Daemon,
-                },
-            ),
-        )
-        .await;
-        write_test_line(
-            &mut writer,
-            &ServerFrame::Reply {
-                id: SUBSCRIBE_ID,
-                resp: RemoteResponse::ok("subscribed".to_string()),
-            },
-        )
-        .await;
-        write_test_line(&mut writer, &system_event(1, PushEvent::ShuttingDown)).await;
-    };
-
-    let (result, ()) = tokio::join!(client_fut, server_fut);
-    let error = result.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Transport);
-    assert!(error.message.contains("sequence gap"));
+        let (result, ()) = tokio::join!(client_fut, server_fut);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Transport, "{label}");
+        assert!(error.message.contains("sequence gap"), "{label}");
+    }
 }
 
 #[tokio::test]

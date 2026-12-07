@@ -47,6 +47,14 @@ fn cache_runtime_for_test(requested: crate::config::LongFormSeekOptimization) ->
 mod generation_reserve;
 mod recovery_flow;
 
+fn event_sink(capacity: usize) -> (EventSink, tokio::sync::mpsc::Receiver<PlayerEvent>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    let emit: EventSink = std::sync::Arc::new(move |event| {
+        let _ = tx.try_send(event);
+    });
+    (emit, rx)
+}
+
 fn recv_file_event(rx: &mut tokio::sync::mpsc::Receiver<PlayerEvent>) -> (u64, PlayerEvent) {
     match rx.try_recv().expect("file-scoped player event") {
         PlayerEvent::FileScoped {
@@ -136,10 +144,7 @@ fn explicit_close_intent_suppresses_eof_while_internal_sender_is_still_open() {
 
 #[test]
 fn metadata_property_change_is_forwarded() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
@@ -160,10 +165,7 @@ fn metadata_property_change_is_forwarded() {
 
 #[test]
 fn start_file_waits_for_the_matching_load_reply_before_releasing_properties() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     assert!(remember_pending_load(&mut state, 11, 7, "loadfile"));
 
@@ -192,10 +194,7 @@ fn start_file_waits_for_the_matching_load_reply_before_releasing_properties() {
 
 #[test]
 fn playlist_snapshot_correlates_loads_when_entry_ids_are_available() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     assert!(remember_pending_load(&mut state, 11, 5, "loadfile"));
     assert!(remember_pending_load(
@@ -230,10 +229,7 @@ fn playlist_snapshot_correlates_loads_when_entry_ids_are_available() {
 
 #[test]
 fn redirect_entry_cannot_consume_a_newer_load_generation() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_playlist_entry_id: Some(10),
         active_file_generation: Some(1),
@@ -284,10 +280,7 @@ fn redirect_entry_cannot_consume_a_newer_load_generation() {
 
 #[test]
 fn redirect_mapping_releases_events_when_child_started_first() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     state.entry_generations.insert(10, 1);
 
@@ -316,10 +309,7 @@ fn redirect_mapping_releases_events_when_child_started_first() {
 
 #[test]
 fn unknown_old_entry_terminal_is_not_relabelled_as_current() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_playlist_entry_id: Some(77),
         active_file_generation: Some(2),
@@ -339,10 +329,7 @@ fn unknown_old_entry_terminal_is_not_relabelled_as_current() {
 
 #[test]
 fn mpv_032_uses_selected_filename_after_id_less_start_file() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     state.legacy_loads.push_back(LegacyLoad {
         generation: 5,
@@ -379,10 +366,7 @@ fn mpv_032_uses_selected_filename_after_id_less_start_file() {
 
 #[test]
 fn mpv_032_eof_property_emits_one_natural_end_for_the_active_generation() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_file_generation: Some(5),
         playlist_identity_mode: PlaylistIdentityMode::Legacy,
@@ -409,10 +393,7 @@ fn mpv_032_eof_property_emits_one_natural_end_for_the_active_generation() {
 
 #[test]
 fn keep_open_eof_property_also_advances_modern_entry_id_playback_once() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_file_generation: Some(7),
         playlist_identity_mode: PlaylistIdentityMode::EntryIds,
@@ -434,10 +415,7 @@ fn keep_open_eof_property_also_advances_modern_entry_id_playback_once() {
 
 #[test]
 fn explicit_modern_eof_latches_before_a_late_property_notification() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_file_generation: Some(7),
         playlist_identity_mode: PlaylistIdentityMode::EntryIds,
@@ -459,10 +437,7 @@ fn explicit_modern_eof_latches_before_a_late_property_notification() {
 
 #[test]
 fn current_mpv_loading_failed_event_emits_url_free_generic_source_failure() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 7,
         active_file_generation: Some(7),
@@ -489,10 +464,7 @@ fn current_mpv_loading_failed_event_emits_url_free_generic_source_failure() {
 
 #[test]
 fn mpv_032_reasonless_end_becomes_error_only_after_idle() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 5,
         active_file_generation: Some(5),
@@ -519,10 +491,7 @@ fn mpv_032_reasonless_end_becomes_error_only_after_idle() {
 
 #[test]
 fn mpv_032_late_eof_property_resolves_a_pending_reasonless_end() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 5,
         active_file_generation: Some(5),
@@ -546,10 +515,7 @@ fn mpv_032_late_eof_property_resolves_a_pending_reasonless_end() {
 
 #[test]
 fn mpv_032_reasonless_end_followed_by_start_is_a_redirect_not_an_error() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 5,
         active_file_generation: Some(5),
@@ -567,10 +533,7 @@ fn mpv_032_reasonless_end_followed_by_start_is_a_redirect_not_an_error() {
 
 #[test]
 fn mpv_032_reasonless_end_after_replacement_is_not_a_playback_error() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         issued_file_generation: 6,
         active_file_generation: Some(5),
@@ -586,10 +549,7 @@ fn mpv_032_reasonless_end_after_replacement_is_not_a_playback_error() {
 
 #[test]
 fn mpv_032_load_reply_prunes_a_rapid_load_that_never_started() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     for (generation, url) in [
         (1, "https://media.example/skipped"),
@@ -622,10 +582,7 @@ fn mpv_032_load_reply_prunes_a_rapid_load_that_never_started() {
 
 #[test]
 fn mpv_032_playlist_change_waits_for_matching_load_reply() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_file_generation: Some(1),
         playlist_identity_mode: PlaylistIdentityMode::Legacy,
@@ -656,10 +613,7 @@ fn mpv_032_playlist_change_waits_for_matching_load_reply() {
 
 #[test]
 fn mpv_032_does_not_reactivate_old_generation_between_rapid_starts() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         active_file_generation: Some(0),
         playlist_identity_mode: PlaylistIdentityMode::Legacy,
@@ -905,10 +859,7 @@ fn actor_exit_fails_every_pending_tracked_reply() {
 
 #[test]
 fn actor_exit_and_timeout_finish_correlated_audio_device_requests() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     remember_pending_audio_device_selection(
         &mut state,
@@ -980,10 +931,7 @@ fn playlist_correlation_maps_are_bounded_and_keep_the_active_entry() {
 
 #[test]
 fn time_pos_dedups_to_whole_seconds() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     for data in ["1.1", "1.4", "1.9", "2.0"] {
@@ -1000,10 +948,7 @@ fn time_pos_dedups_to_whole_seconds() {
 
 #[test]
 fn numeric_perf_window_counts_borrowed_fallback_and_forwarded_lines() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         numeric_perf: Some(NumericPerfWindow::new()),
         ..DispatchState::default()
@@ -1033,10 +978,7 @@ fn numeric_perf_window_counts_borrowed_fallback_and_forwarded_lines() {
 
 #[test]
 fn null_time_pos_emits_nothing() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         last_sent_time_sec: Some(3),
         ..DispatchState::default()
@@ -1054,10 +996,7 @@ fn null_time_pos_emits_nothing() {
 
 #[test]
 fn invalid_non_finite_time_pos_emits_nothing() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     for raw in ["NaN", "Infinity", "-Infinity"] {
@@ -1072,10 +1011,7 @@ fn invalid_non_finite_time_pos_emits_nothing() {
 
 #[test]
 fn negative_time_pos_is_normalized_before_emit() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
@@ -1090,10 +1026,7 @@ fn negative_time_pos_is_normalized_before_emit() {
 
 #[test]
 fn cache_time_forwards_and_dedups_to_whole_seconds() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     for data in ["100.2", "100.7", "101.3"] {
@@ -1110,10 +1043,7 @@ fn cache_time_forwards_and_dedups_to_whole_seconds() {
 
 #[test]
 fn null_cache_time_reports_loss_once() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         last_sent_cache_sec: Some(42),
         ..DispatchState::default()
@@ -1134,10 +1064,7 @@ fn null_cache_time_reports_loss_once() {
 
 #[test]
 fn null_duration_reports_loss_once_after_a_real_value() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     let null_line = r#"{"event":"property-change","id":2,"name":"duration","data":null}"#;
@@ -1164,10 +1091,7 @@ fn null_duration_reports_loss_once_after_a_real_value() {
 
 #[test]
 fn negative_duration_is_normalized_without_latching_known_duration() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
@@ -1188,10 +1112,7 @@ fn negative_duration_is_normalized_without_latching_known_duration() {
 
 #[test]
 fn negative_cache_time_is_normalized_before_emit() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
@@ -1206,10 +1127,7 @@ fn negative_cache_time_is_normalized_before_emit() {
 
 #[test]
 fn end_file_stop_resets_dedup_state_without_events() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState {
         last_sent_time_sec: Some(30),
         last_sent_cache_sec: Some(42),
@@ -1233,10 +1151,7 @@ fn end_file_stop_resets_dedup_state_without_events() {
 
 #[test]
 fn failed_loadfile_reply_emits_url_free_generic_source_failure() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     assert!(remember_pending_load(&mut state, 11, 1, "loadfile"));
 
@@ -1258,10 +1173,7 @@ fn failed_loadfile_reply_emits_url_free_generic_source_failure() {
 
 #[test]
 fn failed_af_command_reply_emits_nothing() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     remember_pending_command(&mut state, 12, "af-command");
 
@@ -1277,10 +1189,7 @@ fn failed_af_command_reply_emits_nothing() {
 
 #[test]
 fn success_reply_emits_nothing_and_removes_pending() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
     remember_pending_command(&mut state, 13, "seek");
 
@@ -1292,10 +1201,7 @@ fn success_reply_emits_nothing_and_removes_pending() {
 
 #[test]
 fn unknown_reply_id_is_ignored() {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let emit: EventSink = std::sync::Arc::new(move |event| {
-        let _ = tx.try_send(event);
-    });
+    let (emit, mut rx) = event_sink(8);
     let mut state = DispatchState::default();
 
     dispatch_incoming(
