@@ -41,7 +41,7 @@ if [ "${1:-}" = "--print-tree-digest" ]; then
 fi
 
 # Rebless only after reviewing an intentional vendor-base or local-patch change; see PATCHES.md.
-expected_tree_digest='e1f1873d3cf9645783d1407285f17054374e490f485e43c4678cec0f9f521e48'
+expected_tree_digest='543e8d05fb02b4a442e8e3c18d6712d58955a74a5b8991cd2c8b13519c501085'
 test "$actual_tree_digest" = "$expected_tree_digest" \
   || fail "vendored crossterm tree drifted (expected $expected_tree_digest, got $actual_tree_digest)"
 

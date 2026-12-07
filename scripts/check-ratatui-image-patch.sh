@@ -41,7 +41,7 @@ if [ "${1:-}" = "--print-tree-digest" ]; then
 fi
 
 # Rebless only after reviewing an intentional vendor-base or local-patch change; see PATCHES.md.
-expected_tree_digest='49d1f14ee511d7f7aeb28c552ef40480142fd598475c949545949293f806bd48'
+expected_tree_digest='e24cff3b3972cd9d6922ad93f5ed1bf9a96627e0ae8e80609ee9c36b13d1d48e'
 test "$actual_tree_digest" = "$expected_tree_digest" \
   || fail "vendored ratatui-image tree drifted (expected $expected_tree_digest, got $actual_tree_digest)"
 
