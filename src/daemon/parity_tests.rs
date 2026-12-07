@@ -100,11 +100,20 @@ fn b0_script() -> Vec<RemoteCommand> {
         RemoteCommand::SetSetting {
             change: RemoteSettingChange::AutoplayStreaming { value: true },
         },
+        RemoteCommand::Streaming {
+            state: ToggleState::Toggle, // resolves to On, so it is rejected while repeat is on
+        },
         RemoteCommand::CycleRepeat, // One → Off: disabling repeat remains allowed
         RemoteCommand::Streaming {
             state: ToggleState::On,
         },
         RemoteCommand::CycleRepeat, // rejected while streaming is on
+        RemoteCommand::SetSetting {
+            change: RemoteSettingChange::AutoplayStreaming { value: false },
+        },
+        RemoteCommand::Streaming {
+            state: ToggleState::On,
+        },
         RemoteCommand::Streaming {
             state: ToggleState::Toggle, // On → Off: disabling streaming remains allowed
         },
@@ -958,78 +967,6 @@ async fn radio_station_rating_cycle_stays_in_parity() {
 }
 
 #[tokio::test]
-async fn daemon_conflicts_reject_without_state_or_effects() {
-    for command in [
-        RemoteCommand::Streaming {
-            state: ToggleState::On,
-        },
-        RemoteCommand::Streaming {
-            state: ToggleState::Toggle,
-        },
-        RemoteCommand::SetSetting {
-            change: RemoteSettingChange::AutoplayStreaming { value: true },
-        },
-    ] {
-        let mut engine = engine_with_modes(Repeat::All, false).await;
-        let before = engine.status();
-        let (response, shutdown, effects) = engine.handle_remote(command).await;
-        assert!(!response.ok && !shutdown);
-        assert_eq!(
-            response.reason.as_deref(),
-            Some("incompatible_playback_modes")
-        );
-        assert!(effects.is_empty());
-        assert_eq!(engine.status(), before, "rejection mutated daemon state");
-    }
-
-    for (repeat, streaming, command) in [(Repeat::Off, true, RemoteCommand::CycleRepeat)] {
-        let mut engine = engine_with_modes(repeat, streaming).await;
-        let before = engine.status();
-        let (response, shutdown, effects) = engine.handle_remote(command).await;
-        assert!(!response.ok && !shutdown);
-        assert_eq!(
-            response.reason.as_deref(),
-            Some("incompatible_playback_modes")
-        );
-        assert!(effects.is_empty());
-        assert_eq!(engine.status(), before, "rejection mutated daemon state");
-    }
-}
-
-#[tokio::test]
-async fn daemon_conflict_disables_remain_allowed() {
-    for command in [
-        RemoteCommand::Streaming {
-            state: ToggleState::Off,
-        },
-        RemoteCommand::Streaming {
-            state: ToggleState::Toggle,
-        },
-        RemoteCommand::SetSetting {
-            change: RemoteSettingChange::AutoplayStreaming { value: false },
-        },
-    ] {
-        let mut engine = engine_with_modes(Repeat::One, true).await;
-        let (response, shutdown, effects) = engine.handle_remote(command).await;
-        let status = engine.status();
-        assert!(response.ok && !shutdown);
-        assert!(effects.is_empty());
-        assert!(!status.streaming);
-        assert_eq!(status.repeat, Repeat::One);
-    }
-
-    for command in [RemoteCommand::CycleRepeat] {
-        let mut engine = engine_with_modes(Repeat::One, true).await;
-        let (response, shutdown, effects) = engine.handle_remote(command).await;
-        let status = engine.status();
-        assert!(response.ok && !shutdown);
-        assert!(effects.is_empty());
-        assert!(status.streaming);
-        assert_eq!(status.repeat, Repeat::Off);
-    }
-}
-
-#[tokio::test]
 async fn ai_autoplay_revalidation_rejects_and_recovers_in_lockstep() {
     let (mut app, _) = hermetic_pair();
     app.queue.repeat = Repeat::All;
@@ -1092,6 +1029,34 @@ async fn ai_autoplay_revalidation_rejects_and_recovers_in_lockstep() {
     assert!(!app.autoplay_streaming);
     assert_eq!(app.queue.repeat, Repeat::One);
     assert_parity("AI autoplay legacy disable", &app, &engine);
+
+    // Toggle resolves against the raw streaming flag in each owner, so from this state it
+    // must resolve to Off and be allowed.
+    for command in [
+        RemoteCommand::Streaming {
+            state: ToggleState::Toggle,
+        },
+        RemoteCommand::SetSetting {
+            change: RemoteSettingChange::AutoplayStreaming { value: false },
+        },
+        RemoteCommand::CycleRepeat,
+    ] {
+        let step = format!("legacy disable {command:?}");
+        let (mut app, _) = hermetic_pair();
+        app.queue.repeat = Repeat::One;
+        app.config.repeat = Repeat::One;
+        app.autoplay_streaming = true;
+        app.config.autoplay_streaming = Some(true);
+        let mut engine = engine_with_modes(Repeat::One, true).await;
+
+        let (app_response, _) = app_apply_with_cmds(&mut app, command.clone());
+        let (engine_response, engine_shutdown, engine_effects) =
+            engine.handle_remote(command).await;
+        assert!(!engine_shutdown);
+        assert!(app_response.ok && engine_response.ok, "{step}: rejected");
+        assert!(engine_effects.is_empty(), "{step}: daemon emitted effects");
+        assert_parity(&step, &app, &engine);
+    }
 }
 
 #[tokio::test]
