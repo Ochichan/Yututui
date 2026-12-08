@@ -6943,7 +6943,7 @@ dependencies = [
 
 [[package]]
 name = "yututui"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "age",
  "anyhow",
@@ -7003,7 +7003,7 @@ dependencies = [
 
 [[package]]
 name = "yututui-core"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "serde",
 ]
