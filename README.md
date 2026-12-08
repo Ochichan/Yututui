@@ -62,7 +62,7 @@ curl -fsSL https://github.com/Ochichan/Yututui/releases/latest/download/install.
 # Checksums (artifact + checksums.txt in the same directory):
 sha256sum -c --ignore-missing checksums.txt        # macOS: shasum -a 256 -c
 
-# Provenance — proves the artifact came from this repo's release workflow (GitHub CLI):
+# Provenance: confirms the artifact came from this repo's release workflow (GitHub CLI):
 gh attestation verify yututui-linux-x64.tar.gz --repo Ochichan/Yututui
 ```
 
@@ -71,8 +71,8 @@ gh attestation verify yututui-linux-x64.tar.gz --repo Ochichan/Yututui
 On Windows, launch **YuTuTui!** from the Start Menu. The tray companion opens Windows Terminal
 and starts `ytt` for you; its right-click menu also has **Open Player**. Double-clicking
 `ytt.exe` directly is supported too, and the console stays open after exit so an error is not
-lost. macOS offers the same **Open Player** action from its menu-bar companion. Linux keeps the
-lightweight native path: run `ytt` from your terminal or make a desktop launcher for that command.
+lost. macOS offers the same **Open Player** action from its menu-bar companion. Linux has no
+tray companion. Run `ytt` from your terminal or make a desktop launcher for that command.
 
 Run `ytt` to start the player. Use `ytt doctor` to check missing tools and configuration problems. See [Troubleshooting](#troubleshooting).
 
@@ -91,11 +91,10 @@ macOS and Windows releases include `yututray`, the menu-bar / notification-area 
 Start-at-login is opt-in: `yututray --install-startup`.
 
 `yututray` and `yututray --background` start tray-only, and `--mini` opens the native mini player.
-Launching the bare
-command again asks the existing instance to show its mini player instead of creating a second tray
-icon. On Windows, left-click
-toggles the mini player and right-click opens the menu; macOS keeps the native menu on the status
-item and exposes the mini player from **Show Mini Player**.
+Running `yututray` again while it is already running opens the mini player of the existing instance
+instead of adding a second tray icon. On Windows, left-click toggles the mini player and right-click
+opens the menu. On macOS, clicking the menu-bar icon opens the menu, and **Show Mini Player** opens
+the mini player.
 
 The unpinned mini player behaves like a popover and hides after focus moves away. Pinning keeps it
 visible, always on top, and restores its monitor-relative position. Tray-only and mini-only modes
@@ -105,22 +104,24 @@ stay out of the taskbar/Dock and app switcher.
 
 ### Runtime tools
 
-YuTuTui! uses **mpv** for playback, **yt-dlp** for search/stream resolution, and **ffmpeg** for
+YuTuTui! uses **mpv** for playback, **yt-dlp** for search and stream resolution, and **ffmpeg** for
 download post-processing. Packaged installs include them. If a direct or source install is
-missing one, the app shows a setup card with a copyable OS command, setup guide, and
-**Check again** button instead of exposing a process error. `ytt doctor` remains the detailed
-diagnostic command. POSIX systems require **mpv 0.33 or newer** for the inherited lifetime lease.
+missing one, the app shows a setup card with a copyable OS command, a setup guide, and a
+**Check again** button. For detailed diagnostics, run `ytt doctor`. On macOS and Linux, mpv must
+be **0.33 or newer**.
 
-`ytt` routes mpv launches through a private guardian. The guardian uses an owner heartbeat; POSIX
-adds an inherited mpv `fd://` IPC lease, Linux also adds `PR_SET_PDEATHSIG`, and Windows instead
-uses kill-on-close Job Objects. These bind mpv to the `ytt` owner. `ytt` starts the guardian and
-mpv on demand when playback or audio-device probing begins, and retires them after playback stops
-and stays idle, so an idle session keeps only the TUI process running. The
-standalone Unix TUI also fails closed when it loses a recognized direct/conmon PTY or a supported
-tmux/screen/Zellij client; an inaccessible or ambiguous multiplexer query must fail twice before
-shutdown. Normal Windows console-control events are handled too. A retained ConPTY/tmux-control
-broker and repeated same-type tmux/Screen/Zellij nesting cannot be proven detached from inside the client; use `ytt daemon`
-or a host-side lifetime supervisor/lease for those cases. See
+`ytt` starts mpv through a private guardian process, which stops mpv when `ytt` exits. The guardian
+watches a heartbeat from `ytt` on every OS. macOS and Linux also pass mpv an inherited `fd://` IPC
+lease, Linux adds `PR_SET_PDEATHSIG`, and Windows uses kill-on-close Job Objects. `ytt` starts the
+guardian and mpv when playback or audio-device probing begins and stops them once playback has been
+idle for a while, so an idle session runs only the TUI process.
+
+The Unix TUI exits when its terminal goes away: a direct or conmon PTY, or a supported
+tmux, screen, or Zellij client. If a multiplexer query fails or gives an ambiguous answer, the TUI
+exits only after a second failure. On Windows, the TUI handles normal console-control events.
+From inside the client, `ytt` cannot detect a detach behind a retained ConPTY or tmux-control
+broker, or when tmux, screen, or Zellij is nested inside another session of the same multiplexer.
+In those cases, use `ytt daemon` or a host-side supervisor. See
 [terminal compatibility](docs/terminal-compatibility.md#terminal-lifetime-detection).
 
 ## Quick start
@@ -149,7 +150,7 @@ For guided setup, enable **Beginner Mode** in Settings → General. The next lau
 
 ### Local playback (post-1.8.1 optimization)
 
-On December 5, 2026, we measured the process tree (`ytt`, its guardian, and mpv) in an attached 100×30 tmux terminal with an empty queue and while playing a 20-minute local WAV through null audio output (8 seconds of warmup followed by a 20-second window per state). CPU is a percentage of one logical core. Dirty memory uses macOS `vmmap` TOTAL DIRTY and Linux `smaps_rollup` `Private_Dirty + Shared_Dirty`.
+On December 5, 2026, we measured the process tree (`ytt`, its guardian, and mpv) in an attached 100×30 tmux terminal. We measured two states: an empty queue, and playback of a 20-minute local WAV through null audio output. Each state had 8 seconds of warmup and a 20-second measurement window. CPU is a percentage of one logical core. Dirty memory uses macOS `vmmap` TOTAL DIRTY and Linux `smaps_rollup` `Private_Dirty + Shared_Dirty`.
 
 | Machine | Idle CPU (%) | Playing CPU (%) | Idle dirty (MiB) | Playing dirty (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -178,7 +179,11 @@ Local playback and seek medians across 15 cycles (null audio):
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-The first play from idle pays the one-time lazy launch of guardian and mpv; later opens reach 100 ms playback progress in 112–126 ms median. In `tui_render_perf`, all 8 player and canvas scenes perform `0` heap allocations and allocate `0 B` per draw (down from 43–47 allocations and 21–27 KB) with 21/21 unchanged buffer, style, and hit-map digests. On macOS, the December 5 run overlapped host thermal/background load (a same-window back-to-back render check measured 1.39×–1.70× faster p50 draw times than the 1.8.1 binary, and internal process startup traces reached `first_draw` in 14.2–20.5 ms).
+The first play from idle includes the one-time launch of the guardian and mpv. After that, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
+
+In `tui_render_perf`, all 8 player and canvas scenes make `0` heap allocations (`0 B`) per draw, down from 43–47 allocations and 21–27 KB. All 21 buffer, style, and hit-map digests are unchanged.
+
+On macOS, the December 5 run overlapped with thermal and background load on the host. A back-to-back render check in the same window measured p50 draw times 1.39×–1.70× faster than the 1.8.1 binary, and internal startup traces reached `first_draw` in 14.2–20.5 ms.
 
 </details>
 
@@ -299,17 +304,17 @@ Momoring is an animated Braille mascot on the empty DJ Gem chat screen. She anim
 
 ### Music videos
 
-**`v`** opens it in a small mpv window; *Auto-continue videos* hands each video off to the next track's, and the mpv window answers `Space`, `.`, `,`, `q`, `f`, `m`.
+**`v`** opens the current track's music video in a small mpv window. With *Auto-continue videos* on, the next track's video replaces it when the track changes. The mpv window accepts `Space`, `.`, `,`, `q`, `f`, and `m`.
 
 ### Library, queue & downloads
 
-Build playlists in the Library (or let DJ Gem build them), pop the queue with **`c`**, and **`d`** saves a tagged m4a with cover art. **`Shift+D`** grabs the whole list.
+Build playlists in the Library, or let DJ Gem build them. **`c`** opens the queue. **`d`** saves a tagged m4a with cover art, and **`Shift+D`** downloads the whole list.
 
 ### Local Deck
 
-**`Alt+Shift+L`** in the Library opens a player for your downloads and local files, organized by album, artist, genre, and smart lists. Choose **Find** or press **`Ctrl+F`** to search tracks, albums, artists, genres, folders and locally playable playlist entries without an online fallback; **`/`** still filters only the section you're viewing. Refine the scope or sort, open a collection, or play/enqueue one result or the whole result mix.
+**`Alt+Shift+L`** in the Library opens a player for your downloads and local files, organized by album, artist, genre, and smart lists. Choose **Find** or press **`Ctrl+F`** to search tracks, albums, artists, genres, folders, and locally playable playlist entries. Find never searches online. **`/`** filters only the section you're viewing. In Find results you can change the scope or sort, open a collection, and play or enqueue one result or all of them.
 
-Local playback and Find use only files already on your computer. Other opt-in integrations may still use the network, and the manual online-candidate search in **Import Sessions** explicitly asks before leaving the Local Deck. The Local Deck also remembers its own theme separately from normal and Radio modes: a fresh or older installation starts it with **Local Launch**, then restores whichever Local theme you save there. The [manual](MANUAL.md) has the full tour.
+Local playback and Find use only files already on your computer. Other opt-in integrations may still use the network. In **Import Sessions**, the online candidate search asks before it leaves the Local Deck. The Local Deck keeps its own theme, separate from normal and Radio modes. It starts with **Local Launch** and then restores the last theme you saved there. The [manual](MANUAL.md) has the full tour.
 
 ### Control from anywhere
 
@@ -413,7 +418,7 @@ Terminal support varies by emulator. YuTuTui! probes capabilities and falls back
 | --- | --- |
 | No album art | Off by default: Settings → General → **Album art**, then restart. |
 | Album art or zoom behaves differently by terminal | Run `ytt doctor terminal --json` and compare with the [terminal matrix](docs/terminal-compatibility.md). |
-| A terminal-liveness error closes the TUI | Run `ytt doctor terminal --json` and keep the error's failure class/stage. EOF/HUP and a confirmed multiplexer detach are immediate; ambiguous cursor replies and owner-layer queries need two independent observations. Liveness output-gate contention defers the probe, while owner frame/control output has its own seven-second deadline. Use `ytt daemon` only when playback should outlive the terminal. |
+| A terminal-liveness error closes the TUI | Run `ytt doctor terminal --json` and note the failure class and stage from the error. EOF/HUP and a confirmed multiplexer detach close the TUI at once. Ambiguous cursor replies and owner-layer queries close it only after two independent observations. Details: [terminal lifetime detection](docs/terminal-compatibility.md#terminal-lifetime-detection). Use `ytt daemon` when playback should outlive the terminal. |
 | `Ctrl+Backspace` acts like `Ctrl+H`, or Player navigation is suppressed | See [keyboard input modes](docs/terminal-compatibility.md#keyboard-input-modes). Direct modern terminals negotiate an exact protocol when supported; legacy/multiplexed sessions reserve ambiguous `^H` for safe word deletion while that binding remains at its default. |
 | Album art looks blocky in VS Code / Apple Terminal | Those terminals have no image protocol. Halfblocks are the intended fallback there. |
 | Bare Linux console or an old SSH session looks broken | Switch on retro mode (Settings → Graphics): everything redraws CP437-safe, album art becomes ASCII art. |
@@ -531,9 +536,9 @@ Or stay in the TUI: Settings → **Accounts** → *Import from Spotify…* while
 7. Open **User Management** (in the app's settings) and add your own account using your name and Spotify account email. New Dev-Mode apps serve up to five such allowlisted users.
 8. In ytt: **Settings → Accounts → Spotify**, paste the Client ID, and choose **Connect** (or run `ytt auth spotify --client-id <ID>`). Your browser opens Spotify's approval page. Approve it and you're done. On headless/SSH where no browser opens, the URL is copied to your clipboard and saved to `spotify_auth_url.txt`, so you can open it on any device.
 
-Matching is metadata-based (NFKC-normalized, CJK-safe) and resolves Spotify imports cache-first, album-aware, and YTM-catalog-first before falling back to public YouTube videos. The CLI default is `--policy balanced`; use `--policy strict` for conservative review-heavy matching, `--policy aggressive` for fewer review rows, and `--allow-user-videos` only if generic public uploads are acceptable. Anything still ambiguous lands in the job report instead of being silently guessed. Re-run with `--take-best` / `--min-score`, or preview big playlists with `--dry-run` and then `ytt transfer resume <job-id>`.
+Matching uses track metadata, normalized with NFKC so CJK titles compare correctly. Imports check the local cache first, take the album into account, and prefer the YTM catalog. Public YouTube videos are the last fallback. The CLI default is `--policy balanced`. Use `--policy strict` for conservative matching with more rows to review, `--policy aggressive` for fewer review rows, and `--allow-user-videos` only if generic public uploads are acceptable. Ambiguous matches go to the job report; the importer does not guess. Re-run with `--take-best` / `--min-score`, or preview big playlists with `--dry-run` and then `ytt transfer resume <job-id>`.
 
-`--media music-video` works with a Spotify playlist or `liked` and creates a separate `<source> (Music Videos)` playlist unless you supply a destination name. It prefers YouTube Music's OMV / OfficialSourceMusic classifications and strongly corroborated official channels. That is a best-effort official-family check, not a 100% guarantee: the public APIs do not expose a definitive “official music video” flag. Hard-rejected user uploads cannot be forced through review, and unresolved candidates stay in the report.
+`--media music-video` works with a Spotify playlist or `liked` and creates a separate `<source> (Music Videos)` playlist unless you supply a destination name. It prefers YouTube Music's OMV / OfficialSourceMusic classifications and official channels that other signals confirm. This check is best-effort, not a guarantee, because the public APIs have no definitive "official music video" flag. Hard-rejected user uploads cannot be forced through review, and unresolved candidates stay in the report.
 
 The ordinary `--to spotify` export is intentionally non-destructive: it finds or creates a playlist (creation uses Spotify's current `POST /me/playlists` API) and appends missing matches. It does not remove Spotify-only tracks, reproduce duplicate positions, reorder the playlist, or keep watching for later edits.
 
@@ -561,7 +566,7 @@ ytt data export                         # save to the OS Downloads folder
 ytt data export --to ~/existing-folder # choose an existing directory
 ```
 
-`--to` takes a directory, not a filename, and does not create it. A destination where another local account could replace the finished file is rejected. The result is a new, owner-private, never-overwritten, versioned JSON file containing sanitized portable settings; track and radio favorites; listening and radio history; playlists and safe track metadata/public catalog IDs; and recommendation signals, artist affinities and station preferences.
+`--to` takes an existing directory, not a filename. The export refuses a destination where another local account could replace the finished file. Each export writes a new versioned JSON file that only your account can read and that never overwrites an earlier one. It contains sanitized portable settings; track and radio favorites; listening and radio history; playlists and safe track metadata/public catalog IDs; and recommendation signals, artist affinities and station preferences.
 
 If the primary app or daemon is running, the CLI exports that owner's current in-memory state. With additional `--new-instance` players, the CLI still exports only the advertised primary; use each secondary's Settings screen for its live state. Offline export refuses to read the stores while any current-version ytt owner is active.
 

@@ -62,7 +62,7 @@ curl -fsSL https://github.com/Ochichan/Yututui/releases/latest/download/install.
 # チェックサム（成果物と checksums.txt を同じフォルダに置いて）:
 sha256sum -c --ignore-missing checksums.txt        # macOS: shasum -a 256 -c
 
-# Provenance — このリポジトリのリリースワークフローが作った成果物である証明 (GitHub CLI):
+# Provenance: このリポジトリのリリースワークフローが作った成果物か確認 (GitHub CLI):
 gh attestation verify yututui-linux-x64.tar.gz --repo Ochichan/Yututui
 ```
 
@@ -72,8 +72,8 @@ Windows ではスタートメニューの **YuTuTui!** を選んでください�
 Windows Terminal を開いて `ytt` を起動し、Tray アイコンの右クリックメニューにも
 **Open Player** があります。`ytt.exe` の直接ダブルクリックにも対応し、終了後も
 コンソールが残るためエラーを読めます。macOS のメニューバー版にも同じ
-**Open Player** 操作があります。Linux ではターミナルから `ytt` を実行するか、その
-コマンド用のデスクトップランチャーを作る軽量な方式です。
+**Open Player** 操作があります。Linux には Tray 補助アプリがありません。ターミナルから
+`ytt` を実行するか、そのコマンド用のデスクトップランチャーを作ってください。
 
 `ytt` でプレイヤーを起動します。必要なツールや設定に問題がある場合は `ytt doctor` で確認してください。詳細は[トラブルシューティング](#トラブルシューティング)を参照してください。
 
@@ -91,7 +91,7 @@ macOS と Windows のリリースには、メニューバー / 通知領域の�
 
 ログイン時の自動起動は任意です: `yututray --install-startup`。
 
-`yututray` と `yututray --background` は Tray 専用で起動し、`--mini` はネイティブのミニプレイヤーを開きます。起動中にもう一度素のコマンドを実行すると、2 つ目の Tray アイコンを作らず、既存インスタンスにミニプレイヤーの表示を依頼します。Windows では左クリックがミニプレイヤーをトグルし、右クリックがメニューを開きます。macOS はステータス項目のネイティブメニューを維持し、**Show Mini Player** からミニプレイヤーを表示します。
+`yututray` と `yututray --background` は Tray 専用で起動し、`--mini` はネイティブのミニプレイヤーを開きます。起動中にもう一度 `yututray` を実行すると、2 つ目の Tray アイコンを作らず、既存インスタンスのミニプレイヤーを開きます。Windows では左クリックがミニプレイヤーをトグルし、右クリックがメニューを開きます。macOS ではメニューバーのアイコンをクリックするとメニューが開き、**Show Mini Player** でミニプレイヤーを開きます。
 
 固定していないミニプレイヤーはポップオーバーのように振る舞い、フォーカスが離れると隠れます。固定すると常に表示・常に最前面になり、モニター基準の位置も復元されます。Tray 専用とミニ専用のモードはタスクバー/Dock とアプリスイッチャーに出ません。
 
@@ -101,22 +101,23 @@ macOS と Windows のリリースには、メニューバー / 通知領域の�
 
 YuTuTui! は再生に **mpv**、検索とストリーム解決に **yt-dlp**、ダウンロードの
 後処理に **ffmpeg** を使います。パッケージ版にはすべて含まれます。直接導入や
-ソースビルドで不足している場合は、生のプロセスエラーではなく、OS 向けコマンドの
-コピー・セットアップガイド・**再確認**ボタンを備えた案内カードを表示します。
-詳しい診断には引き続き `ytt doctor` を利用できます。POSIX 環境では継承される
-ライフタイム lease のために **mpv 0.33 以降**が必要です。
+ソースビルドで不足している場合は、OS 向けコマンドのコピー、セットアップガイド、
+**再確認**ボタンを備えた案内カードを表示します。詳しい診断には `ytt doctor` を
+使ってください。macOS と Linux では **mpv 0.33 以降**が必要です。
 
-`ytt` は mpv の起動を非公開 guardian 経由で行います。guardian は owner heartbeat を
-使い、POSIX は継承 mpv `fd://` IPC lease、Linux は `PR_SET_PDEATHSIG` を追加し、Windows は
-代わりに close 時終了の Job Object を使います。これらが mpv を `ytt` owner の寿命に
-結びます。`ytt` は再生やオーディオデバイスの検出が始まるときに guardian と mpv をオンデマンドで
-起動し、再生停止後に待機状態が続くと終了させるため、待機中は TUI プロセスだけが動作します。単独 Unix TUI も、識別できる直接/conmon PTY や対応する
-tmux/screen/Zellij クライアントを失うと安全側に終了し、不可能または曖昧な
-multiplexer 照会は二回失敗した場合に終了します。通常の Windows console control
-event にも対応します。ただし、維持された ConPTY/tmux-control broker や、同種類で
-繰り返しネストした tmux/Screen/Zellij の detach はクライアント
-内部から証明できません。これらの場合は `ytt daemon` またはホスト側の寿命
-supervisor/lease を使ってください。詳細は
+`ytt` は非公開の guardian プロセス経由で mpv を起動し、guardian は `ytt` が終了すると
+mpv も終了させます。guardian はすべての OS で `ytt` の heartbeat を監視します。macOS と
+Linux はさらに mpv に継承 `fd://` IPC lease を渡し、Linux は `PR_SET_PDEATHSIG` を追加し、
+Windows は close 時終了の Job Object を使います。`ytt` は再生やオーディオデバイスの検出が
+始まるときに guardian と mpv を起動し、再生のない待機状態がしばらく続くと終了させるため、
+待機中は TUI プロセスだけが動作します。
+
+Unix TUI はターミナルがなくなると終了します。対象は直接/conmon PTY と、対応する tmux、
+screen、Zellij クライアントです。multiplexer 照会が失敗するか応答が曖昧な場合は、二回目の
+失敗でのみ終了します。Windows では通常の console control event に対応します。維持された
+ConPTY や tmux-control broker の背後での detach、そして tmux・screen・Zellij が同じ種類の
+セッション内にネストされた場合の detach は、クライアント内部から検出できません。これらの
+場合は `ytt daemon` またはホスト側の supervisor を使ってください。詳細は
 [ターミナル互換性](docs/terminal-compatibility.md#terminal-lifetime-detection)を参照してください。
 
 ## クイックスタート
@@ -146,7 +147,7 @@ ytt
 
 ### ローカル再生（1.8.1 以降の最適化後）
 
-2026年12月5日、100×30 の tmux ターミナル上で空キュー待機時と20分のローカル WAV 無音再生時のプロセスツリー合計（`ytt`・guardian・mpv）を測定しました（各状態8秒の安定化後に20秒間を1回計測）。CPU 使用率は論理コア1個を 100% とし、ダーティメモリは macOS `vmmap` の TOTAL DIRTY と Linux `smaps_rollup` の `Private_Dirty + Shared_Dirty` を使っています。
+2026年12月5日、100×30 の tmux ターミナル上で空キュー待機時と20分のローカル WAV 無音再生時のプロセスツリー合計（`ytt`・guardian・mpv）を測定しました。各状態で8秒の安定化の後、20秒間を1回計測しています。CPU 使用率は論理コア1個を 100% とし、ダーティメモリは macOS `vmmap` の TOTAL DIRTY と Linux `smaps_rollup` の `Private_Dirty + Shared_Dirty` を使っています。
 
 | マシン | 待機時 CPU (%) | 再生時 CPU (%) | 待機時ダーティメモリ (MiB) | 再生時ダーティメモリ (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -175,7 +176,11 @@ ytt
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-待機状態からの初回再生のみ guardian と mpv の起動コストが1回発生し、以降の再生開始は中央値 112〜126 ms で 100 ms 再生位置へ到達します。`tui_render_perf` ではプレイヤーおよびキャンバスの8ケースすべてで1フレームあたりヒープ確保 `0` 回・`0 B`（従来 43〜47 回・21〜27 KB）になり、全21ケースのバッファ・スタイル・ヒットマップダイジェストが一致しました。macOS の12月5日計測にはホストの発熱とバックグラウンド負荷が含まれており、同時点の比較計測では 1.8.1 バイナリ比で p50 描画が 1.39〜1.70 倍高速で、プロセス内部の `first_draw` は 14.2〜20.5 ms でした。
+待機状態からの初回再生では、guardian と mpv の起動コストが1回かかります。その後は、新しい曲が中央値 112〜126 ms で 100 ms の再生位置に到達します。
+
+`tui_render_perf` では、プレイヤーとキャンバスの8シーンすべてで1フレームあたりのヒープ確保が `0` 回（`0 B`）になりました。従来は 43〜47 回、21〜27 KB でした。バッファ・スタイル・ヒットマップのダイジェスト21件はすべて変わっていません。
+
+macOS の12月5日計測には、ホストの発熱とバックグラウンド負荷が重なりました。同じ時間帯に続けて比較した描画計測では、p50 描画時間が 1.8.1 バイナリより 1.39〜1.70 倍速く、内部の起動トレースでは `first_draw` が 14.2〜20.5 ms でした。
 
 </details>
 
@@ -300,13 +305,13 @@ OS別メモリは macOS の `vmmap` DIRTY、Linux の `Private_Dirty + Shared_Di
 
 ### ライブラリ、キュー & ダウンロード
 
-ライブラリでそのままプレイリストを作り（DJ Gem に頼んでも OK）、**`c`** でキューを開き、**`d`** はカバーアートとタグ入りの m4a に保存。**`Shift+D`** はリスト丸ごと。
+ライブラリでプレイリストを作るか、DJ Gem に作ってもらえます。**`c`** でキューを開きます。**`d`** はカバーアートとタグ入りの m4a に保存し、**`Shift+D`** はリスト全体をダウンロードします。
 
 ### ローカルデッキ
 
-ライブラリで **`Alt+Shift+L`** を押すと、ダウンロードとローカルファイルを、アルバム、アーティスト、ジャンル、スマートリスト別に探せるプレイヤーが開きます。**Find（検索）**を選ぶか **`Ctrl+F`** を押すと、曲・アルバム・アーティスト・ジャンル・フォルダ・ローカルで再生できるプレイリスト項目を、オンライン検索へ切り替えることなく探せます。**`/`** はこれまでどおり、今見ているセクションだけを絞り込みます。範囲や並び順を Refine で整え、コレクションを開いたり、一件または結果全体を再生・キュー追加したりできます。
+ライブラリで **`Alt+Shift+L`** を押すと、ダウンロードとローカルファイルを、アルバム、アーティスト、ジャンル、スマートリスト別に探せるプレイヤーが開きます。**Find（検索）**を選ぶか **`Ctrl+F`** を押すと、曲・アルバム・アーティスト・ジャンル・フォルダ・ローカルで再生できるプレイリスト項目を探せます。Find はオンライン検索をしません。**`/`** は今見ているセクションだけを絞り込みます。Find の結果では、範囲や並び順を変え、コレクションを開き、一件または結果全体を再生・キュー追加できます。
 
-ローカル再生と Find が使うのは、すでにパソコンにあるファイルだけです。別途有効にした連携機能はネットワークを使う場合があり、**インポートセッション**の手動オンライン候補検索は、ローカルデッキを出る前に明示的に確認します。ローカルデッキのテーマも通常・ラジオモードとは別に記憶されます。新規インストールでも以前の設定でも、最初は **Local Launch** で始まり、その後はローカルデッキで保存したテーマに戻ります。詳しいツアーは[マニュアル](MANUAL.ja.md)へ。
+ローカル再生と Find が使うのは、すでにパソコンにあるファイルだけです。別途有効にした連携機能はネットワークを使う場合があります。**インポートセッション**のオンライン候補検索は、ローカルデッキの外へ出る前に確認を求めます。ローカルデッキは通常・ラジオモードとは別に独自のテーマを記憶します。最初は **Local Launch** で始まり、その後はローカルデッキで最後に保存したテーマに戻ります。詳しいツアーは[マニュアル](MANUAL.ja.md)へ。
 
 ### どこからでも操作
 
@@ -410,7 +415,7 @@ OS別メモリは macOS の `vmmap` DIRTY、Linux の `Private_Dirty + Shared_Di
 | --- | --- |
 | アルバムアートが出ない | 初期設定はオフ: 設定 → 全般 → **アルバムアート**をオンにして再起動。 |
 | ターミナルによってアルバムアート/拡大の挙動が違う | `ytt doctor terminal --json` を実行し、[terminal matrix](docs/terminal-compatibility.md) と照合してください。 |
-| terminal liveness エラーで TUI が終了する | `ytt doctor terminal --json` とエラーの failure class/stage を保存してください。EOF/HUP と確認済み multiplexer detach は即時終了します。曖昧な cursor 応答と owner-layer 照会は独立して二回確認します。liveness output-gate の競合中は probe を延期し、owner frame/control 出力には別の七秒の制限時間を適用します。ターミナルを閉じても再生を続けたい場合だけ `ytt daemon` を使います。 |
+| terminal liveness エラーで TUI が終了する | `ytt doctor terminal --json` を実行し、エラーの failure class と stage を記録してください。EOF/HUP と確認済みの multiplexer detach では TUI がすぐに終了します。曖昧な cursor 応答と owner-layer 照会では、独立した観測が二回そろったときだけ終了します。詳細: [ターミナル寿命の検出](docs/terminal-compatibility.md#terminal-lifetime-detection)。ターミナルを閉じても再生を続けたい場合は `ytt daemon` を使います。 |
 | `Ctrl+Backspace` が `Ctrl+H` のように動く、またはプレイヤー内の移動が効かない | [キーボード入力モード](docs/terminal-compatibility.md#keyboard-input-modes) を参照。直接接続の最新ターミナルは対応していれば正確なプロトコルを交渉し、レガシー/マルチプレクサのセッションはそのバインディングが既定の間、曖昧な `^H` を安全な単語削除用に予約します。 |
 | VS Code / Apple Terminal でアルバムアートがカクカク | それらのターミナルには画像プロトコルがありません。halfblock が意図された fallback です。 |
 | 素の Linux コンソールや古い SSH で表示が崩れる | レトロモードをオンに（設定 → グラフィック）: すべてが CP437 安全に描き直され、アルバムアートは ASCII アートになります。 |
@@ -528,9 +533,9 @@ TUI の中でも: 設定 → **アカウント** → *Spotify からインポー
 7. **User Management**（アプリ設定内）を開いて自分のアカウントを追加。名前 + Spotify アカウントのメール。新しい Dev Mode アプリはこの許可ユーザーを最大5人まで受け付けます。
 8. ytt で **設定 → アカウント → Spotify** を開き、Client ID を貼り付けて **Connect** を押します（または `ytt auth spotify --client-id <ID>`）。ブラウザに Spotify の承認ページが開くので承認すれば完了。ブラウザが開かないヘッドレス/SSH 環境では、URL がクリップボードにコピーされ `spotify_auth_url.txt` にも保存されるので、どの端末でも開けます。
 
-マッチングはメタデータベースで（NFKC 正規化、CJK 安全）、Spotify インポートをキャッシュ優先・アルバム認識・YTM カタログ優先で解決してから、公開 YouTube 動画へ fallback します。CLI の既定は `--policy balanced`; 保守的なレビュー中心マッチングは `--policy strict`、レビュー行を減らすには `--policy aggressive`、一般の公開アップロードでも良い場合のみ `--allow-user-videos`。あいまいな曲は黙って当てずっぽうにせず、ジョブレポートに残ります。`--take-best` / `--min-score` で再実行するか、大きなプレイリストは `--dry-run` で確認してから `ytt transfer resume <job-id>` で書き込みを。
+マッチングは曲のメタデータを使い、CJK のタイトルも正しく比較できるよう NFKC で正規化します。インポートはローカルキャッシュを先に確認し、アルバム情報を考慮し、YTM カタログを優先します。公開 YouTube 動画は最後の手段です。CLI の既定は `--policy balanced` です。レビュー行が増えても保守的にマッチさせるなら `--policy strict`、レビュー行を減らすなら `--policy aggressive`、一般の公開アップロードでも良い場合のみ `--allow-user-videos` を使います。あいまいな曲は推測せず、ジョブレポートに残します。`--take-best` / `--min-score` で再実行するか、大きなプレイリストは `--dry-run` で確認してから `ytt transfer resume <job-id>` で書き込みを。
 
-`--media music-video` は Spotify プレイリストと `liked` で使え、保存先の名前を指定しないかぎり `<元の名前> (Music Videos)` プレイリストを別に作ります。YouTube Music の OMV / OfficialSourceMusic 分類と、強く裏付けられた公式チャンネルを優先します。これは公式系の best-effort 判定であり 100% の保証ではありません。公開 API には決定的な「公式ミュージックビデオ」フラグがないためです。明確に拒否されたユーザーアップロードはレビューでも強制できず、未解決の候補はレポートに残ります。
+`--media music-video` は Spotify プレイリストと `liked` で使え、保存先の名前を指定しないかぎり `<元の名前> (Music Videos)` プレイリストを別に作ります。YouTube Music の OMV / OfficialSourceMusic 分類と、ほかのシグナルで確認できた公式チャンネルを優先します。公開 API には決定的な「公式ミュージックビデオ」フラグがないため、この判定は保証ではなく best-effort です。明確に拒否されたユーザーアップロードはレビューでも強制できず、未解決の候補はレポートに残ります。
 
 通常の `--to spotify` エクスポートは意図的に非破壊です。プレイリストを見つけるか Spotify の現行 `POST /me/playlists` API で作成し、足りない曲を追加します。Spotify にしかない曲の削除、重複位置の再現、並び替え、以降の編集の監視はしません。
 

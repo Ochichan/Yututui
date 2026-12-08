@@ -62,7 +62,7 @@ curl -fsSL https://github.com/Ochichan/Yututui/releases/latest/download/install.
 # 체크섬 (산출물과 checksums.txt를 같은 폴더에 두고):
 sha256sum -c --ignore-missing checksums.txt        # macOS: shasum -a 256 -c
 
-# Provenance — 이 저장소의 릴리스 워크플로가 만든 산출물인지 증명 (GitHub CLI):
+# Provenance: 이 저장소의 릴리스 워크플로가 만든 산출물인지 확인 (GitHub CLI):
 gh attestation verify yututui-linux-x64.tar.gz --repo Ochichan/Yututui
 ```
 
@@ -71,9 +71,8 @@ gh attestation verify yututui-linux-x64.tar.gz --repo Ochichan/Yututui
 Windows에서는 시작 메뉴의 **YuTuTui!** 를 누르세요. Tray 보조 앱이 Windows Terminal을
 열고 `ytt`를 실행하며, tray 아이콘 우클릭 메뉴에도 **플레이어 열기(Open Player)** 가
 있습니다. `ytt.exe`를 직접 더블클릭해도 되고, 종료 뒤 콘솔이 남아 오류를 읽을 수
-있습니다. macOS 메뉴바 앱도 같은 **Open Player** 동작을 제공합니다. Linux는 가벼운
-네이티브 방식을 유지해 터미널에서 `ytt`를 실행하거나 그 명령으로 데스크톱 런처를
-만들면 됩니다.
+있습니다. macOS 메뉴바 앱도 같은 **Open Player** 동작을 제공합니다. Linux에는 tray 보조
+앱이 없습니다. 터미널에서 `ytt`를 실행하거나 그 명령으로 데스크톱 런처를 만드세요.
 
 `ytt`로 플레이어를 실행하세요. 필요한 도구나 설정에 문제가 있으면 `ytt doctor`로 점검할 수 있습니다. 자세한 내용은 [문제 해결](#문제-해결)을 참고하세요.
 
@@ -91,7 +90,7 @@ macOS와 Windows 릴리스에는 메뉴바/알림 영역 미니 플레이어인 
 
 로그인 시 자동 실행은 선택 사항입니다: `yututray --install-startup`.
 
-`yututray`와 `yututray --background`는 tray 전용으로 시작하고, `--mini`는 네이티브 미니 플레이어를 엽니다. 이미 실행 중일 때 bare 명령을 다시 실행하면 두 번째 tray 아이콘을 만들지 않고 기존 인스턴스에 미니 플레이어 표시를 요청합니다. Windows에서는 좌클릭이 미니 플레이어를 토글하고 우클릭이 메뉴를 열며, macOS는 상태 항목의 네이티브 메뉴를 유지하고 **Show Mini Player**로 미니 플레이어를 노출합니다.
+`yututray`와 `yututray --background`는 tray 전용으로 시작하고, `--mini`는 네이티브 미니 플레이어를 엽니다. 이미 실행 중일 때 `yututray`를 다시 실행하면 두 번째 tray 아이콘을 만들지 않고 기존 인스턴스의 미니 플레이어를 엽니다. Windows에서는 좌클릭이 미니 플레이어를 토글하고 우클릭이 메뉴를 엽니다. macOS에서는 메뉴바 아이콘을 누르면 메뉴가 열리고, **Show Mini Player**가 미니 플레이어를 엽니다.
 
 고정하지 않은 미니 플레이어는 popover처럼 동작하며 포커스가 떠나면 숨습니다. 고정하면 항상 보이고 맨 위에 유지되며 모니터 기준 위치를 복원합니다. tray 전용·미니 전용 모드는 작업 표시줄/Dock과 앱 전환기에 나타나지 않습니다.
 
@@ -101,20 +100,22 @@ macOS와 Windows 릴리스에는 메뉴바/알림 영역 미니 플레이어인 
 
 YuTuTui!는 재생에 **mpv**, 검색·스트림 해석에 **yt-dlp**, 다운로드 후처리에
 **ffmpeg**를 씁니다. 패키지 설치에는 모두 포함됩니다. 직접 설치나 소스 빌드에서
-도구가 빠졌다면 OS에 맞는 설치 명령 복사·설치 안내·
-**다시 확인** 버튼이 있는 카드가 나타납니다. 자세한 진단은 계속 `ytt doctor`가
-담당합니다. POSIX 환경에서는 상속된 수명 lease를 위해 **mpv 0.33 이상**이 필요합니다.
+도구가 빠졌다면 OS에 맞는 설치 명령 복사, 설치 안내, **다시 확인** 버튼이 있는
+카드가 나타납니다. 자세한 진단은 `ytt doctor`로 하세요. macOS와 Linux에서는
+**mpv 0.33 이상**이 필요합니다.
 
-`ytt`는 mpv 실행을 비공개 guardian으로 보냅니다. guardian은 owner heartbeat를 쓰고,
-POSIX는 상속 mpv `fd://` IPC lease를, Linux는 `PR_SET_PDEATHSIG`를 더하며, Windows는
-대신 닫히면 종료하는 Job Object를 사용합니다. 이 장치들이 mpv를 `ytt` owner의 수명에
-묶습니다. `ytt`는 재생이나 오디오 장치 조회가 시작될 때 guardian과 mpv를 지연 기동하고,
-재생이 멈춘 뒤 유휴 상태가 이어지면 회수하므로 대기 중에는 TUI 프로세스만 남습니다. 단독 Unix TUI는 인식 가능한 직접/conmon PTY나 지원하는
-tmux/screen/Zellij 클라이언트를 잃어도 안전하게 종료하며, 불가능하거나 모호한
-multiplexer 조회는 두 번 실패해야 종료합니다. 일반적인 Windows console control event도
-처리합니다. 그러나 유지된 ConPTY/tmux-control broker와 같은 종류로 반복 중첩된
-tmux/Screen/Zellij의 detach는 클라이언트 내부에서 확인할 수 없습니다. 이런 경우에는
-`ytt daemon`이나 호스트 측 수명 supervisor/lease를 사용하세요. 자세한 내용은
+`ytt`는 비공개 guardian 프로세스를 거쳐 mpv를 실행하고, guardian은 `ytt`가 끝나면 mpv도
+종료합니다. guardian은 모든 OS에서 `ytt`의 heartbeat를 확인합니다. macOS와 Linux는 mpv에
+상속 `fd://` IPC lease를 더 넘기고, Linux는 `PR_SET_PDEATHSIG`를 추가하며, Windows는 닫히면
+종료하는 Job Object를 씁니다. `ytt`는 재생이나 오디오 장치 조회가 시작될 때 guardian과 mpv를
+띄우고, 재생 없이 한동안 유휴 상태가 이어지면 종료하므로 대기 중에는 TUI 프로세스만 남습니다.
+
+Unix TUI는 터미널이 사라지면 종료합니다. 대상은 직접/conmon PTY와 지원하는 tmux, screen,
+Zellij 클라이언트입니다. multiplexer 조회가 실패하거나 응답이 모호하면 두 번째 실패에서만
+종료합니다. Windows에서는 일반적인 console control event를 처리합니다. 유지된 ConPTY나
+tmux-control broker 뒤의 detach, 그리고 tmux·screen·Zellij가 같은 종류의 세션 안에 중첩된
+경우의 detach는 클라이언트 안에서 감지할 수 없습니다. 이런 경우에는 `ytt daemon`이나 호스트
+측 supervisor를 쓰세요. 자세한 내용은
 [터미널 호환성](docs/terminal-compatibility.md#terminal-lifetime-detection)을 참고하세요.
 
 ## 빠른 시작
@@ -144,7 +145,7 @@ ytt
 
 ### 로컬 재생 (1.8.1 이후 최적화)
 
-2026년 12월 5일, 100×30 tmux 터미널에서 빈 큐 대기 상태와 20분 로컬 WAV 무음 재생 상태의 프로세스 트리(`ytt`·guardian·mpv 합계)를 측정했습니다(상태별 8초 안정화 후 20초 구간 1회 측정). CPU 100%는 논리 코어 하나이며, dirty 메모리는 macOS `vmmap` TOTAL DIRTY와 Linux `smaps_rollup`의 `Private_Dirty + Shared_Dirty` 기준입니다.
+2026년 12월 5일, 100×30 tmux 터미널에서 빈 큐 대기 상태와 20분 로컬 WAV 무음 재생 상태의 프로세스 트리(`ytt`·guardian·mpv 합계)를 측정했습니다. 상태마다 8초 안정화 뒤 20초 구간을 한 번 측정했습니다. CPU 100%는 논리 코어 하나이며, dirty 메모리는 macOS `vmmap` TOTAL DIRTY와 Linux `smaps_rollup`의 `Private_Dirty + Shared_Dirty` 기준입니다.
 
 | 장비 | 대기 CPU (%) | 재생 CPU (%) | 대기 dirty (MiB) | 재생 dirty (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -173,7 +174,11 @@ ytt
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-유휴 상태에서 처음 재생할 때만 guardian·mpv 지연 기동 비용이 한 번 들며, 이후 트랙 열기는 중앙값 112~126 ms 안에 100 ms 재생 지점에 도달합니다. `tui_render_perf`에서 플레이어·캔버스 8개 장면은 프레임당 힙 할당 `0`건 / `0 B`(기존 43~47건, 21~27 KB)로 줄었고 21개 케이스 전체의 버퍼·스타일·히트맵 다이제스트가 동일합니다. macOS의 12월 5일 측정에는 호스트 발열과 배경 부하가 일부 섞였으며, 동일 시점 나란히 비교한 렌더 측정에서는 1.8.1 바이너리 대비 p50 기준 1.39~1.70배 빨랐고 프로세스 내부 `first_draw`는 14.2~20.5 ms였습니다.
+유휴 상태에서 처음 재생할 때는 guardian과 mpv를 띄우는 비용이 한 번 듭니다. 그 뒤로는 새 트랙이 중앙값 112~126 ms 안에 100 ms 재생 지점에 도달합니다.
+
+`tui_render_perf`에서 플레이어·캔버스 8개 장면은 프레임당 힙 할당이 `0`건(`0 B`)으로, 기존 43~47건, 21~27 KB에서 줄었습니다. 버퍼·스타일·히트맵 다이제스트 21개는 모두 그대로입니다.
+
+macOS의 12월 5일 측정에는 호스트 발열과 배경 부하가 섞였습니다. 같은 시간대에 연달아 비교한 렌더 측정에서는 p50 그리기 시간이 1.8.1 바이너리보다 1.39~1.70배 빨랐고, 내부 시작 추적에서 `first_draw`는 14.2~20.5 ms였습니다.
 
 </details>
 
@@ -298,13 +303,13 @@ OS별 메모리는 macOS의 `vmmap` DIRTY, Linux의 `Private_Dirty + Shared_Dirt
 
 ### 라이브러리, 큐 & 다운로드
 
-라이브러리에서 바로 플레이리스트를 만들고(DJ Gem에게 시켜도 됩니다), **`c`** 로 큐를 띄우고, **`d`** 는 커버 아트·태그 박힌 m4a로 저장. **`Shift+D`** 는 목록 통째로.
+라이브러리에서 플레이리스트를 만들거나 DJ Gem에게 만들게 하세요. **`c`** 는 큐를 엽니다. **`d`** 는 커버 아트와 태그가 들어간 m4a로 저장하고, **`Shift+D`** 는 목록 전체를 다운로드합니다.
 
 ### 로컬 덱
 
-라이브러리에서 **`Alt+Shift+L`** 을 누르면 다운로드와 로컬 파일을 앨범, 아티스트, 장르, 스마트 리스트별로 탐색하는 플레이어가 열립니다. **찾기**를 고르거나 **`Ctrl+F`** 를 누르면 곡·앨범·아티스트·장르·폴더·로컬에서 재생 가능한 플레이리스트 항목을 온라인 대체 검색 없이 찾습니다. **`/`** 는 여전히 지금 보고 있는 섹션만 거릅니다. 범위와 정렬을 다듬고, 컬렉션을 열거나, 한 결과 또는 전체 결과 모음을 재생·큐 추가할 수 있어요.
+라이브러리에서 **`Alt+Shift+L`** 을 누르면 다운로드와 로컬 파일을 앨범, 아티스트, 장르, 스마트 리스트별로 탐색하는 플레이어가 열립니다. **찾기**를 고르거나 **`Ctrl+F`** 를 누르면 곡·앨범·아티스트·장르·폴더·로컬에서 재생 가능한 플레이리스트 항목을 찾습니다. 찾기는 온라인 검색을 하지 않습니다. **`/`** 는 지금 보고 있는 섹션만 거릅니다. 찾기 결과에서는 범위와 정렬을 바꾸고, 컬렉션을 열고, 결과 하나 또는 전체를 재생하거나 큐에 넣을 수 있습니다.
 
-로컬 재생과 찾기는 컴퓨터에 이미 있는 파일만 사용합니다. 별도로 켠 연동 기능은 네트워크를 쓸 수 있고, **가져오기 세션**의 수동 온라인 후보 검색은 로컬 덱을 나가기 전에 명시적으로 확인합니다. 로컬 덱 테마도 일반·라디오 모드와 따로 기억합니다. 새 설치와 기존 설정 모두 처음에는 **Local Launch**로 시작하고, 이후에는 로컬 덱에서 저장한 테마로 돌아옵니다. 자세한 안내는 [사용 설명서](MANUAL.ko.md)에.
+로컬 재생과 찾기는 컴퓨터에 이미 있는 파일만 사용합니다. 별도로 켠 연동 기능은 네트워크를 쓸 수 있습니다. **가져오기 세션**의 온라인 후보 검색은 로컬 덱 밖으로 나가기 전에 확인을 받습니다. 로컬 덱은 일반·라디오 모드와 별도로 자기 테마를 기억합니다. 처음에는 **Local Launch**로 시작하고, 이후에는 로컬 덱에서 마지막으로 저장한 테마로 돌아옵니다. 자세한 안내는 [사용 설명서](MANUAL.ko.md)에.
 
 ### 어디서든 제어
 
@@ -408,7 +413,7 @@ OS별 메모리는 macOS의 `vmmap` DIRTY, Linux의 `Private_Dirty + Shared_Dirt
 | --- | --- |
 | 앨범 아트가 안 보임 | 기본은 꺼짐: 설정 → 일반 → **앨범 아트** 켜고 재시작. |
 | 터미널마다 앨범 아트/확대 동작이 다름 | `ytt doctor terminal --json`을 실행하고 [terminal matrix](docs/terminal-compatibility.md)와 비교하세요. |
-| 터미널 liveness 오류로 TUI가 종료됨 | `ytt doctor terminal --json` 결과와 오류의 failure class/stage를 보관하세요. EOF/HUP 및 확인된 multiplexer detach는 즉시 종료합니다. 모호한 cursor 응답과 owner-layer 조회는 독립적으로 두 번 확인합니다. Liveness output-gate 경합 중에는 probe를 미루고, owner frame/control 출력에는 별도의 7초 제한 시간을 적용합니다. 터미널과 무관하게 재생하려는 경우에만 `ytt daemon`을 쓰세요. |
+| 터미널 liveness 오류로 TUI가 종료됨 | `ytt doctor terminal --json`을 실행하고 오류의 failure class와 stage를 기록하세요. EOF/HUP과 확인된 multiplexer detach는 TUI를 즉시 종료합니다. 모호한 cursor 응답과 owner-layer 조회는 독립된 관측이 두 번 있어야 종료합니다. 자세한 내용: [터미널 수명 감지](docs/terminal-compatibility.md#terminal-lifetime-detection). 터미널을 닫은 뒤에도 재생하려면 `ytt daemon`을 쓰세요. |
 | `Ctrl+Backspace`이 `Ctrl+H`처럼 동작하거나 플레이어 이동이 억제됨 | [키보드 입력 모드](docs/terminal-compatibility.md#keyboard-input-modes) 참고. 직접 연결된 최신 터미널은 지원 시 정확한 프로토콜을 협상하고, 레거시/multiplexer 세션은 해당 바인딩이 기본값인 동안 모호한 `^H`를 안전한 단어 삭제용으로 예약합니다. |
 | VS Code / Apple Terminal에서 앨범 아트가 각져 보임 | 그 터미널들엔 이미지 프로토콜이 없어요. halfblock이 의도된 fallback입니다. |
 | 맨몸 리눅스 콘솔·오래된 SSH에서 화면이 깨짐 | 레트로 모드를 켜세요(설정 → 그래픽): 모든 것이 CP437 안전으로 다시 그려지고, 앨범 아트는 ASCII 아트가 됩니다. |
@@ -526,9 +531,9 @@ TUI에서는 설정 → **계정** → *Import from Spotify…*로 가져옵니�
 7. **User Management**(앱 설정 안)를 열고 이름과 Spotify 계정 이메일로 본인 계정을 추가합니다. 신규 Dev Mode 앱은 이렇게 허용된 사용자를 최대 5명까지 받습니다.
 8. ytt에서 **설정 → 계정 → Spotify**로 가서 Client ID를 붙여넣고 **Connect**를 누릅니다 (또는 `ytt auth spotify --client-id <ID>`). 브라우저에 Spotify 승인 페이지가 열리면 승인하면 끝. 브라우저가 안 열리는 헤드리스/SSH 환경에서는 URL이 클립보드에 복사되고 `spotify_auth_url.txt`에도 저장되니 아무 기기에서나 여세요.
 
-매칭은 메타데이터 기반이며(NFKC 정규화, CJK 안전) Spotify 가져오기를 캐시 우선, 앨범 인지, YTM 카탈로그 우선으로 해석한 뒤에야 공개 YouTube 영상으로 fallback합니다. CLI 기본값은 `--policy balanced`; 보수적인 리뷰 중심 매칭은 `--policy strict`, 리뷰 행을 줄이려면 `--policy aggressive`, 일반 공개 업로드도 괜찮을 때만 `--allow-user-videos`. 애매한 곡은 조용히 때려 맞추는 대신 작업 리포트에 남습니다. `--take-best` / `--min-score`로 다시 돌리거나, 큰 플레이리스트는 `--dry-run`으로 확인한 뒤 `ytt transfer resume <job-id>`로 쓰세요.
+매칭은 곡 메타데이터를 쓰며, CJK 제목도 바르게 비교하도록 NFKC로 정규화합니다. 가져오기는 로컬 캐시를 먼저 확인하고, 앨범 정보를 반영하며, YTM 카탈로그를 우선합니다. 공개 YouTube 영상은 마지막 대안입니다. CLI 기본값은 `--policy balanced`입니다. 리뷰할 행이 많아지더라도 보수적으로 매칭하려면 `--policy strict`, 리뷰 행을 줄이려면 `--policy aggressive`, 일반 공개 업로드도 괜찮을 때만 `--allow-user-videos`를 쓰세요. 애매한 곡은 추측하지 않고 작업 리포트에 남깁니다. `--take-best` / `--min-score`로 다시 돌리거나, 큰 플레이리스트는 `--dry-run`으로 확인한 뒤 `ytt transfer resume <job-id>`로 쓰세요.
 
-`--media music-video`는 Spotify 플레이리스트와 `liked`에서 쓸 수 있고, 이름을 따로 주지 않으면 `<원본 이름> (Music Videos)` 플레이리스트를 별도로 만듭니다. YouTube Music의 OMV / OfficialSourceMusic 분류와 강하게 교차 확인된 공식 채널을 우선합니다. 다만 공개 API에 절대적인 “공식 뮤직비디오” 플래그가 없으므로 100% 보증이 아닌 공식 계열 best-effort 판정입니다. 명백히 탈락한 사용자 영상은 리뷰에서도 강제 수락할 수 없고, 미해결 후보는 리포트에 남습니다.
+`--media music-video`는 Spotify 플레이리스트와 `liked`에서 쓸 수 있고, 이름을 따로 주지 않으면 `<원본 이름> (Music Videos)` 플레이리스트를 별도로 만듭니다. YouTube Music의 OMV / OfficialSourceMusic 분류와 다른 신호로 확인된 공식 채널을 우선합니다. 공개 API에 확정적인 "공식 뮤직비디오" 플래그가 없으므로 이 판정은 보증이 아닌 best-effort입니다. 명백히 탈락한 사용자 영상은 리뷰에서도 강제 수락할 수 없고, 미해결 후보는 리포트에 남습니다.
 
 일반 `--to spotify` 내보내기는 의도적으로 비파괴적입니다. 대상을 찾거나 Spotify의 현재 `POST /me/playlists` API로 만든 뒤 없는 곡을 추가합니다. Spotify에만 있는 곡을 지우거나, 중복 위치와 순서를 재현하거나, 이후 수정을 계속 감시하지는 않습니다.
 
