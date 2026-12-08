@@ -641,6 +641,45 @@ fn explicit_disk_cache_requested(audio_extra: &[String], environment_extra: Opti
     disk_cache_enabled && !explicit_cache
 }
 
+/// True when the user's extra mpv arguments explicitly set `--ytdl-format` (or `--ytdl_format`).
+/// In that case the player bypasses direct InnerTube stream resolution so mpv's `ytdl_hook` honors
+/// the user's explicit format selector.
+pub(crate) fn explicit_ytdl_format_requested(
+    audio_extra: &[String],
+    environment_extra: Option<&str>,
+) -> bool {
+    let env_tokens = environment_extra.map(split_shell_like).unwrap_or_default();
+    let mut explicit = false;
+    for raw in audio_extra
+        .iter()
+        .map(String::as_str)
+        .chain(env_tokens.iter().map(String::as_str))
+    {
+        let Some(opt) = raw
+            .trim()
+            .strip_prefix('-')
+            .map(|s| s.trim_start_matches('-'))
+        else {
+            continue;
+        };
+        let (negated, rest) = match opt.strip_prefix("no-") {
+            Some(r) => (true, r),
+            None => (false, opt),
+        };
+        let (name, val) = rest
+            .split_once('=')
+            .map_or((rest, None), |(k, v)| (k, Some(v)));
+        if name.replace('_', "-").eq_ignore_ascii_case("ytdl-format") {
+            explicit = if negated {
+                false
+            } else {
+                !matches!(val.map(str::trim), Some(""))
+            };
+        }
+    }
+    explicit
+}
+
 pub(crate) fn spawn_standby(
     ipc_path: &str,
     cookies_file: Option<&Path>,
@@ -738,7 +777,9 @@ fn split_shell_like(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{shared_spawn_args, split_shell_like, standby_spawn_args};
+    use super::{
+        explicit_ytdl_format_requested, shared_spawn_args, split_shell_like, standby_spawn_args,
+    };
     use crate::config::MpvAudioRuntimeConfig;
     use std::path::Path;
 
@@ -797,5 +838,30 @@ mod tests {
                 "standby omitted yt-dlp argument {argument}"
             );
         }
+    }
+
+    #[test]
+    fn detects_explicit_ytdl_format_override_in_extra_args_and_env() {
+        assert!(!explicit_ytdl_format_requested(&[], None));
+        assert!(!explicit_ytdl_format_requested(
+            &["--volume=50".to_owned()],
+            Some("--ao=null")
+        ));
+        assert!(explicit_ytdl_format_requested(
+            &["--ytdl-format=bestaudio[ext=m4a]".to_owned()],
+            None
+        ));
+        assert!(explicit_ytdl_format_requested(
+            &[],
+            Some("--ytdl_format=140")
+        ));
+        assert!(explicit_ytdl_format_requested(
+            &["--ytdl-format".to_owned(), "bestaudio".to_owned()],
+            None
+        ));
+        assert!(!explicit_ytdl_format_requested(
+            &["--ytdl-format=bestaudio[ext=m4a]".to_owned()],
+            Some("--ytdl-format=")
+        ));
     }
 }

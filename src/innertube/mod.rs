@@ -25,6 +25,7 @@ pub use search::{InnerTubeVideo, search_videos};
 
 const SW_JS_DATA_URL: &str = "https://www.youtube.com/sw.js_data";
 const VISITOR_DATA_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const VISITOR_DATA_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 const VISITOR_DATA_TIMEOUT: Duration = Duration::from_secs(3);
 const STREAM_CACHE_CAP: usize = 128;
 const STREAM_CACHE_TTL: Duration = Duration::from_secs(25 * 60);
@@ -54,13 +55,21 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
     })
 }
 
-struct CachedVisitorData {
-    value: String,
-    fetched_at: Instant,
+#[derive(Clone)]
+enum VisitorCacheEntry {
+    Valid { value: String, fetched_at: Instant },
+    Failed { retry_after: Instant },
 }
 
-fn visitor_cache() -> &'static Mutex<Option<CachedVisitorData>> {
-    static CACHE: OnceLock<Mutex<Option<CachedVisitorData>>> = OnceLock::new();
+#[derive(Debug, PartialEq, Eq)]
+enum VisitorCacheLookup {
+    Hit(String),
+    Backoff,
+    Miss,
+}
+
+fn visitor_cache() -> &'static Mutex<Option<VisitorCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<VisitorCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
@@ -69,33 +78,63 @@ fn visitor_refresh_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn cached_visitor_data_fresh(now: Instant) -> Option<String> {
+fn lookup_visitor_cache(
+    entry: Option<&VisitorCacheEntry>,
+    now: Instant,
+    force_refresh: bool,
+) -> VisitorCacheLookup {
+    match entry {
+        Some(VisitorCacheEntry::Valid { value, fetched_at })
+            if !force_refresh && now.saturating_duration_since(*fetched_at) < VISITOR_DATA_TTL =>
+        {
+            VisitorCacheLookup::Hit(value.clone())
+        }
+        Some(VisitorCacheEntry::Failed { retry_after }) if now < *retry_after => {
+            VisitorCacheLookup::Backoff
+        }
+        _ => VisitorCacheLookup::Miss,
+    }
+}
+
+fn check_visitor_cache(now: Instant, force_refresh: bool) -> VisitorCacheLookup {
     let guard = visitor_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.as_ref().and_then(|entry| {
-        (now.saturating_duration_since(entry.fetched_at) < VISITOR_DATA_TTL)
-            .then(|| entry.value.clone())
-    })
+    lookup_visitor_cache(guard.as_ref(), now, force_refresh)
 }
 
 pub(crate) async fn get_visitor_data(force_refresh: bool) -> Option<String> {
-    if !force_refresh && let Some(cached) = cached_visitor_data_fresh(Instant::now()) {
-        return Some(cached);
+    match check_visitor_cache(Instant::now(), force_refresh) {
+        VisitorCacheLookup::Hit(cached) => return Some(cached),
+        VisitorCacheLookup::Backoff => return None,
+        VisitorCacheLookup::Miss => {}
     }
     let _refresh_guard = visitor_refresh_lock().lock().await;
-    if !force_refresh && let Some(cached) = cached_visitor_data_fresh(Instant::now()) {
-        return Some(cached);
+    match check_visitor_cache(Instant::now(), force_refresh) {
+        VisitorCacheLookup::Hit(cached) => return Some(cached),
+        VisitorCacheLookup::Backoff => return None,
+        VisitorCacheLookup::Miss => {}
     }
-    let fetched = fetch_visitor_data().await?;
+    let fetched = fetch_visitor_data().await;
+    let now = Instant::now();
     let mut guard = visitor_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some(CachedVisitorData {
-        value: fetched.clone(),
-        fetched_at: Instant::now(),
-    });
-    Some(fetched)
+    match fetched {
+        Some(value) => {
+            *guard = Some(VisitorCacheEntry::Valid {
+                value: value.clone(),
+                fetched_at: now,
+            });
+            Some(value)
+        }
+        None => {
+            *guard = Some(VisitorCacheEntry::Failed {
+                retry_after: now + VISITOR_DATA_FAILURE_BACKOFF,
+            });
+            None
+        }
+    }
 }
 
 async fn fetch_visitor_data() -> Option<String> {
@@ -238,6 +277,19 @@ impl StreamUrlCache {
         self.failed_until
             .insert(video_id.to_owned(), now + FAILURE_COOLDOWN);
     }
+
+    fn record_failure_by_url(&mut self, failed_url: &str, now: Instant) -> bool {
+        let Some(video_id) = self
+            .entries
+            .iter()
+            .find(|(_, entry)| entry.url == failed_url)
+            .map(|(video_id, _)| video_id.clone())
+        else {
+            return false;
+        };
+        self.record_failure(&video_id, failed_url, now);
+        true
+    }
 }
 
 fn stream_cache() -> &'static Mutex<StreamUrlCache> {
@@ -295,13 +347,15 @@ pub async fn resolve_watch_url(watch_url: &str) -> Option<String> {
 }
 
 pub fn report_playback_failure(watch_url: &str, resolved_url: &str) {
-    let Some(video_id) = extract_youtube_watch_id(watch_url) else {
-        return;
-    };
     let mut cache = stream_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.record_failure(&video_id, resolved_url, Instant::now());
+    let now = Instant::now();
+    if let Some(video_id) = extract_youtube_watch_id(watch_url) {
+        cache.record_failure(&video_id, resolved_url, now);
+    } else if !resolved_url.is_empty() {
+        let _ = cache.record_failure_by_url(resolved_url, now);
+    }
 }
 
 struct InnerTubeStreamResolver;
@@ -386,6 +440,50 @@ mod tests {
             ),
             None,
             "failed URL must stay absent even after cooldown expires"
+        );
+
+        let t2 = t1 + Duration::from_secs(2);
+        assert!(cache.insert("ccccccccccc".to_owned(), "https://cdn/c".to_owned(), t2));
+        assert!(cache.record_failure_by_url("https://cdn/c", t2));
+        assert!(!cache.record_failure_by_url("https://cdn/unknown", t2));
+        assert_eq!(cache.peek("ccccccccccc", t2), None);
+        assert!(cache.is_on_cooldown("ccccccccccc", t2 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn visitor_cache_shares_failure_backoff_until_expiry() {
+        let t0 = Instant::now();
+        let failed = VisitorCacheEntry::Failed {
+            retry_after: t0 + VISITOR_DATA_FAILURE_BACKOFF,
+        };
+        assert_eq!(
+            lookup_visitor_cache(Some(&failed), t0 + Duration::from_secs(5), false),
+            VisitorCacheLookup::Backoff
+        );
+        assert_eq!(
+            lookup_visitor_cache(Some(&failed), t0 + Duration::from_secs(5), true),
+            VisitorCacheLookup::Backoff
+        );
+        assert_eq!(
+            lookup_visitor_cache(
+                Some(&failed),
+                t0 + VISITOR_DATA_FAILURE_BACKOFF + Duration::from_secs(1),
+                false,
+            ),
+            VisitorCacheLookup::Miss
+        );
+
+        let valid = VisitorCacheEntry::Valid {
+            value: "token123".to_owned(),
+            fetched_at: t0,
+        };
+        assert_eq!(
+            lookup_visitor_cache(Some(&valid), t0 + Duration::from_secs(10), false),
+            VisitorCacheLookup::Hit("token123".to_owned())
+        );
+        assert_eq!(
+            lookup_visitor_cache(Some(&valid), t0 + Duration::from_secs(10), true),
+            VisitorCacheLookup::Miss
         );
     }
 }

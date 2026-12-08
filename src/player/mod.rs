@@ -1237,6 +1237,14 @@ where
     let (proof_tx, proof_rx) = tokio::sync::mpsc::channel(8);
     let gate = decks::EventGate::with_proof(Arc::clone(&admitted_file_generation), Some(proof_tx));
     let primary_sink = gate.sink(false, Arc::clone(&emit));
+    let stream_resolver = if mpv::explicit_ytdl_format_requested(
+        &audio.mpv.extra_args,
+        environment_args.as_deref(),
+    ) {
+        crate::playback_target::DirectStreamResolverHandle::disabled()
+    } else {
+        crate::innertube::stream_resolver_handle()
+    };
     tokio::spawn(ipc::run_actor(ipc::ActorInput {
         conn,
         cmd_rx: lead_rx,
@@ -1245,7 +1253,7 @@ where
         file_generation_rx: file_generation_rx.clone(),
         route_provider,
         route_revocations: Arc::clone(&route_revocations),
-        stream_resolver: crate::innertube::stream_resolver_handle(),
+        stream_resolver,
         cache_runtime,
         cache_status: Arc::clone(&long_form_seek_status),
     }));

@@ -266,3 +266,38 @@ async fn direct_stream_resolver_miss_falls_back_to_original_watch_url() {
         } if url == watch
     ));
 }
+
+#[test]
+fn prefetched_cdn_url_failure_reports_resolved_url_without_watch_url() {
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: None,
+            reported_failures: std::sync::Arc::clone(&failures),
+        },
+    ));
+    let cdn = "https://rr1---sn-test.googlevideo.com/videoplayback?id=prefetched";
+    assert_eq!(tracked_stream_for_load(None, "file:///tmp/a.mp3"), None);
+    assert_eq!(
+        tracked_stream_for_load(None, "http://127.0.0.1:9999/route"),
+        None
+    );
+    let pair = tracked_stream_for_load(None, cdn).expect("https prefetched URL tracked");
+    let (emit, _rx) = event_sink(8);
+    let mut state = DispatchState {
+        stream_resolver: resolver,
+        active_file_generation: Some(7),
+        issued_file_generation: 7,
+        ..DispatchState::default()
+    };
+    state.resolved_watch_urls.insert(7, pair);
+    dispatch_incoming(
+        r#"{"event":"end-file","reason":"error","file_error":"loading failed"}"#,
+        &emit,
+        &mut state,
+    );
+    let reported = failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(reported.as_slice(), &[(String::new(), cdn.to_owned())]);
+}

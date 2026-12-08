@@ -101,6 +101,7 @@ pub enum ResolverEvent {
 pub(crate) struct ResolveOutcome {
     pub stream_url: Option<String>,
     pub cookies_rejected: bool,
+    pub cookie_check_ran: bool,
 }
 
 impl From<Option<String>> for ResolveOutcome {
@@ -108,6 +109,7 @@ impl From<Option<String>> for ResolveOutcome {
         Self {
             stream_url,
             cookies_rejected: false,
+            cookie_check_ran: false,
         }
     }
 }
@@ -553,6 +555,9 @@ async fn run_resolver_actor<R, Fut, O>(
                         resolve(watch_url.clone(), child_cookies.clone(), purpose)
                             .await
                             .into();
+                    if outcome.cookie_check_ran {
+                        cookies_checked_once.store(true, AtomicOrdering::Relaxed);
+                    }
                     if outcome.cookies_rejected
                         && !cookies_rejection_reported.swap(true, AtomicOrdering::Relaxed)
                     {
@@ -575,6 +580,7 @@ async fn run_resolver_actor<R, Fut, O>(
                             // run one non-blocking yt-dlp check after delivering the stream URL
                             // so expired cookies still raise a single session notice.
                             if check_cookies_after_fast
+                                && !outcome.cookie_check_ran
                                 && purpose == ResolvePurpose::Prefetch
                                 && let Some(cookie_path) = child_cookies.as_deref()
                                 && crate::innertube::extract_youtube_watch_id(watch_url.as_str())
@@ -633,6 +639,7 @@ pub(crate) async fn resolve_url(
         return ResolveOutcome {
             stream_url: Some(stream_url),
             cookies_rejected: false,
+            cookie_check_ran: false,
         };
     }
     resolve_url_via_ytdlp(watch_url, cookies).await
@@ -703,6 +710,9 @@ async fn resolve_url_with_program(
             &mut outcome.cookies_rejected,
         )
         .await;
+    }
+    if cookies.is_some() && (outcome.stream_url.is_some() || outcome.cookies_rejected) {
+        outcome.cookie_check_ran = true;
     }
     outcome
 }
@@ -964,6 +974,7 @@ mod cookie_notice_tests {
                 ResolveOutcome {
                     stream_url: Some("https://cdn.example/a.m4a".to_owned()),
                     cookies_rejected: true,
+                    cookie_check_ran: true,
                 }
             },
         );
@@ -1073,12 +1084,14 @@ mod tests {
             Some("https://cdn.example/audio.m4a")
         );
         assert!(with_cookies.cookies_rejected);
+        assert!(with_cookies.cookie_check_ran);
 
         let anonymous = resolve_url_with_program(fake.to_str().unwrap(), watch, None).await;
         assert!(
             !anonymous.cookies_rejected,
             "without a cookie file the warning cannot be about ours"
         );
+        assert!(!anonymous.cookie_check_ran);
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -333,6 +333,16 @@ fn install_resume_state(
     state.resume.install(file_generation, request);
 }
 
+fn tracked_stream_for_load(
+    resolved_from_watch: Option<(String, String)>,
+    url: &str,
+) -> Option<(String, String)> {
+    resolved_from_watch.or_else(|| {
+        url.starts_with("https://")
+            .then(|| (String::new(), url.to_owned()))
+    })
+}
+
 async fn dispatch_validated_load(
     conn: &Stream,
     state: &mut DispatchState,
@@ -376,7 +386,9 @@ async fn dispatch_validated_load(
     state
         .media_source_contexts
         .insert(load.file_generation, load.source_context);
-    if let Some(pair) = load.resolved_from_watch {
+    // Also track direct HTTPS stream URLs (such as prefetched CDN URLs) with an empty watch URL
+    // so mid-track failures still evict any matching entry from the global InnerTube stream cache.
+    if let Some(pair) = tracked_stream_for_load(load.resolved_from_watch, &load.url) {
         if state.resolved_watch_urls.len() >= ENTRY_GENERATION_CAPACITY {
             let oldest = state
                 .resolved_watch_urls
