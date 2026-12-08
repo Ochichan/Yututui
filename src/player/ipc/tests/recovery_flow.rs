@@ -4,6 +4,7 @@ fn never_validated() -> LoadValidationOutcome {
     LoadValidationOutcome::Validated {
         url: "never".to_owned(),
         route_lease: None,
+        resolved_from_watch: None,
     }
 }
 
@@ -203,6 +204,7 @@ async fn validated_recovery_wait_keeps_physical_load_and_strips_only_resume_tran
         file_generation: 8,
         url: "https://example.invalid/fresh-source".to_owned(),
         route_lease: None,
+        resolved_from_watch: None,
         resume: resume::ResumeLoad::RestoreOwned(recovery_request(900.0, true)),
         source_context: super::super::super::MediaSourceContext::OnDemand,
         wait_for_cache_reset: true,

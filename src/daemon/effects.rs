@@ -97,6 +97,12 @@ impl DaemonEffectTasks {
         });
     }
 
+    pub(super) fn schedule_prefetch(&mut self, shutdown: &ShutdownLatch, watch_url: String) {
+        self.spawn_cancellable(shutdown.clone(), async move {
+            let _ = crate::innertube::resolve_watch_url(&watch_url).await;
+        });
+    }
+
     fn schedule_transport_retry(
         &mut self,
         event_tx: &DaemonEventSender,
@@ -332,7 +338,7 @@ pub(super) fn dispatch_engine_effects(
                 watch_url,
                 cookies,
             } => tasks.schedule_resolve_retry(event_tx, shutdown, video_id, async move {
-                crate::resolver::resolve_url(&watch_url, cookies.as_deref()).await
+                crate::resolver::resolve_url_via_ytdlp(&watch_url, cookies.as_deref()).await
             }),
         }
     }

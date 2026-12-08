@@ -309,6 +309,7 @@ impl DaemonEngine {
         open_subsonic_runtime::initialize(&mut engine, Arc::new(bridge_emit), ready_emit);
         // External tool discovery remains required for ordinary YouTube/local playback.
         crate::tools::init(&engine.config.tools).await;
+        crate::innertube::prewarm();
         // Keep the managed copy fresh; the daemon has no status-line emitter.
         engine.maintainer =
             crate::tools::ytdlp::spawn_maintainer(engine.config.tools.clone(), |_| {});
@@ -317,6 +318,11 @@ impl DaemonEngine {
             if engine.queue.current().is_some() {
                 engine.load_current().await?;
             }
+        }
+        if engine.player.is_none()
+            && let Err(error) = engine.ensure_player().await
+        {
+            tracing::warn!(%error, "daemon mpv prewarm failed; will retry on first playback");
         }
         Ok(engine)
     }
@@ -1038,8 +1044,8 @@ impl DaemonEngine {
             },
             None => YtMusicApi::Anonymous,
         };
-        match api.search_songs(query, source, &config).await {
-            Ok(songs) => Ok(songs.into_iter().next()),
+        match api.search_first_song(query, source, &config).await {
+            Ok(song) => Ok(song),
             Err(e) => {
                 let error = sanitize::sanitize_error_text(format!("{e:#}"));
                 self.last_error = Some(format!("search failed: {error}"));
@@ -1519,6 +1525,10 @@ impl DaemonEngine {
         )?;
         self.player = Some(player);
         Ok(())
+    }
+
+    pub(super) fn next_prefetch_watch_url(&self) -> Option<String> {
+        self.queue.peek_next().and_then(Song::prefetch_target)
     }
 
     pub(super) fn current_audio_filter(&self) -> String {

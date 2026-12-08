@@ -542,6 +542,11 @@ fn shared_spawn_args(
         args.push(arg.clone());
     }
 
+    // Restrict ytdl_hook fallback to audio streams so a watch-URL fallback never builds
+    // multi-stream video+audio EDL timelines under `--no-video`. Placed before `extra_args` and
+    // `YTM_MPV_EXTRA` so user overrides win.
+    args.push("--ytdl-format=bestaudio/best[acodec!=none]/best".to_owned());
+
     for arg in crate::tools::mpv_ytdl_raw_option_args(cookies_file) {
         args.push(arg);
     }

@@ -48,7 +48,9 @@ mod signature;
 
 use download_temp::DownloadTemp;
 pub use probe_cache::ProbeEntry;
-pub(crate) use probe_cache::{cached_js_runtimes_support, cached_probe, cached_probe_full};
+pub(crate) use probe_cache::{
+    cached_js_runtimes_support, cached_probe, cached_probe_full, lookup_cached_probe,
+};
 use signature::verify_sha256sums_signature;
 
 /// Persisted managed-binary state. Every field `#[serde(default)]` so the file

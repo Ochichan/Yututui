@@ -352,6 +352,7 @@ async fn run_owner_loop(
     sleep_pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut effect_tasks = DaemonEffectTasks::new();
+    let mut last_prefetched_watch_url: Option<String> = None;
     let mut personal_export = personal_export::PersonalExport::default();
     let mut personal_sync = personal_sync::PersonalSync::default();
     let mut pending_events: VecDeque<DaemonEvent> = VecDeque::new();
@@ -605,6 +606,16 @@ async fn run_owner_loop(
         // when the seed id still exists. Settle that owner generation before publishing this
         // turn so a later pool/preflight result cannot mutate the replacement session.
         engine.reconcile_pending_streaming_request();
+        if let Some(watch_url) = engine.next_prefetch_watch_url()
+            && last_prefetched_watch_url.as_deref() != Some(watch_url.as_str())
+        {
+            last_prefetched_watch_url = Some(watch_url.clone());
+            if crate::innertube::peek_cached_watch_url(&watch_url).is_none()
+                && crate::innertube::can_resolve_watch_url(&watch_url)
+            {
+                effect_tasks.schedule_prefetch(&shutdown, watch_url);
+            }
+        }
         // Reconcile the persisted live setting on every owner turn so GUI/remote changes tear
         // down or create the platform generation before this turn's snapshot is published.
         let media_enabled = daemon_media_enabled(&engine, media_session_allowed);

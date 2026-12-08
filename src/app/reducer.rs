@@ -520,8 +520,19 @@ impl App {
             self.bridges.search_scroll.reset();
             self.search.focus = SearchFocus::Results;
         }
+        let mut cmds = Vec::new();
+        if self.prefetch.enabled()
+            && let Some(first) = self.search.results.first()
+            && let Some(watch_url) = first.prefetch_target()
+            && !self.prefetch.resolved.contains_fresh(&first.video_id)
+        {
+            cmds.push(Cmd::Resolve {
+                video_id: first.video_id.clone(),
+                watch_url,
+            });
+        }
         self.dirty = true;
-        Vec::new()
+        cmds
     }
 
     fn handle_search_error(&mut self, request_id: u64, error: String) -> Vec<Cmd> {

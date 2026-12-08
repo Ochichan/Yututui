@@ -25,6 +25,7 @@ pub mod eq;
 pub mod event;
 pub mod i18n;
 pub mod ids;
+pub mod innertube;
 pub mod keymap;
 pub mod library;
 pub mod listening;

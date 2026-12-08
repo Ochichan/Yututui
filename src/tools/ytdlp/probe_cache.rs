@@ -96,6 +96,19 @@ fn store_probe_entry(
     save_state(&state);
 }
 
+/// Synchronously read a cached `(version, supports_js_runtimes)` probe entry from `ytdlp.json`
+/// without spawning any subprocesses. Returns `None` on cache miss or binary metadata mismatch.
+pub(crate) fn lookup_cached_probe(path: &Path) -> Option<(String, Option<bool>)> {
+    let (mtime, len) = file_stamp(path)?;
+    let path_str = path.to_string_lossy();
+    let state = load_state();
+    state
+        .probe_cache
+        .iter()
+        .find(|e| e.path == path_str && e.mtime_unix == mtime && e.len == len)
+        .map(|hit| (hit.version.clone(), hit.supports_js_runtimes))
+}
+
 /// Probe `<path> --version`, reusing the `(path, mtime, len)` cache in `ytdlp.json`.
 pub(crate) async fn cached_probe(path: &Path) -> Option<String> {
     cached_probe_full(path).await.map(|(version, _)| version)

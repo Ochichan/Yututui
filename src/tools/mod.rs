@@ -161,6 +161,60 @@ pub fn init_mpv_program(cfg: &ToolsConfig) {
         cfg.mpv_override().and_then(normalize_mpv_override);
 }
 
+/// Best-effort synchronous yt-dlp selection seed from `ytdlp.json` (zero subprocesses).
+///
+/// Lets an early mpv prewarm pin `ytdl_path` on steady-state launches while `AsyncStartup` still
+/// runs full async selection and probes in parallel.
+pub fn seed_cached_selection(cfg: &ToolsConfig) {
+    if ytdlp_selection().is_some() {
+        return;
+    }
+    let candidate = if let Some(path) = cfg.ytdlp_override() {
+        normalize_program_override("yt-dlp", path)
+            .ok()
+            .and_then(|p| {
+                ytdlp::lookup_cached_probe(&p).map(|(v, js)| (p, v, js, YtdlpSource::Override))
+            })
+    } else {
+        let managed = managed_candidate(cfg);
+        let system = crate::deps::resolve_on_path("yt-dlp");
+        let cached = |opt: Option<PathBuf>, src: YtdlpSource| {
+            opt.and_then(|p| ytdlp::lookup_cached_probe(&p).map(|(v, js)| (p, v, js, src)))
+        };
+        if cfg!(target_os = "macos") {
+            cached(system, YtdlpSource::System).or_else(|| cached(managed, YtdlpSource::Managed))
+        } else {
+            match (
+                cached(managed, YtdlpSource::Managed),
+                cached(system, YtdlpSource::System),
+            ) {
+                (Some(m), Some(s)) => {
+                    if compare_versions(&s.1, &m.1) == Ordering::Greater {
+                        Some(s)
+                    } else {
+                        Some(m)
+                    }
+                }
+                (Some(m), None) => Some(m),
+                (None, Some(s)) => Some(s),
+                (None, None) => None,
+            }
+        }
+    };
+    if let Some((path, version, supports_js_runtimes, source)) = candidate {
+        *SELECTION.write().expect("tools selection lock poisoned") = Some(YtdlpSelection {
+            path,
+            version: Some(version),
+            source,
+        });
+        if let Some(supported) = supports_js_runtimes {
+            *JS_RUNTIMES_SUPPORTED
+                .write()
+                .expect("tools js-runtimes support lock poisoned") = Some(supported);
+        }
+    }
+}
+
 /// Resolve and publish the tool selection. Called once at startup (TUI `async_main`
 /// and `daemon serve`) *before* the player spawns; cheap on steady state because
 /// version probes are cached in the managed-state file keyed by (path, mtime, len).
@@ -792,7 +846,7 @@ pub(crate) fn append_ytdlp_cookie_args(cmd: &mut tokio::process::Command, cookie
 /// pin breaks every stream when YouTube stops serving it formats (`web_safari` returned
 /// storyboard images only as of yt-dlp 2026.08.19). The `-client` exclusion syntax ignores
 /// names a yt-dlp build does not know.
-pub const YOUTUBE_STREAM_PLAYER_CLIENTS: &str = "default,-tv,-tv_downgraded,-tv_simply";
+pub const YOUTUBE_STREAM_PLAYER_CLIENTS: &str = "default,-tv,-tv_downgraded,-tv_simply,-tv_samsung";
 
 pub fn youtube_stream_extractor_args() -> String {
     format!("youtube:player_client={YOUTUBE_STREAM_PLAYER_CLIENTS}")

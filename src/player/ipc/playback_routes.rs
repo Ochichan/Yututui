@@ -8,13 +8,18 @@ fn finish_load_validation_parts(
     validated: LoadValidationOutcome,
 ) -> Option<PendingLoadBoundary> {
     match validated {
-        LoadValidationOutcome::Validated { url, route_lease } => {
+        LoadValidationOutcome::Validated {
+            url,
+            route_lease,
+            resolved_from_watch,
+        } => {
             let wait_for_cache_reset = prepare_load_replacement(state);
             Some(PendingLoadBoundary::Validated(Box::new(ValidatedLoad {
                 request_id,
                 file_generation,
                 url,
                 route_lease,
+                resolved_from_watch,
                 resume,
                 source_context,
                 wait_for_cache_reset,
@@ -54,6 +59,7 @@ async fn begin_or_dispatch_command(
     request_id: &mut u64,
     file_generation_rx: &watch::Receiver<u64>,
     route_provider: &crate::playback_target::PlaybackRouteProviderHandle,
+    stream_resolver: &crate::playback_target::DirectStreamResolverHandle,
     pending_load_boundary: &mut Option<PendingLoadBoundary>,
     cache_reset_pending: &mut bool,
     cmd: PlayerCmd,
@@ -100,21 +106,40 @@ async fn begin_or_dispatch_command(
             reserved_generation,
         );
         let load_request_id = *request_id;
-        // Synchronous fast path for local filesystem paths and trusted YouTube/googlevideo URLs:
-        // avoids spawning a Tokio task and an extra select turn on every track load.
-        if let crate::playback_target::PlaybackDestination::Direct(ref target) = destination
-            && let Some(sync_result) =
-                crate::playback_target::try_validate_playback_target_sync(target)
-        {
+        // Synchronous fast path for typed local files, cached YouTube watch URLs, and
+        // non-resolvable direct targets: avoids spawning a Tokio task and an extra select turn.
+        let sync_outcome = match &destination {
+            crate::playback_target::PlaybackDestination::LocalFile(path) => Some(
+                crate::playback_target::normalize_local_path_for_mpv(path)
+                    .map(|url| (url, None)),
+            ),
+            crate::playback_target::PlaybackDestination::Direct(target) => {
+                if let Some(cached) = stream_resolver.peek_cached_watch_url(target) {
+                    crate::playback_target::try_validate_playback_target_sync(&cached).map(|res| {
+                        res.map(|url| (url.clone(), Some((target.clone(), url))))
+                    })
+                } else if stream_resolver.can_resolve_watch_url(target) {
+                    None
+                } else {
+                    crate::playback_target::try_validate_playback_target_sync(target)
+                        .map(|res| res.map(|url| (url, None)))
+                }
+            }
+            crate::playback_target::PlaybackDestination::Credentialed(_) => None,
+        };
+        if let Some(sync_result) = sync_outcome {
             let outcome = if *file_generation_rx.borrow() > file_generation {
                 LoadValidationOutcome::Superseded
             } else {
                 match sync_result {
-                    Ok(url) => LoadValidationOutcome::Validated {
+                    Ok((url, resolved_from_watch)) => LoadValidationOutcome::Validated {
                         url,
                         route_lease: None,
+                        resolved_from_watch,
                     },
-                    Err(error) => LoadValidationOutcome::Rejected(error.handoff_reason().to_owned()),
+                    Err(error) => {
+                        LoadValidationOutcome::Rejected(error.handoff_reason().to_owned())
+                    }
                 }
             };
             let boundary = finish_load_validation_parts(
@@ -163,6 +188,7 @@ async fn begin_or_dispatch_command(
             file_generation,
             file_generation_rx.clone(),
             route_provider.clone(),
+            stream_resolver.clone(),
         ));
         return Ok(Some(PendingLoadValidation {
             request_id: load_request_id,
@@ -213,21 +239,36 @@ async fn validate_load_until_superseded(
     file_generation: u64,
     mut file_generation_rx: watch::Receiver<u64>,
     route_provider: crate::playback_target::PlaybackRouteProviderHandle,
+    stream_resolver: crate::playback_target::DirectStreamResolverHandle,
 ) -> LoadValidationOutcome {
     let validation = async move {
         match destination {
-            crate::playback_target::PlaybackDestination::Direct(target) => {
-                crate::playback_target::validate_playback_target_for_handoff(&target)
-                    .await
-                    .map(|url| (url, None))
+            crate::playback_target::PlaybackDestination::LocalFile(path) => {
+                crate::playback_target::normalize_local_path_for_mpv(&path)
+                    .map(|url| (url, None, None))
                     .map_err(|error| error.handoff_reason())
+            }
+            crate::playback_target::PlaybackDestination::Direct(target) => {
+                let validated =
+                    crate::playback_target::validate_playback_target_for_handoff(&target)
+                        .await
+                        .map_err(|error| error.handoff_reason())?;
+                if stream_resolver.can_resolve_watch_url(&validated)
+                    && let Some(resolved) =
+                        stream_resolver.resolve_watch_url(validated.clone()).await
+                    && let Some(Ok(clean)) =
+                        crate::playback_target::try_validate_playback_target_sync(&resolved)
+                {
+                    return Ok((clean.clone(), None, Some((validated, clean))));
+                }
+                Ok((validated, None, None))
             }
             crate::playback_target::PlaybackDestination::Credentialed(target) => route_provider
                 .open_route(target, file_generation)
                 .await
                 .map(|route| {
                     let (url, lease) = route.into_parts();
-                    (url.into_string(), Some(lease))
+                    (url.into_string(), Some(lease), None)
                 })
                 .map_err(|error| error.reason()),
         }
@@ -252,13 +293,34 @@ async fn validate_load_until_superseded(
                     return LoadValidationOutcome::Superseded;
                 }
                 return match result {
-                    Ok((url, route_lease)) => {
-                        LoadValidationOutcome::Validated { url, route_lease }
+                    Ok((url, route_lease, resolved_from_watch)) => {
+                        LoadValidationOutcome::Validated {
+                            url,
+                            route_lease,
+                            resolved_from_watch,
+                        }
                     }
                     Err(reason) => LoadValidationOutcome::Rejected(reason.to_owned()),
                 };
             }
         }
+    }
+}
+
+fn note_resolved_watch_playback_error(state: &mut DispatchState, generation: Option<u64>) {
+    let Some(generation) = generation else {
+        return;
+    };
+    if let Some((watch_url, resolved_url)) = state.resolved_watch_urls.remove(&generation) {
+        state
+            .stream_resolver
+            .report_playback_failure(&watch_url, &resolved_url);
+    }
+}
+
+fn clear_resolved_watch_entry(state: &mut DispatchState, generation: Option<u64>) {
+    if let Some(generation) = generation {
+        state.resolved_watch_urls.remove(&generation);
     }
 }
 
@@ -314,6 +376,20 @@ async fn dispatch_validated_load(
     state
         .media_source_contexts
         .insert(load.file_generation, load.source_context);
+    if let Some(pair) = load.resolved_from_watch {
+        if state.resolved_watch_urls.len() >= ENTRY_GENERATION_CAPACITY {
+            let oldest = state
+                .resolved_watch_urls
+                .keys()
+                .filter(|generation| **generation != load.file_generation)
+                .min()
+                .copied();
+            if let Some(oldest) = oldest {
+                state.resolved_watch_urls.remove(&oldest);
+            }
+        }
+        state.resolved_watch_urls.insert(load.file_generation, pair);
+    }
     reset_file_state(state);
     if state.playlist_identity_mode != PlaylistIdentityMode::EntryIds
         && state.legacy_loads.len() >= LEGACY_LOAD_CAPACITY

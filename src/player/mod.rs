@@ -1245,6 +1245,7 @@ where
         file_generation_rx: file_generation_rx.clone(),
         route_provider,
         route_revocations: Arc::clone(&route_revocations),
+        stream_resolver: crate::innertube::stream_resolver_handle(),
         cache_runtime,
         cache_status: Arc::clone(&long_form_seek_status),
     }));
