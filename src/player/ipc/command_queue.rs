@@ -13,6 +13,7 @@ struct ValidatedLoad {
     file_generation: u64,
     url: String,
     route_lease: Option<crate::playback_target::PlaybackRouteLease>,
+    resolved_from_watch: Option<(String, String)>,
     resume: resume::ResumeLoad,
     source_context: MediaSourceContext,
     wait_for_cache_reset: bool,
@@ -67,6 +68,7 @@ enum LoadValidationOutcome {
     Validated {
         url: String,
         route_lease: Option<crate::playback_target::PlaybackRouteLease>,
+        resolved_from_watch: Option<(String, String)>,
     },
     Rejected(String),
     Superseded,

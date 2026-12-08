@@ -633,9 +633,8 @@ impl Song {
     /// handoff path.
     pub fn playback_destination_checked(&self) -> Result<PlaybackDestination, PlayableUrlError> {
         if let Some(path) = &self.local_path {
-            return Ok(PlaybackDestination::Direct(
-                path.to_string_lossy().into_owned(),
-            ));
+            crate::playback_target::normalize_local_path_for_mpv(path)?;
+            return Ok(PlaybackDestination::LocalFile(path.clone()));
         }
         match &self.playable {
             Some(PlayableRef::OpenSubsonic { item, .. }) => Ok(PlaybackDestination::Credentialed(

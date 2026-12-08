@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -44,6 +45,7 @@ impl std::fmt::Debug for CredentialedPlaybackRef {
 #[derive(Clone, Eq, PartialEq)]
 pub enum PlaybackDestination {
     Direct(String),
+    LocalFile(PathBuf),
     Credentialed(CredentialedPlaybackRef),
 }
 
@@ -52,34 +54,67 @@ impl PlaybackDestination {
         Self::Direct(target.into())
     }
 
+    pub fn local_file(path: impl Into<PathBuf>) -> Self {
+        Self::LocalFile(path.into())
+    }
+
     pub fn direct_target(&self) -> Option<&str> {
         match self {
             Self::Direct(target) => Some(target),
+            Self::LocalFile(path) => path.to_str(),
             Self::Credentialed(_) => None,
         }
     }
 
     pub fn credentialed_target(&self) -> Option<&CredentialedPlaybackRef> {
         match self {
-            Self::Direct(_) => None,
+            Self::Direct(_) | Self::LocalFile(_) => None,
             Self::Credentialed(target) => Some(target),
         }
     }
 
     /// The filesystem path mpv would open directly, if this is one.
     ///
-    /// `Credentialed` targets and every parseable URL return `None`. A Windows `C:` path is a
+    /// Typed [`Self::LocalFile`] targets always pass through without URL parsing so relative
+    /// filenames containing colons (e.g. `Album: Live.mp3`) are never mistaken for URL schemes.
+    /// `Credentialed` targets and parseable direct URLs return `None`. A Windows `C:` path is a
     /// drive, not a `Url` scheme.
     pub fn local_file_path(&self) -> Option<&str> {
-        let target = self.direct_target()?.trim();
-        if target.is_empty() {
-            return None;
+        match self {
+            Self::LocalFile(path) => path.to_str().map(str::trim).filter(|s| !s.is_empty()),
+            Self::Direct(target) => {
+                let target = target.trim();
+                if target.is_empty() {
+                    return None;
+                }
+                #[cfg(windows)]
+                if is_windows_drive_path(target) {
+                    return Some(target);
+                }
+                Url::parse(target).is_err().then_some(target)
+            }
+            Self::Credentialed(_) => None,
         }
-        #[cfg(windows)]
-        if is_windows_drive_path(target) {
-            return Some(target);
-        }
-        Url::parse(target).is_err().then_some(target)
+    }
+}
+
+/// Normalize a typed local filesystem path before sending it to mpv `loadfile`.
+///
+/// Relative paths whose first component is a bare filename/directory (such as `Album: Live.mp3`
+/// or `-track.mp3`) are prefixed with `./` so mpv never misinterprets a colon as a protocol
+/// handler or a leading dash as an option.
+pub fn normalize_local_path_for_mpv(path: &Path) -> Result<String, PlayableUrlError> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err(PlayableUrlError::Empty);
+    }
+    if raw.bytes().any(|b| matches!(b, b'\0' | b'\n' | b'\r')) {
+        return Err(PlayableUrlError::ControlCharacter);
+    }
+    if matches!(path.components().next(), Some(Component::Normal(_))) {
+        Ok(format!("./{raw}"))
+    } else {
+        Ok(raw.into_owned())
     }
 }
 
@@ -99,6 +134,7 @@ impl std::fmt::Debug for PlaybackDestination {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Direct(_) => formatter.write_str("Direct(<redacted>)"),
+            Self::LocalFile(_) => formatter.write_str("LocalFile(<redacted>)"),
             Self::Credentialed(target) => {
                 formatter.debug_tuple("Credentialed").field(target).finish()
             }
@@ -347,6 +383,73 @@ impl PlaybackRouteProvider for DisabledPlaybackRouteProvider {
     ) -> PlaybackRouteFuture {
         Box::pin(async { Err(PlaybackRouteError::new("route_provider_unavailable")) })
     }
+}
+
+pub type DirectStreamFuture = Pin<Box<dyn Future<Output = Option<String>> + Send + 'static>>;
+
+/// Neutral transport hook that resolves a public watch URL to a direct CDN stream URL before
+/// handing it to mpv, avoiding mpv's slow `ytdl_hook` subprocess on the common path.
+pub trait DirectStreamResolver: Send + Sync {
+    fn can_resolve_watch_url(&self, watch_url: &str) -> bool;
+    fn peek_cached_watch_url(&self, watch_url: &str) -> Option<String>;
+    fn resolve_watch_url(&self, watch_url: String) -> DirectStreamFuture;
+    fn report_playback_failure(&self, watch_url: &str, resolved_url: &str);
+}
+
+#[derive(Clone)]
+pub struct DirectStreamResolverHandle {
+    resolver: Arc<dyn DirectStreamResolver>,
+}
+
+impl DirectStreamResolverHandle {
+    pub fn new(resolver: Arc<dyn DirectStreamResolver>) -> Self {
+        Self { resolver }
+    }
+
+    pub fn disabled() -> Self {
+        Self::new(Arc::new(DisabledDirectStreamResolver))
+    }
+
+    pub(crate) fn can_resolve_watch_url(&self, watch_url: &str) -> bool {
+        self.resolver.can_resolve_watch_url(watch_url)
+    }
+
+    pub(crate) fn peek_cached_watch_url(&self, watch_url: &str) -> Option<String> {
+        self.resolver.peek_cached_watch_url(watch_url)
+    }
+
+    pub(crate) fn resolve_watch_url(&self, watch_url: String) -> DirectStreamFuture {
+        self.resolver.resolve_watch_url(watch_url)
+    }
+
+    pub(crate) fn report_playback_failure(&self, watch_url: &str, resolved_url: &str) {
+        self.resolver
+            .report_playback_failure(watch_url, resolved_url);
+    }
+}
+
+impl std::fmt::Debug for DirectStreamResolverHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DirectStreamResolverHandle(<redacted>)")
+    }
+}
+
+struct DisabledDirectStreamResolver;
+
+impl DirectStreamResolver for DisabledDirectStreamResolver {
+    fn can_resolve_watch_url(&self, _watch_url: &str) -> bool {
+        false
+    }
+
+    fn peek_cached_watch_url(&self, _watch_url: &str) -> Option<String> {
+        None
+    }
+
+    fn resolve_watch_url(&self, _watch_url: String) -> DirectStreamFuture {
+        Box::pin(async { None })
+    }
+
+    fn report_playback_failure(&self, _watch_url: &str, _resolved_url: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -783,6 +886,7 @@ mod tests {
     fn destination_debug_never_prints_a_direct_or_credentialed_identity() {
         let direct =
             PlaybackDestination::Direct("https://example.test/audio?token=secret".to_owned());
+        let local = PlaybackDestination::local_file("/Users/me/secret-track.flac");
         let credentialed =
             PlaybackDestination::Credentialed(CredentialedPlaybackRef::OpenSubsonic {
                 backend_id: "backend-secret".to_owned(),
@@ -790,10 +894,49 @@ mod tests {
                 item_id: "item-secret".to_owned(),
             });
         assert_eq!(format!("{direct:?}"), "Direct(<redacted>)");
+        assert_eq!(format!("{local:?}"), "LocalFile(<redacted>)");
         let credentialed = format!("{credentialed:?}");
         assert!(!credentialed.contains("backend-secret"));
         assert!(!credentialed.contains("account-secret"));
         assert!(!credentialed.contains("item-secret"));
+    }
+
+    #[test]
+    fn local_file_destination_normalizes_colon_and_dash_relative_paths() {
+        let colon = PlaybackDestination::local_file("Album: Live.mp3");
+        assert_eq!(colon.local_file_path(), Some("Album: Live.mp3"));
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("Album: Live.mp3")).unwrap(),
+            "./Album: Live.mp3"
+        );
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("dir/Album: Live.mp3")).unwrap(),
+            "./dir/Album: Live.mp3"
+        );
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("-leading-dash.mp3")).unwrap(),
+            "./-leading-dash.mp3"
+        );
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("./Album: Live.mp3")).unwrap(),
+            "./Album: Live.mp3"
+        );
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("../Album: Live.mp3")).unwrap(),
+            "../Album: Live.mp3"
+        );
+        assert_eq!(
+            normalize_local_path_for_mpv(Path::new("/tmp/Album: Live.mp3")).unwrap(),
+            "/tmp/Album: Live.mp3"
+        );
+        assert!(matches!(
+            normalize_local_path_for_mpv(Path::new("")),
+            Err(PlayableUrlError::Empty)
+        ));
+        assert!(matches!(
+            normalize_local_path_for_mpv(Path::new("bad\nname.mp3")),
+            Err(PlayableUrlError::ControlCharacter)
+        ));
     }
 
     #[test]

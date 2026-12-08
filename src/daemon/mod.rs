@@ -351,7 +351,9 @@ async fn run_owner_loop(
     let mut sleep_pump = tokio::time::interval(Duration::from_secs(1));
     sleep_pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    const DAEMON_PREFETCH_RETRY_BACKOFF: Duration = Duration::from_secs(30);
     let mut effect_tasks = DaemonEffectTasks::new();
+    let mut last_prefetch_attempt: Option<(String, Instant)> = None;
     let mut personal_export = personal_export::PersonalExport::default();
     let mut personal_sync = personal_sync::PersonalSync::default();
     let mut pending_events: VecDeque<DaemonEvent> = VecDeque::new();
@@ -605,6 +607,23 @@ async fn run_owner_loop(
         // when the seed id still exists. Settle that owner generation before publishing this
         // turn so a later pool/preflight result cannot mutate the replacement session.
         engine.reconcile_pending_streaming_request();
+        if let Some(watch_url) = engine.next_prefetch_watch_url() {
+            if crate::innertube::peek_cached_watch_url(&watch_url).is_some() {
+                last_prefetch_attempt = Some((watch_url, Instant::now()));
+            } else if crate::innertube::can_resolve_watch_url(&watch_url) {
+                let should_schedule = match &last_prefetch_attempt {
+                    Some((prev_url, at)) if prev_url == &watch_url => {
+                        at.elapsed() >= DAEMON_PREFETCH_RETRY_BACKOFF
+                    }
+                    _ => true,
+                };
+                if should_schedule && effect_tasks.schedule_prefetch(&shutdown, watch_url.clone()) {
+                    last_prefetch_attempt = Some((watch_url, Instant::now()));
+                }
+            }
+        } else {
+            last_prefetch_attempt = None;
+        }
         // Reconcile the persisted live setting on every owner turn so GUI/remote changes tear
         // down or create the platform generation before this turn's snapshot is published.
         let media_enabled = daemon_media_enabled(&engine, media_session_allowed);

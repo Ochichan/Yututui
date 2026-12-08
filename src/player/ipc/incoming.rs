@@ -924,6 +924,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                     state.eof_emitted = true;
                 }
                 "error" => {
+                    note_resolved_watch_playback_error(state, generation);
                     // Current mpv normally exposes only `loading failed`; legacy 0.32 exposes
                     // no detail. Keep the owner signal URL-free in either case. The owner allows
                     // one generic refresh only with confirmed same-item mid-track evidence.
@@ -951,12 +952,16 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             if let Some(entry_id) = playlist_entry_id {
                 state.entry_generations.remove(&entry_id);
             }
+            if reason != "error" && !(reason.is_empty() && legacy_reasonless_error_candidate) {
+                clear_resolved_watch_entry(state, generation);
+            }
         }
         MpvIncoming::Idle => {
             if state.playlist_identity_mode == PlaylistIdentityMode::Legacy
                 && let Some(generation) = state.legacy_pending_end_generation.take()
                 && generation == state.issued_file_generation
             {
+                note_resolved_watch_playback_error(state, Some(generation));
                 emit(PlayerEvent::file_scoped(
                     generation,
                     PlayerEvent::Error(super::recovery::GENERIC_LOADING_FAILURE.to_owned()),
@@ -1025,6 +1030,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                     );
                     state.failed_load_generations.insert(file_generation);
                     state.media_source_contexts.remove(&file_generation);
+                    note_resolved_watch_playback_error(state, Some(file_generation));
                     revoke_playback_route(state, file_generation);
                     remove_legacy_load_generation(state, file_generation);
                     emit(PlayerEvent::file_scoped(

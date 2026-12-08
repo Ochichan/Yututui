@@ -56,6 +56,7 @@ async fn credentialed_provider_receives_the_exact_reserved_generation() {
         9,
         generation_rx,
         provider,
+        crate::playback_target::DirectStreamResolverHandle::disabled(),
     )
     .await;
 
@@ -79,6 +80,7 @@ async fn direct_loopback_target_cannot_forge_a_provider_route() {
         1,
         generation_rx,
         crate::playback_target::PlaybackRouteProviderHandle::disabled(),
+        crate::playback_target::DirectStreamResolverHandle::disabled(),
     )
     .await;
 
@@ -86,4 +88,216 @@ async fn direct_loopback_target_cannot_forge_a_provider_route() {
         outcome,
         LoadValidationOutcome::Rejected(reason) if reason == "blocked_destination"
     ));
+}
+
+#[tokio::test]
+async fn typed_local_file_with_colon_never_triggers_scheme_rejection() {
+    let (_generation_tx, generation_rx) = watch::channel(1);
+    let outcome = validate_load_until_superseded(
+        crate::playback_target::PlaybackDestination::local_file("Album: Live.mp3"),
+        1,
+        generation_rx,
+        crate::playback_target::PlaybackRouteProviderHandle::disabled(),
+        crate::playback_target::DirectStreamResolverHandle::disabled(),
+    )
+    .await;
+
+    assert!(matches!(
+        outcome,
+        LoadValidationOutcome::Validated { ref url, route_lease: None, resolved_from_watch: None }
+            if url == "./Album: Live.mp3"
+    ));
+}
+
+struct FakeDirectResolver {
+    resolved: Option<String>,
+    reported_failures: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl crate::playback_target::DirectStreamResolver for FakeDirectResolver {
+    fn can_resolve_watch_url(&self, watch_url: &str) -> bool {
+        watch_url.contains("youtube.com/watch?v=")
+    }
+
+    fn peek_cached_watch_url(&self, _watch_url: &str) -> Option<String> {
+        None
+    }
+
+    fn resolve_watch_url(&self, _watch_url: String) -> crate::playback_target::DirectStreamFuture {
+        let resolved = self.resolved.clone();
+        Box::pin(async move { resolved })
+    }
+
+    fn report_playback_failure(&self, watch_url: &str, resolved_url: &str) {
+        self.reported_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((watch_url.to_owned(), resolved_url.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn direct_stream_resolver_rewrites_watch_url_and_reports_playback_failure() {
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: Some("https://rr1---sn-test.googlevideo.com/videoplayback?id=1".to_owned()),
+            reported_failures: std::sync::Arc::clone(&failures),
+        },
+    ));
+    let (_generation_tx, generation_rx) = watch::channel(4);
+    let watch = "https://music.youtube.com/watch?v=aAkMkVFwAoo";
+    let outcome = validate_load_until_superseded(
+        crate::playback_target::PlaybackDestination::Direct(watch.to_owned()),
+        4,
+        generation_rx,
+        crate::playback_target::PlaybackRouteProviderHandle::disabled(),
+        resolver.clone(),
+    )
+    .await;
+
+    let (url, pair) = match outcome {
+        LoadValidationOutcome::Validated {
+            url,
+            resolved_from_watch: Some(pair),
+            ..
+        } => (url, pair),
+        _ => panic!("expected resolved direct stream"),
+    };
+    assert_eq!(
+        url,
+        "https://rr1---sn-test.googlevideo.com/videoplayback?id=1"
+    );
+    assert_eq!(pair.0, watch);
+    assert_eq!(pair.1, url);
+
+    let (emit, _rx) = event_sink(8);
+    let mut state = DispatchState {
+        stream_resolver: resolver,
+        active_file_generation: Some(4),
+        issued_file_generation: 4,
+        ..DispatchState::default()
+    };
+    state.resolved_watch_urls.insert(4, pair);
+    dispatch_incoming(
+        r#"{"event":"end-file","reason":"error","file_error":"loading failed"}"#,
+        &emit,
+        &mut state,
+    );
+    assert_eq!(
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn legacy_reasonless_end_followed_by_idle_reports_resolved_watch_failure() {
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: None,
+            reported_failures: std::sync::Arc::clone(&failures),
+        },
+    ));
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        stream_resolver: resolver,
+        playlist_identity_mode: PlaylistIdentityMode::Legacy,
+        active_file_generation: Some(5),
+        issued_file_generation: 5,
+        ..DispatchState::default()
+    };
+    state.resolved_watch_urls.insert(
+        5,
+        (
+            "https://music.youtube.com/watch?v=aAkMkVFwAoo".to_owned(),
+            "https://rr1---sn-test.googlevideo.com/videoplayback?id=1".to_owned(),
+        ),
+    );
+    dispatch_incoming(r#"{"event":"end-file"}"#, &emit, &mut state);
+    assert!(
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "must wait for idle to distinguish legacy failure from redirect"
+    );
+    dispatch_incoming(r#"{"event":"idle"}"#, &emit, &mut state);
+    assert_eq!(
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+    let (gen_id, event) = recv_file_event(&mut rx);
+    assert_eq!(gen_id, 5);
+    assert!(matches!(event, PlayerEvent::Error(_)));
+}
+
+#[tokio::test]
+async fn direct_stream_resolver_miss_falls_back_to_original_watch_url() {
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: None,
+            reported_failures: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        },
+    ));
+    let (_generation_tx, generation_rx) = watch::channel(2);
+    let watch = "https://music.youtube.com/watch?v=aAkMkVFwAoo";
+    let outcome = validate_load_until_superseded(
+        crate::playback_target::PlaybackDestination::Direct(watch.to_owned()),
+        2,
+        generation_rx,
+        crate::playback_target::PlaybackRouteProviderHandle::disabled(),
+        resolver,
+    )
+    .await;
+
+    assert!(matches!(
+        outcome,
+        LoadValidationOutcome::Validated {
+            ref url,
+            route_lease: None,
+            resolved_from_watch: None,
+        } if url == watch
+    ));
+}
+
+#[test]
+fn prefetched_cdn_url_failure_reports_resolved_url_without_watch_url() {
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: None,
+            reported_failures: std::sync::Arc::clone(&failures),
+        },
+    ));
+    let cdn = "https://rr1---sn-test.googlevideo.com/videoplayback?id=prefetched";
+    assert_eq!(tracked_stream_for_load(None, "file:///tmp/a.mp3"), None);
+    assert_eq!(
+        tracked_stream_for_load(None, "http://127.0.0.1:9999/route"),
+        None
+    );
+    let pair = tracked_stream_for_load(None, cdn).expect("https prefetched URL tracked");
+    let (emit, _rx) = event_sink(8);
+    let mut state = DispatchState {
+        stream_resolver: resolver,
+        active_file_generation: Some(7),
+        issued_file_generation: 7,
+        ..DispatchState::default()
+    };
+    state.resolved_watch_urls.insert(7, pair);
+    dispatch_incoming(
+        r#"{"event":"end-file","reason":"error","file_error":"loading failed"}"#,
+        &emit,
+        &mut state,
+    );
+    let reported = failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(reported.as_slice(), &[(String::new(), cdn.to_owned())]);
 }

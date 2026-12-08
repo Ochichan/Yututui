@@ -101,6 +101,7 @@ pub enum ResolverEvent {
 pub(crate) struct ResolveOutcome {
     pub stream_url: Option<String>,
     pub cookies_rejected: bool,
+    pub cookie_check_ran: bool,
 }
 
 impl From<Option<String>> for ResolveOutcome {
@@ -108,6 +109,7 @@ impl From<Option<String>> for ResolveOutcome {
         Self {
             stream_url,
             cookies_rejected: false,
+            cookie_check_ran: false,
         }
     }
 }
@@ -423,14 +425,25 @@ pub fn spawn<F>(emit: F, cookies: Option<PathBuf>) -> ResolverHandle
 where
     F: Fn(ResolverEvent) + Send + Sync + 'static,
 {
-    spawn_with(
+    spawn_with_purpose(
         emit,
         cookies,
         RESOLVER_QUEUE,
-        |watch_url, cookies| async move { resolve_url(watch_url.as_str(), cookies.as_deref()).await },
+        true,
+        |watch_url, cookies, purpose| async move {
+            match purpose {
+                ResolvePurpose::Prefetch => {
+                    resolve_url(watch_url.as_str(), cookies.as_deref()).await
+                }
+                ResolvePurpose::SelfHeal => {
+                    resolve_url_via_ytdlp(watch_url.as_str(), cookies.as_deref()).await
+                }
+            }
+        },
     )
 }
 
+#[cfg(test)]
 fn spawn_with<F, R, Fut, O>(
     emit: F,
     cookies: Option<PathBuf>,
@@ -443,6 +456,28 @@ where
     Fut: Future<Output = O> + Send + 'static,
     O: Into<ResolveOutcome> + 'static,
 {
+    spawn_with_purpose(
+        emit,
+        cookies,
+        policy,
+        false,
+        move |watch_url, cookies, _purpose| resolve(watch_url, cookies),
+    )
+}
+
+fn spawn_with_purpose<F, R, Fut, O>(
+    emit: F,
+    cookies: Option<PathBuf>,
+    policy: QueuePolicy,
+    check_cookies_after_fast: bool,
+    resolve: R,
+) -> ResolverHandle
+where
+    F: Fn(ResolverEvent) + Send + Sync + 'static,
+    R: Fn(WatchUrl, Option<PathBuf>, ResolvePurpose) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = O> + Send + 'static,
+    O: Into<ResolveOutcome> + 'static,
+{
     let (mut handle, inbox) = resolver_channel(policy);
     let emit: EventSink = Arc::new(emit);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -451,6 +486,7 @@ where
         emit,
         cookies,
         shutdown_rx,
+        check_cookies_after_fast,
         resolve,
     ));
     handle.shutdown_tx = Some(shutdown_tx);
@@ -463,14 +499,16 @@ async fn run_resolver_actor<R, Fut, O>(
     emit: EventSink,
     cookies: Option<PathBuf>,
     mut shutdown_rx: watch::Receiver<bool>,
+    check_cookies_after_fast: bool,
     resolve: R,
 ) where
-    R: Fn(WatchUrl, Option<PathBuf>) -> Fut + Clone + Send + Sync + 'static,
+    R: Fn(WatchUrl, Option<PathBuf>, ResolvePurpose) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = O> + Send + 'static,
     O: Into<ResolveOutcome> + 'static,
 {
     let mut children = JoinSet::new();
     let cookies_rejection_reported = Arc::new(AtomicBool::new(false));
+    let cookies_checked_once = Arc::new(AtomicBool::new(false));
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -504,6 +542,7 @@ async fn run_resolver_actor<R, Fut, O>(
                 let queue = Arc::clone(&inbox.queue);
                 let resolve = resolve.clone();
                 let cookies_rejection_reported = Arc::clone(&cookies_rejection_reported);
+                let cookies_checked_once = Arc::clone(&cookies_checked_once);
                 children.spawn(async move {
                     // Keep the semantic key retryable even if the resolver or callback panics.
                     let mut in_flight = InFlightGuard {
@@ -512,13 +551,20 @@ async fn run_resolver_actor<R, Fut, O>(
                         queue,
                         finished: false,
                     };
-                    let outcome: ResolveOutcome = resolve(watch_url, child_cookies).await.into();
+                    let outcome: ResolveOutcome =
+                        resolve(watch_url.clone(), child_cookies.clone(), purpose)
+                            .await
+                            .into();
+                    if outcome.cookie_check_ran {
+                        cookies_checked_once.store(true, AtomicOrdering::Relaxed);
+                    }
                     if outcome.cookies_rejected
                         && !cookies_rejection_reported.swap(true, AtomicOrdering::Relaxed)
                     {
                         emit(ResolverEvent::CookiesRejected);
                     }
-                    if !in_flight.finish() {
+                    let should_emit = in_flight.finish();
+                    if !should_emit {
                         tracing::debug!(video_id = %video_id, "suppressing superseded resolver result");
                         return;
                     }
@@ -530,6 +576,27 @@ async fn run_resolver_actor<R, Fut, O>(
                                 stream_url: StreamUrl::from(stream_url),
                                 purpose,
                             });
+                            // Fast InnerTube prefetch skips yt-dlp; when cookies are configured,
+                            // run one non-blocking yt-dlp check after delivering the stream URL
+                            // so expired cookies still raise a single session notice.
+                            if check_cookies_after_fast
+                                && !outcome.cookie_check_ran
+                                && purpose == ResolvePurpose::Prefetch
+                                && let Some(cookie_path) = child_cookies.as_deref()
+                                && crate::innertube::extract_youtube_watch_id(watch_url.as_str())
+                                    .is_some()
+                                && !cookies_checked_once.swap(true, AtomicOrdering::Relaxed)
+                            {
+                                let cookie_check =
+                                    resolve_url_via_ytdlp(watch_url.as_str(), Some(cookie_path))
+                                        .await;
+                                if cookie_check.cookies_rejected
+                                    && !cookies_rejection_reported
+                                        .swap(true, AtomicOrdering::Relaxed)
+                                {
+                                    emit(ResolverEvent::CookiesRejected);
+                                }
+                            }
                         }
                         None => {
                             tracing::warn!(video_id = %video_id, "prefetch failed");
@@ -562,8 +629,25 @@ async fn run_resolver_actor<R, Fut, O>(
     }
 }
 
-/// Resolve a watch URL to a direct audio stream URL via `yt-dlp -g`.
+/// Resolve a watch URL to a direct audio stream URL: fast InnerTube first (~120 ms), falling
+/// back to `yt-dlp -g` for gated/cookie/non-YouTube URLs.
 pub(crate) async fn resolve_url(
+    watch_url: &str,
+    cookies: Option<&std::path::Path>,
+) -> ResolveOutcome {
+    if let Some(stream_url) = crate::innertube::resolve_watch_url(watch_url).await {
+        return ResolveOutcome {
+            stream_url: Some(stream_url),
+            cookies_rejected: false,
+            cookie_check_ran: false,
+        };
+    }
+    resolve_url_via_ytdlp(watch_url, cookies).await
+}
+
+/// Resolve a watch URL directly through `yt-dlp -g` (used by self-heal retries and cookie
+/// validity checks, bypassing the InnerTube fast path).
+pub(crate) async fn resolve_url_via_ytdlp(
     watch_url: &str,
     cookies: Option<&std::path::Path>,
 ) -> ResolveOutcome {
@@ -626,6 +710,9 @@ async fn resolve_url_with_program(
             &mut outcome.cookies_rejected,
         )
         .await;
+    }
+    if cookies.is_some() && (outcome.stream_url.is_some() || outcome.cookies_rejected) {
+        outcome.cookie_check_ran = true;
     }
     outcome
 }
@@ -887,6 +974,7 @@ mod cookie_notice_tests {
                 ResolveOutcome {
                     stream_url: Some("https://cdn.example/a.m4a".to_owned()),
                     cookies_rejected: true,
+                    cookie_check_ran: true,
                 }
             },
         );
@@ -996,12 +1084,14 @@ mod tests {
             Some("https://cdn.example/audio.m4a")
         );
         assert!(with_cookies.cookies_rejected);
+        assert!(with_cookies.cookie_check_ran);
 
         let anonymous = resolve_url_with_program(fake.to_str().unwrap(), watch, None).await;
         assert!(
             !anonymous.cookies_rejected,
             "without a cookie file the warning cannot be about ours"
         );
+        assert!(!anonymous.cookie_check_ran);
         let _ = fs::remove_dir_all(dir);
     }
 

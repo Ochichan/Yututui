@@ -12,7 +12,7 @@ const PLAYER_START_TIMEOUT: Duration = Duration::from_secs(
     player::guardian::STARTUP_TIMEOUT.as_secs() + player::ipc::MPV_IPC_CONNECT_TIMEOUT.as_secs(),
 );
 
-pub(super) const IDLE_MPV_RETIRE_AFTER: Duration = Duration::from_millis(1_500);
+pub(super) const IDLE_MPV_RETIRE_AFTER: Duration = Duration::from_secs(300);
 
 pub(super) struct PlayerStartup {
     pub(super) ready_rx: Option<tokio::sync::oneshot::Receiver<PlayerReadyResult>>,

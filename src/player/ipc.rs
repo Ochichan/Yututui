@@ -82,6 +82,10 @@ struct DispatchState {
     /// Removing a lease synchronously and idempotently revokes the route.
     playback_route_leases: HashMap<u64, crate::playback_target::PlaybackRouteLease>,
     route_revocations: Arc<RouteRevocationRegistry>,
+    stream_resolver: crate::playback_target::DirectStreamResolverHandle,
+    /// Tracks watch URLs resolved directly to CDN URLs for each file generation so a playback
+    /// failure can evict/cooldown that entry and let the owner retry via `yt-dlp`.
+    resolved_watch_urls: HashMap<u64, (String, String)>,
     /// Redirect replacement ranges may be announced before the originating load reply reaches
     /// this client. Retain the relation until the old entry's generation becomes known.
     pending_redirects: HashMap<u64, (u64, u64)>,
@@ -179,6 +183,8 @@ impl Default for DispatchState {
             media_source_contexts: HashMap::new(),
             playback_route_leases: HashMap::new(),
             route_revocations: Arc::new(RouteRevocationRegistry::default()),
+            stream_resolver: crate::playback_target::DirectStreamResolverHandle::disabled(),
+            resolved_watch_urls: HashMap::new(),
             pending_redirects: HashMap::new(),
             failed_load_generations: HashSet::new(),
             playlist_identity_mode: PlaylistIdentityMode::Unknown,
@@ -391,6 +397,7 @@ pub(super) struct ActorInput {
     pub(super) file_generation_rx: watch::Receiver<u64>,
     pub(super) route_provider: crate::playback_target::PlaybackRouteProviderHandle,
     pub(super) route_revocations: Arc<RouteRevocationRegistry>,
+    pub(super) stream_resolver: crate::playback_target::DirectStreamResolverHandle,
     pub(super) cache_runtime: CacheRuntime,
     pub(super) cache_status: Arc<std::sync::Mutex<SharedLongFormSeekStatus>>,
 }
@@ -404,6 +411,7 @@ pub(super) async fn run_actor(input: ActorInput) {
         file_generation_rx,
         route_provider,
         route_revocations,
+        stream_resolver,
         cache_runtime,
         cache_status,
     } = input;
@@ -411,6 +419,7 @@ pub(super) async fn run_actor(input: ActorInput) {
         cache: Some(cache_runtime),
         cache_status: Some(cache_status),
         route_revocations,
+        stream_resolver: stream_resolver.clone(),
         ..DispatchState::default()
     };
     inherit_owner_file_generation(&mut state, *file_generation_rx.borrow());
@@ -656,6 +665,7 @@ pub(super) async fn run_actor(input: ActorInput) {
                 &mut request_id,
                 &file_generation_rx,
                 &route_provider,
+                &stream_resolver,
                 &mut pending_load_boundary,
                 &mut cache_reset_pending,
                 cmd,
@@ -982,6 +992,7 @@ async fn dispatch_command(
         }
         PlayerCmd::Stop => {
             revoke_all_playback_routes(state);
+            state.resolved_watch_urls.clear();
             state.legacy_loads.clear();
             state.legacy_redirect_generation = None;
             state.legacy_latest_playlist_filename = None;

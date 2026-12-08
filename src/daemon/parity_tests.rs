@@ -19,6 +19,7 @@ mod chapters;
 mod crossfade;
 mod harness;
 mod listening;
+mod local_destination;
 mod personal_sync;
 mod rating_recommendation;
 mod sleep_timer;

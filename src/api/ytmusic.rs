@@ -22,6 +22,7 @@ use crate::streaming::{self, StreamingConfig, StreamingMode};
 use crate::util::{format, http, sanitize};
 
 mod artist;
+mod innertube_search;
 mod official_video_search;
 mod provider_search;
 mod search_fallback;
@@ -100,6 +101,20 @@ const PLAYLIST_JSON_MAX: usize = 8 * 1024 * 1024;
 const PLAYLIST_TRACKS_MAX: usize = 999;
 #[cfg(test)]
 static TEST_YTDLP_PROGRAM: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn has_test_ytdlp_override() -> bool {
+    #[cfg(test)]
+    {
+        TEST_YTDLP_PROGRAM
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
 
 fn ytmusic_ytdlp_command() -> tokio::process::Command {
     #[cfg(test)]
@@ -301,6 +316,16 @@ impl YtMusicApi {
         config: &SearchConfig,
     ) -> Result<Vec<Song>> {
         Ok(self.search_songs_reported(query, source, config).await?.0)
+    }
+
+    /// Return only the top matching track (single-page fast path for anonymous YouTube search).
+    pub async fn search_first_song(
+        &self,
+        query: &str,
+        source: SearchSource,
+        config: &SearchConfig,
+    ) -> Result<Option<Song>> {
+        innertube_search::search_first_song(self, query, source, config).await
     }
 
     /// YouTube-only search for transfer matching, preserving whether rows came from the
@@ -562,19 +587,11 @@ impl YtMusicApi {
     }
 }
 
-/// Anonymous search via `yt-dlp "ytsearchN:<query>" --flat-playlist --dump-single-json`.
-/// Shared with the DJ Gem assistant actor, which resolves the model's tool queries the same
-/// way (public YouTube, no auth) — hence `pub(crate)` and a caller-chosen `limit`.
+/// Public YouTube video search: prefers direct InnerTube HTTP search and falls back to
+/// `yt-dlp "ytsearchN:<query>" --flat-playlist --dump-single-json`. Shared with DJ Gem and
+/// related-track search.
 pub(crate) async fn ytdlp_search(query: &str, limit: usize) -> Result<Vec<Song>> {
-    // Boxed: this future's debug-mode state is large enough to matter on the runtime's
-    // deliberately small worker stacks (see the runtime builder in main.rs).
-    Box::pin(ytdlp_flat_search(
-        SearchSource::Youtube,
-        "ytsearch",
-        query,
-        limit,
-    ))
-    .await
+    Box::pin(innertube_search::search_youtube_public(query, limit)).await
 }
 
 async fn ytdlp_flat_search(

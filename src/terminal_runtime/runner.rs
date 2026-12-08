@@ -676,8 +676,27 @@ pub async fn run(
         persist.clone(),
         open_subsonic_routes.clone(),
     );
-    // Player starts lazily once `AsyncStartup` finishes tool selection and capability probes.
-    handles.enable_lazy_player();
+    // Warm InnerTube HTTP/visitorData and pre-spawn mpv in the background right after first draw +
+    // terminal liveness so the first local or YouTube play starts immediately without waiting on
+    // `AsyncStartup` probes or paying a cold mpv spawn.
+    crate::innertube::prewarm();
+    tools::init_mpv_program(&cfg.tools);
+    tools::seed_cached_selection(&cfg.tools);
+    let seeded_ytdlp_pin = tools::ytdlp_selection()
+        .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
+    if crate::deps::on_path(&tools::mpv_program()) {
+        let initial_runtime = live_player_runtime(&app, &player_runtime);
+        player_startup = spawn_audio_player(
+            worker_tx.clone(),
+            player_registry_dir.clone(),
+            &initial_runtime,
+            shutdown.clone(),
+            open_subsonic_routes.handle(),
+        );
+        player_ready_pending = true;
+    } else {
+        handles.enable_lazy_player();
+    }
     if let Some(data_root) = data_dir.clone() {
         let _ = handles.spawn_open_subsonic_reload(
             0,
@@ -978,8 +997,31 @@ pub async fn run(
                             handles.dispatch(&mut app, cmd);
                         }
                     }
+                    // If async tool selection settled on a different yt-dlp binary than the early
+                    // cached seed (e.g. first run with no `ytdlp.json` yet) and playback is idle,
+                    // recycle the pre-warmed mpv once so `ytdl_hook` gets the authoritative pin.
+                    let settled_ytdlp_pin = tools::ytdlp_selection()
+                        .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
+                    let mut ytdlp_pin_changed = false;
+                    if settled_ytdlp_pin != seeded_ytdlp_pin {
+                        if player_ready_pending
+                            && !handles.has_pending_player_intents()
+                            && !app.has_loaded_media()
+                        {
+                            player_startup.cancel_and_join().await;
+                            player_ready_pending = false;
+                            ytdlp_pin_changed = true;
+                        } else if app_allows_idle_mpv_retire(&app, &handles) {
+                            handles.retire_idle_player(&app);
+                            ytdlp_pin_changed = true;
+                        }
+                    }
                     if !player_ready_pending
-                        && (eager_mpv_start || handles.needs_lazy_player_start())
+                        && !handles.player_is_live()
+                        && (eager_mpv_start
+                            || handles.needs_lazy_player_start()
+                            || ytdlp_pin_changed)
+                        && crate::deps::on_path(&tools::mpv_program())
                     {
                         handles.mark_lazy_player_starting();
                         let lazy_runtime = live_player_runtime(&app, &player_runtime);
@@ -1271,10 +1313,7 @@ pub async fn run(
                 open_subsonic_routes.handle(),
             );
             player_ready_pending = true;
-        } else if !async_startup.is_pending()
-            && !player_ready_pending
-            && handles.needs_lazy_player_start()
-        {
+        } else if !player_ready_pending && handles.needs_lazy_player_start() {
             handles.mark_lazy_player_starting();
             let lazy_runtime = live_player_runtime(&app, &player_runtime);
             player_startup = spawn_audio_player(
