@@ -952,7 +952,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             if let Some(entry_id) = playlist_entry_id {
                 state.entry_generations.remove(&entry_id);
             }
-            if reason != "error" {
+            if reason != "error" && !(reason.is_empty() && legacy_reasonless_error_candidate) {
                 clear_resolved_watch_entry(state, generation);
             }
         }
@@ -961,6 +961,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                 && let Some(generation) = state.legacy_pending_end_generation.take()
                 && generation == state.issued_file_generation
             {
+                note_resolved_watch_playback_error(state, Some(generation));
                 emit(PlayerEvent::file_scoped(
                     generation,
                     PlayerEvent::Error(super::recovery::GENERIC_LOADING_FAILURE.to_owned()),

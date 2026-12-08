@@ -682,6 +682,8 @@ pub async fn run(
     crate::innertube::prewarm();
     tools::init_mpv_program(&cfg.tools);
     tools::seed_cached_selection(&cfg.tools);
+    let seeded_ytdlp_pin = tools::ytdlp_selection()
+        .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
     if crate::deps::on_path(&tools::mpv_program()) {
         let initial_runtime = live_player_runtime(&app, &player_runtime);
         player_startup = spawn_audio_player(
@@ -995,9 +997,31 @@ pub async fn run(
                             handles.dispatch(&mut app, cmd);
                         }
                     }
+                    // If async tool selection settled on a different yt-dlp binary than the early
+                    // cached seed (e.g. first run with no `ytdlp.json` yet) and playback is idle,
+                    // recycle the pre-warmed mpv once so `ytdl_hook` gets the authoritative pin.
+                    let settled_ytdlp_pin = tools::ytdlp_selection()
+                        .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
+                    let mut ytdlp_pin_changed = false;
+                    if settled_ytdlp_pin != seeded_ytdlp_pin {
+                        if player_ready_pending
+                            && !handles.has_pending_player_intents()
+                            && !app.has_loaded_media()
+                        {
+                            player_startup.cancel_and_join().await;
+                            player_ready_pending = false;
+                            ytdlp_pin_changed = true;
+                        } else if app_allows_idle_mpv_retire(&app, &handles) {
+                            handles.retire_idle_player(&app);
+                            ytdlp_pin_changed = true;
+                        }
+                    }
                     if !player_ready_pending
                         && !handles.player_is_live()
-                        && (eager_mpv_start || handles.needs_lazy_player_start())
+                        && (eager_mpv_start
+                            || handles.needs_lazy_player_start()
+                            || ytdlp_pin_changed)
+                        && crate::deps::on_path(&tools::mpv_program())
                     {
                         handles.mark_lazy_player_starting();
                         let lazy_runtime = live_player_runtime(&app, &player_runtime);

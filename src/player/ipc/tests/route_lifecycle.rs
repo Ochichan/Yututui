@@ -193,6 +193,51 @@ async fn direct_stream_resolver_rewrites_watch_url_and_reports_playback_failure(
     );
 }
 
+#[test]
+fn legacy_reasonless_end_followed_by_idle_reports_resolved_watch_failure() {
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(
+        FakeDirectResolver {
+            resolved: None,
+            reported_failures: std::sync::Arc::clone(&failures),
+        },
+    ));
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        stream_resolver: resolver,
+        playlist_identity_mode: PlaylistIdentityMode::Legacy,
+        active_file_generation: Some(5),
+        issued_file_generation: 5,
+        ..DispatchState::default()
+    };
+    state.resolved_watch_urls.insert(
+        5,
+        (
+            "https://music.youtube.com/watch?v=aAkMkVFwAoo".to_owned(),
+            "https://rr1---sn-test.googlevideo.com/videoplayback?id=1".to_owned(),
+        ),
+    );
+    dispatch_incoming(r#"{"event":"end-file"}"#, &emit, &mut state);
+    assert!(
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "must wait for idle to distinguish legacy failure from redirect"
+    );
+    dispatch_incoming(r#"{"event":"idle"}"#, &emit, &mut state);
+    assert_eq!(
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1
+    );
+    let (gen_id, event) = recv_file_event(&mut rx);
+    assert_eq!(gen_id, 5);
+    assert!(matches!(event, PlayerEvent::Error(_)));
+}
+
 #[tokio::test]
 async fn direct_stream_resolver_miss_falls_back_to_original_watch_url() {
     let resolver = crate::playback_target::DirectStreamResolverHandle::new(std::sync::Arc::new(

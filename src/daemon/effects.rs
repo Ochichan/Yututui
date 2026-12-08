@@ -97,10 +97,14 @@ impl DaemonEffectTasks {
         });
     }
 
-    pub(super) fn schedule_prefetch(&mut self, shutdown: &ShutdownLatch, watch_url: String) {
+    pub(super) fn schedule_prefetch(
+        &mut self,
+        shutdown: &ShutdownLatch,
+        watch_url: String,
+    ) -> bool {
         self.spawn_cancellable(shutdown.clone(), async move {
             let _ = crate::innertube::resolve_watch_url(&watch_url).await;
-        });
+        })
     }
 
     fn schedule_transport_retry(

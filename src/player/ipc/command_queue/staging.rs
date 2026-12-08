@@ -171,6 +171,9 @@ fn rebase_cancelled_recovery(
     if state.failed_load_generations.remove(&previous) {
         state.failed_load_generations.insert(generation);
     }
+    if let Some(pair) = state.resolved_watch_urls.remove(&previous) {
+        state.resolved_watch_urls.insert(generation, pair);
+    }
     state.resume.rebase_file_generation(previous, generation);
     state.media_source_contexts.remove(&previous);
     state

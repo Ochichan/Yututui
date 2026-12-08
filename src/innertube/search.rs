@@ -14,7 +14,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 const WEB_CLIENT_NAME: &str = "WEB";
 const WEB_CLIENT_ID: &str = "1";
 const WEB_CLIENT_VERSION: &str = "2.20260401.00.00";
-const MAX_CONTINUATIONS: usize = 2;
+const MAX_CONTINUATIONS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InnerTubeVideo {
@@ -35,11 +35,8 @@ pub async fn search_videos(query: &str, limit: usize) -> Result<Vec<InnerTubeVid
     let first_body = post_search(Some(query), None, visitor_data.as_deref()).await?;
     let mut continuation = extract_page_videos(&first_body, limit, &mut seen, &mut results);
 
-    // One initial page (~18-22 videos) matches youtube.com's first viewport in a single ~450 ms
-    // round-trip; only chase continuations when the first page came back sparse (e.g. shelves).
-    let target_min = limit.min(18);
     let mut pages = 0usize;
-    while results.len() < target_min && pages < MAX_CONTINUATIONS {
+    while results.len() < limit && pages < MAX_CONTINUATIONS {
         let Some(token) = continuation.take() else {
             break;
         };

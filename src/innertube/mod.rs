@@ -196,7 +196,10 @@ impl StreamUrlCache {
         }
     }
 
-    fn insert(&mut self, video_id: String, url: String, now: Instant) {
+    fn insert(&mut self, video_id: String, url: String, now: Instant) -> bool {
+        if self.is_on_cooldown(&video_id, now) {
+            return false;
+        }
         self.entries
             .retain(|_, entry| now.saturating_duration_since(entry.inserted_at) < STREAM_CACHE_TTL);
         if !self.entries.contains_key(&video_id)
@@ -217,6 +220,7 @@ impl StreamUrlCache {
                 last_used: now,
             },
         );
+        true
     }
 
     fn record_failure(&mut self, video_id: &str, _failed_url: &str, now: Instant) {
@@ -284,7 +288,9 @@ pub async fn resolve_watch_url(watch_url: &str) -> Option<String> {
     let mut cache = stream_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.insert(video_id, clean.clone(), Instant::now());
+    if !cache.insert(video_id, clean.clone(), Instant::now()) {
+        return None;
+    }
     Some(clean)
 }
 
@@ -357,13 +363,29 @@ mod tests {
         );
 
         let t1 = t0 + Duration::from_secs(1);
-        cache.insert("bbbbbbbbbbb".to_owned(), "https://cdn/b".to_owned(), t1);
+        assert!(cache.insert("bbbbbbbbbbb".to_owned(), "https://cdn/b".to_owned(), t1));
         cache.record_failure("bbbbbbbbbbb", "https://cdn/b", t1);
         assert_eq!(cache.peek("bbbbbbbbbbb", t1), None);
+        assert!(
+            !cache.insert(
+                "bbbbbbbbbbb".to_owned(),
+                "https://cdn/b-stale".to_owned(),
+                t1 + Duration::from_secs(5),
+            ),
+            "in-flight resolve must not repopulate cache during failure cooldown"
+        );
         assert!(cache.is_on_cooldown("bbbbbbbbbbb", t1 + Duration::from_secs(30)));
         assert!(!cache.is_on_cooldown(
             "bbbbbbbbbbb",
             t1 + FAILURE_COOLDOWN + Duration::from_secs(1)
         ));
+        assert_eq!(
+            cache.peek(
+                "bbbbbbbbbbb",
+                t1 + FAILURE_COOLDOWN + Duration::from_secs(1)
+            ),
+            None,
+            "failed URL must stay absent even after cooldown expires"
+        );
     }
 }
