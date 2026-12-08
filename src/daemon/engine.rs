@@ -313,16 +313,14 @@ impl DaemonEngine {
         // Keep the managed copy fresh; the daemon has no status-line emitter.
         engine.maintainer =
             crate::tools::ytdlp::spawn_maintainer(engine.config.tools.clone(), |_| {});
+        // Keep an idle daemon free of mpv child processes until playback is actually requested
+        // (enforced by the Windows daemon smoke and tray QA contract); `ensure_player` spawns mpv
+        // on the first load and reuses it across subsequent tracks.
         if options.resume {
             engine.restore_session_cache(session_cache);
             if engine.queue.current().is_some() {
                 engine.load_current().await?;
             }
-        }
-        if engine.player.is_none()
-            && let Err(error) = engine.ensure_player().await
-        {
-            tracing::warn!(%error, "daemon mpv prewarm failed; will retry on first playback");
         }
         Ok(engine)
     }
