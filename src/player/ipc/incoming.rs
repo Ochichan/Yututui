@@ -634,7 +634,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
     log_numeric_perf(state, false);
     let trimmed = line.trim();
     if (trimmed.contains("time-pos") || trimmed.contains("demuxer-cache-time"))
-        && let Ok(property) = serde_json::from_str::<NumericPropertyLine>(trimmed)
+        && let Ok(property) = serde_json::from_slice::<NumericPropertyLine>(trimmed.as_bytes())
         && property.event == "property-change"
     {
         match property.name {

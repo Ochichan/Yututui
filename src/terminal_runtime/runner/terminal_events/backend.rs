@@ -9,7 +9,9 @@ use super::InputBackend;
 use super::liveness::{EvidenceDomain, LivenessStage, ProbeOutcome};
 use super::output_gate::{LivenessOutputError, OutputRole, TerminalOutputLock};
 #[cfg(unix)]
-use super::owner_probe::{OwnerProbeCheck, OwnerProbeDomain, TerminalOwnerProbe};
+use super::owner_probe::{
+    OwnerProbeCheck, OwnerProbeDomain, OwnerProbePreflight, TerminalOwnerProbe,
+};
 
 #[cfg(not(test))]
 pub(super) fn terminal_output_operation() -> Option<crate::tui::OutputOperationSnapshot> {
@@ -57,16 +59,23 @@ pub(super) struct CrosstermInput {
     owner_generation: u64,
     #[cfg(unix)]
     owner: TerminalOwnerProbe,
+    #[cfg(unix)]
+    preflight: Option<OwnerProbePreflight>,
 }
 
 impl CrosstermInput {
-    pub(super) fn detect(output_lock: TerminalOutputLock) -> Self {
+    pub(super) fn detect(
+        output_lock: TerminalOutputLock,
+        #[cfg(unix)] preflight: Option<OwnerProbePreflight>,
+    ) -> Self {
         Self {
             output_lock,
             heartbeat_generation: 0,
             owner_generation: 0,
             #[cfg(unix)]
             owner: TerminalOwnerProbe::detect_with(|key| std::env::var_os(key)),
+            #[cfg(unix)]
+            preflight,
         }
     }
 }
@@ -76,7 +85,22 @@ impl InputBackend for CrosstermInput {
         self.owner_generation = self.owner_generation.wrapping_add(1).max(1);
         #[cfg(unix)]
         {
-            match self.owner.check() {
+            let check = match self
+                .preflight
+                .as_mut()
+                .and_then(OwnerProbePreflight::take_result)
+            {
+                Some(OwnerProbeCheck::Direct) => OwnerProbeCheck::Direct,
+                Some(OwnerProbeCheck::Layers(checks))
+                    if checks.iter().all(|layer| layer.result.is_ok()) =>
+                {
+                    OwnerProbeCheck::Layers(checks)
+                }
+                // Revalidate live before failing startup in case a client attached after preflight.
+                _ => self.owner.check(),
+            };
+            self.preflight = None;
+            match check {
                 OwnerProbeCheck::Direct => vec![ProbeOutcome::NoEvidence],
                 OwnerProbeCheck::Layers(checks) => checks
                     .into_iter()

@@ -215,9 +215,30 @@ fn stop_and_join_startup_threads(
     }
 }
 
+pub struct StartupOwnerProbe {
+    #[cfg(unix)]
+    inner: Option<owner_probe::OwnerProbePreflight>,
+}
+
+impl StartupOwnerProbe {
+    pub fn start() -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                inner: Some(owner_probe::OwnerProbePreflight::start()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {}
+        }
+    }
+}
+
 /// Proves client presence (2 s Unix CPR round trip) before any player is spawned.
 pub(super) fn start(
     shutdown: ShutdownLatch,
+    mut owner_probe: StartupOwnerProbe,
 ) -> io::Result<(
     TerminalEventReceiver,
     TerminalEventWorker,
@@ -273,6 +294,10 @@ pub(super) fn start(
     let thread_progress = Arc::clone(&progress);
     let thread_kill_media = Arc::clone(&kill_media);
     let input_shutdown = shutdown.clone();
+    #[cfg(unix)]
+    let initial_preflight = owner_probe.inner.take();
+    #[cfg(not(unix))]
+    let _ = &mut owner_probe;
     let input_thread = match std::thread::Builder::new()
         .name("ytt-terminal-input".to_owned())
         .stack_size(INPUT_THREAD_STACK)
@@ -284,7 +309,11 @@ pub(super) fn start(
             let ready_channel_guard = ready_tx.clone();
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let control_output = thread_output_lock.clone();
-                let backend = CrosstermInput::detect(thread_output_lock);
+                let backend = CrosstermInput::detect(
+                    thread_output_lock,
+                    #[cfg(unix)]
+                    initial_preflight,
+                );
                 run_input_loop(
                     backend,
                     event_tx,

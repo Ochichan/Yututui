@@ -285,7 +285,7 @@ pub fn parse_ipc_request(message: &str) -> Result<PanelRequest, serde_json::Erro
     if message.len() > 4096 {
         return Err(serde::de::Error::custom("panel message is too large"));
     }
-    match serde_json::from_str::<PanelIpcEnvelope>(message)? {
+    match serde_json::from_slice::<PanelIpcEnvelope>(message.as_bytes())? {
         PanelIpcEnvelope::V1(message) => {
             if message.v != 1 {
                 return Err(serde::de::Error::custom("unsupported panel IPC version"));

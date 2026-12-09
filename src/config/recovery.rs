@@ -6,13 +6,26 @@ pub(super) fn load_from_path(path: &std::path::Path) -> Config {
     load_from_path_with_legacy(path, old.as_deref())
 }
 
+pub(super) fn load_from_path_deferred_fresh(path: &std::path::Path) -> (Config, bool) {
+    let old = old_config_path();
+    load_from_path_with_legacy_deferred(path, old.as_deref(), true)
+}
+
 pub(super) fn load_from_path_with_legacy(
     path: &std::path::Path,
     legacy_path: Option<&std::path::Path>,
 ) -> Config {
+    load_from_path_with_legacy_deferred(path, legacy_path, false).0
+}
+
+fn load_from_path_with_legacy_deferred(
+    path: &std::path::Path,
+    legacy_path: Option<&std::path::Path>,
+    defer_fresh_install: bool,
+) -> (Config, bool) {
     let recovery = crate::persist::begin_config_recovery(path);
     let base = recovery.read_base(MAX_CONFIG_BYTES);
-    load_from_path_with_legacy_after_read(recovery, path, legacy_path, base)
+    load_from_path_with_legacy_after_read(recovery, path, legacy_path, base, defer_fresh_install)
 }
 
 fn load_from_path_with_legacy_after_read(
@@ -20,12 +33,16 @@ fn load_from_path_with_legacy_after_read(
     path: &std::path::Path,
     legacy_path: Option<&std::path::Path>,
     base: std::io::Result<Vec<u8>>,
-) -> Config {
+    defer_fresh_install: bool,
+) -> (Config, bool) {
     let (can_persist_default, source_was_missing) = match base {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                    return recover_value(recovery, value, InstallPolicy::IfChanged);
+                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(text.as_bytes()) {
+                    return (
+                        recover_value(recovery, value, InstallPolicy::IfChanged),
+                        false,
+                    );
                 }
                 (safe_fs::backup_aside_secret(path).is_ok(), false)
             }
@@ -43,8 +60,15 @@ fn load_from_path_with_legacy_after_read(
     } else {
         Config::default()
     };
-    if let Some(old) = legacy_path {
+    let mut imported_legacy = false;
+    if let Some(old) = legacy_path
+        && !matches!(
+            fs::symlink_metadata(old),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    {
         import_old_from(old, &mut cfg);
+        imported_legacy = true;
     }
     let value = match serde_json::to_value(&cfg) {
         Ok(value) => value,
@@ -53,10 +77,21 @@ fn load_from_path_with_legacy_after_read(
                 error = %error,
                 "failed to encode recovered config; keeping the in-memory recovery"
             );
-            return cfg;
+            return (cfg, false);
         }
     };
     if can_persist_default {
+        if defer_fresh_install && source_was_missing && !imported_legacy {
+            let prepared = prepare_recovery(
+                recovery,
+                value,
+                InstallPolicy::IfChanged,
+                super::audio::migrate_cache_defaults_json,
+            );
+            let deferred = !prepared.should_install;
+            let cfg = decode_config(prepared.complete());
+            return (cfg, deferred);
+        }
         cfg = recover_value(recovery, value, InstallPolicy::Always);
     } else {
         cfg = recover_value(recovery, value, InstallPolicy::Forbidden);
@@ -65,7 +100,7 @@ fn load_from_path_with_legacy_after_read(
             "refusing to overwrite unreadable/corrupt config because recovery backup failed"
         );
     }
-    cfg
+    (cfg, false)
 }
 
 /// Replay raw JSON and migrate before typed recovery to preserve unknown keys.

@@ -484,10 +484,10 @@ where
     let Ok(text) = String::from_utf8(bytes) else {
         return T::default();
     };
-    if let Ok(current) = serde_json::from_str::<T>(&text) {
+    if let Ok(current) = serde_json::from_slice::<T>(text.as_bytes()) {
         return current;
     }
-    serde_json::from_str::<serde_json::Value>(&text)
+    serde_json::from_slice::<serde_json::Value>(text.as_bytes())
         .map(crate::util::safe_fs::recover_lenient::<T>)
         .unwrap_or_default()
 }

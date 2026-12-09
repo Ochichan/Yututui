@@ -448,7 +448,7 @@ impl QueueFile {
                     ..LoadedQueue::default()
                 };
             }
-            match serde_json::from_str::<QueueEntry>(line) {
+            match serde_json::from_slice::<QueueEntry>(line.as_bytes()) {
                 Ok(entry) if !entry.validate_on_disk() => {
                     return LoadedQueue {
                         corrupt: out.corrupt.saturating_add(1),

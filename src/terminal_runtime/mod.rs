@@ -13,6 +13,6 @@ pub use art::{
 pub use persistent_startup::{
     PersistentStartupState, TerminalStartupState, load_persistent_startup_state,
 };
-pub use runner::run;
+pub use runner::{StartupOwnerProbe, run};
 pub use signals::InteractiveSignals;
 pub use startup::StartupTrace;

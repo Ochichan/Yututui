@@ -54,39 +54,79 @@ pub(super) fn render_source_selector(frame: &mut Frame, app: &App, area: Rect) {
     }
     let server_name = app.server.settings.summary.display_name();
     let local = " YuTuTui ";
-    let server = format!(" {} ", server_name);
     let separator = "  |  ";
-    let compact = buttons::text_width(local)
-        .saturating_add(buttons::text_width(&server))
+    let local_w = buttons::text_width(local);
+    let server_full_w = buttons::text_width(server_name).saturating_add(2);
+    let compact = local_w
+        .saturating_add(server_full_w)
         .saturating_add(buttons::text_width(separator))
         > area.width;
-    let server = if compact {
-        format!(" {} ", t!("Server", "서버", "サーバー"))
+    let server_inner = if compact {
+        t!("Server", "서버", "サーバー")
     } else {
-        server
+        server_name
+    };
+    let server_w = if compact {
+        buttons::text_width(server_inner).saturating_add(2)
+    } else {
+        server_full_w
     };
 
-    let mut spans = Vec::new();
+    let muted_style = app.theme.style(R::TextMuted);
+    let sel_style = Style::default()
+        .fg(app.theme.color(R::SelectionFg))
+        .bg(app.theme.color(R::SelectionBg))
+        .add_modifier(Modifier::BOLD);
+    let buf = frame.buffer_mut();
     let mut x = area.x;
-    for (source, label) in [
-        (LibrarySource::Yututui, local.to_owned()),
-        (LibrarySource::OpenSubsonic, server),
-    ] {
-        if !spans.is_empty() {
-            spans.push(Span::styled(separator, app.theme.style(R::TextMuted)));
+    let mut draw_x = area.x;
+    let mut truncated = false;
+    for (idx, (source, pieces, label_w)) in [
+        (LibrarySource::Yututui, [local, "", ""], local_w),
+        (
+            LibrarySource::OpenSubsonic,
+            [" ", server_inner, " "],
+            server_w,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if idx > 0 {
+            if !truncated {
+                let (nx, hit) = crate::ui::text::write_paragraph_text(
+                    buf,
+                    draw_x,
+                    area.y,
+                    area.right(),
+                    separator,
+                    muted_style,
+                );
+                draw_x = nx;
+                truncated = hit;
+            }
             x = x.saturating_add(buttons::text_width(separator));
         }
-        let width = buttons::text_width(&label).min(area.right().saturating_sub(x));
-        let selected = app.server.library.source == source;
-        let style = if selected {
-            Style::default()
-                .fg(app.theme.color(R::SelectionFg))
-                .bg(app.theme.color(R::SelectionBg))
-                .add_modifier(Modifier::BOLD)
+        let width = label_w.min(area.right().saturating_sub(x));
+        let style = if app.server.library.source == source {
+            sel_style
         } else {
-            app.theme.style(R::TextMuted)
+            muted_style
         };
-        spans.push(Span::styled(label, style));
+        for piece in pieces {
+            if !piece.is_empty() && !truncated {
+                let (nx, hit) = crate::ui::text::write_paragraph_text(
+                    buf,
+                    draw_x,
+                    area.y,
+                    area.right(),
+                    piece,
+                    style,
+                );
+                draw_x = nx;
+                truncated = hit;
+            }
+        }
         if width > 0 {
             app.register_mouse_button(
                 Rect {
@@ -100,7 +140,6 @@ pub(super) fn render_source_selector(frame: &mut Frame, app: &App, area: Rect) {
         }
         x = x.saturating_add(width);
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_sections(frame: &mut Frame, app: &App, area: Rect) {

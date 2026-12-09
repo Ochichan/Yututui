@@ -143,7 +143,8 @@ pub(super) fn tag_file_handle(
     use std::io::{Seek as _, SeekFrom};
 
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let mut tagged = Probe::new(&mut *file)
+    let probe_file = file.try_clone().map_err(|e| e.to_string())?;
+    let mut tagged = Probe::new(std::io::BufReader::new(probe_file))
         .guess_file_type()
         .map_err(|e| e.to_string())?
         .read()

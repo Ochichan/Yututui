@@ -324,4 +324,20 @@ mod recover {
         );
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn array_recovery_does_not_reencode_large_sibling_fields() {
+        let mut rows: Vec<Value> = (0..1024)
+            .map(|i| json!({ "id": format!("r{i}"), "kind": "balanced" }))
+            .collect();
+        rows.push(json!({ "id": 12345, "kind": "balanced" }));
+        let value = json!({
+            "aaa_padding": "x".repeat(2 * 1024 * 1024),
+            "log": rows,
+            "volume": 42,
+        });
+        let recovered = recover_lenient::<Store>(value);
+        assert_eq!(recovered.volume, 42);
+        assert_eq!(recovered.log.len(), 1024);
+    }
 }

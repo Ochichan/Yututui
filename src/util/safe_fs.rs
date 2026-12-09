@@ -1201,30 +1201,63 @@ const MAX_ELEMENTWISE_ARRAY: usize = 20_000;
 /// Total `T::deserialize` budget across one [`recover_lenient`] pass.
 const MAX_RECOVERY_DESERIALIZES: usize = 50_000;
 
-/// Loads `T` with lenient schema-drift recovery; moves unreadable or non-JSON files aside to `*.bak`.
-pub fn load_json_or_default<T>(path: &Path) -> T
+fn read_json_bytes_or_backup(path: &Path, max_bytes: Option<u64>) -> Option<Vec<u8>> {
+    let bytes = match max_bytes {
+        Some(limit) => match read_no_symlink_limited(path, limit) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = backup_with_label(path, "too-large");
+                return None;
+            }
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    let _ = backup_with_label(path, "unreadable");
+                }
+                return None;
+            }
+        },
+        None => match read_to_string_no_symlink(path) {
+            Ok(text) => return Some(text.into_bytes()),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    let _ = backup_with_label(path, "unreadable");
+                }
+                return None;
+            }
+        },
+    };
+    if std::str::from_utf8(&bytes).is_err() {
+        let _ = backup_with_label(path, "unreadable");
+        return None;
+    }
+    Some(bytes)
+}
+
+fn load_json_bytes_or_recover<T>(path: &Path, max_bytes: Option<u64>) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    let text = match read_to_string_no_symlink(path) {
-        Ok(text) => text,
-        Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
-                let _ = backup_with_label(path, "unreadable");
-            }
-            return T::default();
-        }
+    let Some(bytes) = read_json_bytes_or_backup(path, max_bytes) else {
+        return T::default();
     };
-    if let Ok(value) = serde_json::from_str::<T>(&text) {
+    if let Ok(value) = serde_json::from_slice::<T>(&bytes) {
         return value;
     }
-    match serde_json::from_str::<Value>(&text) {
+    match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) => recover_lenient::<T>(value),
         Err(_) => {
             let _ = backup_aside(path);
             T::default()
         }
     }
+}
+
+/// Loads `T` with lenient schema-drift recovery; moves unreadable or non-JSON files aside to `*.bak`.
+pub fn load_json_or_default<T>(path: &Path) -> T
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    load_json_bytes_or_recover(path, None)
 }
 
 /// Bounded variant of [`load_json_or_default`]; moves files exceeding `max_bytes` to `*.too-large.bak`.
@@ -1232,111 +1265,130 @@ pub fn load_json_or_default_limited<T>(path: &Path, max_bytes: u64) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    let bytes = match read_no_symlink_limited(path, max_bytes) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            let _ = backup_with_label(path, "too-large");
-            return T::default();
-        }
-        Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
-                let _ = backup_with_label(path, "unreadable");
-            }
-            return T::default();
-        }
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        let _ = backup_with_label(path, "unreadable");
-        return T::default();
-    };
-    if let Ok(value) = serde_json::from_str::<T>(&text) {
-        return value;
-    }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(value) => recover_lenient::<T>(value),
-        Err(_) => {
-            let _ = backup_aside(path);
-            T::default()
-        }
-    }
+    load_json_bytes_or_recover(path, Some(max_bytes))
+}
+
+fn deserialize_value_via_slice<T: DeserializeOwned>(value: &Value, buf: &mut Vec<u8>) -> Option<T> {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, value).ok()?;
+    serde_json::from_slice::<T>(buf).ok()
 }
 
 pub fn recover_lenient<T>(value: Value) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    if let Ok(value) = T::deserialize(&value) {
-        return value;
+    let mut encode_buf = Vec::new();
+    if let Some(parsed) = deserialize_value_via_slice::<T>(&value, &mut encode_buf) {
+        return parsed;
     }
-    let Ok(mut root) = serde_json::to_value(T::default()) else {
+    let Ok(default_root) = serde_json::to_value(T::default()) else {
         return T::default();
     };
-    if let (Value::Object(_), Value::Object(incoming)) = (&root, &value) {
-        let incoming = incoming.clone();
+    let mut root = default_root.clone();
+    {
+        let mut is_valid = |candidate: &Value| {
+            deserialize_value_via_slice::<T>(candidate, &mut encode_buf).is_some()
+        };
+        recover_lenient_graft(&default_root, &mut root, &value, &mut is_valid);
+    }
+    if let Some(parsed) = deserialize_value_via_slice::<T>(&root, &mut encode_buf) {
+        return parsed;
+    }
+    // Cross-field invariant fallback: merge individually valid top-level fields one by one.
+    let mut merged = default_root;
+    if let Value::Object(recovered) = root {
+        let mut path = Vec::with_capacity(1);
+        for (key, val) in recovered {
+            let prev = merged.as_object().and_then(|o| o.get(&key)).cloned();
+            path.clear();
+            path.push(key);
+            path_set(&mut merged, &path, val);
+            if deserialize_value_via_slice::<T>(&merged, &mut encode_buf).is_none() {
+                match prev {
+                    Some(v) => path_set(&mut merged, &path, v),
+                    None => path_remove(&mut merged, &path),
+                }
+            }
+        }
+    }
+    deserialize_value_via_slice::<T>(&merged, &mut encode_buf).unwrap_or_default()
+}
+
+fn recover_lenient_graft(
+    default_root: &Value,
+    root: &mut Value,
+    value: &Value,
+    is_valid: &mut dyn FnMut(&Value) -> bool,
+) {
+    if let (Value::Object(_), Value::Object(incoming)) = (default_root, value) {
         let mut path: Vec<String> = Vec::new();
         let mut budget: usize = MAX_RECOVERY_DESERIALIZES;
-        for (key, sub) in &incoming {
+        for (key, sub) in incoming {
             path.push(key.clone());
-            graft::<T>(&mut root, &mut path, sub, &mut budget);
+            graft(default_root, root, &mut path, sub, &mut budget, is_valid);
             path.pop();
         }
     }
-    T::deserialize(&root).unwrap_or_default()
 }
 
-fn graft<T>(root: &mut Value, path: &mut Vec<String>, incoming: &Value, budget: &mut usize)
-where
-    T: DeserializeOwned,
-{
+/// Probes each field/element against `default_root` (never the accumulated `root`) so large
+/// unrelated sibling fields are not re-encoded on every element-wise validation attempt.
+fn graft(
+    default_root: &Value,
+    root: &mut Value,
+    path: &mut Vec<String>,
+    incoming: &Value,
+    budget: &mut usize,
+    is_valid: &mut dyn FnMut(&Value) -> bool,
+) {
     if *budget == 0 {
         return;
     }
-    let current = path_get(root, path).cloned();
+    let current = path_get(default_root, path);
 
-    path_set(root, path, incoming.clone());
+    let mut probe = default_root.clone();
+    path_set(&mut probe, path, incoming.clone());
     *budget -= 1;
-    if T::deserialize(&*root).is_ok() {
+    if is_valid(&probe) {
+        path_set(root, path, incoming.clone());
         return;
     }
 
-    match (current.as_ref(), incoming) {
+    match (current, incoming) {
         (Some(Value::Object(_)), Value::Object(sub)) => {
-            path_set(root, path, current.clone().unwrap());
             for (key, child) in sub {
                 if *budget == 0 {
                     break;
                 }
                 path.push(key.clone());
-                graft::<T>(root, path, child, budget);
+                graft(default_root, root, path, child, budget, is_valid);
                 path.pop();
             }
         }
         (Some(Value::Array(_)), Value::Array(items)) => {
             let mut kept: Vec<Value> = Vec::new();
             if items.len() <= MAX_ELEMENTWISE_ARRAY {
+                let mut elem_probe = default_root.clone();
                 let mut attempted = 0usize;
                 for item in items {
                     if *budget == 0 {
                         break;
                     }
-                    path_set(root, path, Value::Array(vec![item.clone()]));
+                    path_set(&mut elem_probe, path, Value::Array(vec![item.clone()]));
                     *budget -= 1;
                     attempted += 1;
-                    if T::deserialize(&*root).is_ok() {
+                    if is_valid(&elem_probe) {
                         kept.push(item.clone());
                     } else if attempted >= 256 && kept.len() * 10 < attempted {
                         // Element type drifted; abort element-wise probing once keep-ratio collapses.
-                        path_set(root, path, current.clone().unwrap());
                         return;
                     }
                 }
             }
             path_set(root, path, Value::Array(kept));
         }
-        _ => match current {
-            Some(value) => path_set(root, path, value),
-            None => path_remove(root, path),
-        },
+        _ => {}
     }
 }
 

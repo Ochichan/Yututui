@@ -49,6 +49,9 @@ pub async fn build_art_picker_with_access_until_bounded(
         if image_protocol_override() == Some(ProtocolType::Halfblocks) {
             return Ok(Picker::halfblocks());
         }
+        if image_protocol_override().is_none() && known_halfblocks_only_terminal() {
+            return Ok(Picker::halfblocks());
+        }
         if let Some(picker) = cached_halfblocks_art_picker() {
             return Ok(picker);
         }
@@ -90,16 +93,18 @@ pub async fn build_art_picker_with_access_until_bounded(
         };
 
         let access = persistence_access.clone();
+        let cache_access = persistence_access.clone();
         let worker_cancellation = query_cancellation.clone();
         let (worker_tx, mut worker_rx) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("ytt-terminal-graphics-probe".to_owned())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let result = try_build_art_picker_with_access_deadline_controlled(
+                let result = try_build_art_picker_with_access_deadline_controlled_inner(
                     &access,
                     Some(deadline),
                     &worker_cancellation,
+                    false,
                 );
                 let _ = worker_tx.send(result);
             });
@@ -141,8 +146,16 @@ pub async fn build_art_picker_with_access_until_bounded(
                 ).await
             }
             result = &mut worker_rx => match result {
-                Ok(Ok(picker)) => {
+                Ok(Ok((picker, cacheable_halfblocks))) => {
                     let _ = cleanup_request_tx.try_send(GraphicsProbeCleanupRequest::Disarm);
+                    if cacheable_halfblocks
+                        && !cache_access.is_read_only()
+                        && !terminal_has_native_image_hint()
+                    {
+                        tokio::task::spawn_blocking(move || {
+                            store_halfblocks_art_picker_cache(&cache_access);
+                        });
+                    }
                     Ok(picker)
                 }
                 Ok(Err(error)) => request_failed_probe_cleanup(
@@ -316,6 +329,21 @@ fn try_build_art_picker_with_access_deadline_controlled(
     deadline: Option<Instant>,
     cancellation: &ratatui_image::picker::QueryCancellation,
 ) -> std::io::Result<ratatui_image::picker::Picker> {
+    try_build_art_picker_with_access_deadline_controlled_inner(
+        persistence_access,
+        deadline,
+        cancellation,
+        true,
+    )
+    .map(|(picker, _)| picker)
+}
+
+fn try_build_art_picker_with_access_deadline_controlled_inner(
+    persistence_access: &crate::persist::PersistenceAccess,
+    deadline: Option<Instant>,
+    cancellation: &ratatui_image::picker::QueryCancellation,
+    persist_cache_sync: bool,
+) -> std::io::Result<(ratatui_image::picker::Picker, bool)> {
     use ratatui_image::picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions};
     use std::io::IsTerminal;
     let override_protocol = image_protocol_override();
@@ -327,17 +355,20 @@ fn try_build_art_picker_with_access_deadline_controlled(
         ));
     }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Ok(Picker::halfblocks());
+        return Ok((Picker::halfblocks(), false));
     }
     // Skip probing when stdout is redirected so query escape sequences are not written to pipes/files.
     if !std::io::stdout().is_terminal() {
-        return Ok(Picker::halfblocks());
+        return Ok((Picker::halfblocks(), false));
     }
     if override_protocol == Some(ProtocolType::Halfblocks) {
-        return Ok(Picker::halfblocks());
+        return Ok((Picker::halfblocks(), false));
+    }
+    if override_protocol.is_none() && known_halfblocks_only_terminal() {
+        return Ok((Picker::halfblocks(), false));
     }
     if let Some(picker) = cached_halfblocks_art_picker() {
-        return Ok(picker);
+        return Ok((picker, false));
     }
 
     let has_native_hint = terminal_has_native_image_hint();
@@ -347,10 +378,10 @@ fn try_build_art_picker_with_access_deadline_controlled(
         deadline,
         probe_started,
     ) else {
-        return Ok(Picker::halfblocks());
+        return Ok((Picker::halfblocks(), false));
     };
     let query_deadline = probe_started + probe_timeout;
-    let mut picker = match Picker::from_query_stdio_with_options_until(
+    let (mut picker, probe_succeeded) = match Picker::from_query_stdio_with_options_until(
         QueryStdioOptions {
             timeout: probe_timeout,
             ..QueryStdioOptions::default()
@@ -358,13 +389,13 @@ fn try_build_art_picker_with_access_deadline_controlled(
         query_deadline,
         cancellation,
     ) {
-        Ok(picker) => picker,
+        Ok(picker) => (picker, true),
         Err(ratatui_image::errors::Errors::TerminalRestore(error)) => {
             return Err(std::io::Error::other(error.to_string()));
         }
         Err(e) => {
             tracing::warn!(error = %e, "terminal graphics probe failed; album art falls back to halfblocks");
-            Picker::halfblocks()
+            (Picker::halfblocks(), false)
         }
     };
     if let Some(protocol) = override_protocol {
@@ -379,10 +410,13 @@ fn try_build_art_picker_with_access_deadline_controlled(
         );
         picker.set_protocol_type(protocol);
     }
-    if picker.protocol_type() == ProtocolType::Halfblocks {
+    let cacheable_halfblocks = probe_succeeded
+        && override_protocol.is_none()
+        && picker.protocol_type() == ProtocolType::Halfblocks;
+    if persist_cache_sync && cacheable_halfblocks {
         store_halfblocks_art_picker_cache(persistence_access);
     }
-    Ok(picker)
+    Ok((picker, cacheable_halfblocks))
 }
 
 fn cached_halfblocks_art_picker() -> Option<ratatui_image::picker::Picker> {
@@ -455,6 +489,8 @@ fn terminal_has_native_image_hint() -> bool {
         .to_ascii_lowercase();
     env_nonempty("KITTY_WINDOW_ID")
         || env_nonempty("WEZTERM_EXECUTABLE")
+        || env_nonempty("ITERM_SESSION_ID")
+        || env_nonempty("GHOSTTY_RESOURCES_DIR")
         || env_nonempty("KONSOLE_VERSION")
         || env_nonempty("WT_SESSION")
         || term_program == "iterm.app"
@@ -469,6 +505,19 @@ fn terminal_has_native_image_hint() -> bool {
 
 fn env_nonempty(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+fn known_halfblocks_only_terminal() -> bool {
+    if terminal_has_native_image_hint() {
+        return false;
+    }
+    let term = std::env::var("TERM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let term_program = std::env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    term == "dumb" || term_program == "apple_terminal" || env_nonempty("TMUX")
 }
 
 fn terminal_image_probe_timeout(has_native_hint: bool) -> Duration {
@@ -590,6 +639,8 @@ mod tests {
     const TERMINAL_ENV: &[(&str, Option<&str>)] = &[
         ("KITTY_WINDOW_ID", None),
         ("WEZTERM_EXECUTABLE", None),
+        ("ITERM_SESSION_ID", None),
+        ("GHOSTTY_RESOURCES_DIR", None),
         ("KONSOLE_VERSION", None),
         ("WT_SESSION", None),
         ("TERM", None),
@@ -667,6 +718,41 @@ mod tests {
         });
         with_terminal_env(&[("TERM", Some("foot"))], || {
             assert_eq!(trusted_protocol_hint(), None);
+        });
+    }
+
+    #[test]
+    fn non_hinted_probe_keeps_250ms_budget_and_short_circuits_known_halfblocks() {
+        assert_eq!(
+            terminal_image_probe_timeout(false),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            terminal_image_probe_timeout(true),
+            Duration::from_millis(700)
+        );
+        with_terminal_env(&[("TMUX", Some("/tmp/tmux-1000/default,1,0"))], || {
+            assert!(known_halfblocks_only_terminal());
+        });
+        with_terminal_env(
+            &[
+                ("TMUX", Some("/tmp/tmux-1000/default,1,0")),
+                ("TERM", Some("tmux-256color")),
+                ("TERM_PROGRAM", Some("tmux")),
+                ("ITERM_SESSION_ID", Some("w0t0p0:1234")),
+            ],
+            || {
+                assert!(!known_halfblocks_only_terminal());
+            },
+        );
+        with_terminal_env(
+            &[("TERM_PROGRAM", Some("Apple_Terminal")), ("TMUX", None)],
+            || {
+                assert!(known_halfblocks_only_terminal());
+            },
+        );
+        with_terminal_env(&[("TERM", Some("xterm-256color")), ("TMUX", None)], || {
+            assert!(!known_halfblocks_only_terminal());
         });
     }
 }

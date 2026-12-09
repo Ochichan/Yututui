@@ -257,6 +257,7 @@ impl DaemonEngine {
             session_cache,
             signals,
             station,
+            deferred_config_persist,
             ..
         } = startup;
         let state = EngineState {
@@ -272,6 +273,9 @@ impl DaemonEngine {
             player::lifetime::reap_orphans(&dir);
         }
         let mut engine = Self::with_state(state, Arc::new(emit));
+        if deferred_config_persist && !crate::persist::persistence_access().is_read_only() {
+            engine.save_config("initial default config");
+        }
         engine.install_personal_state(personal_state);
         engine.personal_state_device_id = personal_state_device_id;
         open_subsonic_runtime::initialize(&mut engine, Arc::new(bridge_emit), ready_emit);

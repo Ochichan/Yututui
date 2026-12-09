@@ -23,8 +23,12 @@ const HEADLESS_AUDIO_FLAGS: &[&str] = &[
     "--sub-auto=no",
     "--no-sub",
     "--no-input-default-bindings",
+    #[cfg(target_os = "macos")]
+    "--input-media-keys=no",
+    #[cfg(target_os = "macos")]
+    "--macos-app-activation-policy=prohibited",
 ];
-const HEADLESS_AUDIO_CACHE_KEY: &str = "__yututui_headless_audio_v1";
+const HEADLESS_AUDIO_CACHE_KEY: &str = "__yututui_headless_audio_v2";
 
 type BinaryKey = (String, Option<super::mpv_probe_cache::BinaryStamp>);
 
@@ -471,6 +475,11 @@ fn shared_spawn_args(
         }
     }
     args.extend(structured_audio_args(audio));
+    if audio.long_form_seek_optimization == crate::config::LongFormSeekOptimization::Off
+        && !explicit_disk_cache_requested(&audio.extra_args, environment_extra)
+    {
+        args.push("--cache-secs=120".to_owned());
+    }
 
     // Precedes user extra_args/YTM_MPV_EXTRA so last-option-wins overrides remain authoritative.
     for arg in managed_cache_args {

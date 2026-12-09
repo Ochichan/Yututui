@@ -34,6 +34,14 @@ impl Config {
         Self::load_from(&path)
     }
 
+    /// Defers fresh-profile `config.json` fsync until async persistence starts after `first_draw`.
+    pub(crate) fn load_deferred_fresh() -> (Self, bool) {
+        let Some(path) = config_path() else {
+            return (Self::load(), false);
+        };
+        recovery::load_from_path_deferred_fresh(&path)
+    }
+
     /// Backs up an unloadable file before writing defaults so stored secrets are not overwritten.
     pub(super) fn load_from(path: &std::path::Path) -> Self {
         recovery::load_from_path(path)
@@ -220,7 +228,7 @@ pub(super) fn import_old_from(path: &std::path::Path, cfg: &mut Config) {
     let Ok(text) = String::from_utf8(bytes) else {
         return;
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(text.as_bytes()) else {
         return;
     };
     if let Some(v) = json.get("volume").and_then(serde_json::Value::as_i64) {

@@ -79,6 +79,7 @@ impl App {
         n
     }
 
+    #[cfg(test)]
     pub(crate) fn library_render_window(&self, start: usize, visible: usize) -> Vec<Option<&Song>> {
         if visible == 0 {
             return Vec::new();
@@ -131,6 +132,55 @@ impl App {
             .copied()
             .map(|slot| self.resolve_row_slot(slot))
             .collect()
+    }
+
+    /// Zero-allocation visitor over one visible window of filtered library rows.
+    pub(crate) fn for_each_library_render_row(
+        &self,
+        start: usize,
+        visible: usize,
+        mut visit: impl FnMut(usize, Option<&Song>),
+    ) {
+        if visible == 0 {
+            return;
+        }
+        let tab = self.effective_library_tab();
+        if matches!(tab, LibraryTab::Playlists) {
+            let Some(playlist) = self
+                .library_ui
+                .open_playlist
+                .as_ref()
+                .and_then(|key| self.playlists.find(key))
+            else {
+                return;
+            };
+            let needle = self.library_ui.filter_query.trim().to_lowercase();
+            if needle.is_empty() {
+                self.ensure_playlist_rows_cache(playlist, &needle);
+                for (vis, song) in playlist.songs.iter().skip(start).take(visible).enumerate() {
+                    visit(vis, Some(song));
+                }
+                return;
+            }
+            self.ensure_playlist_rows_cache(playlist, &needle);
+            let cache = self.playlist_rows_cache.borrow();
+            let Some(cache) = cache.as_ref() else {
+                return;
+            };
+            for (vis, index) in cache.rows.iter().skip(start).take(visible).enumerate() {
+                visit(vis, playlist.songs.get(*index));
+            }
+            return;
+        }
+
+        self.library_rows_len();
+        let cache = self.library_rows_cache.borrow();
+        let Some(cache) = cache.as_ref() else {
+            return;
+        };
+        for (vis, &slot) in cache.slots.iter().skip(start).take(visible).enumerate() {
+            visit(vis, self.resolve_row_slot(slot));
+        }
     }
 
     pub fn library_count_for(&self, tab: LibraryTab) -> usize {

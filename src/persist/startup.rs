@@ -11,6 +11,7 @@ pub struct StartupStoreSet {
     pub(crate) playlist_repair: crate::playlists::PlaylistRepairReport,
     pub(crate) station: crate::station::StationStore,
     pub(crate) romanization: crate::romanize::RomanizeCache,
+    pub(crate) deferred_config_persist: bool,
 }
 
 fn load_startup_store_set_after_preflight(
@@ -85,6 +86,7 @@ fn load_startup_store_set_after_preflight(
         playlist_repair,
         station,
         romanization,
+        deferred_config_persist: false,
     })
 }
 
@@ -127,9 +129,10 @@ pub fn load_startup_store_set() -> Result<StartupStoreSet, StartupRecoveryError>
 pub fn load_verified_startup_state()
 -> Result<(crate::config::Config, StartupStoreSet), StartupRecoveryError> {
     let sync_private_store = preflight_all_startup_stores_inner()?;
-    let config = crate::config::Config::load();
+    let (config, deferred_config_persist) = crate::config::Config::load_deferred_fresh();
     ensure_startup_recovery_coherent()?;
-    let stores = load_startup_store_set_after_preflight(sync_private_store)?;
+    let mut stores = load_startup_store_set_after_preflight(sync_private_store)?;
+    stores.deferred_config_persist = deferred_config_persist;
     ensure_startup_recovery_coherent()?;
     Ok((config, stores))
 }

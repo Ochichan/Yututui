@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -10,6 +12,10 @@ use crate::library::FavoriteLookup;
 use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
+use crate::ui::text::{
+    StackStr, editable_window_slices, paragraph_line_offset, paragraph_truncated_width,
+    write_paragraph_text,
+};
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let favorite_lookup = search_favorite_lookup(app);
@@ -31,14 +37,36 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    let rows = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(3),
-        Constraint::Min(0),
-        Constraint::Length(crate::ui::control_box::docked_rows(app)),
-        Constraint::Length(1),
-    ])
-    .split(inner);
+    let docked = crate::ui::control_box::docked_rows(app);
+    let fixed = 2u16
+        .saturating_add(3)
+        .saturating_add(docked)
+        .saturating_add(1);
+    let rows = if inner.height >= fixed {
+        let results_h = inner.height - fixed;
+        let y0 = inner.y;
+        let y1 = y0 + 2;
+        let y2 = y1 + 3;
+        let y3 = y2 + results_h;
+        let y4 = y3 + docked;
+        [
+            Rect::new(inner.x, y0, inner.width, 2),
+            Rect::new(inner.x, y1, inner.width, 3),
+            Rect::new(inner.x, y2, inner.width, results_h),
+            Rect::new(inner.x, y3, inner.width, docked),
+            Rect::new(inner.x, y4, inner.width, 1),
+        ]
+    } else {
+        let split = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(docked),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        [split[0], split[1], split[2], split[3], split[4]]
+    };
 
     if crate::ui::status_band_active(app) {
         crate::ui::render_status_band(frame, app, rows[0]);
@@ -63,17 +91,29 @@ fn search_favorite_lookup(app: &App) -> Option<FavoriteLookup<'_>> {
 }
 
 fn render_input(frame: &mut Frame, app: &App, area: Rect) {
-    let cols = Layout::horizontal([
-        Constraint::Length(SEARCH_SOURCE_W),
-        Constraint::Min(0),
-        Constraint::Length(SEARCH_BTN_W),
-        Constraint::Length(SEARCH_FILTER_BTN_W),
-    ])
-    .split(area);
-    let source_area = cols[0];
-    let input_area = cols[1];
-    let button_area = cols[2];
-    let filter_area = cols[3];
+    let fixed_w = SEARCH_SOURCE_W + SEARCH_BTN_W + SEARCH_FILTER_BTN_W;
+    let (source_area, input_area, button_area, filter_area) = if area.width >= fixed_w {
+        let input_w = area.width - fixed_w;
+        let x0 = area.x;
+        let x1 = x0 + SEARCH_SOURCE_W;
+        let x2 = x1 + input_w;
+        let x3 = x2 + SEARCH_BTN_W;
+        (
+            Rect::new(x0, area.y, SEARCH_SOURCE_W, area.height),
+            Rect::new(x1, area.y, input_w, area.height),
+            Rect::new(x2, area.y, SEARCH_BTN_W, area.height),
+            Rect::new(x3, area.y, SEARCH_FILTER_BTN_W, area.height),
+        )
+    } else {
+        let cols = Layout::horizontal([
+            Constraint::Length(SEARCH_SOURCE_W),
+            Constraint::Min(0),
+            Constraint::Length(SEARCH_BTN_W),
+            Constraint::Length(SEARCH_FILTER_BTN_W),
+        ])
+        .split(area);
+        (cols[0], cols[1], cols[2], cols[3])
+    };
 
     render_source_chip(frame, app, source_area);
 
@@ -87,57 +127,86 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
         .search_config_for_mode()
         .normalized_source(app.search.source);
     let tail = match app.search.kind {
-        SearchKind::Playlists => {
-            t!("playlists (^P)", "플레이리스트 (^P)", "プレイリスト (^P)").to_owned()
-        }
-        SearchKind::Artists => t!("artists (^P)", "아티스트 (^P)", "アーティスト (^P)").to_owned(),
-        SearchKind::Songs => current_source.code().to_owned(),
+        SearchKind::Playlists => t!("playlists (^P)", "플레이리스트 (^P)", "プレイリスト (^P)"),
+        SearchKind::Artists => t!("artists (^P)", "아티스트 (^P)", "アーティスト (^P)"),
+        SearchKind::Songs => current_source.code(),
     };
-    let title = if app.authenticated {
+    let mut title = StackStr::<64>::new();
+    let prefix = if app.authenticated {
         match crate::i18n::current() {
-            crate::i18n::Language::Korean => format!(" 검색 · {tail} "),
-            crate::i18n::Language::Japanese => format!(" 検索 · {tail} "),
-            _ => format!(" Search · {tail} "),
+            crate::i18n::Language::Korean => " 검색 · ",
+            crate::i18n::Language::Japanese => " 検索 · ",
+            _ => " Search · ",
         }
     } else {
         match crate::i18n::current() {
-            crate::i18n::Language::Korean => format!(" 검색 · 익명 · {tail} "),
-            crate::i18n::Language::Japanese => format!(" 検索 · 匿名 · {tail} "),
-            _ => format!(" Search · anonymous · {tail} "),
+            crate::i18n::Language::Korean => " 검색 · 익명 · ",
+            crate::i18n::Language::Japanese => " 検索 · 匿名 · ",
+            _ => " Search · anonymous · ",
         }
     };
+    title.push_str(prefix);
+    title.push_str(tail);
+    title.push_str(" ");
+    let primary = app.theme.style(R::TextPrimary);
     // Title uses TextMuted rather than border color, which drops to ~1.8:1.
+    let title_style = primary.patch(app.theme.style(R::TextMuted));
     let block = Block::default()
-        .title(Span::styled(title, app.theme.style(R::TextMuted)))
         .borders(Borders::ALL)
         .border_style(app.theme.style(border))
-        .style(app.theme.style(R::TextPrimary));
+        .style(primary);
 
-    let content_width = block.inner(input_area).width as usize;
-    let para = if focused && app.search.select_all && !app.search.input.is_empty() {
-        let hl = Style::default()
-            .fg(app.theme.color(R::SelectionFg))
-            .bg(app.theme.color(R::SelectionBg));
-        Paragraph::new(Line::from(Span::styled(app.search.input.clone(), hl)))
-    } else {
-        if focused {
+    let inner = block.inner(input_area);
+    frame.render_widget(block, input_area);
+    if input_area.width > 2 && input_area.height > 0 {
+        let _ = write_paragraph_text(
+            frame.buffer_mut(),
+            input_area.x + 1,
+            input_area.y,
+            input_area.right() - 1,
+            title.as_str(),
+            title_style,
+        );
+    }
+    if inner.width > 0 && inner.height > 0 {
+        let buf = frame.buffer_mut();
+        if focused && app.search.select_all && !app.search.input.is_empty() {
+            let hl = Style::default()
+                .fg(app.theme.color(R::SelectionFg))
+                .bg(app.theme.color(R::SelectionBg));
+            let _ =
+                write_paragraph_text(buf, inner.x, inner.y, inner.right(), &app.search.input, hl);
+        } else if focused {
             let cursor = app.search.input_cursor.byte_index(&app.search.input);
-            let window = crate::ui::text::editable_window(&app.search.input, cursor, content_width);
-            let caret = crate::ui::anim::caret_span(
-                app,
-                app.theme.style(R::TextPrimary),
-                app.theme.color(R::Background),
-            );
-            Paragraph::new(Line::from(vec![
-                Span::styled(window.before, app.theme.style(R::TextPrimary)),
-                caret,
-                Span::styled(window.after, app.theme.style(R::TextPrimary)),
-            ]))
+            let (before, after) =
+                editable_window_slices(&app.search.input, cursor, inner.width as usize);
+            let caret = crate::ui::anim::caret_span(app, primary, app.theme.color(R::Background));
+            let (x, truncated) =
+                write_paragraph_text(buf, inner.x, inner.y, inner.right(), before, primary);
+            if !truncated {
+                let (x, truncated) = write_paragraph_text(
+                    buf,
+                    x,
+                    inner.y,
+                    inner.right(),
+                    caret.content.as_ref(),
+                    caret.style,
+                );
+                if !truncated {
+                    let _ = write_paragraph_text(buf, x, inner.y, inner.right(), after, primary);
+                }
+            }
         } else {
-            Paragraph::new(app.search.input.clone()).style(app.theme.style(R::TextPrimary))
+            let _ = write_paragraph_text(
+                buf,
+                inner.x,
+                inner.y,
+                inner.right(),
+                &app.search.input,
+                primary,
+            );
         }
-    };
-    frame.render_widget(para.block(block), input_area);
+    }
     app.register_mouse_button(input_area, MouseTarget::SearchInput);
     render_search_button(frame, app, button_area);
     render_filter_button(frame, app, filter_area);
@@ -156,14 +225,24 @@ fn render_source_chip(frame: &mut Frame, app: &App, area: Rect) {
         .style(app.theme.style(R::TextPrimary));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let current_source = app
-        .search_config_for_mode()
-        .normalized_source(app.search.source);
-    let label = format!("{}▾", current_source.code());
-    let chip = Line::from(label)
-        .style(app.theme.style(R::Accent).add_modifier(Modifier::BOLD))
-        .alignment(Alignment::Center);
-    frame.render_widget(Paragraph::new(chip), inner);
+    if inner.width > 0 && inner.height > 0 {
+        let current_source = app
+            .search_config_for_mode()
+            .normalized_source(app.search.source);
+        let mut label = StackStr::<16>::new();
+        let _ = write!(label, "{}▾", current_source.code());
+        let style = app.theme.style(R::Accent).add_modifier(Modifier::BOLD);
+        let fitted = paragraph_truncated_width([label.as_str()], inner.width);
+        let x = inner.x + paragraph_line_offset(fitted, inner.width, Alignment::Center);
+        let _ = write_paragraph_text(
+            frame.buffer_mut(),
+            x,
+            inner.y,
+            inner.right(),
+            label.as_str(),
+            style,
+        );
+    }
     app.register_mouse_button(area, MouseTarget::SearchSourceMenu);
 }
 
@@ -181,10 +260,11 @@ fn render_search_bar_button(
         .style(app.theme.style(R::TextPrimary));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(
-        Paragraph::new(Line::from(label).style(style).alignment(Alignment::Center)),
-        inner,
-    );
+    if inner.width > 0 && inner.height > 0 {
+        let fitted = paragraph_truncated_width([label], inner.width);
+        let x = inner.x + paragraph_line_offset(fitted, inner.width, Alignment::Center);
+        let _ = write_paragraph_text(frame.buffer_mut(), x, inner.y, inner.right(), label, style);
+    }
     app.register_mouse_button(area, target);
 }
 
@@ -276,15 +356,33 @@ fn render_result_row_to_buf(
     let source_w = UnicodeWidthStr::width(cells.source.as_ref());
     let heart_w = UnicodeWidthStr::width(cells.heart);
     let body_w = width.saturating_sub(source_w + heart_w);
-    let marquee_text = marquee.map(|(surface, index)| {
-        crate::ui::anim::selected_marquee(
-            app,
-            surface,
-            index,
-            &crate::ui::track_row::body_text(cells.title.as_ref(), cells.artist.as_ref()),
-            crate::ui::track_row::body_width(cells.duration, body_w),
-        )
+    let marquee_avail = crate::ui::track_row::body_width(cells.duration, body_w);
+    let marquee_text = marquee.and_then(|(surface, index)| {
+        let title_w = UnicodeWidthStr::width(cells.title.as_ref());
+        let total_w = if cells.artist.is_empty() {
+            title_w
+        } else {
+            title_w
+                + UnicodeWidthStr::width(crate::ui::track_row::ARTIST_SEPARATOR)
+                + UnicodeWidthStr::width(cells.artist.as_ref())
+        };
+        if marquee_avail <= 4 || total_w <= marquee_avail {
+            None
+        } else {
+            Some(crate::ui::anim::selected_marquee(
+                app,
+                surface,
+                index,
+                &crate::ui::track_row::body_text(cells.title.as_ref(), cells.artist.as_ref()),
+                marquee_avail,
+            ))
+        }
     });
+    let track_muted = if marquee.is_some() {
+        Style::default()
+    } else {
+        muted
+    };
     buf.set_style(row, base);
     let (x, _) = buf.set_stringn(row.x, row.y, marker, usize::from(row.width), base);
     let rem = usize::from(row.right().saturating_sub(x));
@@ -302,7 +400,7 @@ fn render_result_row_to_buf(
         cells.duration,
         marquee_text.as_deref(),
         base,
-        muted,
+        track_muted,
     );
 }
 
@@ -369,11 +467,34 @@ fn render_results(
             .fg(app.theme.color(R::SelectionInactiveFg))
             .bg(app.theme.color(R::SelectionInactiveBg))
     };
-    let selected_rows = app.search_selection_indices();
-    let row_selected =
-        |i: usize| selected_rows.len() > 1 && selected_rows.binary_search(&i).is_ok();
+    let picked = &app.search.picked;
+    let sel_lo = app.search.selected.min(app.search.anchor);
+    let sel_hi = app
+        .search
+        .selected
+        .max(app.search.anchor)
+        .min(len.saturating_sub(1));
+    let sel_count = if len == 0 {
+        0
+    } else if !picked.is_empty() {
+        picked.iter().filter(|&&i| i < len).count()
+    } else if sel_lo < len {
+        sel_hi - sel_lo + 1
+    } else {
+        0
+    };
+    let is_selected = |i: usize| -> bool {
+        if len == 0 || i >= len {
+            false
+        } else if !picked.is_empty() {
+            picked.contains(&i)
+        } else {
+            sel_lo < len && i >= sel_lo && i <= sel_hi
+        }
+    };
+    let row_selected = |i: usize| sel_count > 1 && is_selected(i);
     // A cursor row toggled out of multi-select keeps its marker without selection highlight.
-    let cursor_style = if selected_rows.binary_search(&app.search.selected).is_ok() {
+    let cursor_style = if is_selected(app.search.selected) {
         highlight
     } else {
         app.theme.style(R::TextPrimary)

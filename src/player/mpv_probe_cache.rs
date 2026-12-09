@@ -63,7 +63,7 @@ fn resolve_binary_stamp(program: &str) -> Option<BinaryStamp> {
 fn load_readonly_at(path: &Path) -> MpvProbeCache {
     safe_fs::read_to_string_no_symlink(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| serde_json::from_slice(text.as_bytes()).ok())
         .unwrap_or_default()
 }
 

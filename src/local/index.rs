@@ -97,7 +97,7 @@ impl LocalIndex {
         };
 
         // Check schema_version before normalize() so newer-schema files still trigger backup + warning.
-        if let Ok(mut index) = serde_json::from_str::<LocalIndex>(text) {
+        if let Ok(mut index) = serde_json::from_slice::<LocalIndex>(text.as_bytes()) {
             let schema_version = u64::from(index.schema_version);
             if schema_version > u64::from(INDEX_SCHEMA_VERSION) {
                 return unsupported_schema_load(path, &bytes, schema_version);
@@ -109,7 +109,7 @@ impl LocalIndex {
             };
         }
 
-        let value = match serde_json::from_str::<Value>(text) {
+        let value = match serde_json::from_slice::<Value>(text.as_bytes()) {
             Ok(value) => value,
             Err(error) => {
                 let backup_path = write_bad_copy(path, &bytes).ok();

@@ -554,7 +554,7 @@ async fn connect_and_hello(instance: InstanceFile) -> Result<(Stream, HelloAck),
 
     let mut reader = BufReader::new(&conn);
     let ack: HelloAck = match timeout(HELLO_TIMEOUT, read_line(&mut reader)).await {
-        Ok(Ok(Some(line))) => match serde_json::from_str(line.trim()) {
+        Ok(Ok(Some(line))) => match serde_json::from_slice(line.trim().as_bytes()) {
             Ok(ack) => ack,
             Err(_) => return Err("bad_ack".to_string()),
         },
@@ -717,7 +717,7 @@ async fn run_session<F: Fn(GatewayEvent)>(
                 }
             }
             line = read_line_buffered(&mut reader, &mut frame_buf) => match line {
-                Ok(Some(l)) => match serde_json::from_str::<ServerFrame>(l.trim()) {
+                Ok(Some(l)) => match serde_json::from_slice::<ServerFrame>(l.trim().as_bytes()) {
                     Ok(ServerFrame::Pong { .. }) => awaiting_pong = false,
                     Ok(ServerFrame::Goodbye { reason }) => break 'session reason,
                     Ok(ServerFrame::Reply { id, resp }) => {

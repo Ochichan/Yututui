@@ -109,7 +109,8 @@ impl Checkpoint {
             .ok_or_else(|| anyhow::anyhow!("no data directory on this platform"))?;
         let text = safe_fs::read_to_string_no_symlink(&path)
             .with_context(|| format!("no checkpoint for job `{job_id}`"))?;
-        let mut cp: Checkpoint = serde_json::from_str(&text).context("checkpoint is corrupt")?;
+        let mut cp: Checkpoint =
+            serde_json::from_slice(text.as_bytes()).context("checkpoint is corrupt")?;
         if cp.version != CHECKPOINT_VERSION {
             bail!(
                 "checkpoint version {} is not supported (expected {CHECKPOINT_VERSION})",
@@ -202,7 +203,7 @@ impl Checkpoint {
                     return None;
                 }
                 let text = safe_fs::read_to_string_no_symlink(&path).ok()?;
-                let cp: Checkpoint = serde_json::from_str(&text).ok()?;
+                let cp: Checkpoint = serde_json::from_slice(text.as_bytes()).ok()?;
                 Some((job_id.to_owned(), cp.stage, cp.updated_at))
             })
             .collect();
@@ -255,7 +256,7 @@ fn replay_checkpoint_journal(cp: &mut Checkpoint, path: &Path) -> anyhow::Result
             continue;
         }
         let is_last_fragment = line_index + 1 == lines.len() && !ends_with_newline;
-        let record = match serde_json::from_str::<CheckpointJournalRecord>(line) {
+        let record = match serde_json::from_slice::<CheckpointJournalRecord>(line.as_bytes()) {
             Ok(record) => record,
             Err(_) if is_last_fragment => {
                 tracing::warn!(

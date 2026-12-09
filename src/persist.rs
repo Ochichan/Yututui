@@ -982,7 +982,7 @@ enum ParsedJournalEvent {
 }
 
 fn parse_journal_event(kind: StoreKind, line: &str) -> Option<ParsedJournalEvent> {
-    let record = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let record = serde_json::from_slice::<serde_json::Value>(line.as_bytes()).ok()?;
     if record.get("v").and_then(|value| value.as_u64()) != Some(1)
         || record.get("kind").and_then(|value| value.as_str()) != Some(kind.label())
     {

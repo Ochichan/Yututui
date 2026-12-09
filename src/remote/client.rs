@@ -366,7 +366,7 @@ async fn send_attempt(
         Ok(Err(_)) => return Err(ClientError::MalformedResponse),
         Err(_) => return Err(ClientError::NoResponse),
     };
-    serde_json::from_str(line.trim()).map_err(|_| ClientError::MalformedResponse)
+    serde_json::from_slice(line.trim().as_bytes()).map_err(|_| ClientError::MalformedResponse)
 }
 
 async fn write_request<W: AsyncWrite + Unpin>(

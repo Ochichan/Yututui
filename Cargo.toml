@@ -84,7 +84,7 @@ tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "process"
 tracing = "0.1.44"
 tray-icon = { version = "0.24.1", optional = true }
 tracing-appender = "0.2.5"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "smallvec"] }
 unicode-width = "0.2"
 unicode-normalization = "0.1"
 unicode-segmentation = "1.13"
@@ -134,10 +134,10 @@ windows = { version = "0.62", default-features = false, features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-core-foundation = "0.3"
-objc2-foundation = "0.3"
-objc2-media-player = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSScreen", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop", "CFCGTypes", "objc2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSValue", "objc2-core-foundation"] }
+objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "MPRemoteControlTypes"] }
 # Required for WKWebView `drawsBackground = NO` in the macOS mini-player webview.
 wry = { version = "0.55.1", default-features = false, features = ["transparent"], optional = true }
 
@@ -154,14 +154,14 @@ crossterm = { path = "crates/crossterm" }
 opt-level = 1
 
 [profile.release]
-opt-level = 3        # full vectorization and inlining for workspace hot paths
+opt-level = "z"      # minimize code size; hot render paths stay fast via zero-alloc algorithms
 lto = "fat"          # cross-crate dead-code stripping
 codegen-units = 1    # best inlining (required for fat LTO)
 panic = "abort"      # drop unwinding tables (~100 KB); panic hook still restores TTY
-strip = "symbols"    # strip debug symbols from the shipped binary
+strip = true         # strip debuginfo and symbols from the shipped binary
 
 [profile.release.package."*"]
-opt-level = "s"      # keep cold dependency crates compact
+opt-level = "z"      # keep cold dependency crates compact
 
 [profile.release.package.ratatui]
 opt-level = 3

@@ -681,7 +681,7 @@ async fn handle_conn(
         }
     };
 
-    if let Ok(req) = serde_json::from_str::<RemoteRequest>(text) {
+    if let Ok(req) = serde_json::from_slice::<RemoteRequest>(text.as_bytes()) {
         // Enforce the 4 KiB one-shot limit after reading into the larger pre-handshake buffer.
         let tracked = if line.len() > MAX_REQUEST_BYTES {
             TrackedRemoteResponse::untracked(RemoteResponse::err("bad_request"))
@@ -691,7 +691,7 @@ async fn handle_conn(
         write_tracked_response(&mut write_half, tracked, &hub).await?;
         return Ok(());
     }
-    if let Ok(hello) = serde_json::from_str::<HelloRequest>(text) {
+    if let Ok(hello) = serde_json::from_slice::<HelloRequest>(text.as_bytes()) {
         drop(permit);
         return run_session(reader, write_half, hello, token, hub, emit).await;
     }

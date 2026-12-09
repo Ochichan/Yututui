@@ -149,7 +149,7 @@ async fn fetch_visitor_data() -> Option<String> {
 pub(crate) fn parse_visitor_data_from_sw_js_data(body: &str) -> Option<String> {
     let trimmed = body.trim_start();
     let json_text = trimmed.strip_prefix(")]}'").unwrap_or(trimmed).trim_start();
-    let parsed: Value = serde_json::from_str(json_text).ok()?;
+    let parsed: Value = serde_json::from_slice(json_text.as_bytes()).ok()?;
     let candidate = parsed
         .get(0)?
         .get(2)?

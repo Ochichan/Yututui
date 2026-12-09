@@ -34,7 +34,7 @@ pub enum MpvIncoming {
 }
 
 pub fn parse_line(line: &str) -> Option<MpvIncoming> {
-    let mut v: Value = serde_json::from_str(line.trim()).ok()?;
+    let mut v: Value = serde_json::from_slice(line.trim().as_bytes()).ok()?;
     let event = v.get("event").and_then(Value::as_str).map(str::to_owned);
     match event.as_deref() {
         Some("property-change") => {

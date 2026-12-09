@@ -246,6 +246,187 @@ pub fn title_line(
     Some(Line::from(spans).alignment(Alignment::Center))
 }
 
+pub fn render_title_line(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    title: &str,
+    artist: &str,
+    liked: bool,
+) -> bool {
+    let a = app.animations();
+    if !(a.master && (a.title || a.heart)) {
+        return false;
+    }
+    if area.width == 0 || area.height == 0 {
+        return true;
+    }
+    let f = app.anim_frame();
+    let heart_style = if liked {
+        if a.heart {
+            let t = wave(f, 28);
+            Style::default()
+                .fg(lerp_color(
+                    app.theme.color(R::Error),
+                    app.theme.color(R::AccentAlt),
+                    t,
+                ))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            app.theme.style(R::TextPrimary).add_modifier(Modifier::BOLD)
+        }
+    } else {
+        Style::default()
+    };
+
+    let buf = frame.buffer_mut();
+    if a.title {
+        let base = app.theme.color(R::TextPrimary);
+        let bright = app.theme.color(R::Accent);
+        let used = if liked { 2 } else { 0 };
+        let avail = (area.width as usize).saturating_sub(used);
+        let total = UnicodeWidthStr::width(title)
+            .saturating_add(UnicodeWidthStr::width(TITLE_SEPARATOR))
+            .saturating_add(UnicodeWidthStr::width(artist));
+
+        let window = if total > avail && avail > 4 {
+            let period = total
+                .saturating_add(UnicodeWidthStr::width(TITLE_LOOP_GAP))
+                .max(1);
+            let start = (f / 4) as usize % period;
+            Some((start, avail))
+        } else {
+            None
+        };
+
+        let mut visible_chars = 0usize;
+        let mut fitted_w: u16 = if liked { 2.min(area.width) } else { 0 };
+        let mut fit_stopped = false;
+        for_each_title_window_char(title, artist, window, |ch| {
+            visible_chars += 1;
+            if !fit_stopped && !ch.is_control() {
+                let cw = UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+                if cw > 0 {
+                    if fitted_w.saturating_add(cw) <= area.width {
+                        fitted_w = fitted_w.saturating_add(cw);
+                    } else {
+                        fit_stopped = true;
+                    }
+                }
+            }
+        });
+        let mut x = area.x
+            + crate::ui::text::paragraph_line_offset(fitted_w, area.width, Alignment::Center);
+        let mut truncated = false;
+        if liked {
+            let (nx, hit) = crate::ui::text::write_paragraph_text(
+                buf,
+                x,
+                area.y,
+                area.right(),
+                "♥ ",
+                heart_style,
+            );
+            x = nx;
+            truncated = hit;
+        }
+        let span_len = visible_chars as f64 + 8.0;
+        let head = (f as f64 / 2.0) % span_len;
+        let mut col = 0.0f64;
+        let mut ch_buf = [0u8; 4];
+        let mut run = crate::ui::text::StackStr::<256>::new();
+        let mut run_style: Option<Style> = None;
+        let mut prev_zwj = false;
+        for_each_title_window_char(title, artist, window, |ch| {
+            let cw = UnicodeWidthChar::width(ch);
+            // Keep combining marks and ZWJ sequences attached to their base grapheme run.
+            let extends_grapheme =
+                !run.is_empty() && (prev_zwj || (!ch.is_control() && cw == Some(0)));
+            if !truncated {
+                let d = (col - head).abs();
+                let b = (1.0 - d / 3.0).clamp(0.0, 1.0);
+                let style = Style::default()
+                    .fg(lerp_color(base, bright, b))
+                    .add_modifier(Modifier::BOLD);
+                let s = ch.encode_utf8(&mut ch_buf);
+                let need_flush = !extends_grapheme
+                    && !run.is_empty()
+                    && (run_style != Some(style) || run.len() + s.len() + 32 > 256);
+                if need_flush {
+                    let (nx, hit) = crate::ui::text::write_paragraph_text(
+                        buf,
+                        x,
+                        area.y,
+                        area.right(),
+                        run.as_str(),
+                        run_style.unwrap_or(style),
+                    );
+                    x = nx;
+                    truncated = hit;
+                    run.clear();
+                }
+                if !truncated {
+                    if run.is_empty() {
+                        run_style = Some(style);
+                    }
+                    run.push_str(s);
+                }
+            }
+            prev_zwj = ch == '\u{200D}';
+            col += cw.unwrap_or(1) as f64;
+        });
+        if !truncated && !run.is_empty() {
+            let style =
+                run_style.unwrap_or_else(|| Style::default().fg(base).add_modifier(Modifier::BOLD));
+            let _ = crate::ui::text::write_paragraph_text(
+                buf,
+                x,
+                area.y,
+                area.right(),
+                run.as_str(),
+                style,
+            );
+        }
+    } else {
+        let base_style = app.theme.style(R::TextPrimary).add_modifier(Modifier::BOLD);
+        let heart = if liked { "♥ " } else { "" };
+        let fitted = crate::ui::text::paragraph_truncated_width(
+            [heart, title, TITLE_SEPARATOR, artist],
+            area.width,
+        );
+        let mut x =
+            area.x + crate::ui::text::paragraph_line_offset(fitted, area.width, Alignment::Center);
+        if liked {
+            let (nx, hit) = crate::ui::text::write_paragraph_text(
+                buf,
+                x,
+                area.y,
+                area.right(),
+                "♥ ",
+                heart_style,
+            );
+            x = nx;
+            if hit {
+                return true;
+            }
+        }
+        for piece in [title, TITLE_SEPARATOR, artist] {
+            let (nx, hit) = crate::ui::text::write_paragraph_text(
+                buf,
+                x,
+                area.y,
+                area.right(),
+                piece,
+                base_style,
+            );
+            x = nx;
+            if hit {
+                break;
+            }
+        }
+    }
+    true
+}
 pub fn border_style(app: &App, base: Style) -> Style {
     let a = app.animations();
     if !(a.master && a.border) {
@@ -318,6 +499,22 @@ pub fn eq_bars(app: &App) -> Option<String> {
     Some(s)
 }
 
+pub fn write_eq_bars(app: &App, gap: &str, out: &mut crate::ui::text::StackStr<32>) -> bool {
+    let a = app.animations();
+    if !(a.master && a.eq_bars) {
+        return false;
+    }
+    let blocks = bar_blocks(app);
+    let f = app.anim_frame();
+    out.push_str(gap);
+    let mut ch_buf = [0u8; 4];
+    for i in 0..EQ_BAR_COUNT as u64 {
+        let t = wave(f + i * 7, 16 + i * 3) * 0.6 + wave(f * 2 + i * 5, 9 + i) * 0.4;
+        let idx = (t * (blocks.len() - 1) as f64).round() as usize;
+        out.push_str(blocks[idx.min(blocks.len() - 1)].encode_utf8(&mut ch_buf));
+    }
+    true
+}
 pub fn seekbar_overlay(frame: &mut Frame, app: &App, area: Rect, ratio: f64) {
     let a = app.animations();
     if !(a.master && a.seekbar) || area.width == 0 || area.height == 0 {
@@ -1109,5 +1306,40 @@ mod tests {
                 .any(|(x, y)| sparkles[(x, y)].symbol() != " "),
             "about sparkles should paint around the keep-clear rect"
         );
+    }
+
+    #[test]
+    fn render_title_line_stops_width_at_overflow_and_preserves_combining_marks() {
+        let mut app = App::new(100);
+        app.config.animations.master = true;
+        app.config.animations.title = true;
+        advance_frames(&mut app, 30);
+
+        let combining = render_with(&app, 40, 1, |f, app, area| {
+            assert!(render_title_line(
+                f,
+                app,
+                area,
+                "Cafe\u{301}",
+                "Artist",
+                false
+            ));
+        });
+        let combining_row: String = (0..combining.area.width)
+            .map(|x| combining[(x, 0)].symbol())
+            .collect();
+        assert!(
+            combining_row.contains("Cafe\u{301}"),
+            "combining mark must stay attached: {combining_row:?}"
+        );
+
+        let overflow_direct = render_with(&app, 4, 1, |f, app, area| {
+            assert!(render_title_line(f, app, area, "abc界", "Artist", false));
+        });
+        let overflow_para = render_with(&app, 4, 1, |f, app, area| {
+            let line = title_line(app, "abc界", "Artist", false, area.width).unwrap();
+            f.render_widget(ratatui::widgets::Paragraph::new(line), area);
+        });
+        assert_eq!(overflow_direct, overflow_para);
     }
 }

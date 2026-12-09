@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use ratatui::Frame;
@@ -10,17 +9,14 @@ pub fn scrub_frame(frame: &mut Frame, app: &App) {
     if !app.retro_mode() {
         return;
     }
-    let area = frame.area();
     let buf = frame.buffer_mut();
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            let Some(cell) = buf.cell_mut((x, y)) else {
-                continue;
-            };
-            let replacement = ascii_replacement(cell.symbol());
-            if let Some(symbol) = replacement {
-                cell.set_symbol(symbol);
-            }
+    for cell in &mut buf.content {
+        let sym = cell.symbol();
+        if sym.len() == 1 && sym.as_bytes()[0] < 0x80 {
+            continue;
+        }
+        if let Some(symbol) = ascii_replacement(sym) {
+            cell.set_symbol(symbol);
         }
     }
 }
@@ -109,33 +105,29 @@ fn printable_ascii(c: char) -> Option<&'static str> {
     PRINTABLE.get(i..i + 1)
 }
 
-fn cp437_static(c: char) -> Option<&'static str> {
-    cp437_slices().get(&c).copied()
-}
-
-fn cp437_set() -> &'static HashSet<char> {
-    static SET: OnceLock<HashSet<char>> = OnceLock::new();
-    SET.get_or_init(|| {
-        CP437_GRAPHICS
-            .chars()
-            .chain(CP437_PRINTABLE.chars())
-            .collect()
-    })
-}
-
-fn cp437_slices() -> &'static HashMap<char, &'static str> {
-    static MAP: OnceLock<HashMap<char, &'static str>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut map = HashMap::new();
+fn cp437_table() -> &'static [(char, &'static str)] {
+    static TABLE: OnceLock<Vec<(char, &'static str)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut entries: Vec<(char, &'static str)> = Vec::with_capacity(256);
         for table in [CP437_GRAPHICS, CP437_PRINTABLE] {
             for (i, c) in table.char_indices() {
-                map.entry(c).or_insert(&table[i..i + c.len_utf8()]);
+                if !entries.iter().any(|(existing, _)| *existing == c) {
+                    entries.push((c, &table[i..i + c.len_utf8()]));
+                }
             }
         }
-        map
+        entries.sort_unstable_by_key(|(c, _)| *c);
+        entries
     })
 }
 
+fn cp437_static(c: char) -> Option<&'static str> {
+    let table = cp437_table();
+    table
+        .binary_search_by_key(&c, |(ch, _)| *ch)
+        .ok()
+        .map(|idx| table[idx].1)
+}
 pub(crate) fn retro_supported(symbol: &str) -> bool {
     if symbol.is_ascii() {
         return true;
@@ -144,7 +136,7 @@ pub(crate) fn retro_supported(symbol: &str) -> bool {
     let Some(c) = chars.next() else {
         return true;
     };
-    chars.next().is_none() && cp437_set().contains(&c)
+    chars.next().is_none() && cp437_static(c).is_some()
 }
 
 // CP437 C0-range display glyphs (VGA text mode).

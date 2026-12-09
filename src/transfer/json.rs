@@ -45,7 +45,7 @@ pub fn write_playlist(path: &Path, file: &PlaylistFile) -> Result<()> {
 pub fn read_playlist(path: &Path) -> Result<PlaylistFile> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let file: PlaylistFile = serde_json::from_str(&text)
+    let file: PlaylistFile = serde_json::from_slice(text.as_bytes())
         .with_context(|| format!("{} is not a YuTuTui! playlist file", path.display()))?;
     if file.format != FORMAT {
         bail!(
