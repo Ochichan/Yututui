@@ -15,7 +15,7 @@
           lib = pkgs.lib;
           yututui = pkgs.rustPlatform.buildRustPackage {
             pname = "yututui";
-            version = "1.8.2"; # keep in sync with Cargo.toml
+            version = "1.8.3"; # keep in sync with Cargo.toml
 
             src = lib.cleanSourceWith {
               src = ./.;
