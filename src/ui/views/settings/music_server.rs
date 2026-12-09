@@ -1,5 +1,3 @@
-//! Plain-language Sync area selector and music-server settings/wizard rendering.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -28,7 +26,6 @@ pub(crate) fn render_sync_area_selector(
         return;
     }
     let theme = &settings.draft.theme;
-    // Full names when all four fit; the compact names otherwise (they fit 28 columns).
     let separators = 3 * (SyncArea::ALL.len() - 1);
     let full_width: usize = SyncArea::ALL
         .iter()
@@ -86,7 +83,6 @@ fn compact_area_label(area: SyncArea) -> &'static str {
     }
 }
 
-/// A block heading: bold title, then a colored dot and the state in the same color.
 fn state_heading(settings: &SettingsState, title: &str, state: &str, role: R) -> Line<'static> {
     let theme = &settings.draft.theme;
     Line::from(vec![
@@ -99,8 +95,6 @@ fn state_heading(settings: &SettingsState, title: &str, state: &str, role: R) ->
     ])
 }
 
-/// Wrap every `\n`-separated line of `text` to `width` cells without dropping any of it. The
-/// first source line takes `first`; the rest (the recovery step in attention copy) take `rest`.
 fn wrapped(text: &str, width: usize, first: Style, rest: Style) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut lines = Vec::new();
@@ -123,7 +117,6 @@ fn server_health_label(health: MusicServerHealth) -> (&'static str, R) {
     }
 }
 
-/// The attention message for the most urgent pending server decision, if any.
 fn server_attention(summary: &crate::app::MusicServerSummary) -> Option<String> {
     if summary.playlist_creates_needing_decision > 0 {
         Some(playlist_create_attention_detail(
@@ -210,7 +203,6 @@ pub(crate) fn render_status(frame: &mut Frame, app: &App, settings: &SettingsSta
             muted,
         )),
     }
-    // Text only: the pane scrolls with the wheel and scrollbar when it runs past the bottom.
     super::sync::render_pane(
         frame,
         app,
@@ -223,7 +215,6 @@ pub(crate) fn render_status(frame: &mut Frame, app: &App, settings: &SettingsSta
     );
 }
 
-/// One `key  value` row of the server connection summary, the value wrapped under itself.
 fn summary_rows(
     settings: &SettingsState,
     rows: &[(&str, String)],
@@ -275,7 +266,6 @@ pub(crate) fn render_music_server(
     let width = super::sync::pane_text_width(area);
     let mut lines = vec![state_heading(settings, summary.display_name(), state, role)];
     if let Some(failure) = app.server.settings.failure {
-        // The problem and its recovery step on separate lines, each wrapped whole.
         lines.extend(wrapped(
             &format!("{}\n› {}", failure.label(), failure.recovery_label()),
             width,
@@ -752,8 +742,6 @@ fn render_setup_form(
 ) {
     let fields = MusicServerSetupField::ALL;
     let inputs = fields.len() - 2;
-    // Labels share one column when it leaves room for a readable value; otherwise each row
-    // falls back to `label: value`.
     let label_width = fields[..inputs]
         .iter()
         .map(|field| usize::from(buttons::text_width(setup_field_label(*field))))
@@ -761,9 +749,6 @@ fn render_setup_form(
         .unwrap_or(0)
         + 2;
     let label_width = (label_width + 2 + 12 <= usize::from(area.width)).then_some(label_width);
-    // Inputs, a blank row, the Save/Cancel row, then the two-row key hint. On a short popup
-    // the hint goes first, then the blank row; the inputs scroll so the focused one stays
-    // visible, and the button row is always drawn.
     let hint_rows: u16 = if area.height >= inputs as u16 + 4 {
         2
     } else {
@@ -848,7 +833,6 @@ fn render_setup_form(
         }
     }
 
-    // Save and Cancel sit together on their own row, the focused one highlighted.
     let button_y = area.y + (input_rows.min(inputs) as u16) + gap;
     if button_y < area.bottom() {
         let mut x = area.x + 2;
@@ -897,9 +881,6 @@ fn render_setup_form(
     }
 }
 
-/// The label cell and the value cell of one setup input row, plus whether the value is a
-/// placeholder. With a shared `label_width` column the label is padded to it; without one the
-/// row reads `label: value`. The row being edited shows a caret window over the raw value.
 fn setup_field_text(
     form: &crate::app::MusicServerSetupForm,
     field: MusicServerSetupField,

@@ -19,8 +19,7 @@ impl JournalCompletion {
 pub(in crate::persist) struct PendingQueue {
     admission: SnapshotAdmission,
     operations: HashMap<StoreKind, ShadowCoveredOperation>,
-    /// Monotonic acceptance frontier retained even after an operation leaves pending. Reading
-    /// this under the same mutex as insertion linearizes targeted confirmation with admission.
+    /// Monotonic acceptance frontier kept under the insertion mutex to linearize targeted flushes.
     latest_accepted: HashMap<StoreKind, JournalOrder>,
 }
 

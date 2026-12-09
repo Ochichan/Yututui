@@ -58,8 +58,7 @@ fn value_to_string(value: &Value) -> Option<String> {
 }
 
 fn clean_stream_title(raw: String) -> Option<String> {
-    // Bound untrusted ICY titles before display/AI context. This aligns with
-    // `usable_now_playing`, which rejects anything longer than 300 bytes.
+    // Matches usable_now_playing's 300-byte limit on untrusted ICY titles.
     const STREAM_TITLE_MAX: usize = crate::api::MAX_TITLE_CHARS;
 
     let mut s = raw.replace('\0', " ");
@@ -86,10 +85,6 @@ fn clean_stream_title(raw: String) -> Option<String> {
 }
 
 fn split_now_playing(raw: &str) -> StreamNowPlaying {
-    // Common "Artist{sep}Title" separators. The first part is taken as the artist (the
-    // dominant convention); a few stations use " | " / " · " instead of a dash. Reversed
-    // orderings aren't reliably detectable, so we don't try — a swapped guess still
-    // resolves the same YouTube track, and the raw title is always shown as the fallback.
     for delimiter in [" - ", " – ", " — ", " | ", " · "] {
         if let Some((artist, title)) = raw.split_once(delimiter) {
             let artist = artist.trim();
@@ -139,8 +134,7 @@ fn normalize_key(s: &str) -> String {
         .collect()
 }
 
-/// Whitespace-collapsed, ASCII-lowercased comparison form. Preserves non-ASCII (CJK
-/// titles must stay distinct), so it also keys the now-playing identify cache.
+/// ASCII-only lowercasing preserves non-ASCII (CJK) distinctions for cache keys.
 pub(in crate::app) fn normalize_compare(s: &str) -> String {
     collapse_spaces(s).to_ascii_lowercase()
 }

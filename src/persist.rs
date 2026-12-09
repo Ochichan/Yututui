@@ -1,20 +1,4 @@
-//! Debounced background persistence for the on-disk stores.
-//!
-//! `runtime::dispatch` used to run every `Cmd::Persist` write inline on the main loop task:
-//! pretty-JSON serialize + temp-file write + fsync + rename. An fsync can stall for
-//! tens of milliseconds, and the library/signals writes fire on every track load and
-//! like/skip — a visible frame hitch. This actor takes an owned snapshot instead,
-//! coalesces latest-wins per store, debounces briefly, and does the identical atomic
-//! write (each variant delegates to the store's own `save()`) on the blocking pool.
-//!
-//! Durability contract:
-//! - Clean quit (incl. SIGINT/SIGTERM/SIGHUP → `Msg::Quit`): the quit path sends fresh
-//!   snapshots and awaits [`PersistHandle::flush`] — zero loss.
-//! - Panic (incl. release `panic = "abort"`): [`install_panic_flush`] writes everything
-//!   still pending before the inherited hook kills mpv and restores the terminal.
-//! - SIGKILL / power loss: at most the per-store debounce below is lost. That window is
-//!   the price of not fsyncing on the UI task; every store here is preference/cache
-//!   data, not payment ledgers.
+//! Debounced, journaled background persistence with explicit flush and panic-hook recovery.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -161,21 +145,16 @@ impl PersistEvent {
 type EventSink = Arc<dyn Fn(PersistEvent) + Send + Sync + 'static>;
 type EventSinkSlot = Arc<Mutex<Option<EventSink>>>;
 
-/// How long a store may sit dirty before its write lands. The deadline is armed by the
-/// *first* dirty event and not pushed back by later ones, so a continuous stream of
-/// saves still hits disk once per window (bounded staleness, no starvation).
+/// Armed on first dirty event (not pushed back) to bound staleness without starvation.
 fn debounce(kind: StoreKind) -> Duration {
     match kind {
-        // Ratings/favorites/likes: flush fast — this is the data a user would miss.
         StoreKind::PersonalState | StoreKind::Library | StoreKind::Signals => {
             Duration::from_millis(300)
         }
         StoreKind::Downloads | StoreKind::Config | StoreKind::Playlists | StoreKind::Station => {
             Duration::from_millis(500)
         }
-        // Pure display cache, fully rebuildable — lazy is fine.
         StoreKind::RomanizedTitles => Duration::from_secs(3),
-        // Only sent at quit, where flush() drains immediately anyway.
         StoreKind::Session => Duration::ZERO,
     }
 }
@@ -218,16 +197,13 @@ enum PersistMsg {
     },
 }
 
-/// Exact persistence acceptance identity used by owner-mediated transfer commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PersistTarget {
     kind: StoreKind,
     order: JournalOrder,
 }
 
-/// Whether this exact target committed, was replaced by a newer same-store operation, or could
-/// not be confirmed. Supersession is deliberately not success: the replacement may not contain
-/// an owner patch which was never installed into live state.
+/// `Superseded` is not success: the replacement may omit a patch never installed in live state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TargetFlushOutcome {
     CommittedExact,
@@ -246,7 +222,6 @@ pub struct PersistHandle {
     panic_shadow: Arc<PanicShadow>,
 }
 
-/// Opaque handle used by the panic hook without exposing the actor's pending-operation map.
 #[derive(Clone)]
 pub struct PanicPending {
     #[cfg(test)]
@@ -255,8 +230,7 @@ pub struct PanicPending {
 }
 
 pub fn spawn() -> PersistHandle {
-    // Reserve the process epoch before this handle can accept snapshots. This one-time startup
-    // fsync establishes predecessor/successor order without adding disk I/O to any user action.
+    // Allocate the process epoch once at startup so snapshot admission requires no disk I/O.
     let order_source = Arc::new(match persistence_access() {
         PersistenceAccess::Writable => JournalOrderSource::allocate(),
         PersistenceAccess::ReadOnly { reason } => JournalOrderSource::unavailable(reason),
@@ -315,8 +289,7 @@ async fn run_actor(
     loop {
         let next_due = due.values().min().copied();
         tokio::select! {
-            // Flush requests carry caller deadlines. When both control and a coalesced dirty
-            // wake are ready, service the explicit target before ordinary background journaling.
+            // Prioritize deadline-bearing flush control requests over background dirty wakes.
             biased;
             msg = rx.recv() => match msg {
                 Some(PersistMsg::Flush(ack)) => {
@@ -336,7 +309,6 @@ async fn run_actor(
                     let latest_accepted = lock(&pending).latest_accepted(&target.kind);
                     let _ = ack.send(completions.outcome(target, latest_accepted));
                 }
-                // All senders dropped (quit already flushed; this is a backstop).
                 None => {
                     journal_pending_operations(&pending, WriteSelection::All).await;
                     write_stores_with_inflight_tracking(
@@ -410,8 +382,6 @@ impl CompletionLedger {
 }
 
 fn lock(pending: &SharedPending) -> std::sync::MutexGuard<'_, PendingQueue> {
-    // A panicking writer can't leave the map half-mutated in a harmful way (it's a
-    // plain insert/remove), so recover from poisoning instead of propagating it.
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -617,11 +587,8 @@ fn prepare_journal_record(intent: &JournalIntent) -> std::io::Result<PreparedJou
     let generation = order.generation.to_hex();
     let process_epoch = order.process_epoch.to_string();
     let sequence = order.sequence.to_string();
-    // Keep the original v1/op/kind/sidecar/sha256 shape and add ordering fields. A rolled-back
-    // reader can replay immutable sidecars and simply ignores `commit` records. Concurrent old
-    // and new binaries are not a supported coordination mode because the old binary does not
-    // take this advisory lock. A complete generation-less record on an otherwise clean segment
-    // after the ordered frontier is treated as a sequential rollback boundary.
+    // Preserve the v1/op/kind/sidecar/sha256 fields so older binaries can replay sidecars;
+    // concurrent old/new writers are unsupported because old binaries do not take the lock.
     match intent {
         JournalIntent::Replace { bytes, .. } => {
             let sidecar_path = unique_intent_sidecar_path(path, order)
@@ -778,8 +745,7 @@ where
     let current = match read_journal_state(kind, path) {
         Ok(current) => current,
         Err(error) => {
-            // No journal mutation has been attempted yet, so the newly prepared sidecar cannot
-            // be referenced and is always safe to remove.
+            // No journal mutation ran yet, so the newly created sidecar is unreferenced.
             record.remove_created_sidecar();
             return Err(error);
         }
@@ -803,9 +769,8 @@ where
         if write_result.is_ok() {
             cleanup_journal_sidecars_locked(path, observed_state);
         } else {
-            // A failed atomic write may be pre-rename, or the rename may be visible while its
-            // directory sync remains uncertain. Preserve the payloads referenced by both the old
-            // durable possibility and the newly observed state until a later confirmed write.
+            // An errored atomic write may have renamed before directory sync failed; retain
+            // sidecars referenced by both the prior and observed journal states.
             cleanup_journal_sidecars_after_ambiguous_write_locked(path, &current, observed_state);
         }
     }
@@ -937,7 +902,6 @@ pub(crate) fn write_test_journaled_snapshot(
 pub(crate) fn test_journal_exists(path: &Path) -> bool {
     match read_journal_state(StoreKind::Config, path) {
         Ok(state) => state.candidate.is_some(),
-        // An unreadable journal is still an unsettled recovery artifact.
         Err(_) => intent_journal_path(path).is_some_and(|journal| journal.exists()),
     }
 }
@@ -999,8 +963,7 @@ fn parse_journal_order(record: &serde_json::Value) -> Option<JournalOrder> {
             generation,
         });
     }
-    // Transitional development records used wall-clock nanos. Keep them replayable below every
-    // durable process epoch; no released reader depended on this ordering field.
+    // Legacy wall-clock records sort below all durable process epochs (`process_epoch = 0`).
     let accepted = record.get("accepted_unix_nanos")?;
     let sequence = accepted
         .as_str()
@@ -1098,10 +1061,8 @@ fn parse_journal_state(kind: StoreKind, text: &str) -> JournalState {
     let ordered_candidate = latest_ordered.filter(|candidate| {
         committed_through.is_none_or(|frontier| candidate.order.is_some_and(|o| o > frontier))
     });
-    // Generation-less v1 records cannot participate in epoch ordering. A *complete* legacy line
-    // physically after the last ordered event is nevertheless a machine-checkable sequential
-    // rollback boundary: the old binary ran after the new writer stopped. Concurrent old/new
-    // writers remain unsupported because old binaries do not acquire the journal lock.
+    // A complete generation-less v1 line after the last ordered event marks a sequential
+    // rollback boundary (an older binary ran after this writer stopped).
     let later_legacy = latest_legacy.and_then(|(line_index, candidate)| {
         (latest_ordered_line.is_none_or(|ordered_line| line_index > ordered_line)
             && !invalid_after_latest_ordered)
@@ -1217,9 +1178,7 @@ fn write_operation_durable_using(
     }
     let state = read_journal_state(kind, &path)?;
     if verify_intent_state(&state, operation.order)? == IntentState::Superseded {
-        // A newer accepted operation (possibly from another process) superseded this one.
-        // Treat it as settled without touching the store; its unique sidecar was discarded
-        // by compaction only after the newer record became durable.
+        // Superseded by a newer durable operation; settle without overwriting the store.
         return Ok(());
     }
     write()?;
@@ -1227,10 +1186,7 @@ fn write_operation_durable_using(
     Ok(())
 }
 
-/// Run the durable write with the writer's panics downgraded to `io::Error` so the persist actor
-/// survives them and keeps serving later saves. Containment exists only in unwind builds
-/// (dev/test); release builds use `panic = "abort"`, where a writer panic aborts the process
-/// before reaching the `unwrap_or_else` below — there it documents intent, not a guarantee.
+/// Converts writer panics to `io::Error` in unwind builds; release builds use `panic = "abort"`.
 fn write_operation_caught(operation: &PendingOperation) -> std::io::Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         write_operation_durable(operation)
@@ -1355,8 +1311,6 @@ async fn write_stores(
     write_stores_with_inflight(pending, &inflight, &panic_shadow, due, retries, events, all).await
 }
 
-/// Apply every due operation. Before ownership leaves `pending`, an immutable equivalent is
-/// published to `inflight`; the panic hook can therefore recover it during blocking-pool waits.
 #[cfg(test)]
 async fn write_stores_with_inflight(
     pending: &SharedPending,
@@ -1406,7 +1360,7 @@ async fn write_stores_with_inflight_tracking(
     let now = tokio::time::Instant::now();
     let kinds: Vec<StoreKind> = match selection {
         WriteSelection::All => {
-            // Everything dirty, whether or not its deadline armed (flush/backstop path).
+            // Drain all dirty stores regardless of debounce deadlines.
             lock(pending).keys().copied().collect()
         }
         WriteSelection::Due => due
@@ -1446,8 +1400,7 @@ async fn write_stores_with_inflight_tracking(
         match panic_shadow.publish(PanicOwnedOperation::Prepared(Arc::new(prepared.clone()))) {
             Ok(()) => {}
             Err(PanicShadowSealed) => {
-                // Admission published the Pending form before the panic boundary, so the
-                // hook's sealed snapshot still owns this operation while the actor continues.
+                // Panic hook already owns the sealed Pending snapshot from admission.
             }
         }
         retain_newest_inflight(inflight, prepared);

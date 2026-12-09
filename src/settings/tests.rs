@@ -1,7 +1,6 @@
 use super::*;
 use crate::search_source::SearchSource;
 
-/// A neutral draft the value/apply tests can tweak one field at a time.
 fn base_draft() -> SettingsDraft {
     SettingsDraft {
         beginner_mode: false,
@@ -74,7 +73,6 @@ fn base_draft() -> SettingsDraft {
     }
 }
 
-/// A `SettingsState` on the given tab for partition tests.
 fn state_on(tab: SettingsTab, radio_mode: bool, retro: bool) -> SettingsState {
     let mut draft = base_draft();
     draft.retro_mode = retro;
@@ -110,13 +108,11 @@ fn accounts_tab_sections_partition_its_fields() {
     let _guard = crate::i18n::lock_for_test();
     let f = SettingsTab::Accounts.fields();
     let sections = SettingsTab::Accounts.sections();
-    // Section counts must partition the field list exactly (the view walks them in lockstep).
     assert_eq!(sections.iter().map(|(_, n)| n).sum::<usize>(), f.len());
     assert_eq!(f[0], Field::LastfmEnabled);
     assert_eq!(Field::LastfmConnect.kind(), FieldKind::Button);
     assert_eq!(Field::ListenBrainzToken.kind(), FieldKind::Text);
     assert!(Field::ListenBrainzToken.is_secret());
-    // The connect row doubles as the status line: it must reflect the session state.
     let mut d = base_draft();
     assert!(d.value_display(Field::LastfmConnect).contains('↵'));
     d.lastfm_session_key = "sk".to_owned();
@@ -230,7 +226,6 @@ fn apply_to_persists_every_settings_field() {
     assert_eq!(cfg.recording.past_tracks_count, 25);
     assert!(!cfg.recording.notify);
     assert_eq!(cfg.language, Language::Korean);
-    // The raw pick round-trips (not retro-forced here); `Auto` would too.
     assert_eq!(cfg.dj_gem_language, crate::i18n::DjGemLanguage::Japanese);
     assert_eq!(cfg.ai_enabled, Some(false));
     assert_eq!(cfg.romanized_titles, Some(true));
@@ -285,7 +280,6 @@ fn apply_to_persists_every_settings_field() {
     );
     assert_eq!(cfg.autoplay_streaming, Some(true));
     assert_eq!(cfg.streaming.mode, StreamingMode::Discovery);
-    // Curating mode = YT Native → the AI rerank flag persists as false.
     assert!(!cfg.streaming.ai.enabled);
     assert_eq!(cfg.scrobble.lastfm.enabled, Some(false));
     assert_eq!(cfg.scrobble.lastfm.love_sync, Some(false));
@@ -317,7 +311,6 @@ fn apply_to_persists_every_settings_field() {
 
 #[test]
 fn big_text_toggle_maps_to_the_zoom_level() {
-    // ON with no prior zoom: enables the mode-preferred level.
     let mut draft = base_draft();
     draft.big_text = true;
     draft.big_text_percent = 200;
@@ -325,7 +318,6 @@ fn big_text_toggle_maps_to_the_zoom_level() {
     draft.apply_to(&mut cfg);
     assert_eq!(cfg.text_zoom, Some(200));
 
-    // ON with a custom wheel-set level already in the config: keeps it.
     let mut cfg = Config {
         text_zoom: Some(250),
         ..Config::default()
@@ -333,7 +325,6 @@ fn big_text_toggle_maps_to_the_zoom_level() {
     draft.apply_to(&mut cfg);
     assert_eq!(cfg.text_zoom, Some(250));
 
-    // OFF always returns to normal size.
     draft.big_text = false;
     draft.apply_to(&mut cfg);
     assert_eq!(cfg.text_zoom, Some(100));
@@ -341,9 +332,6 @@ fn big_text_toggle_maps_to_the_zoom_level() {
 
 #[test]
 fn value_display_covers_every_field_of_every_tab() {
-    // The display split routes each Field to a per-section helper that ends in
-    // `unreachable!` — a misrouted variant would panic at settings render time.
-    // Walk every tab's full field list so routing drift fails here, not in the TUI.
     let draft = base_draft();
     for tab in SettingsTab::ALL {
         for field in tab.fields() {

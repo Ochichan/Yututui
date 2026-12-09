@@ -1,14 +1,3 @@
-//! Central keybinding map: the single source of truth for which key triggers which
-//! semantic [`Action`], per input [`KeyContext`].
-//!
-//! Intent (`Action`) is decoupled from the physical key ([`Chord`]): handlers resolve an
-//! `Action` for their context and act on it, while footers and the `?` cheat-sheet render
-//! the bound chords back out — so on-screen hints can never drift from behavior.
-//!
-//! Bindings are user-remappable (the Settings → Keys tab) and persisted to `config.json`
-//! as `"<context>.<action>" -> "<chord>"`, storing only entries that differ from the
-//! built-in defaults so old configs and future new actions keep working.
-
 mod chord;
 mod compat;
 mod defaults;

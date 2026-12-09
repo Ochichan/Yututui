@@ -1,10 +1,6 @@
-//! Per-surface and per-region mouse routing.
-
 use super::*;
 
 impl App {
-    /// Overlays that own pointer input on every surface. Callers add the surfaces they must
-    /// additionally treat as modal; register a new overlay here so no caller drifts.
     pub(in crate::app) fn blocking_modal_open(&self) -> bool {
         self.overlays.help_visible
             || self.overlays.mouse_help_visible
@@ -48,8 +44,6 @@ impl App {
                 _ => Vec::new(),
             };
         }
-        // The Sync wizard is rendered last and owns the whole screen while open. Only its
-        // explicit controls act; every other click is consumed to prevent click-through.
         if self.personal_state.sync_ui.modal_open() {
             return match self.mouse_target_at(col, row) {
                 Some(
@@ -79,8 +73,6 @@ impl App {
                 _ => self.cancel_server_playlist_recovery(),
             };
         }
-        // Server-playlist previews are modal. Only the explicit Apply/Back buttons act; an
-        // outside click backs out and stale hit targets fail closed in `route_mouse_target`.
         if self.server.library.playlist_preview.is_some() {
             return match self.mouse_target_at(col, row) {
                 Some(
@@ -100,7 +92,6 @@ impl App {
         {
             return self.activate_onboarding(action);
         }
-        // Every fresh press cancels a prior scrub whose button-up was lost.
         self.cancel_seekbar_scrub();
         self.interaction.recording_drag = None;
         self.interaction.context_menu_press = false;
@@ -111,8 +102,6 @@ impl App {
         if let Some(cmds) = self.audio_output_picker_mouse_click(col, row) {
             return cmds;
         }
-        // WhyGem is a true modal. Its inert card region consumes inside clicks; clicking anywhere
-        // outside closes the card and is also consumed, so the covered queue/player never acts.
         if self.overlays.why_gem_video_id.is_some() {
             self.interaction.why_gem_click = Some((col, row));
             if !matches!(
@@ -141,8 +130,6 @@ impl App {
             }
             return Vec::new();
         }
-        // The context menu is a small modal: a row click executes it, while every outside
-        // click closes and is consumed so it can never activate the covered surface.
         if self.overlays.context_menu.is_some() {
             self.interaction.context_menu_press = true;
             self.interaction.context_menu_click = Some((col, row));
@@ -153,13 +140,10 @@ impl App {
             self.dirty = true;
             return Vec::new();
         }
-        // A click dismisses the modal conflict warning, same as a keypress.
         if self.overlays.key_conflict.take().is_some() {
             self.dirty = true;
             return Vec::new();
         }
-        // Radio mode confirmations are modal: only their Confirm/Cancel buttons act; a click
-        // anywhere else backs out without switching modes.
         if self.radio_mode.pending_radio_mode_confirm.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmRadioMode | MouseTarget::CancelRadioMode)) => {
@@ -172,7 +156,6 @@ impl App {
                 }
             }
         }
-        // Local Player confirmations are modal and mirror the Radio confirm behavior.
         if self.local_mode.pending_confirm.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmLocalMode | MouseTarget::CancelLocalMode)) => {
@@ -187,8 +170,6 @@ impl App {
         if let Some(cmds) = self.intercept_local_import_modal_mouse_click(col, row) {
             return cmds;
         }
-        // The "what's playing" identify overlay is modal: only its own buttons act; a
-        // click anywhere else closes it (no click-through to the player/seekbar).
         if self.overlays.now_playing_overlay.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(
@@ -204,8 +185,6 @@ impl App {
                 }
             }
         }
-        // Settings confirmations are modal: only their Confirm/Cancel buttons act; a click
-        // anywhere else backs out without changing the draft.
         if self.overlays.pending_settings_confirm.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmSettings | MouseTarget::CancelSettings)) => {
@@ -218,8 +197,6 @@ impl App {
                 }
             }
         }
-        // The download-delete confirmation is modal: only its own Delete/Cancel buttons act;
-        // a click anywhere else backs out without touching any files.
         if self.library_ui.confirm_delete.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmDelete | MouseTarget::CancelDelete)) => {
@@ -232,8 +209,6 @@ impl App {
                 }
             }
         }
-        // The bulk-download confirmation is modal like the delete confirmations: only its own
-        // Download/Cancel buttons act; a click anywhere else backs out.
         if self.library_ui.confirm_download.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmDownload | MouseTarget::CancelDownload)) => {
@@ -246,7 +221,6 @@ impl App {
                 }
             }
         }
-        // The playlist-delete confirmation is modal the same way.
         if self.library_ui.confirm_playlist_delete.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(
@@ -261,8 +235,6 @@ impl App {
                 }
             }
         }
-        // The add-to-playlist picker is modal: its rows choose, its name-entry buttons act,
-        // and a click anywhere else closes it without adding.
         if self.playlist_picker.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(
@@ -279,8 +251,6 @@ impl App {
                 }
             }
         }
-        // The "Import from Spotify" picker is modal like the add-to-playlist picker: its rows
-        // pick, and a click anywhere else closes it without importing.
         if self.overlays.spotify_picker.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ MouseTarget::SpotifyPickRow(_)) => return self.on_mouse_target(t),
@@ -291,8 +261,6 @@ impl App {
                 }
             }
         }
-        // The create-playlist popup is modal: only its Create/Cancel buttons act; a click
-        // anywhere else cancels it (matching the queue window's click-outside-to-close).
         if self.library_ui.create_input.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(
@@ -307,7 +275,6 @@ impl App {
                 }
             }
         }
-        // The sleep-timer popup is modal the same way.
         if self.sleep.popup.is_some() {
             match self.mouse_target_at(col, row) {
                 Some(t @ (MouseTarget::ConfirmSleepTimer | MouseTarget::CancelSleepTimer)) => {
@@ -323,9 +290,6 @@ impl App {
         if let Some(commands) = self.local_find_mouse_modal(col, row) {
             return commands;
         }
-        // The search results-filter popup is modal like the queue window: a click outside
-        // it closes it; inside it only its own rows / scrollbar act, so a click landing on
-        // the list underneath can't leak through.
         if self.search_filter.open && self.active_search_surface() != ActiveSearchSurface::Local {
             let inside = self
                 .search_filter
@@ -360,8 +324,6 @@ impl App {
             self.dirty = true;
             return Vec::new();
         }
-        // The About card is modal: clicking its GitHub link or the update-notice "Releases"
-        // link opens the browser (and keeps the card up); a click anywhere else dismisses it.
         if self.overlays.about_visible {
             if let Some(t @ (MouseTarget::AboutLink | MouseTarget::AboutUpdateLink)) =
                 self.mouse_target_at(col, row)
@@ -372,9 +334,6 @@ impl App {
             self.dirty = true;
             return Vec::new();
         }
-        // The recordings browser is modal wherever it opens (over the player, or on top of the
-        // recording-settings popup), so it's checked first: a click outside closes it, and inside
-        // only its own rows act — nothing leaks to whatever is beneath.
         if self.overlays.recordings_browser.is_some() {
             let inside = self
                 .overlays
@@ -395,10 +354,6 @@ impl App {
             }
             return Vec::new();
         }
-        // The recording-settings popup is modal like the queue window: a click outside closes it,
-        // inside only its own rows act (no leak to the Settings form beneath). A row click focuses
-        // the row and activates it (mode cycles, sliders nudge up, folder edits, notify toggles,
-        // browse opens the list) — the mouse equivalent of moving there and pressing Enter.
         if self.overlays.recording_settings.is_some() {
             let inside = self
                 .overlays
@@ -412,7 +367,6 @@ impl App {
                 return Vec::new();
             }
             match self.mouse_region_at(col, row).map(|r| (r.target, r.rect)) {
-                // An arrow / the mode `< >` / (nothing else uses this): focus + signed nudge.
                 Some((MouseTarget::RecordingChange { row: i, delta }, _)) => {
                     if let Some(p) = self.overlays.recording_settings.as_mut() {
                         p.row = i;
@@ -420,7 +374,6 @@ impl App {
                     self.dirty = true;
                     return self.recording_settings_adjust(delta);
                 }
-                // The bar track: focus, arm the drag with the track rect, and seek to the click.
                 Some((MouseTarget::RecordingSlider(i), rect)) => {
                     if let Some(p) = self.overlays.recording_settings.as_mut() {
                         p.row = i;
@@ -429,13 +382,12 @@ impl App {
                     self.dirty = true;
                     return self.recording_slider_set(i, col, rect);
                 }
-                // A bare row click: focus it; folder / notify / browse also activate (Enter),
-                // but mode / sliders only focus (their arrows and track do the changing).
                 Some((MouseTarget::RecordingRow(i), _)) => {
                     if let Some(p) = self.overlays.recording_settings.as_mut() {
                         p.row = i;
                     }
                     self.dirty = true;
+                    // Rows 3/5/6 (folder/notify/browse) activate on bare click; others use arrows/sliders.
                     if matches!(i, 3 | 5 | 6) {
                         return self.recording_settings_confirm();
                     }
@@ -445,9 +397,6 @@ impl App {
             }
             return Vec::new();
         }
-        // The queue window is modal: a click outside it closes it ("창 밖을 클릭하면 꺼지고"),
-        // and inside it only its own rows / `✗` buttons act — underlying player buttons are
-        // ignored so a click landing on the player beneath the popup doesn't leak through.
         if self.queue_popup.open {
             let inside = self
                 .queue_popup
@@ -494,7 +443,6 @@ impl App {
             if let MouseTarget::Atlas(target) = region.target {
                 return self.atlas_mouse_target(target, col, row);
             }
-            // Ctrl/Cmd+click on a list row toggles it in/out of the multi-selection.
             if multi && let MouseTarget::ListRow(i) = region.target {
                 match self.mode {
                     Mode::Search => return self.search_toggle_pick(i),
@@ -506,8 +454,6 @@ impl App {
             }
             return self.on_mouse_target(region.target);
         }
-        // A click that missed every button dismisses an open dropdown (modal-style), so the same
-        // click doesn't also seek.
         if self.dropdowns.eq_open
             || self.dropdowns.streaming_open
             || self.dropdowns.search_source_open
@@ -547,7 +493,6 @@ impl App {
             | MouseTarget::LyricsDelayLater { .. }
             | MouseTarget::LyricsDelayBlock) => self.on_lyrics_mouse_target(target),
             MouseTarget::ContextMenuItem(_) => Vec::new(),
-            // Atlas targets need the pressed cell and are routed before this dispatcher.
             MouseTarget::Atlas(_) => Vec::new(),
             target @ (MouseTarget::ToolSetupCopy
             | MouseTarget::ToolSetupGuide
@@ -577,9 +522,7 @@ impl App {
                 self.open_command_palette();
                 Vec::new()
             }
-            // The ✨ at the top-left of the nav bar — same handler as the `A` shortcut.
             MouseTarget::Global(Action::ToggleAnimations) => self.toggle_animations(),
-            // The ▲/▼ at the right of the footer hint — same handler as the `B` shortcut.
             MouseTarget::Global(Action::ToggleControlBox) => self.toggle_control_box(),
             MouseTarget::Global(Action::WhyAi) => {
                 self.open_selected_why_gem();
@@ -590,7 +533,6 @@ impl App {
                 self.on_player_action(action)
             }
             MouseTarget::Player(_) => Vec::new(),
-            // Toggle the EQ dropdown by clicking its `EQ:` label (closes the streaming one).
             MouseTarget::EqMenu if self.player_controls_live() => {
                 self.dropdowns.streaming_open = false;
                 self.dropdowns.search_source_open = false;
@@ -599,12 +541,10 @@ impl App {
                 Vec::new()
             }
             MouseTarget::EqMenu => Vec::new(),
-            // Pick a preset from the open dropdown.
             MouseTarget::EqSelect(preset) if self.player_controls_live() => {
                 self.select_eq_preset(preset)
             }
             MouseTarget::EqSelect(_) => Vec::new(),
-            // Toggle the streaming-mode dropdown by clicking its `streaming:` label (closes the EQ one).
             MouseTarget::StreamingMenu if self.player_controls_live() => {
                 self.dropdowns.eq_open = false;
                 self.dropdowns.search_source_open = false;
@@ -613,15 +553,12 @@ impl App {
                 Vec::new()
             }
             MouseTarget::StreamingMenu => Vec::new(),
-            // Pick a streaming mode from the open dropdown.
             MouseTarget::StreamingSelect(mode) if self.player_controls_live() => {
                 self.select_streaming_mode(mode)
             }
             MouseTarget::StreamingSelect(_) => Vec::new(),
             MouseTarget::VolumeArea => Vec::new(),
-            // Nav bar: switch screens from anywhere.
             MouseTarget::Nav(mode) => self.navigate_to(mode),
-            // Search bar submit button.
             MouseTarget::SearchSubmit
                 if self.mode == Mode::Search
                     && self.active_search_surface() != ActiveSearchSurface::Local =>
@@ -641,7 +578,6 @@ impl App {
                 Vec::new()
             }
             MouseTarget::SearchInput => Vec::new(),
-            // The `⌕ Filter` button opens the results-filter popup (a no-op with no results).
             MouseTarget::SearchFilterOpen
                 if self.mode == Mode::Search
                     && self.active_search_surface() != ActiveSearchSurface::Local =>
@@ -649,7 +585,6 @@ impl App {
                 self.open_search_filter()
             }
             MouseTarget::SearchFilterOpen => Vec::new(),
-            // Single-click a filter-popup row: move the popup cursor there (double-click plays).
             MouseTarget::SearchFilterRow(i) if self.search_filter.open => {
                 if i < self.search_filter.matches.len() {
                     self.search_filter.cursor = i;
@@ -670,7 +605,6 @@ impl App {
                 self.select_search_source(source)
             }
             MouseTarget::SearchSourceSelect(_) => Vec::new(),
-            // DJ Gem prompt box and submit button mirror the Search box interaction.
             MouseTarget::AiInput if self.mode == Mode::Ai => {
                 self.ai.focus = AiFocus::Input;
                 self.ai.select_all = false;
@@ -702,14 +636,11 @@ impl App {
                 Vec::new()
             }
             MouseTarget::AiTranscriptRow(_) => Vec::new(),
-            // Library tab header.
             MouseTarget::LibraryTab(tab) if self.mode == Mode::Library => {
                 if !self.library_tab_available(tab) {
                     return Vec::new();
                 }
                 self.library_ui.tab = tab;
-                // A tab switch resets the whole list surface — the filter and any playlist
-                // drill-down included, matching the keyboard Tab/BackTab path.
                 self.reset_playlist_ui_state();
                 self.clear_library_filter();
                 if tab == LibraryTab::Playlists {
@@ -852,8 +783,6 @@ impl App {
                 if self.personal_state.sync_ui.modal_open() {
                     self.on_sync_wizard_mouse_target(target)
                 } else {
-                    // A stale hit map after the modal closes must fail closed instead of
-                    // reaching the Settings surface underneath it.
                     Vec::new()
                 }
             }
@@ -895,9 +824,7 @@ impl App {
                 Vec::new()
             }
             MouseTarget::SettingsSpotifyImportModeSelect(_) => Vec::new(),
-            // Single-click a list row: select it (double-click plays — see double-click path).
             MouseTarget::ListRow(i) => self.on_list_row_click(i),
-            // Artist-screen rows: single-click lands the cursor (and section focus) there.
             MouseTarget::ArtistSongRow(i) => {
                 if self.mode == Mode::Artist {
                     self.artist_select(ArtistSection::Songs, i);
@@ -910,30 +837,23 @@ impl App {
                 }
                 Vec::new()
             }
-            // Scrollbar targets are handled by the coordinate-aware click/drag paths.
             MouseTarget::Scrollbar(_) | MouseTarget::LocalFindScrollbar { .. } => Vec::new(),
-            // Open the queue window from the `N/M` position label.
             MouseTarget::QueuePos if self.mode == Mode::Player => {
                 self.open_queue_popup();
                 Vec::new()
             }
-            // The miniplayer renders the queue window itself, so the `N/M` label opens it
-            // in place — even when the bar is Top or collapsed (the mini is the only UI).
             MouseTarget::QueuePos
                 if self.bridges.ui_tier.get() == crate::ui::layout::UiTier::Mini =>
             {
                 self.open_queue_popup();
                 Vec::new()
             }
-            // From another screen (docked box) the queue window still lives on the Player
-            // screen — follow the click there instead of opening an invisible popup.
             MouseTarget::QueuePos if self.control_box_active() => {
                 let cmds = self.navigate_to(Mode::Player);
                 self.open_queue_popup();
                 cmds
             }
             MouseTarget::QueuePos => Vec::new(),
-            // Single-click a queue row: select it (and anchor a drag range here).
             MouseTarget::QueueRow(i) if self.queue_popup.open => {
                 self.queue_popup.cursor = i;
                 self.queue_popup.anchor = i;
@@ -950,49 +870,39 @@ impl App {
                 Vec::new()
             }
             MouseTarget::QueueWhyGem(_) => Vec::new(),
-            // The `✗` button on a queue row removes just that track.
             MouseTarget::QueueDel(i) if self.queue_popup.open => self.remove_queue_range(i, i),
             MouseTarget::QueueDel(_) => Vec::new(),
-            // The `✗` button on a library row removes just that track (per-tab semantics).
             MouseTarget::LibraryDel(i) if self.mode == Mode::Library => {
                 self.library_delete_rows(i, i)
             }
             MouseTarget::LibraryDel(_) => Vec::new(),
-            // The opened-playlist breadcrumb returns to the playlist list.
             MouseTarget::PlaylistBack if self.mode == Mode::Library => {
                 self.close_open_playlist();
                 Vec::new()
             }
             MouseTarget::PlaylistBack => Vec::new(),
-            // The "delete playlist" confirmation buttons.
             MouseTarget::ConfirmPlaylistDelete => self.confirm_playlist_delete_apply(),
             MouseTarget::CancelPlaylistDelete => {
                 self.library_ui.confirm_playlist_delete = None;
                 self.dirty = true;
                 Vec::new()
             }
-            // The create-playlist popup buttons.
             MouseTarget::ConfirmPlaylistCreate => self.playlist_create_commit(),
             MouseTarget::CancelPlaylistCreate => {
                 self.library_ui.create_input = None;
                 self.dirty = true;
                 Vec::new()
             }
-            // The sleep-timer popup buttons.
             MouseTarget::ConfirmSleepTimer => self.commit_sleep_popup(),
             MouseTarget::CancelSleepTimer => {
                 self.sleep.popup = None;
                 self.dirty = true;
                 Vec::new()
             }
-            // Add-to-playlist picker: clicking a row chooses it (the trailing row opens
-            // the inline name entry); the name-entry buttons commit or back out.
             MouseTarget::PlaylistPickRow(i) if self.playlist_picker.is_some() => {
                 self.picker_choose(i)
             }
             MouseTarget::PlaylistPickRow(_) => Vec::new(),
-            // First click on a Spotify picker row selects it; clicking the already-selected row
-            // (or a double-click, routed here as a click) starts the import.
             MouseTarget::SpotifyPickRow(i) if self.overlays.spotify_picker.is_some() => {
                 let confirm = self.overlays.spotify_picker.as_mut().is_some_and(|p| {
                     let valid = i < p.items.len();
@@ -1018,7 +928,6 @@ impl App {
                 }
                 Vec::new()
             }
-            // The "delete downloaded files" confirmation buttons.
             MouseTarget::ConfirmDownload => self.confirm_download_apply(),
             MouseTarget::CancelDownload => {
                 self.library_ui.confirm_download = None;
@@ -1139,13 +1048,11 @@ impl App {
                 self.close_now_playing_overlay();
                 Vec::new()
             }
-            // Click the `yututui` brand to open the About card.
             MouseTarget::AboutTitle => {
                 self.overlays.about_visible = true;
                 self.dirty = true;
                 Vec::new()
             }
-            // Click the GitHub link inside the About card to open the repo in the browser.
             MouseTarget::AboutLink => {
                 open_in_browser(crate::ui::views::about::GITHUB_URL);
                 self.status.text = t!(
@@ -1157,8 +1064,6 @@ impl App {
                 self.dirty = true;
                 Vec::new()
             }
-            // Click the "Releases" link in the About card's update notice to open the
-            // latest release page (keeps the card open, like the GitHub link).
             MouseTarget::AboutUpdateLink => {
                 open_in_browser(crate::update::RELEASES_URL);
                 self.status.text = t!(
@@ -1170,8 +1075,6 @@ impl App {
                 self.dirty = true;
                 Vec::new()
             }
-            // The recording popup/browser rows are handled by their own modal guards in
-            // `on_mouse_click` (which never fall through to here); listed for exhaustiveness.
             MouseTarget::RecordingRow(_)
             | MouseTarget::RecordingChange { .. }
             | MouseTarget::RecordingSlider(_)

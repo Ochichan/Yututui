@@ -1,11 +1,3 @@
-//! The local streaming engine: turn a pool of playable candidates into the next few tracks
-//! using only locally-computable signals — co-occurrence, learned affinity, novelty,
-//! provenance, completion — plus MMR diversity, artist/album cooldown, and softmax sampling.
-//!
-//! Everything here is **pure and synchronous** (no network, no clock beyond an injected
-//! `now`, RNG only via the global `fastrand`), so it is fully unit-tested. The async
-//! candidate *retrieval* lives in the API layer; this module just ranks what it's handed.
-
 pub mod candidate;
 mod canonical;
 pub mod config;
@@ -39,14 +31,6 @@ pub use taste::{
 pub use crate::playback_policy::AutoplayRefill;
 use crate::playback_policy::RefillSeedTrack;
 
-/// Decide whether an autoplay refill may start, and capture the current track as its seed.
-///
-/// Thin `Song` adapter over the owner-neutral admission rule in
-/// `yututui_core::playback::plan_autoplay_refill` (via [`crate::playback_policy`]) — the
-/// decision itself lives in core so the two playback owners cannot drift on it. Forced
-/// refills bypass only the queue-length and cooldown gates; disabled streaming, an
-/// in-flight refill, a missing current track, and a live-radio pseudo-track remain hard
-/// stops.
 pub fn plan_autoplay_refill(
     active: bool,
     refill_pending: bool,
@@ -71,11 +55,6 @@ pub fn plan_autoplay_refill(
     )
 }
 
-/// Build the "recently heard" context the station scorer filters against: recent track ids
-/// (the current queue, then a slice of history) and recent artist keys (the history cooldown
-/// window, then the current + upcoming queue artists). Single-sourced here so the interactive
-/// App reducer and the headless daemon engine can't drift — the same discipline as
-/// [`exclude_ids`] and [`crate::playback_policy`]. Returns `(recent_track_ids, recent_artist_keys)`.
 pub fn station_recent_context(
     queue: &Queue,
     library: &Library,
@@ -95,8 +74,7 @@ pub fn station_recent_context(
             .map(|s| s.video_id.clone()),
     );
 
-    // Cooldown window wants most-recent *last*. History is newest-first, so reverse it, then
-    // append current/upcoming queue artists so newly appended picks don't repeat them.
+    // Cooldown expects most-recent last; history is newest-first.
     let mut recent_artist_keys: Vec<String> = library
         .history
         .iter()
@@ -128,11 +106,6 @@ fn push_artist_key(keys: &mut Vec<String>, artist: &str) {
     }
 }
 
-/// The set of `video_id`s to exclude from an autoplay streaming top-up: everything already
-/// queued, the seed itself, and recently-played history within the mode's block horizon
-/// (old favourites may be allowed back per `allow_old_liked_repeats`). Extracted so the
-/// interactive App reducer and the headless daemon engine share ONE implementation and
-/// cannot drift on which repeats they admit. Radio-station pseudo-entries are never excluded.
 pub fn exclude_ids(
     streaming: &StreamingConfig,
     queue: &Queue,
@@ -168,33 +141,23 @@ pub fn exclude_ids(
     ids.into_iter().collect()
 }
 
-/// The live station context the ranking reads: the seed, what was recently heard (for
-/// "already played" filtering, co-occurrence context, and cooldown), and the user's
-/// blocks/favorites.
 #[derive(Debug, Clone)]
 pub struct StationState {
     pub mode: StreamingMode,
     pub seed_video_id: String,
     pub seed_artist_key: String,
-    /// Recently-played track ids (queue + history tail), most-recent last.
     pub recent_track_ids: Vec<String>,
-    /// Recently-played artist keys (for the cooldown window), most-recent last.
+    /// Most-recent last.
     pub recent_artist_keys: Vec<String>,
     pub banned_track_ids: HashSet<String>,
     pub banned_artist_keys: HashSet<String>,
     pub seed_bias: SeedBias,
-    /// Normalized artist keys the user has favorited (a seed-affinity boost).
     pub favorite_artist_keys: HashSet<String>,
-    /// Short-lived per-session artist nudges derived from recent streaming outcomes.
     pub session_artist_bias: HashMap<String, f32>,
-    /// Temporary novelty/familiarity nudges for skip-streak recovery.
     pub temporary_novelty_boost: f32,
     pub temporary_familiarity_boost: f32,
 }
 
-/// Run the full local pipeline — hard filter → normalized base score → MMR + cooldown →
-/// softmax sample — and return up to `n` picks. The guaranteed-available streaming path; also
-/// the fallback when a DJ Gem rerank is unavailable.
 pub fn plan_local(
     pool: Vec<Candidate>,
     st: &StationState,
@@ -208,9 +171,6 @@ pub fn plan_local(
     rerank::select(scored, st, cooc, cfg, n)
 }
 
-/// The diverse top-`k` candidates to hand the DJ Gem reranker — same hard-filter + score pipeline
-/// as [`plan_local`], but stopping at a deterministic MMR shortlist (no softmax). The DJ Gem picks
-/// from these by id; it never sees a track that isn't already a playable local candidate.
 pub fn shortlist_for_ai(
     pool: Vec<Candidate>,
     st: &StationState,
@@ -224,11 +184,6 @@ pub fn shortlist_for_ai(
     rerank::mmr_topk(scored, st, cooc, cfg, k)
 }
 
-/// Turn the DJ Gem reranker's chosen ids into the final pick list. Every id is validated against the
-/// shortlist the model was shown (so a hallucinated/altered id is silently dropped), de-duped,
-/// then any shortfall is topped up from the engine's own `local_pick` order. The result is
-/// always a subset of real, playable candidates — DJ Gem failure degrades to pure-local with no
-/// user-visible breakage.
 pub fn merge_ai_picks(
     ids: &[String],
     shortlist: &[Song],
@@ -248,7 +203,6 @@ pub fn merge_ai_picks(
             out.push(song.clone());
         }
     }
-    // Backfill from the engine's own ranked picks for anything the DJ Gem dropped/omitted.
     for song in local_pick {
         if out.len() >= n {
             break;
@@ -260,8 +214,6 @@ pub fn merge_ai_picks(
     out
 }
 
-/// Confidence-aware version of [`merge_ai_picks`]. Low-confidence DJ Gem output is treated as a
-/// light nudge over the local engine instead of a full ordering replacement.
 pub fn merge_ai_picks_with_confidence(
     ids: &[String],
     shortlist: &[Song],
@@ -278,8 +230,6 @@ pub fn merge_ai_picks_with_confidence(
     merge_ai_picks(&ai_ids, shortlist, local_pick, n)
 }
 
-/// Number of final positions the model is allowed to own at a confidence level. Callers carrying
-/// per-pick provenance use this same boundary so local top-ups are never mislabeled as model picks.
 pub fn ai_slots_for_confidence(n: usize, conf: Option<f32>) -> usize {
     match conf {
         Some(c) if c < 0.45 => n.div_ceil(3),
@@ -288,9 +238,6 @@ pub fn ai_slots_for_confidence(n: usize, conf: Option<f32>) -> usize {
     }
 }
 
-/// Last synchronous safety pass before streaming picks are appended to the queue. The scoring pass
-/// already filtered candidates, but cached DJ Gem orders and low-context fallbacks can still benefit
-/// from a final cheap title/channel/duration check.
 pub fn sanitize_final_picks(
     picks: Vec<Song>,
     fallback: &[Song],
@@ -343,9 +290,6 @@ fn reject_final_song(
     mode == StreamingMode::Focused && musicgate::gimmick_reason(&song.title).is_some()
 }
 
-/// Whether the final streaming picks contain a candidate risky enough to justify async metadata
-/// preflight before enqueueing. This keeps the common clean path synchronous while still giving
-/// public YouTube fallbacks a deeper check when title/channel/duration evidence is weak.
 pub fn final_preflight_needed(
     picks: &[Song],
     fallback: &[Song],
@@ -358,8 +302,6 @@ pub fn final_preflight_needed(
         .any(|song| needs_metadata_preflight(song, mode, cfg))
 }
 
-/// Cheap title/channel signal used by both the reducer and API actor to decide which final streaming
-/// picks need a full yt-dlp metadata extraction.
 pub fn needs_metadata_preflight(song: &Song, mode: StreamingMode, cfg: &StreamingConfig) -> bool {
     if !cfg.gate.enabled || song.youtube_id().is_none() || song.is_local() {
         return false;
@@ -382,12 +324,6 @@ pub fn needs_metadata_preflight(song: &Song, mode: StreamingMode, cfg: &Streamin
     risk >= 0.35 || (duration_unknown && music_tier <= 0.0 && risk >= 0.15)
 }
 
-/// Whether an autoplay refill is worth a DJ Gem rerank call. With `smart_gate` off it's always
-/// `true` (spend the call whenever the reranker is enabled). With it on, we still call when the
-/// listener is unsettled (a trailing skip streak) or when the local pick is *ambiguous* — the top
-/// two candidates' `base_score`s are within `ambiguity_gap`. A clearly-best local pick with a
-/// content listener skips the call (and its cost + latency); the local pick is already good, and
-/// fewer than two candidates leaves nothing to rerank.
 pub fn should_call_ai(
     shortlist: &[Candidate],
     skip_streak: usize,
@@ -423,9 +359,6 @@ pub struct AiCacheKeyParts<'a> {
     pub taste_epoch: u64,
 }
 
-/// A stable key for caching a DJ Gem rerank's result. The candidate set is order-independent
-/// (sorted before hashing), while station/recovery/profile inputs are included because they
-/// change what the same candidates mean.
 pub fn ai_cache_key(parts: AiCacheKeyParts<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -489,8 +422,6 @@ pub fn ai_roles_match_recipe(
         && discovery <= recipe.discovery_max.max(recipe.discovery_min)
 }
 
-/// The gap between the two highest `base_score`s in `cands`, or `None` when there are fewer than
-/// two candidates (nothing to disambiguate).
 fn top_two_base_score_gap(cands: &[Candidate]) -> Option<f32> {
     let (mut top, mut second) = (f32::MIN, f32::MIN);
     let mut seen = 0usize;
@@ -528,9 +459,7 @@ fn source_entropy(cands: &[Candidate]) -> f32 {
     h / (counts.len() as f32).ln()
 }
 
-/// Wrap provenance-tagged songs into ranking candidates. `source_rank` is each song's position
-/// *within its own source's list* (not the interleaved order), so the continuation prior
-/// reflects how each source itself ranked the track.
+/// `source_rank` is per-source list position, not interleaved order.
 pub fn pool_from_tagged(tagged: Vec<(Song, CandidateSource)>) -> Vec<Candidate> {
     let mut ranks: HashMap<CandidateSource, usize> = HashMap::new();
     tagged
@@ -544,9 +473,6 @@ pub fn pool_from_tagged(tagged: Vec<(Song, CandidateSource)>) -> Vec<Candidate> 
         .collect()
 }
 
-/// Wrap raw [`Song`]s from one source into ranking candidates (rank = list position). Test
-/// helper; production builds the pool from provenance-tagged candidates via
-/// [`pool_from_tagged`].
 #[cfg(test)]
 pub fn pool_from_songs(songs: Vec<Song>, source: CandidateSource) -> Vec<Candidate> {
     songs

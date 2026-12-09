@@ -1,12 +1,9 @@
-//! Atlas station catalog: merge policy, search, and marker projection.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{LatLon, Marker, MarkerKind, wrap_longitude};
 use crate::api::Song;
 use crate::api::radio_browser::RadioStation;
 
-/// Country codes are seeded for estimated coordinates, so a missing code cannot be guessed.
 pub trait LocationEstimator {
     fn estimate(&self, country_code: &str, seed: &str) -> Option<LatLon>;
 }
@@ -36,7 +33,6 @@ fn code_bytes(code: &str) -> [u8; 2] {
     ]
 }
 
-/// Serde is manual here because `LatLon` intentionally stays a pure geometry type.
 impl serde::Serialize for AtlasStation {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(serde::Serialize)]
@@ -136,8 +132,6 @@ pub struct AtlasStation {
     pub pos: LatLon,
     pub estimated: bool,
     pub unit: [f32; 3],
-    /// Lower-cased `name / country / cc / state / language / tags / codec`, built once so a
-    /// keystroke in the search box does not re-lowercase every field of every station.
     pub search_key: Box<str>,
 }
 
@@ -285,9 +279,8 @@ impl Catalog {
         self.stations.iter()
     }
 
-    /// Indices are stable: rows are only ever replaced in place, never shifted, so an index
-    /// the App holds (selection, highlight) keeps naming the same slot across merges. A
-    /// country merge that needs room overwrites the oldest unpinned slot.
+    /// Slots are replaced in place and never shifted so held catalog indices stay valid;
+    /// pinned (country) merges evict the oldest unpinned slot when full.
     fn merge(&mut self, rows: Vec<AtlasStation>, pin: bool) -> usize {
         let mut changed = 0;
         for row in rows {
@@ -407,8 +400,6 @@ impl Catalog {
             rng ^= rng << 17;
             rng
         };
-        // A random start, then the first non-recent station scanning forward: always avoids
-        // the recent set when any alternative exists, and stays deterministic for a seed.
         let len = self.stations.len();
         let start = (next() as usize) % len;
         (0..len)
@@ -417,8 +408,6 @@ impl Catalog {
             .or(Some(start))
     }
 
-    /// The visible station closest to the view axis (greatest depth), preferring one other
-    /// than `exclude`; falls back to `exclude` itself when it is the only visible station.
     pub fn nearest_visible(&self, cam_axis: [f32; 3], exclude: Option<usize>) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         let mut best_any: Option<(usize, f32)> = None;
@@ -440,7 +429,6 @@ impl Catalog {
     }
 }
 
-/// Bounded recent-tuned ring; duplicates move a uuid back to the newest slot.
 #[derive(Debug, Default)]
 pub struct RecentTuned(VecDeque<Box<str>>);
 
@@ -504,8 +492,6 @@ mod tests {
         assert_eq!(catalog.merge_world(vec![station("a", 2.0, 2.0)]), 1);
         assert_eq!(catalog.get(0).unwrap().pos.lat, 2.0);
         assert_eq!(catalog.version, 2);
-        // A country row takes over an unpinned world row and pins it; world rows can no
-        // longer replace it afterwards.
         assert_eq!(catalog.merge_country(vec![station("a", 3.0, 3.0)]), 1);
         assert_eq!(catalog.get(0).unwrap().pos.lat, 3.0);
         assert_eq!(catalog.version, 3);

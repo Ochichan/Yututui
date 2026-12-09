@@ -1,9 +1,3 @@
-//! Hand-rolled parser for `ytt -r <command> [args] [flags]`.
-//!
-//! The project ships no `clap`; this mirrors the existing `--version`/`--help` style in
-//! `main`. The verb (with short aliases) maps to an [`Invocation`]; `-q`/`--json` are
-//! client-side display flags.
-
 use yututui_core::ab_loop::AbLoopAction;
 use yututui_core::chapters::ChapterDirection;
 
@@ -11,36 +5,24 @@ use super::proto::{
     BanTarget, ListeningRemoteAction, RemoteCommand, RemoteSettingChange, ToggleState, Topic,
 };
 
-/// Work requested by a parsed `ytt -r` command line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Invocation {
-    /// A frozen one-shot protocol command.
     Command(RemoteCommand),
-    /// Show non-secret metadata for the current owner after proving it is reachable.
     Info,
-    /// Fetch status and render its queue projection.
     QueueList,
-    /// Fetch status and render its settings projection.
     SettingsShow,
-    /// Follow the selected read-only v8 event topics.
     Watch { topics: Vec<Topic> },
 }
 
-/// A successfully parsed `ytt -r` invocation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
     pub invocation: Invocation,
-    /// Suppress the success line (errors still print).
     pub quiet: bool,
-    /// Print the raw JSON response instead of the human line.
     pub json: bool,
 }
 
-/// Why parsing stopped.
 pub enum ParseError {
-    /// `-h`/`--help` or no command — print usage to stdout, exit 0.
     Usage(String),
-    /// Unknown verb / bad argument — print to stderr, exit 2.
     Invalid(String),
 }
 
@@ -92,7 +74,6 @@ Examples:
   bindsym XF86AudioNext exec ytt -r next   # i3 / sway media key
 ";
 
-/// Parse the arguments that follow `ytt -r` (i.e. `std::env::args().skip(2)`).
 pub fn parse(args: &[String]) -> Result<Parsed, ParseError> {
     let mut verb: Option<&str> = None;
     let mut rest: Vec<&str> = Vec::new();
@@ -196,7 +177,6 @@ pub fn parse(args: &[String]) -> Result<Parsed, ParseError> {
         }
         "sleep" => {
             let minutes = match rest.as_slice() {
-                // No argument arms the configured preset; `off`/`0` cancels.
                 [] => None,
                 ["off" | "0"] => Some(0),
                 [value] => {
@@ -213,7 +193,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, ParseError> {
                     )));
                 }
             };
-            // `None` on the wire = "arm the preset"; `Some(0)` = "off". The owner clamps.
+            // Wire encoding: `None` arms the configured preset; `Some(0)` cancels.
             Invocation::Command(RemoteCommand::Sleep { minutes })
         }
         "ban" => {
@@ -513,7 +493,6 @@ mod tests {
 
     #[test]
     fn sleep_states() {
-        // No argument = arm the configured preset; `off`/`0` cancel; a number arms.
         assert_eq!(cmd(&["sleep"]), RemoteCommand::Sleep { minutes: None });
         assert_eq!(
             cmd(&["sleep", "30"]),

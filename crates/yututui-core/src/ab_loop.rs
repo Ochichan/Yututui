@@ -1,38 +1,27 @@
-//! Track-scoped A–B loop policy shared by the interactive and headless playback owners.
-//!
-//! Both owners drive mpv's `ab-loop-a` / `ab-loop-b` properties and project the active loop
-//! onto remote snapshots, so the transition rules, span bounds, and refusal reasons live here.
-
 use serde::{Deserialize, Serialize};
 
-/// Minimum distance between A and B points so a loop cannot degenerate into a tight seek storm.
+/// Minimum A-B span to avoid a tight seek loop.
 pub const AB_LOOP_MIN_SPAN_SECS: f64 = 0.5;
-/// Tolerance above B before activating an A–B loop also seeks back into `[a, b]`.
+/// Tolerance above B before activating a loop seeks back to A.
 const PAST_B_SEEK_EPSILON_SECS: f64 = 0.1;
-/// Minimum backward jump between consecutive `time-pos` ticks to treat as an automatic loop wrap.
+/// Minimum backward `time-pos` jump treated as an automatic mpv loop wrap.
 const LOOP_WRAP_BACKWARD_EPSILON_SECS: f64 = 0.25;
 
-/// User or remote intent targeting the current track's A–B loop.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AbLoopAction {
-    /// Advance `Off → PointA → Active → Off` using the current playhead position.
     Cycle,
-    /// Set point A to `seconds` (or the current playhead when `None`).
     SetA {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seconds: Option<f64>,
     },
-    /// Set point B to `seconds` (or the current playhead when `None`).
     SetB {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seconds: Option<f64>,
     },
-    /// Turn off the A–B loop (idempotent when already off).
     Clear,
 }
 
-/// Active A–B loop state for the currently loaded track.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum AbLoopState {
     #[default]
@@ -69,8 +58,6 @@ impl AbLoopState {
         }
     }
 
-    /// Wire-ready millisecond bounds (`None` when off). Rounded to whole milliseconds so
-    /// snapshots stay integer-typed and `Eq`.
     pub fn to_ms(self) -> Option<(u64, Option<u64>)> {
         match self {
             Self::Off => None,
@@ -79,7 +66,6 @@ impl AbLoopState {
         }
     }
 
-    /// Raw `(ab-loop-a, ab-loop-b)` seconds for mpv property writes (`None` means `"no"`).
     pub fn mpv_bounds(self) -> (Option<f64>, Option<f64>) {
         match self {
             Self::Off => (None, None),
@@ -88,10 +74,7 @@ impl AbLoopState {
         }
     }
 
-    /// Detect an automatic mpv A–B loop wrap between consecutive `time-pos` ticks.
-    ///
-    /// mpv jumps back from B to A without emitting a seek command through either owner, so both
-    /// owners use this predicate to bump `position_epoch` through their central helper.
+    /// Detects automatic mpv B->A wraps (which emit no seek command) so owners can bump `position_epoch`.
     pub fn is_loop_wrap(self, prev_pos: Option<f64>, next_pos: f64) -> bool {
         let Self::Active { a_secs, b_secs } = self else {
             return false;
@@ -106,9 +89,7 @@ impl AbLoopState {
             && prev - next_pos >= LOOP_WRAP_BACKWARD_EPSILON_SECS
     }
 
-    /// Admit `action` against the owner's playback facts. `Ok(None)` means a `Clear` while the
-    /// loop is already off: nothing to send. `Clear` never needs a loaded track, so owners can
-    /// always turn a stale loop off.
+    /// Returns `Ok(None)` for `Clear` when already off; `Clear` works even with no track loaded.
     pub fn plan(
         self,
         action: AbLoopAction,
@@ -130,7 +111,6 @@ impl AbLoopState {
             .map(Some)
     }
 
-    /// Compute the next loop state and whether the owner should also seek back to A.
     pub fn transition(
         self,
         action: AbLoopAction,
@@ -187,28 +167,20 @@ impl AbLoopState {
     }
 }
 
-/// Owner playback facts an A–B loop action is admitted against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AbLoopContext {
-    /// A current queue entry exists and its media is loaded into the player.
     pub track_loaded: bool,
-    /// The current entry is a live radio station, which has no stable timeline.
     pub live_radio: bool,
-    /// Last reported playhead (0.0 when unknown).
     pub position: f64,
     pub duration: Option<f64>,
 }
 
-/// Pure result of an accepted A–B loop action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AbLoopTransition {
     pub state: AbLoopState,
-    /// When activating an explicit loop whose end B is already behind the playhead, owners
-    /// seek to `a_secs` so playback enters the loop immediately.
     pub seek_to: Option<f64>,
 }
 
-/// Why an owner refused an A–B loop action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbLoopRefusal {
     NothingPlaying,
@@ -219,7 +191,6 @@ pub enum AbLoopRefusal {
 }
 
 impl AbLoopRefusal {
-    /// Stable `reason` string returned on remote errors.
     pub fn reason(self) -> &'static str {
         match self {
             Self::NothingPlaying => "nothing_playing",

@@ -1,5 +1,3 @@
-//! Runtime dispatch for search, assistant, streaming, scrobble, and transfer actors.
-
 use super::super::*;
 
 impl RuntimeHandles {

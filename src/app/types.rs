@@ -1,8 +1,3 @@
-//! Message, command, and view-state type definitions for the app reducer.
-//!
-//! These are re-exported from `crate::app` (`pub use types::*`) so existing `crate::app::Msg` /
-//! `crate::app::Cmd` / `crate::app::Mode` paths keep resolving for actors and views.
-
 use super::*;
 
 #[path = "types/library.rs"]
@@ -15,8 +10,7 @@ pub use scroll_surface::ScrollSurface;
 mod mouse_target;
 pub use mouse_target::{MouseButtonRegion, MouseTarget};
 
-/// Pending owner-mediated transfer commit. The candidate is intentionally not installed into
-/// live App state until this exact persistence generation is confirmed.
+/// Candidate is not installed into live playlists until this persistence generation confirms.
 pub struct TransferPlaylistCommit {
     pub(crate) request: crate::transfer::actor::LocalPlaylistRequest,
     pub(crate) owner_base_revision: u64,
@@ -29,15 +23,13 @@ pub(crate) enum TransferPlaylistCommitKind {
         patch: crate::transfer::local_playlist::LocalPlaylistPatch,
         outcome: crate::transfer::local_playlist::LocalPlaylistWriteOutcome,
     },
-    /// Reassert the latest live owner snapshot after a stale transfer candidate reached disk but
-    /// could no longer be safely rebased. The original error is replied only after exact restore.
+    /// Reasserts the live snapshot after a stale write; replies with `error` only after exact restore.
     RestoreThenFail {
         error: crate::transfer::local_playlist::LocalPlaylistStoreError,
         retry_attempt: u8,
     },
 }
 
-/// Opaque owner-lane result keeps internal persistence identities out of the public `Msg` shape.
 pub struct TransferPlaylistPersistence {
     pub(crate) commit: Box<TransferPlaylistCommit>,
     pub(crate) persistence: crate::persist::TargetFlushOutcome,
@@ -78,252 +70,146 @@ pub enum DownloadMsg {
     },
 }
 
-/// Blocking download-domain effects share one top-level command bucket.
 pub enum DownloadCmd {
-    /// Download a track to disk (best audio + tags + cover art).
     Start(Box<Song>),
-    /// Refresh the local downloads list from this folder.
     Scan(PathBuf),
-    /// Point the download actor at a new folder for future downloads.
     SetDir(PathBuf),
-    /// Delete confirmed files off the owner thread after runtime mutation admission.
     Delete { paths: Vec<PathBuf>, root: PathBuf },
 }
 
-/// Everything that can change the application state.
 pub enum Msg {
-    /// Inert. Runtime events with no standalone-TUI meaning (e.g. daemon-only
-    /// GUI-session answers) still need a total `RuntimeEvent → Msg` mapping.
     Noop,
     Key(KeyEvent),
-    /// A left-click at a terminal cell (1-based crossterm coords); may hit the seekbar.
-    /// `multi` is set when the multi-select modifier was held (Ctrl, or Cmd on macOS):
-    /// on a Library/Search list row that toggles the row in/out of the selection instead
-    /// of re-anchoring it; everywhere else the click behaves as plain. The input
-    /// translator never chains a modifier click into a double-click.
     MouseClick {
         col: u16,
         row: u16,
         multi: bool,
     },
-    /// A left double-click at a cell — plays a song row / queue entry (vs. single-click,
-    /// which selects). Falls back to single-click behavior off a list row.
     MouseDoubleClick {
         col: u16,
         row: u16,
     },
-    /// A right-click at a cell. Supported semantic rows resolve their configured safe mouse
-    /// action (the default opens the in-TUI context menu); ignored elsewhere.
     MouseRightClick {
         col: u16,
         row: u16,
     },
-    /// A right double-click at a cell, inferred by the input translator from two presses at
-    /// the same zoom-adjusted virtual cell within the double-click window.
     MouseRightDoubleClick {
         col: u16,
         row: u16,
     },
-    /// The pointer was dragged with the left button held — extends the queue window's
-    /// multi-select range. Ignored outside that window.
     MouseDrag {
         col: u16,
         row: u16,
     },
-    /// Unpressed pointer motion.
     MouseMove {
         col: u16,
         row: u16,
     },
-    /// The left mouse button was released. Used to end the current drag-selection
-    /// session so a later drag starts a fresh range instead of extending stale state.
     MouseLeftUp,
-    /// The mouse wheel was scrolled at a terminal cell. `up` means toward earlier items
-    /// for lists, and volume-up over the player volume cluster. With `ctrl` held the
-    /// wheel steps the text zoom instead (browser-style).
     MouseScroll {
         up: bool,
         col: u16,
         row: u16,
         ctrl: bool,
     },
-    /// The terminal was resized; ratatui auto-resizes on draw, we just redraw.
     Resize,
-    /// A real terminal resize with its zoom-adjusted logical grid. Unlike the test/internal
-    /// redraw hint above, this lets the reducer leave Mini synchronously before the next frame.
+    /// Zoom-adjusted logical grid; unlike `Resize`, lets the reducer leave Mini immediately.
     TerminalResize {
         width: u16,
         height: u16,
     },
-    /// Terminal focus changed (DECSET ?1004). `false` while the window is unfocused
-    /// (minimized / behind another window); the main loop then parks the ~30 fps animation
-    /// tick (see [`App::animation_active`]). Unsupported terminals never send this, so the
-    /// app stays at its `focused: true` default and behaves exactly as before.
     Focus(bool),
-    /// A termination signal asked us to shut down.
     Quit,
-    /// Startup-only: begin playing the restored last track (sent once at launch when the
-    /// "autoplay on launch" setting is on). A no-op otherwise.
     Autoplay,
-    /// The API actor finished startup authentication and selected its live mode.
     ApiModeResolved {
         mode: crate::api::ApiMode,
         had_cookie: bool,
     },
-    /// Periodic wake-up while transient status or lyric-sync OSD state is showing. Lets the
-    /// reducer expire the status after [`STATUS_TTL`] and collapse the OSD after three seconds.
     StatusTick,
-    /// Monotonic owner-lane wake for a due automatic personal-state synchronization.
     AutomaticSyncTick,
-    /// 100 ms synced-lyrics clock. The runtime arms it only while the full Player lyric panel is
-    /// visible and actively playing; the reducer redraws only when the stored active row changes.
     LyricsTick,
-    /// Animation frame tick (~30 fps), driven by the main loop **only** while
-    /// [`App::animation_active`] holds — i.e. on the player view, master on, a track playing,
-    /// and at least one effect enabled. Advances `anim_frame` and forces a redraw. When all
-    /// animation toggles are off the main loop never arms this, so it costs literally nothing.
     AnimTick,
-    /// A player/playback runtime message — mpv property changes (position, duration, pause,
-    /// volume, metadata, cache-time, codec, format), EOF, playback errors, and video-overlay
-    /// IPC events. See [`PlayerMsg`].
     Player(PlayerMsg),
-    /// 1 Hz tick while a radio recording is in progress; drives the max-duration force-split.
     RecordingTick,
-    /// 1 Hz tick while a sleep timer is armed (countdown, fade, fire).
     SleepTick,
-    /// A radio recorder disk job finished (a track was saved, or saving failed).
     Recorder(crate::recorder::job::RecorderEvent),
-    /// Search results, playlist-track fetches, and artist-page fetches.
     Search(SearchMsg),
-    /// A redacted settings result or bounded OpenSubsonic library result.
     Server(ServerEvent),
-    /// Local-data work completed: a download scan or portable personal-data export.
     Data(DataMsg),
-    /// Local Deck index load/scan result.
     Local(LocalMsg),
-    /// Synced lyrics for `video_id` (empty `lines` = none found).
     LyricsResult {
         video_id: String,
         lines: std::sync::Arc<[LyricLine]>,
     },
-    /// Decoded album art / thumbnail for `video_id` (`None` = none found / fetch failed).
     ArtworkResult {
         video_id: String,
         quality: Option<crate::config::AlbumArtQuality>,
         image: Option<DynamicImage>,
     },
-    /// Album-art protocol resize/encode finished off the UI thread.
     ArtworkResized(ResizeResponse),
-    /// Download actor progress and terminal results, including stable import-row correlation.
     Download(DownloadMsg),
-    /// Runtime completion of a confirmed, path-validated downloaded-file deletion batch.
     DownloadsDeleted {
         root: PathBuf,
         deleted: Vec<PathBuf>,
         failed: usize,
     },
-    /// A background persistence write failed and remains queued for retry.
     PersistFailed {
         store: crate::persist::StoreKind,
         error: String,
     },
     #[rustfmt::skip]
     PersonalStatePersisted { revision: u64, state_identity: String },
-    /// A streaming/autoplay pipeline message — a prefetched/resolved direct URL, related-track
-    /// candidates, the metadata-preflighted picks, a fallback failure, or the DJ Gem reranker's
-    /// chosen picks. See [`StreamingMsg`].
     Streaming(StreamingMsg),
-
-    // DJ Gem assistant: intents emitted by the DJ Gem actor, applied here by `update()`.
-    /// A DJ Gem assistant intent or off-path result — thinking, chat, errors, play/enqueue,
-    /// suggestions, autoplay, station-profile shaping, playlist mutations, the feedback-summary
-    /// station patch, and batch romanized titles. See [`AiMsg`].
     Ai(AiMsg),
-    /// A command from a one-shot or persistent remote client. Applied through the same reducer
-    /// path as a keypress (see [`App::apply_remote`]) so it is independent of the current input
-    /// mode. For v8 sessions, sending this reply directly enqueues it before the run loop's
-    /// same-turn publisher observation.
+    /// For v8 sessions, sending this reply enqueues it before the run loop's same-turn observation.
     Remote(
         crate::remote::proto::RemoteCommand,
         crate::remote::server::RemoteReply,
     ),
-    /// A command from the OS media session (media keys, Now Playing / SMTC / MPRIS
-    /// surfaces, Bluetooth AVRCP). Applied through the same reducer paths as a keypress
-    /// (see [`App::apply_media`]), so it is independent of the current input mode.
     Media(crate::media::MediaCommand),
-    /// The media-session artwork cache resolved a local file for a track. Stored on the
-    /// app so the next media snapshot carries it (the OS artwork then refreshes).
     MediaArtworkReady(crate::media::artwork::MediaArtworkReady),
-    /// Best-match tracks answering [`Cmd::ResolveTrack`] (possibly empty). Dropped
-    /// unless `seq` matches the overlay's pending resolve epoch.
     TrackResolved {
         seq: u64,
         result: Result<Vec<Song>, String>,
     },
-    /// An event from the scrobble actor: auth-flow progress or a service-health notice.
-    /// Scrobbling itself is fire-and-forget and never surfaces here.
     Scrobble(crate::scrobble::ScrobbleEvent),
-    /// Managed yt-dlp maintenance: download progress / installed / failed. Progress and
-    /// success are informational; a failure is an error only when no usable yt-dlp
-    /// exists at all (a failed background refresh of a working setup stays log-only).
     Tools(crate::tools::ToolsEvent),
-    /// The background app-update check finished: whether a newer YuTuTui! release exists,
-    /// how this build was installed, and whether this is the first sighting (toast gate).
     UpdateChecked(crate::update::UpdateStatus),
-    /// A [`Cmd::YtdlpSelfHeal`] update check finished. `updated` means a new binary was
-    /// installed (a retry is worth it); anything else falls through to the skip path.
     YtdlpHealResult {
         video_id: String,
         updated: bool,
     },
-    /// The prefetch resolver failed to resolve `video_id`. Only meaningful while a
-    /// self-heal retry is pending for that track (normal prefetch failures just mean
-    /// a slower skip later and stay log-only).
     ResolveFailed {
         video_id: String,
     },
-    /// An event from the transfer actor: Spotify auth, playlist listings, job progress.
     Transfer(crate::transfer::actor::TransferEvent),
     Atlas(crate::app::atlas::AtlasMsg),
 }
 
-/// Results from local-data workers that are applied on the owner lane.
 pub enum DataMsg {
-    /// Download folder scan completed.
     DownloadsScanned(crate::library::DownloadScan),
-    /// A portable personal-data export worker event.
     PersonalDataExport(PersonalDataExportMsg),
-    /// Targeted persistence confirmation for an owner-mediated transfer playlist patch.
     TransferPlaylistPersisted(Box<TransferPlaylistPersistence>),
-    /// Detached WebDAV preparation completed and is ready for the primary owner to revision-check
-    /// and atomically install.
     PersonalSyncPrepared(Box<PersonalSyncPrepared>),
-    /// Exact persistence-actor result for a detached WebDAV candidate or its local rebase.
     PersonalSyncPersisted(Box<PersonalSyncPersisted>),
     SyncActivationPersisted(Box<SyncActivationPersisted>),
     SyncUi(SyncUiEvent),
 }
 
-/// Events produced by the portable personal-data export worker.
 pub enum PersonalDataExportMsg {
-    /// The off-loop writer completed.
     Finished {
         result: Result<PathBuf, String>,
-        /// Kept on the owner-lane completion event so busy state is cleared before a remote
-        /// success/failure becomes observable and an immediate retry can arrive.
+        /// Kept on owner completion so busy state clears before a remote client can retry.
         reply: Option<crate::remote::RemoteReply>,
     },
 }
 
-/// Small owner-lane guard shared by Settings and authenticated remote exports.
 #[derive(Debug, Default)]
 pub(crate) struct PersonalDataExportState {
     pub(crate) in_progress: bool,
 }
 
-/// Owned source state for a personal-data export. This deliberately carries the original
-/// secret-bearing types only as far as the blocking worker; projection there produces the
-/// allowlisted [`crate::data_export::ExportSnapshot`] before anything is written.
+/// Projected to allowlisted `ExportSnapshot` on the blocking worker before any disk write.
 pub struct PersonalDataExportSources {
     pub(crate) personal_state: crate::personal_state::PersonalStateV2,
     pub(crate) personal_state_device_id: Option<crate::personal_state::DeviceId>,
@@ -334,22 +220,14 @@ pub struct PersonalDataExportSources {
     pub(crate) station: StationStore,
 }
 
-/// Per-track metadata fetches.
 pub enum FetchCmd {
-    /// Synced lyrics.
     Lyrics(crate::lyrics::LyricsRequest),
-    /// SponsorBlock non-music segments of a YouTube track.
     SponsorBlock(crate::sponsorblock::SponsorBlockRequest),
 }
 
-/// Local-data effects dispatched by the runtime.
 pub enum DataCmd {
-    /// Refresh the local downloads list from this folder.
     ScanDownloads(PathBuf),
-    /// Run one portable personal-data export.
     PersonalDataExport(PersonalDataExportCmd),
-    /// Prepare a manual encrypted sync on a blocking worker. Only the owner-lane completion may
-    /// install the detached candidate.
     PersonalSync {
         action: PersonalSyncAction,
         attempt: u8,
@@ -360,10 +238,7 @@ pub enum DataCmd {
     SyncUi(SyncUiCommand),
 }
 
-/// Effects in the portable personal-data export domain.
 pub enum PersonalDataExportCmd {
-    /// Project owned source state and write its sanitized snapshot off the UI loop. A remote
-    /// reply channel is carried only for `ytt data export`; the in-TUI button uses `None`.
     Export {
         directory: PathBuf,
         schema: u32,
@@ -372,104 +247,67 @@ pub enum PersonalDataExportCmd {
     },
 }
 
-/// Side effects the reducer asks the run loop to perform.
 pub enum Cmd {
-    /// Admission-sensitive player work. Intents commit projected UI state only after the
-    /// runtime accepts the whole command batch; transport recovery carries its ordered restore
-    /// batch through the same bounded admission path.
+    /// Intents commit projected UI state only after the runtime admits the whole batch.
     PlayerControl(PlayerControl),
-    /// Off-loop disk work for the radio recorder (copy/tag a saved track, delete a temp,
-    /// wipe the temp dir). Run via `spawn_blocking`; a `Save` reports back as `Msg::Recorder`.
     Recorder(crate::recorder::job::RecorderJob),
-    /// Connect the IPC client for a freshly spawned video-overlay mpv.
     VideoConnect {
         ipc_path: String,
         generation: u64,
         bindings: Vec<crate::player::video::VideoKeyBinding>,
     },
-    /// `loadfile <url> replace` into the live overlay window (auto-continue).
     VideoLoad(String),
-    /// Toggle the external video overlay's own pause state.
     VideoTogglePause,
-    /// Toggle the external video overlay's fullscreen state.
     VideoToggleFullscreen,
-    /// Toggle the external video overlay's mute state.
     VideoToggleMute,
-    /// Mark a newer release tag as accepted by the reducer and queued for notification.
     UpdateSeen {
         tag: String,
     },
-    /// Search queries and remote search-row fetches.
     Search(SearchCmd),
-    /// Test, commit, refresh, or remove the one configured music-server profile.
     MusicServer(MusicServerCommand),
-    /// OpenSubsonic library fetches and explicit playlist preview/apply requests.
     ServerLibrary(ServerLibraryCommand),
-    /// Persist a store to disk (or clear one) via the debounced persistence actor. The
-    /// [`PersistCmd`] payload selects which store; for the marker variants the runtime clones
-    /// the live snapshot from `App` at dispatch time (`Config` carries its own owned snapshot).
     Persist(PersistCmd),
-    /// Local-data work, including portable personal-data exports.
     Data(DataCmd),
-    /// Download actor and blocking download-store/file operations.
     Download(DownloadCmd),
-    /// Load or rebuild the Local Deck index off the UI thread.
     Local(LocalCmd),
-    /// Per-track metadata fetches served by leaf actors.
     Fetch(FetchCmd),
-    /// Fetch + decode album art for a track (only when album art is enabled).
     FetchArtwork {
         video_id: String,
         source: ArtSource,
     },
-    /// Prefetch a track's direct stream URL for instant skip.
     Resolve {
         video_id: String,
         watch_url: String,
     },
-    /// Resolve the current self-healing track after yt-dlp was updated. Unlike ordinary
-    /// prefetch, an identical request already in flight must not satisfy this command.
+    /// Must start a fresh resolve; an identical in-flight prefetch must not satisfy it.
     ResolveForSelfHeal {
         video_id: String,
         watch_url: String,
     },
-    /// Playback self-heal: run a yt-dlp update check now (extraction-shaped failure on
-    /// `video_id`). Answered by [`Msg::YtdlpHealResult`]; carries the tools config so
-    /// the runtime needs no config plumbing of its own.
     YtdlpSelfHeal {
         video_id: String,
         tools: crate::config::ToolsConfig,
     },
-    /// Fire a desktop notification (radio-recording saved). Handled in the main loop where the
-    /// terminal is owned: emits an OSC 9/777 escape when the terminal supports it, else a native
-    /// `notify-rust` toast off-thread. Best-effort; the in-app status toast is the final fallback.
     DesktopNotify {
         title: String,
         body: String,
     },
-    /// Off-path: ask the assistant to distill a recent-feedback digest into artists to avoid /
-    /// re-allow for the active station. The result returns as [`AiMsg::StationPatch`].
     SummarizeFeedback {
         digest: String,
     },
-    /// Ask Gemini to upgrade local CJK title/artist romanization for a visible batch.
     RomanizeTitles {
         request_id: u64,
         items: Vec<RomanizeItem>,
     },
-    /// Ask the DJ Gem assistant to handle a prompt, given a read-only state snapshot.
     AskAi {
         prompt: String,
         context: Box<AiContext>,
     },
-    /// Resolve free-text artist/title to real YouTube tracks (favorites need a
-    /// `video_id`), off the Search screen. Answers as [`Msg::TrackResolved`].
     ResolveTrack {
         seq: u64,
         query: String,
         config: SearchConfig,
     },
-    /// Ask the anonymous API/search actor for related tracks to keep streaming going without DJ Gem.
     StreamingFallback {
         request_id: u64,
         seed: String,
@@ -478,8 +316,6 @@ pub enum Cmd {
         mode: StreamingMode,
         config: SearchConfig,
     },
-    /// Ask the API actor to run a final metadata preflight on streaming picks before enqueueing.
-    /// Only risky candidates trigger full yt-dlp extraction; clean picks pass through.
     StreamingPreflight {
         request_id: u64,
         seed_video_id: String,
@@ -488,66 +324,41 @@ pub enum Cmd {
         mode: StreamingMode,
         config: streaming::StreamingConfig,
     },
-    /// Hand a local candidate shortlist to the DJ Gem actor to rerank (ids only). The result
-    /// returns as [`StreamingMsg::AiPicks`]; failure degrades to the stashed local pick.
     AiRerank {
         request_id: u64,
         seed_video_id: String,
         prompt: String,
     },
-    /// Switch the running DJ Gem actor's model (settings save). No effect without a key.
     SetAiModel(GeminiModel),
-    /// (Re)build the DJ Gem actor with a new key + model (settings save, key changed). A
-    /// `None` key tears the assistant down; a valid key brings it up live — so a key
-    /// entered at runtime takes effect immediately, with no relaunch.
     ReloadAi {
         key: Option<String>,
         model: GeminiModel,
         assistant_enabled: bool,
     },
-    /// Last.fm owner controls (browser auth and live settings reconfiguration).
     Scrobble(ScrobbleCmd),
-    /// A command for the transfer actor (Spotify auth / playlist listing / jobs).
     Transfer(crate::transfer::actor::TransferCmd),
     Atlas(crate::atlas::fetch::AtlasCmd),
 }
 
-/// Scrobble-owner controls share one top-level effect bucket so authentication and live
-/// reconfiguration cannot grow the already-broad [`Cmd`] surface independently.
 pub enum ScrobbleCmd {
     AuthStart,
     Reconfigure(Box<crate::scrobble::ScrobbleSettings>),
 }
 
-/// Which persisted store a [`Cmd::Persist`] targets. The marker variants carry no data — the
-/// runtime clones the live snapshot from `App` at dispatch time — while `Config` carries its
-/// own owned snapshot (settings save) and `ClearRomanizedTitles` deletes rather than saves.
 pub enum PersistCmd {
-    /// Persist the library (song favorites/history and radio stations) to disk.
     Library,
-    /// Persist the downloads manifest (completed downloads' YouTube identity) to disk.
     Downloads,
-    /// Persist the per-track preference signals (plays/skips/dislikes) to disk.
     Signals,
-    /// Persist the Latin-script title display cache to disk.
     RomanizedTitles,
-    /// Delete the persisted Latin-script title display cache from disk.
     ClearRomanizedTitles,
-    /// Persist the given config to disk (settings screen, on save).
     Config(Box<Config>),
-    /// Persist the local playlists to disk (after a DJ Gem playlist mutation).
     Playlists,
-    /// Persist the active natural-language station profile to disk (after vibe-shaped streaming).
     StationProfile,
-    /// Persist one transfer candidate under an exact target generation. Live playlists stay
-    /// unchanged until the completion returns to the reducer.
     TransferPlaylistCommit(Box<TransferPlaylistCommit>),
-    /// Install one WebDAV candidate through the PersonalState persistence ordering lane.
     PersonalSyncCommit(Box<PersonalSyncCommit>),
     SyncActivationCommit(Box<SyncActivationCommit>),
 }
 
-/// Blocking Local Deck work requested by the reducer.
 #[derive(Debug, Clone)]
 pub enum LocalCmd {
     LoadIndex {
@@ -568,7 +379,6 @@ pub enum LocalCmd {
         op_id: u64,
         session_id: String,
     },
-    /// Rebuild the immutable Local Find corpus after either owned source generation changes.
     BuildFindCorpus {
         generation: u64,
         tracks: Vec<crate::local::LocalTrack>,
@@ -576,7 +386,6 @@ pub enum LocalCmd {
         revision: crate::local::find::LocalFindCorpusRevision,
         options: crate::local::find::LocalFindCorpusOptions,
     },
-    /// Evaluate one parsed query against a shared immutable corpus off the UI thread.
     EvaluateFind {
         request_id: u64,
         generation: u64,
@@ -585,11 +394,9 @@ pub enum LocalCmd {
         scope: crate::local::find::LocalFindScope,
         sort: crate::local::find::LocalFindSort,
     },
-    /// Retire any in-flight Local Find evaluation after a blank or invalid live edit.
     CancelFindEvaluations,
 }
 
-/// Local Deck worker results.
 #[derive(Debug, Clone)]
 pub enum LocalMsg {
     IndexLoaded {
@@ -638,7 +445,6 @@ pub enum ImportReviewAction {
     Skip,
 }
 
-/// A button or blocker on the interactive Beginner Mode coach card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingAction {
     Noop,
@@ -647,13 +453,9 @@ pub enum OnboardingAction {
     Skip,
     ConfirmSkip,
     CancelSkip,
-    /// Commit a UI language from the tour's Language step (one button per language).
     ChooseLanguage(crate::i18n::Language),
 }
 
-/// Exact Local Find view rendered into a pointer hit map. A result snapshot and its drill-down
-/// share the same query generation, so the drill owner is part of the identity rather than only
-/// relying on a numeric generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalFindPointerView {
     Launchpad,
@@ -662,20 +464,15 @@ pub enum LocalFindPointerView {
     Drill(crate::local::find::LocalFindHitId),
 }
 
-/// Identity stamped onto Local Find targets whose meaning depends on the rendered row set.
-/// Both generations are required: a corpus rebuild can retain the query request, while a query
-/// edit can retain the corpus.
+/// Both generations and `rows_len` are required because corpus, query, and drill lengths vary independently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindPointerStamp {
     pub corpus_generation: u64,
     pub result_generation: u64,
     pub view: LocalFindPointerView,
-    /// Recovery rows and refreshed drills can change length without changing their broad view
-    /// kind; include the exact rendered geometry so an old scrollbar drag cannot target it.
     pub rows_len: usize,
 }
 
-/// Who authored a line in the DJ Gem chat transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiRole {
     User,
@@ -683,13 +480,11 @@ pub enum AiRole {
     Error,
 }
 
-/// One line in the DJ Gem chat transcript.
 pub struct AiMessage {
     pub role: AiRole,
     pub text: String,
 }
 
-/// Within the DJ Gem screen, whether the input box or the suggestions list has focus.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum AiFocus {
     #[default]
@@ -697,7 +492,6 @@ pub enum AiFocus {
     Suggestions,
 }
 
-/// A live radio stream's current ICY/metadata title, as exposed by mpv.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamNowPlaying {
     pub title: Option<String>,
@@ -715,41 +509,24 @@ impl StreamNowPlaying {
     }
 }
 
-/// A streaming rerank handed to the DJ Gem actor, kept until its `StreamingMsg::AiPicks` returns. The
-/// `shortlist` is the exact set the model was shown — every returned id is validated against
-/// it (so a hallucinated id is dropped) — and `local_pick` is the guaranteed fallback ordering
-/// the engine produced, used to top up any slots the DJ Gem left empty.
+/// `shortlist` validates returned ids against hallucination; `local_pick` fills missing slots.
 pub struct PendingRerank {
     pub(crate) request_id: u64,
     pub(crate) seed_video_id: String,
     pub(crate) mode: StreamingMode,
     pub(crate) shortlist: Vec<Song>,
     pub(crate) local_pick: Vec<Song>,
-    /// Maps each pack `cid` shown to the model back to its track's video id, so the DJ Gem's chosen
-    /// cids can be resolved to playable tracks before validation.
     pub(crate) cid_map: Vec<crate::streaming::PackedCand>,
-    /// Cache key for this rerank (hash of seed artist / mode / recent ids / candidate set), so the
-    /// resolved ordering can be stored on return and replayed for a rapid identical refill.
     pub(crate) cache_key: u64,
 }
 
-/// One ordered listening-session outcome (newest pushed to the back of
-/// [`crate::app::StreamingRuntime::session_events`]). Feeds the DJ Gem reranker's *recovery context* — a
-/// skip → widen and avoid the skipped artist, a like → stay close — so the model reacts to the
-/// arc of the session, not just the aggregate per-track signals the engine already folds in.
 #[derive(Debug, Clone)]
 pub struct SessionEvent {
-    /// Normalized artist key (the recovery context keys off the artist, not the track id — the
-    /// engine already excludes the just-played track via history/cooldown).
     pub(crate) artist_key: String,
     pub(crate) outcome: Outcome,
-    /// Fraction of the track that played, [0,1] (meaningful for plays/skips; ~current position
-    /// for likes/dislikes).
     pub(crate) completion: f32,
 }
 
-/// The kind of a [`SessionEvent`]. `QuickSkip` is a skip below [`crate::signals::STRONG_SKIP_FRAC`]
-/// (bailed almost immediately) — a stronger "wrong direction" signal than an ordinary `Skip`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     FullPlay,
@@ -759,7 +536,6 @@ pub(crate) enum Outcome {
     Dislike,
 }
 
-/// Per-track download state, for the UI indicator.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DownloadState {
     Running(u8),
@@ -767,7 +543,6 @@ pub enum DownloadState {
     Failed,
 }
 
-/// Which screen is active.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Mode {
     Player,
@@ -775,12 +550,9 @@ pub enum Mode {
     Library,
     Settings,
     Ai,
-    /// The artist detail screen (top songs + albums/singles). Reached only from a
-    /// Search artist row — it has no nav tab; Back returns to Search.
     Artist,
 }
 
-/// Contextual owner of the shared top-level Search/Find navigation slot.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ActiveSearchSurface {
     Normal,
@@ -788,13 +560,11 @@ pub enum ActiveSearchSurface {
     Local,
 }
 
-/// Synced lyrics for one track (held while it's the current track).
 pub struct TrackLyrics {
     pub video_id: Arc<str>,
     pub lines: std::sync::Arc<[LyricLine]>,
 }
 
-/// Pending confirmation for entering or leaving the dedicated Radio UI mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadioModeConfirm {
     Enter,
@@ -854,19 +624,14 @@ impl RadioModeConfirm {
     }
 }
 
-/// Pending confirmation for entering or leaving the Library-owned Local Deck shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalModeConfirm {
     Enter,
     Exit,
 }
 
-/// Single-use handoff for the sole intentional online transition from Local Deck: a manually
-/// confirmed Import Sessions candidate search. The normal Search state is not touched until the
-/// dedicated-mode exit has committed and this stable origin has been revalidated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalImportSearchContinuation {
-    /// Local-exit confirmation that explicitly authorized this one online search.
     pub confirmation_token: u64,
     pub query: String,
     pub session_id: String,
@@ -924,7 +689,6 @@ impl LocalModeConfirm {
     }
 }
 
-/// Pending confirmation before moving an import session's inbox files into the local library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalOrganizeConfirm {
     pub session_id: String,
@@ -987,7 +751,6 @@ impl LocalOrganizeConfirm {
     }
 }
 
-/// Pending confirmation before marking every safely reviewable candidate Ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalImportAcceptAllConfirm {
     pub session_id: String,
@@ -1058,7 +821,6 @@ impl LocalImportAcceptAllConfirm {
     }
 }
 
-/// The primary section visible in the Local Deck shell.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSection {
     #[default]
@@ -1114,7 +876,6 @@ impl LocalSection {
     }
 }
 
-/// Focused pane inside the Local Deck shell.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum LocalPane {
     Sidebar,
@@ -1132,51 +893,28 @@ pub enum LocalDrill {
     ImportSession(String),
 }
 
-/// What the "what's playing" (지듣노) card is showing — populated synchronously from the
-/// live radio stream's own ICY metadata, no identification call. The name fields are
-/// (untrusted) stream text — never recall — and stay untrusted data wherever they flow
-/// (overlay, DJ Gem seed, search query).
+/// Stream ICY fields are untrusted external text and must remain data-only downstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NowPlayingOverlayState {
-    /// The stream is exposing a usable title (sanitized). `artist` is present only when
-    /// the raw ICY title split cleanly into artist + title; otherwise `title` carries the
-    /// whole cleaned string.
     Playing {
         artist: Option<String>,
         title: String,
     },
-    /// The title looks like an advertisement, jingle, or station id — station content,
-    /// not a song (a light local heuristic, no AI).
     StationContent,
-    /// No usable stream title right now: the station exposes none, or (right after tuning
-    /// in) mpv hasn't surfaced the first ICY tick yet.
     NoMetadata,
 }
 
-/// The "what's playing" (지듣노) overlay: a compact card over the player showing the
-/// current radio song straight from the stream's ICY metadata, with favorite / ask-DJ Gem
-/// actions. `None` on [`crate::app::App`] = closed. Snapshots the station + sanitized
-/// title it was opened for, so the favorite action stays pinned to that moment even if the
-/// stream moves on underneath.
 #[derive(Debug, Clone)]
 pub struct NowPlayingOverlay {
-    /// The station `Song::video_id`, keying the favorite-resolution cache.
     pub station_id: String,
     pub station_label: String,
-    /// The sanitized ICY title this overlay is about.
     pub raw_title: String,
     pub state: NowPlayingOverlayState,
-    /// The YouTube track the favorite action resolved to (attached after the first
-    /// search so a repeat favorite / re-open never re-searches).
     pub resolved: Option<Song>,
-    /// A favorite resolve is in flight (debounces the button).
     pub resolving: bool,
-    /// Resolve epoch — a reply must match [`crate::app::App`]'s live counter via this
-    /// snapshot or it's stale (overlay closed / title changed).
     pub resolve_seq: u64,
 }
 
-/// Within the search screen, whether the query box or the results list has focus.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum SearchFocus {
     #[default]
@@ -1184,7 +922,6 @@ pub enum SearchFocus {
     Results,
 }
 
-/// Which list of the artist detail screen holds the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArtistSection {
     #[default]
@@ -1192,8 +929,6 @@ pub enum ArtistSection {
     Albums,
 }
 
-/// The artist detail screen's state ([`Mode::Artist`]), filled by [`SearchMsg::ArtistPage`]
-/// and dropped when the screen closes.
 pub struct ArtistPageState {
     pub page: crate::api::ArtistPage,
     pub section: ArtistSection,
@@ -1205,7 +940,6 @@ pub struct ArtistPageState {
 
 impl ArtistPageState {
     pub fn new(page: crate::api::ArtistPage) -> Self {
-        // Land the cursor on whichever section actually has rows.
         let section = if page.songs.is_empty() && !page.albums.is_empty() {
             ArtistSection::Albums
         } else {
@@ -1221,7 +955,6 @@ impl ArtistPageState {
         }
     }
 
-    /// The rows of the focused section.
     pub fn section_rows(&self) -> &[Song] {
         match self.section {
             ArtistSection::Songs => &self.page.songs,
@@ -1229,7 +962,6 @@ impl ArtistPageState {
         }
     }
 
-    /// The focused section's cursor index (clamped to its rows).
     pub fn section_selected(&self) -> usize {
         let (sel, len) = match self.section {
             ArtistSection::Songs => (self.songs_selected, self.page.songs.len()),
@@ -1239,8 +971,6 @@ impl ArtistPageState {
     }
 }
 
-/// What the search box looks for: tracks (default), public YouTube playlists, or
-/// YouTube Music artists. Session-scoped; cycled with [`Action::ToggleSearchKind`].
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum SearchKind {
     #[default]
@@ -1249,9 +979,6 @@ pub enum SearchKind {
     Artists,
 }
 
-/// The semantic kind of the transient `status` line, controlling its color in the player
-/// view. Defaults to `Error` (red) so the existing `self.status.text = …` sites keep their styling;
-/// only positive confirmations opt into `Info` (green).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatusKind {
     #[default]

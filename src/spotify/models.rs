@@ -1,14 +1,5 @@
-//! Spotify response models: raw serde shapes plus the simplified app-facing types.
-//! Playlist items are decoded tolerantly — entries can be episodes, local files, or
-//! `null` (removed tracks); those become `None` and the caller counts them as skipped.
-//!
-//! March 2026 API migration: playlist contents moved to `/playlists/{id}/items` and the
-//! field names changed (`tracks` → `items`, wrapper `track` → `item`). The raw shapes
-//! here accept BOTH generations — `/me/tracks` and `/search` still use the old names.
-
 use serde::Deserialize;
 
-/// Spotify's standard offset envelope.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Paging<T> {
     #[serde(default = "Vec::new")]
@@ -17,9 +8,6 @@ pub struct Paging<T> {
     pub next: Option<String>,
     #[serde(default)]
     pub total: u32,
-    /// Spotify's offset envelopes include these on every page. Keeping them lets the
-    /// client reject a repeated/overlapping continuation before duplicate rows grow the
-    /// transfer input indefinitely.
     #[serde(default)]
     pub offset: u32,
     #[serde(default)]
@@ -46,26 +34,22 @@ impl SpotifyUser {
 pub struct SpotifyPlaylist {
     pub id: String,
     pub name: String,
-    /// Human-readable owner label retained for existing list output.
     pub owner: String,
-    /// Stable owner identifier used for authorization-sensitive operations.
     pub owner_id: Option<String>,
     pub total: u32,
     pub collaborative: bool,
-    /// Snapshot returned by Spotify for optimistic concurrency checks.
     pub snapshot_id: Option<String>,
 }
 
+/// Playlists return `items`; `/me/tracks` and older responses return `tracks`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawPlaylist {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub owner: Option<RawOwner>,
-    /// Pre-migration name for the contents ref (`{total}`); `null` on new responses.
     #[serde(default)]
     pub tracks: Option<RawPlaylistTracksRef>,
-    /// Post-March-2026 name for the same ref.
     #[serde(default)]
     pub items: Option<RawPlaylistTracksRef>,
     #[serde(default)]
@@ -118,7 +102,6 @@ impl From<RawPlaylist> for SpotifyPlaylist {
     }
 }
 
-/// One Spotify album artwork image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpotifyImage {
     pub url: String,
@@ -126,7 +109,6 @@ pub struct SpotifyImage {
     pub height: Option<u32>,
 }
 
-/// A playable Spotify catalog track, simplified to what matching/export needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpotifyTrack {
     pub id: Option<String>,
@@ -171,8 +153,7 @@ impl SpotifyTrack {
     }
 }
 
-/// Playlist / liked-songs item wrapper (the payload can be null; episodes have other
-/// types). Playlists use `item` since March 2026; `/me/tracks` still says `track`.
+/// Playlists wrap rows under `item` (with wrapper-level `is_local`); `/me/tracks` uses `track`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawTrackItem {
     #[serde(default)]
@@ -181,16 +162,10 @@ pub struct RawTrackItem {
     pub item: Option<serde_json::Value>,
     #[serde(default)]
     pub added_at: Option<String>,
-    /// Wrapper-level local-file flag (post-migration playlists carry it here too).
     #[serde(default)]
     pub is_local: Option<bool>,
 }
 
-/// One destination playlist row, without discarding unsupported Spotify item types.
-///
-/// Exact-mirror previews need the row count and order even when the row is an episode,
-/// local file, unknown future type, or a removed/null item. `uri` and `kind` therefore
-/// remain optional instead of filtering the row out as [`simplify`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpotifyPlaylistItemRef {
     pub uri: Option<String>,
@@ -217,8 +192,6 @@ pub fn playlist_item_ref(item: &RawTrackItem) -> SpotifyPlaylistItemRef {
     }
 }
 
-/// Decode one item's track object. `None` = episode / local file / removed → the
-/// caller records it as skipped rather than failing the page.
 pub fn simplify(item: &RawTrackItem) -> Option<SpotifyTrack> {
     if item.is_local == Some(true) {
         return None;
@@ -465,7 +438,6 @@ mod tests {
         assert_eq!(t.added_at.as_deref(), Some("2026-07-01T12:00:00Z"));
         assert_eq!(t.is_playable, Some(true));
 
-        // Post-March-2026 playlist shape: wrapper `item` + wrapper-level `is_local`.
         let migrated: RawTrackItem = serde_json::from_value(serde_json::json!({
             "is_local": false,
             "item": {
@@ -483,21 +455,18 @@ mod tests {
         .unwrap();
         assert!(simplify(&local_wrapper).is_none());
 
-        // Episode → skipped.
         let episode: RawTrackItem = serde_json::from_value(serde_json::json!({
             "track": {"type": "episode", "uri": "spotify:episode:x", "name": "podcast"}
         }))
         .unwrap();
         assert!(simplify(&episode).is_none());
 
-        // Local file → skipped.
         let local: RawTrackItem = serde_json::from_value(serde_json::json!({
             "track": {"type": "track", "uri": "spotify:local:x", "name": "rip", "is_local": true}
         }))
         .unwrap();
         assert!(simplify(&local).is_none());
 
-        // Removed/null track → skipped.
         let null: RawTrackItem =
             serde_json::from_value(serde_json::json!({"track": null})).unwrap();
         assert!(simplify(&null).is_none());

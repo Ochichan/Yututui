@@ -1,9 +1,5 @@
-//! macOS-only removal and verification of inherited extended ACL entries.
-//!
-//! `fchmod(0600)` controls BSD mode bits but does not remove NFSv4-style ACEs inherited from a
-//! parent directory. Personal exports therefore install an empty `ACL_TYPE_EXTENDED` ACL through
-//! the already-open file descriptor and read it back before any private data is written. A file
-//! system that cannot perform or verify these operations is rejected fail-closed.
+//! `fchmod(0600)` does not strip inherited NFSv4 ACEs on macOS; install and verify an empty
+//! `ACL_TYPE_EXTENDED` ACL on the open fd.
 
 #![cfg(target_os = "macos")]
 
@@ -17,7 +13,7 @@ use std::ptr::null_mut;
 type Acl = *mut c_void;
 type AclEntry = *mut c_void;
 
-// From <sys/acl.h>; macOS supports ACL_TYPE_EXTENDED rather than POSIX access/default ACLs.
+// <sys/acl.h>: macOS uses ACL_TYPE_EXTENDED rather than POSIX access/default ACLs.
 const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
 const ACL_FIRST_ENTRY: c_int = 0;
 const ACL_NEXT_ENTRY: c_int = -1;
@@ -56,11 +52,7 @@ pub(super) fn clear_and_verify_acl(file: &File) -> io::Result<()> {
     verify_empty_acl(fd, "export file retained inherited ACL entries")
 }
 
-/// Reject a directory ACL that grants create/delete/re-permission rights.
-///
-/// Deny entries and read/search-only allow entries are safe for path integrity. In particular,
-/// standard macOS home directories commonly carry `everyone deny delete`; rejecting all extended
-/// ACLs would make the normal Downloads path unusable.
+/// Deny entries and read/search allows are permitted (macOS home dirs carry `everyone deny delete`).
 pub(super) fn verify_destination_directory(path: &Path) -> io::Result<()> {
     let directory = File::open(path)?;
     if !directory.metadata()?.is_dir() {
@@ -145,9 +137,7 @@ fn verify_empty_acl(fd: RawFd, nonempty_message: &'static str) -> io::Result<()>
     if acl.is_null() {
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::NotFound {
-            // macOS removes the extended-ACL object entirely when an empty ACL is installed, so
-            // acl_get_fd_np reports ENOENT. The descriptor is still live, making this unambiguous:
-            // the file exists but has no extended ACL to return.
+            // macOS removes the extended-ACL object on empty ACL install; ENOENT on a live fd means empty.
             return Ok(());
         }
         return Err(with_context(error, "could not read back the export ACL"));

@@ -1,9 +1,3 @@
-//! The About card: a small, centered overlay showing the app icon, a one-line description,
-//! the MIT license, and a clickable link to the GitHub repo. Opened by clicking the `YuTuTui!`
-//! brand in the nav bar or pressing F1 ([`crate::keymap::Action::ToggleAbout`]); dismissed by
-//! Esc / F1 / any click that isn't the link. Laid out like the `?` cheat-sheet and styled with
-//! the same theme roles so it matches whatever preset/overrides are active.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier};
@@ -20,29 +14,20 @@ use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons::{self, Seg};
 
-/// The project's public home. Shown as a link in the card and opened in the browser on click.
 pub const GITHUB_URL: &str = "https://github.com/Ochichan/Yututui";
-/// The link text rendered in the card (the `https://` prefix is dropped to keep it compact).
 const GITHUB_LABEL: &str = "github.com/Ochichan/Yututui";
 
-/// The app icon, embedded at compile time so the card renders it no matter where (or how) the
-/// binary is launched — there's no assets dir to find at runtime.
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/yututui-about.png");
 
-/// How many rows the icon band gets at the top of the card.
 const ICON_ROWS: u16 = 12;
 const NORMAL_TEXT_ROWS: u16 = 13;
 const UPDATE_TEXT_ROWS: u16 = 17;
-/// Card width. The widest line (the close hint, 44 cells) keeps ~10 cells of side air.
 const CARD_WIDTH: u16 = 66;
-/// Display width of the key column in the info block (`Command` / `라이선스` …).
 const KEY_COL: usize = 9;
-/// The About icon is foreground UI, unlike album art, which is deliberately pushed behind text.
+/// Foreground Kitty z-index (0); album art uses a negative z-index behind text.
 const ABOUT_ICON_KITTY_Z_INDEX: i32 = 0;
 
-/// Render the About card as a centered popup over `area`.
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
-    // Grow the card by the update block's four rows only when there's an update to show.
     let height = if update_available(app) { 31 } else { 27 };
     let popup = centered_fixed(area, CARD_WIDTH, height);
     crate::ui::render_modal_background(frame, app, popup);
@@ -58,9 +43,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let icon_rows = about_icon_rows(inner.height, update_available(app));
     let rows = Layout::vertical([Constraint::Length(icon_rows), Constraint::Min(0)]).split(inner);
     let icon = draw_icon(frame, app, rows[0]);
-    // Sparkles twinkle on the blank cells around the icon while the About animation is on
-    // (never inside the icon's own rect — a native-graphics icon leaves its text cells
-    // blank, so the empty-cell check alone can't protect it).
     crate::ui::anim::about_sparkles(frame, app, rows[0], icon);
     draw_text(frame, app, rows[1]);
     crate::ui::seal_popup_background(frame, app, popup);
@@ -76,12 +58,7 @@ fn about_icon_rows(inner_height: u16, update_available: bool) -> u16 {
     inner_height.saturating_sub(text_rows).clamp(1, ICON_ROWS)
 }
 
-/// Draw the embedded icon centered in `band`, building (and caching) its protocol on first use.
-/// Returns the rect the icon occupies so the sparkle overlay can keep clear of it.
 fn draw_icon(frame: &mut Frame, app: &App, band: Rect) -> Rect {
-    // Terminal cells are about half as wide as they are tall, so a square icon wants roughly
-    // twice the columns of rows. `Resize::Fit` keeps the icon's aspect inside whatever rect we
-    // hand it, so this only has to be in the right ballpark.
     let h = band.height.clamp(1, ICON_ROWS);
     let w = (h * 2).min(band.width);
     let rect = Rect {
@@ -90,7 +67,6 @@ fn draw_icon(frame: &mut Frame, app: &App, band: Rect) -> Rect {
         width: w,
         height: h,
     };
-    // Retro mode: ASCII-art the icon instead of building an image protocol (see `draw_art`).
     if app.retro_mode() {
         crate::ui::ascii_art::render_png(
             frame,
@@ -114,11 +90,6 @@ fn draw_icon(frame: &mut Frame, app: &App, band: Rect) -> Rect {
     rect
 }
 
-/// Decode the embedded PNG and build its render protocol once, caching it on the app.
-///
-/// Use the detected native image protocol when available so the embedded PNG keeps pixel-level
-/// detail inside the popup. Half-block fallback is still composited against the popup background
-/// so transparent corners repaint cleanly on text-only terminals.
 fn ensure_icon(app: &App) {
     let bg = crate::ui::popup_bg(app);
     let target_protocol = about_icon_protocol(app);
@@ -163,10 +134,7 @@ fn ensure_icon(app: &App) {
 }
 
 fn about_icon_protocol(app: &App) -> Option<ProtocolType> {
-    // While text zoom is active the pixel protocols can't render on the scaled virtual
-    // grid (their placeholder cells would stripe); `None` selects the halfblock icon,
-    // which is text and scales with the rest of the popup. The cache key includes the
-    // protocol, so toggling zoom rebuilds the icon automatically.
+    // Force halfblock icon under text zoom because pixel-protocol placeholders stripe on scaled grids.
     if app.zoom.scale() > 1 {
         return None;
     }
@@ -235,8 +203,6 @@ fn indexed_to_rgb(i: u8) -> (u8, u8, u8) {
     }
 }
 
-/// Draw the name, description, info rows, the clickable GitHub link, and the close hint.
-/// Whether the About card should show the "update available" notice.
 fn update_available(app: &App) -> bool {
     app.overlays
         .update_status
@@ -244,15 +210,11 @@ fn update_available(app: &App) -> bool {
         .is_some_and(|s| s.available)
 }
 
-/// Push a constraint and return its row index, so every row below is addressed by a
-/// recorded name instead of a magic number that shifts with the update block.
 fn push_row(constraints: &mut Vec<Constraint>, c: Constraint) -> usize {
     constraints.push(c);
     constraints.len() - 1
 }
 
-/// The shared left pad that centers the key/value block (info rows + GitHub row) as a whole,
-/// measured over the actual values so Korean keys and future edits stay centered.
 fn kv_left_pad(inner_w: u16) -> usize {
     let widest = [
         "ytt",
@@ -271,30 +233,27 @@ fn kv_left_pad(inner_w: u16) -> usize {
 fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
     let has_update = update_available(app);
 
-    // Layout: the update block's four rows are inserted between the info block and the
-    // GitHub link only when an update is available, so the card's normal look is untouched.
     let mut constraints: Vec<Constraint> = Vec::new();
     let name_row = push_row(&mut constraints, Constraint::Length(1));
-    push_row(&mut constraints, Constraint::Length(1)); // spacer
+    push_row(&mut constraints, Constraint::Length(1));
     let desc_row = push_row(&mut constraints, Constraint::Length(2));
-    push_row(&mut constraints, Constraint::Length(1)); // spacer
+    push_row(&mut constraints, Constraint::Length(1));
     let info_row = push_row(&mut constraints, Constraint::Length(4));
-    let section_row = push_row(&mut constraints, Constraint::Length(1)); // spacer / update rule
+    let section_row = push_row(&mut constraints, Constraint::Length(1));
     let update_rows = if has_update {
         let headline = push_row(&mut constraints, Constraint::Length(1));
         let body = push_row(&mut constraints, Constraint::Length(1));
         let link = push_row(&mut constraints, Constraint::Length(1));
-        push_row(&mut constraints, Constraint::Length(1)); // spacer
+        push_row(&mut constraints, Constraint::Length(1));
         Some((headline, body, link))
     } else {
         None
     };
     let github_row = push_row(&mut constraints, Constraint::Length(1));
-    push_row(&mut constraints, Constraint::Length(1)); // spacer
+    push_row(&mut constraints, Constraint::Length(1));
     let close_row = push_row(&mut constraints, Constraint::Min(1));
     let rows = Layout::vertical(constraints).split(area);
 
-    // Name + version — with a gradient band sweeping the brand while the About animation is on.
     let name = crate::ui::anim::about_brand_line(app, "YuTuTui!", env!("CARGO_PKG_VERSION"))
         .unwrap_or_else(|| {
             Line::from(vec![
@@ -313,7 +272,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
         rows[name_row],
     );
 
-    // Description.
     let desc = vec![
         Line::from(t!(
             "A YouTube Music player that lives",
@@ -333,8 +291,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
         rows[desc_row],
     );
 
-    // Cheat-sheet-style key/value rows — same theme roles as the `?` help sheet so they match.
-    // The whole block is centered as a unit via the shared pad so it no longer hugs the left edge.
     let block_pad = " ".repeat(kv_left_pad(area.width));
     let info = [
         (t!("Command", "명령어", "コマンド"), "ytt"),
@@ -350,7 +306,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
     let lines: Vec<Line> = info
         .iter()
         .map(|(k, v)| {
-            // Pad to a KEY_COL-cell key column by *display* width so Korean keys line up.
             let pad = KEY_COL.saturating_sub(UnicodeWidthStr::width(*k));
             Line::from(vec![
                 Span::styled(format!("{block_pad}{k}{}", " ".repeat(pad)), key_style),
@@ -360,9 +315,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
         .collect();
     frame.render_widget(Paragraph::new(lines), rows[info_row]);
 
-    // Update notice (only when a newer release is available): a headline, the tailored
-    // upgrade command/instruction for the detected install method, and a clickable
-    // "Releases" link. A subtle centered rule in the spacer above marks it as its own section.
     if let Some((headline, body, link)) = update_rows {
         frame.render_widget(
             Paragraph::new(Line::from("─".repeat(28)))
@@ -373,8 +325,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
         draw_update_block(frame, app, rows[headline], rows[body], rows[link]);
     }
 
-    // GitHub row: the URL is a real click target that opens the repo in the system browser. The
-    // leading label is padded to line its value up with the info rows above.
     let link_style = app
         .theme
         .style(R::TextPrimary)
@@ -395,7 +345,6 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
         Alignment::Left,
     );
 
-    // Close hint — the key chord pops in the help-key color, the rest stays muted.
     let hint = Line::from(vec![
         Span::styled("F1 / Esc", key_style),
         Span::styled(
@@ -413,18 +362,13 @@ fn draw_text(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The "update available" notice: headline, tailored upgrade command/note, and a
-/// clickable Releases link. Only called when [`update_available`] is true.
 fn draw_update_block(frame: &mut Frame, app: &App, headline: Rect, body: Rect, link: Rect) {
     let Some(status) = app.overlays.update_status.as_ref() else {
         return;
     };
     let ins = crate::update::update_instructions(status.method);
 
-    // Headline — the one line that must stand out; Accent + bold, centered.
-    // `↑` (U+2191) means "version upgrade"; `↗` (U+2197) is reserved for links that open
-    // externally. Both stay in the text-presentation Arrows block — `⬆` (U+2B06) renders
-    // as a double-width color emoji in common terminal font stacks and breaks centering.
+    // Use text-presentation arrows (U+2191/U+2197); U+2B06 renders double-width and breaks centering.
     let head = match crate::i18n::current() {
         crate::i18n::Language::Korean => {
             format!("↑ 새 버전 v{} 사용 가능", status.latest_display())
@@ -441,7 +385,6 @@ fn draw_update_block(frame: &mut Frame, app: &App, headline: Rect, body: Rect, l
         headline,
     );
 
-    // Body — the exact command when the channel has one, else the short instruction.
     let body_text = match ins.command {
         Some(cmd) => format!("$ {cmd}"),
         None => ins.note.to_owned(),
@@ -453,7 +396,6 @@ fn draw_update_block(frame: &mut Frame, app: &App, headline: Rect, body: Rect, l
         body,
     );
 
-    // Releases link — a real click target (opens the latest release page in the browser).
     let link_style = app
         .theme
         .style(R::TextPrimary)
@@ -474,7 +416,6 @@ fn draw_update_block(frame: &mut Frame, app: &App, headline: Rect, body: Rect, l
     );
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);

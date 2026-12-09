@@ -1,10 +1,8 @@
 use crate::i18n::Language;
 use crate::t;
 
-/// A semantic command, decoupled from the physical key that triggers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
-    // Player transport / playback.
     TogglePause,
     SeekBack,
     SeekForward,
@@ -21,8 +19,6 @@ pub enum Action {
     LyricsDelayEarlier,
     LyricsDelayLater,
     Download,
-    /// Download every song in the current list/playlist at once (deduped), distinct from the
-    /// single-track `Download`.
     DownloadAll,
     AcceptAllImportReview,
     ToggleShuffle,
@@ -31,34 +27,25 @@ pub enum Action {
     ToggleNormalize,
     SpeedUp,
     SpeedDown,
-    /// Open the sleep-timer popup (set minutes or turn the timer off).
     SleepTimer,
-    /// Jump to the previous/next chapter of the current long-form track.
     ChapterPrev,
     ChapterNext,
-    /// Cycle (Off → A → A–B → Off) or clear the track-scoped A–B loop.
     AbLoopCycle,
     AbLoopClear,
     OpenSettings,
     OpenAi,
     OpenSearch,
-    /// Open the collection-wide Local Find surface while dedicated Local Deck mode is active.
     OpenLocalFind,
-    /// Nudge the local-file crossfade length without leaving Local Deck.
     LocalCrossfadeDown,
     LocalCrossfadeUp,
     Quit,
     Home,
-    // Shared navigation (interpreted per context).
     MoveUp,
     MoveDown,
     PageUp,
     PageDown,
     JumpTop,
     JumpBottom,
-    // Shift+nav range multi-select: extend the anchor..=cursor selection instead of
-    // collapsing it (the keyboard mirror of a mouse drag-select). Only the Library and
-    // Queue surfaces act on these; other list contexts ignore them.
     SelectUp,
     SelectDown,
     SelectPageUp,
@@ -78,43 +65,31 @@ pub enum Action {
     MoveCursorWordRight,
     SelectAll,
     ToggleSearchSourceMenu,
-    /// Search box: cycle between searching tracks, public YouTube playlists, and artists.
     ToggleSearchKind,
-    // Queue window.
     QueueRemove,
-    // Library list.
     LibraryRemove,
     LibraryFilter,
     PlayAll,
-    // Playlists tab.
     PlaylistCreate,
     AddToPlaylist,
-    // Settings screen.
     SettingsCancel,
     ChangeDecrease,
     ChangeIncrease,
-    // Search / DJ Gem results.
     FocusInput,
-    /// Search results: open the results-filter popup.
     SearchFilter,
-    // Global (active in any non-text-entry context).
     ToggleStreaming,
     ToggleRadioMode,
     ToggleLocalMode,
     ToggleHelp,
-    /// Open the fuzzy command & jump palette (`Ctrl+K`).
     OpenCommandPalette,
-    /// Open the selected row's context menu (keyboard accessibility fallback).
     OpenContextMenu,
     ToggleAbout,
     ToggleAnimations,
-    /// Collapse/expand the docked control box on non-Player screens (Bottom bar mode).
     ToggleControlBox,
     WhyAi,
     TextZoomIn,
     TextZoomOut,
     ToggleZoomWheelLock,
-    // Player extras: copy link + external mpv video overlay.
     CopyLink,
     PlayVideo,
     ToggleVideoLayout,
@@ -124,16 +99,11 @@ pub enum Action {
     VideoClose,
     VideoToggleFullscreen,
     VideoToggleMute,
-    /// The "what's playing" (지듣노) radio identify overlay.
     IdentifyNowPlaying,
-    /// Open the radio recordings browser (Decide-mode save/discard/play).
     ToggleRecordings,
-    // Inside the "what's playing" card.
     NowPlayingFavorite,
     NowPlayingAskAi,
-    /// Open / close the Atlas globe inside dedicated Radio mode.
     ToggleAtlas,
-    // Inside the Atlas globe.
     AtlasRotateLeft,
     AtlasRotateRight,
     AtlasRotateUp,
@@ -171,9 +141,7 @@ pub enum Action {
     ListeningClearPassport,
 }
 
-/// Stable id (for config keys) + English + Korean + Japanese human label (for the editor
-/// and cheat-sheet), in a single table so they never fall out of sync. The `id` is never
-/// translated — it is the persisted config key.
+/// `(action, persisted_id, en, ko, ja)`; `persisted_id` is a config key and must never change.
 const ACTION_META: &[(Action, &str, &str, &str, &str)] = &[
     (
         Action::TogglePause,
@@ -1118,7 +1086,6 @@ const ACTION_META: &[(Action, &str, &str, &str, &str)] = &[
 ];
 
 impl Action {
-    /// The stable identifier used in `config.json` keys.
     pub fn id(self) -> &'static str {
         ACTION_META
             .iter()
@@ -1127,7 +1094,6 @@ impl Action {
             .unwrap_or("?")
     }
 
-    /// A human-readable name for the editor / cheat-sheet, in the active UI language.
     pub fn human_label(self) -> &'static str {
         ACTION_META
             .iter()
@@ -1140,7 +1106,6 @@ impl Action {
             .unwrap_or("?")
     }
 
-    /// A human-readable label when the same action needs screen-specific wording.
     pub fn human_label_for(self, ctx: KeyContext) -> &'static str {
         match (ctx, self) {
             (KeyContext::Player, Action::QueueRemove) => {
@@ -1277,9 +1242,7 @@ impl Action {
     }
 }
 
-/// Which input surface a binding applies to. Mirrors the handler / focus structure in
-/// [`crate::app`]. `Common` is a fallback consulted for every screen (shared navigation);
-/// `Global` holds bindings active regardless of mode.
+/// Input scope for a binding; `Common` is the per-screen fallback and `Global` runs everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyContext {
     Player,
@@ -1294,11 +1257,8 @@ pub enum KeyContext {
     Settings,
     AiInput,
     AiSuggestions,
-    /// The "what's playing" (지듣노) identify card over the player.
     NowPlaying,
-    /// Keybindings installed into the external mpv music-video overlay window.
     MpvOverlay,
-    /// The Atlas globe surface inside dedicated Radio mode.
     Atlas,
     Station,
     StationCard,
@@ -1431,7 +1391,6 @@ impl KeyContext {
             .unwrap_or("?")
     }
 
-    /// The group title for the help cheat-sheet / Keys tab, in the active UI language.
     pub fn title(self) -> &'static str {
         CONTEXT_META
             .iter()

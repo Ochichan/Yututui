@@ -1,6 +1,3 @@
-//! Atlas globe rows of the Playback tab (radio-only). One wrapper field keeps the exhaustive
-//! `Field` matches to a single arm each; every Atlas-specific rule lives here.
-
 use crate::config::AtlasConfig;
 use crate::t;
 
@@ -85,7 +82,6 @@ impl AtlasField {
         }
     }
 
-    /// Left/right (or Enter on a toggle) applied to the draft.
     pub fn step(self, cfg: &mut AtlasConfig, dir: i32) {
         let forward = dir >= 0;
         match self {

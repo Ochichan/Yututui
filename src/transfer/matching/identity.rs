@@ -1,10 +1,3 @@
-//! Structured recording-version evidence for transfer matching.
-//!
-//! This module deliberately keeps presentation words ("official video", "visualizer")
-//! separate from recording identity.  Marker recognition is context-aware: short or
-//! ordinary words such as `live`, `cover`, and `inst` are only strong when they occur in
-//! an annotation/version suffix or in an unambiguous multi-word phrase.
-
 use super::normalize;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,7 +77,6 @@ pub(super) enum EvidenceField {
     ExplicitMetadata,
 }
 
-/// Confidence tiers for [`VersionEvidence::confidence`].
 pub(super) const EVIDENCE_EXPLICIT: u8 = 100;
 pub(super) const EVIDENCE_STRONG_PHRASE: u8 = 70;
 
@@ -92,9 +84,7 @@ pub(super) const EVIDENCE_STRONG_PHRASE: u8 = 70;
 pub(super) struct VersionEvidence {
     pub marker: &'static str,
     pub field: EvidenceField,
-    /// [`EVIDENCE_EXPLICIT`] = explicit structured/annotation evidence,
-    /// [`EVIDENCE_STRONG_PHRASE`] = strong phrase, lower values
-    /// are corroboration only and must not independently reject a candidate.
+    /// Values below EVIDENCE_STRONG_PHRASE corroborate only and must not independently reject.
     pub confidence: u8,
 }
 
@@ -277,8 +267,7 @@ fn parse_title_markers(title: &TitleContext, profile: &mut VersionProfile) {
         profile.vocal = VocalKind::Instrumental;
         push_evidence(profile, "instrumental", field, EVIDENCE_EXPLICIT);
     } else if let Some(field) = title.version_context("inst") {
-        // `inst` is intentionally annotation/suffix-only so `Instinct` and artists
-        // containing those letters never trigger it.
+        // Restrict "inst" to annotation/suffix context so words like "Instinct" do not match.
         profile.vocal = VocalKind::Instrumental;
         push_evidence(profile, "instrumental", field, EVIDENCE_EXPLICIT);
     }
@@ -299,8 +288,7 @@ fn parse_title_markers(title: &TitleContext, profile: &mut VersionProfile) {
         push_evidence(profile, "vocal_removed", field, EVIDENCE_EXPLICIT);
     }
 
-    // A lone "live" is only a recording marker in annotation/suffix form. Longer
-    // phrases are unambiguous in the whole title.
+    // Lone "live" requires annotation/suffix context; multi-word phrases match anywhere in title.
     let live_field = title.version_context("live").or_else(|| {
         ["live at", "live from", "live in", "live version", "concert"]
             .iter()
@@ -323,8 +311,7 @@ fn parse_title_markers(title: &TitleContext, profile: &mut VersionProfile) {
         push_evidence(profile, "rehearsal", field, EVIDENCE_EXPLICIT);
     }
 
-    // Mix markers form one exclusive chain, most specific first, so a compound marker such as
-    // "slowed reverb" is never filed under its plain prefix further down.
+    // Exclusive chain ordered most-specific-first so "slowed reverb" does not hit plain "slowed".
     if let Some(field) = first_context(&["slowed reverb", "slowed and reverb"]) {
         profile.mix = MixKind::SlowedReverb;
         push_evidence(profile, "slowed_reverb", field, EVIDENCE_EXPLICIT);
@@ -461,8 +448,7 @@ fn parse_title_markers(title: &TitleContext, profile: &mut VersionProfile) {
 
 fn parse_supporting_markers(text: &str, field: EvidenceField, profile: &mut VersionProfile) {
     let normalized = normalize(text);
-    // Supporting fields never independently set ambiguous short markers. They can only
-    // corroborate unambiguous authorship/version phrases.
+    // Supporting fields only corroborate unambiguous phrases, never standalone ambiguous markers.
     if contains_phrase(&normalized, "tribute band") || contains_phrase(&normalized, "cover channel")
     {
         if profile.authorship == AuthorshipKind::OriginalOrUnknown {
@@ -500,10 +486,6 @@ fn remaster_marker(title: &TitleContext) -> Option<(Option<u16>, EvidenceField)>
     None
 }
 
-/// Version compatibility is intentionally asymmetric where uncertainty is common.
-/// Clearly unsafe gimmick/utility recordings are rejected; live/remix/edition
-/// uncertainty remains reviewable so retrieval recall is not converted into a wrong
-/// automatic import.
 pub(super) fn disposition(
     source: &VersionProfile,
     candidate: &VersionProfile,

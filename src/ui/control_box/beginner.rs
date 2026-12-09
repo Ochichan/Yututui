@@ -19,9 +19,7 @@ impl StatusLabelTier {
     }
 }
 
-/// Expand a compact player control into its beginner-facing name and optional state.
-/// Player-context keycaps are only honest on the Player screen: docked bars on other
-/// screens still expose the mouse target, but those keys route through that screen's context.
+/// Omits Player-context keycaps on docked bars outside the Player screen.
 pub(super) fn control_label(
     app: &App,
     labels: StatusLabelTier,
@@ -59,8 +57,6 @@ pub(super) fn pad_display_state(value: &str, states: &[&str]) -> String {
     value
 }
 
-/// Beginner volume buttons include their live Player bindings when those bindings are
-/// active. An unbound action, or a docked bar outside Player mode, keeps the plain +/- button.
 pub(super) fn volume_buttons(app: &App) -> (String, String) {
     if app.mode != Mode::Player {
         return (" - ".to_owned(), " + ".to_owned());
@@ -106,8 +102,6 @@ mod tests {
             "[^r] Streaming autoplay: On · Balanced"
         );
 
-        // The streaming toggle is global, so unlike Player actions its keycap remains honest
-        // in a docked bar on another screen.
         app.mode = Mode::Settings;
         let (_, docked_parts) = fitted_status_line_parts(&app, 240, false);
         assert_eq!(

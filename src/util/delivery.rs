@@ -1,10 +1,3 @@
-//! Shared bounded delivery for owner-loop events.
-//!
-//! Both the terminal runtime and the headless daemon feed a bounded owner queue.  This
-//! adapter keeps their saturation semantics in one place: telemetry is coalesced by a
-//! semantic key, must-deliver events use one bounded spill queue and one drainer, and all
-//! other full-queue outcomes are returned to the producer instead of being hidden.
-
 use std::collections::VecDeque;
 use std::hash::Hash;
 #[cfg(test)]
@@ -65,7 +58,6 @@ impl std::error::Error for DeliveryError {}
 
 pub type DeliveryResult = Result<DeliveryReceipt, DeliveryError>;
 
-/// Domain contract required by [`OwnerEventIngress`].
 pub(crate) trait OwnerEvent: Send + 'static {
     type CoalesceKey: Eq + Hash + Clone + Send + 'static;
 
@@ -129,10 +121,6 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
         }
     }
 
-    /// Attempt one must-deliver admission while returning ownership on rejection.
-    ///
-    /// Terminal background completions use this to retry saturation without cloning or losing
-    /// payloads. Other policies deliberately keep their ordinary coalesce/drop/reply semantics.
     pub(crate) fn emit_must_deliver_owned(
         &self,
         event: E,
@@ -167,22 +155,11 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
         result
     }
 
-    /// Apply bounded backpressure for callback APIs which cannot return an owned rejection.
-    ///
-    /// Ordinary callers should use [`Self::emit`] or [`Self::emit_must_deliver_owned`] and surface
-    /// a busy result. A callback has no such reply path, so consuming a saturated terminal event
-    /// would turn an explicit rejection into silent loss. Keep that one payload on the producer's
-    /// stack and retry until the bounded owner/spill lanes accept it or the owner closes.
     pub(crate) fn emit_callback_blocking(&self, event: E) -> DeliveryResult {
         let cancellation = CallbackCancellation::new();
         self.emit_callback_blocking_until(event, &cancellation)
     }
 
-    /// Apply callback-owned backpressure until this producer generation is cancelled.
-    ///
-    /// Lifecycle cancellation is reported as [`DeliveryError::Closed`] even while the global
-    /// owner queue remains open. The owned variant below is the source of truth so cancellation
-    /// and admission can never both consume the same event.
     pub(crate) fn emit_callback_blocking_until(
         &self,
         event: E,
@@ -198,8 +175,6 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
             .map_err(|(error, _event)| error)
     }
 
-    /// Retain the exact must-deliver callback payload until admission, owner close, or producer
-    /// generation cancellation. On rejection ownership is returned to the caller.
     pub(crate) fn emit_callback_owned_until(
         &self,
         event: E,
@@ -212,10 +187,7 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
             return Err((error, Box::new(event)));
         }
 
-        // Callback producers can be Tokio actors. Tell a multi-thread runtime that this worker
-        // may block so it can keep scheduling the owner which releases channel capacity. The
-        // daemon and terminal owners both use multi-thread runtimes; native callback threads
-        // simply execute the bounded wait directly.
+        // Use block_in_place on multi-thread Tokio so the owner task can still run and drain capacity.
         if let Ok(handle) = tokio::runtime::Handle::try_current()
             && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
         {
@@ -302,14 +274,12 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
             .drain()
     }
 
-    /// Monotonically reject new producers without closing the receiver. Already accepted main,
-    /// deferred, and coalesced events remain owned and can be drained by the shutdown owner.
+    /// Rejects new producers without closing the receiver so shutdown can drain accepted events.
     pub(crate) fn close_admission(&self) -> bool {
         self.admission.close()
     }
 
-    /// True once the single deferred drainer owns no queued or in-flight event. Callers must
-    /// close admission first; otherwise a new producer could invalidate an observed idle state.
+    /// Callers must call `close_admission` first so new producers cannot race with idle detection.
     pub(crate) fn deferred_is_idle(&self) -> bool {
         self.deferred.is_idle()
     }
@@ -378,9 +348,7 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
                     )
                     .is_ok()
                 {
-                    // Keep LatestEventBuffer::wake_pending armed: the single bounded latch is
-                    // now ordered behind every already-deferred owner event and will wake this
-                    // exact buffered generation without requiring another producer.
+                    // Keep wake_pending armed: the latched wake is ordered behind already-deferred events.
                 } else {
                     coalesced.rearm_wake();
                     return Err(error);
@@ -393,10 +361,7 @@ impl<E: OwnerEvent> OwnerEventIngress<E> {
         })
     }
 
-    /// Keep stale-able work results behind their semantic key even while the owner
-    /// lane has room. Mixing buffered and direct delivery would allow a newer direct
-    /// result to overtake the deferred wake and then be overwritten by the older
-    /// buffered value when that wake finally runs.
+    /// Always route keyed stale results through the buffer so direct sends cannot overtake a deferred wake.
     fn emit_stale(&self, event: E, policy: EventPolicy) -> DeliveryResult {
         if event.coalesce_key().is_some() {
             self.emit_coalesced(event, policy)
@@ -451,12 +416,9 @@ struct DeferredQueue<E> {
 
 struct DeferredState<E> {
     queue: VecDeque<DeferredEvent<E>>,
-    /// One wake is sufficient for every keyed latest-value buffered behind it. Keeping this
-    /// outside the ordinary capacity prevents a full spill queue from stranding a one-shot
-    /// completion forever, while remaining strictly bounded and FIFO-after-current-work.
+    /// Kept outside ordinary capacity so a full spill queue cannot strand a coalesced wake.
     latched_wake: Option<LatchedWake<E>>,
-    /// The OS drainer removes one ordinary event before `blocking_send` can complete. Keep
-    /// that accepted event in both total-capacity and lane-reserve accounting until delivery.
+    /// Keeps the event popped for `blocking_send` counted against capacity and reserve until sent.
     in_flight_lane: Option<EventLane>,
     non_control_len: usize,
     drainer_running: bool,
@@ -465,8 +427,7 @@ struct DeferredState<E> {
 
 struct LatchedWake<E> {
     event: DeferredEvent<E>,
-    /// Number of ordinary events that were already queued when this wake was latched. New
-    /// arrivals append after the sequence point and cannot starve the wake.
+    /// Ordinary events queued when latched; new arrivals queue after this point so the wake cannot starve.
     remaining_before: usize,
 }
 
@@ -494,8 +455,6 @@ impl<E: Send + 'static> DeferredQueue<E> {
         }
     }
 
-    /// Admit must-deliver events under one lock so a newly available owner slot
-    /// cannot let a later event overtake an earlier deferred event.
     fn admit(
         self: &Arc<Self>,
         tx: mpsc::Sender<E>,
@@ -555,8 +514,7 @@ impl<E: Send + 'static> DeferredQueue<E> {
 
         if !state.drainer_running {
             state.drainer_running = true;
-            // Keep the state lock across spawn publication. A second producer must not receive
-            // `Deferred` until there is a real drainer that owns every queued event.
+            // Hold state lock across spawn so no caller receives Deferred without a live drainer.
             if !self.spawn_drainer(tx) {
                 let rejected = state
                     .queue
@@ -569,8 +527,7 @@ impl<E: Send + 'static> DeferredQueue<E> {
         Ok(DeliveryReceipt::Deferred)
     }
 
-    /// Direct/reply-or-busy work shares the deferred-state lock so it cannot jump into a newly
-    /// freed owner slot ahead of an earlier must-deliver event whose drainer has not polled yet.
+    /// Shares the deferred lock so direct sends cannot overtake queued must-deliver events.
     fn try_direct(&self, tx: &mpsc::Sender<E>, event: E, policy: EventPolicy) -> DeliveryResult {
         let mut state = self
             .state
@@ -696,11 +653,8 @@ impl<E: Send + 'static> DeferredQueue<E> {
             return false;
         }
 
-        // This drainer must outlive whatever Tokio runtime happened to admit the event. A
-        // detached async task can be cancelled while owning an item when that runtime drops,
-        // turning a successful `Deferred` receipt into silent loss. One short-lived OS thread
-        // per saturated owner is runtime-independent and the `drainer_running` latch keeps the
-        // count bounded to one.
+        // Use an OS thread rather than a Tokio task so dropping an admitting runtime cannot
+        // cancel a Deferred item; `drainer_running` bounds this to one thread per owner.
         let queue = Arc::clone(self);
         let spawn = std::thread::Builder::new()
             .name(format!("ytt-{}-delivery", self.owner))

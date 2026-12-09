@@ -385,7 +385,6 @@ fn ipc_message_parses_volume_seek_and_drag() {
         parse_ipc_message(r#"{"action":"set_volume","value":63}"#).unwrap(),
         PanelCommand::SetVolume(63)
     );
-    // The WebView boundary validates rather than silently changing intent.
     assert_eq!(
         parse_ipc_message(r#"{"action":"set_volume","value":100}"#).unwrap(),
         PanelCommand::SetVolume(100)
@@ -455,7 +454,6 @@ fn idle_standalone_payload_cannot_resume() {
 
 #[test]
 fn panel_html_exposes_mode_switch_and_bars() {
-    // The Music/Radio switch and both interactive bars must survive redesigns.
     assert!(PANEL_HTML.contains("data-mode=\"music\""));
     assert!(PANEL_HTML.contains("data-mode=\"radio\""));
     assert!(PANEL_HTML.contains("data-action=\"set_radio_mode\""));
@@ -469,16 +467,12 @@ fn panel_html_exposes_mode_switch_and_bars() {
 
 #[test]
 fn tamagotchi_dots_are_a_volume_slider() {
-    // The egg's dot row is a real slider in the semantic layer, not decoration.
     assert_eq!(PANEL_HTML.matches(r#"id="tamaVolume""#).count(), 1);
     assert!(PANEL_HTML.contains(r#"id="tamaVolume" role="slider""#));
-    // class="bar …" keeps the window-drag opt-out (closest("button, .bar, select")).
     assert!(PANEL_HTML.contains(r#"class="bar tama-vol""#));
     assert_eq!(PANEL_HTML.matches(r#"<span class="td""#).count(), 5);
-    // The old decorative glyph row is gone; its spacer stays for the shell grid.
     assert!(!PANEL_HTML.contains("&#183; &#183; &#8226;"));
     assert!(PANEL_HTML.contains(r#"class="tm-dots" aria-hidden="true""#));
-    // It renders from the shared vol state (fill/grow visual via --vol).
     assert!(PANEL_HTML.contains("els.tamaVolume"));
     assert!(PANEL_HTML.contains("--vol"));
 }
@@ -546,7 +540,6 @@ fn theme_ids_round_trip() {
 
 #[test]
 fn theme_ids_are_substitution_safe() {
-    // Ids are spliced verbatim into the page's data-theme attribute.
     for theme in PanelTheme::ALL {
         assert!(
             theme
@@ -661,7 +654,6 @@ fn ipc_numeric_values_are_bounded() {
 
 #[test]
 fn theme_commands_stay_tray_local() {
-    // Skin changes must never produce socket traffic or menu actions.
     for command in [
         PanelCommand::SetTheme(PanelTheme::Minimal),
         PanelCommand::SetExpanded(true),
@@ -676,7 +668,6 @@ fn theme_commands_stay_tray_local() {
 
 #[test]
 fn panel_html_exposes_theme_switching() {
-    // The CSS switch rules and the shared picker must survive redesigns.
     assert!(PANEL_HTML.contains(r#"html[data-theme="minimal"]"#));
     assert!(PANEL_HTML.contains(r#"html[data-theme="tamagotchi"]"#));
     assert!(PANEL_HTML.contains(r#"data-action="set_theme""#));
@@ -917,7 +908,6 @@ fn panel_html_exposes_tamagotchi_pet_and_screen() {
     assert!(PANEL_HTML.contains(r#"id="tmMarquee""#));
     assert_eq!(PANEL_HTML.matches(r#"id="volumeBar""#).count(), 1);
     assert_eq!(PANEL_HTML.matches(r#"id="progressBar""#).count(), 1);
-    // The pet state machine and its LCD look must survive redesigns.
     assert!(PANEL_HTML.contains(r#"[data-pet="dance"]"#));
     assert!(PANEL_HTML.contains(r#"[data-pet="sleep"]"#));
     assert!(PANEL_HTML.contains(r#"[data-pet="off"]"#));
@@ -1009,38 +999,29 @@ fn load_art_data_uri_handles_missing_and_oversized() {
 
 #[test]
 fn compact_skins_keep_recovery_and_errors_inside_their_own_space() {
-    // The shared sheet's Back reads as "back", not as "previous track".
     assert!(PANEL_HTML.contains(
         r##"<button id="sharedSheetBack" title="Back" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/>"##
     ));
-    // Minimal: every recovery action on a fixed two-row grid, and the error on the artist
-    // line instead of a strip across the capsule.
     assert!(PANEL_HTML.contains("grid-template-columns: repeat(2, minmax(0, 1fr));"));
     assert!(PANEL_HTML.contains(".player-shell:has(#error:not([hidden])) .artist"));
     assert!(PANEL_HTML.contains(
         r#"html[data-theme="minimal"]:not(.shared-sheet) .player-shell.recovering .alert"#
     ));
-    // Tamagotchi: one recovery action per row, and the error as a line on the LCD.
     assert!(PANEL_HTML.contains("padding: 10px 8px 30px;"));
     // Windows checkouts embed the assets with CRLF; multi-line needles compare on LF.
     assert!(PANEL_HTML.replace("\r\n", "\n").contains(
         "background: var(--tama-ink);\n      color: var(--tama-lcd);\n      font-family"
     ));
-    // Cushion: the state chip never shrinks; the brand gives way instead.
     assert!(PANEL_HTML.contains(r#"<span class="brand-name">YuTuTui!</span>"#));
-    // Truncated recovery labels keep their full wording in a tooltip.
     assert!(PANEL_HTML.contains("function renderRecoveryLabels()"));
 }
 
 #[test]
 fn every_skin_opens_the_full_error_text() {
-    // Click, Enter/Space open the whole message; Escape closes it first, before any other
-    // Escape action, keeping focus on the error.
     assert!(PANEL_HTML.contains("els.error.addEventListener(\"click\", toggleAlert);"));
     assert!(PANEL_HTML.contains("if (els.error.classList.contains(\"expanded\")) {"));
     assert!(PANEL_HTML.contains(".alert[data-truncated]::after"));
     assert!(PANEL_HTML.contains(".alert.expanded {"));
-    // Minimal keeps a visible, focusable "!" badge instead of hiding the error.
     assert!(PANEL_HTML.contains(r#"html[data-theme="minimal"].keyboard-nav:not(.shared-sheet) .alert:not(.expanded)::before"#));
     assert!(
         !PANEL_HTML
@@ -1050,8 +1031,6 @@ fn every_skin_opens_the_full_error_text() {
 
 #[test]
 fn an_open_error_scrolls_from_the_keyboard_without_leaking_keys() {
-    // Arrows, Page keys, and Home/End move a long open message, bounded to its content, and
-    // stop there so they never reach the page or the global shortcuts.
     assert!(PANEL_HTML.contains("function scrollAlert(key)"));
     for key in [
         "ArrowDown:",
@@ -1067,6 +1046,5 @@ fn an_open_error_scrolls_from_the_keyboard_without_leaking_keys() {
     assert!(PANEL_HTML.replace("\r\n", "\n").contains(
         "if (els.error.classList.contains(\"expanded\") && scrollAlert(event.key)) {\n        event.preventDefault();\n        event.stopPropagation();"
     ));
-    // Every opening starts at the top of the message.
     assert!(PANEL_HTML.contains("els.error.scrollTop = 0;"));
 }

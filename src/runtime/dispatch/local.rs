@@ -1,5 +1,3 @@
-//! Runtime dispatch for local-library and import commands.
-
 use super::super::*;
 
 impl RuntimeHandles {

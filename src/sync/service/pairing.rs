@@ -56,7 +56,7 @@ struct PairingLocator {
     expires_at_unix: i64,
 }
 
-/// Existing-device pairing state. Debug/serde are intentionally absent because it owns the code.
+/// Owns pairing code; must not implement Debug or serde.
 pub struct PairingHostInvite {
     invite: PairingInvite,
     durable: HostPairingSnapshot,
@@ -190,11 +190,7 @@ fn create_pairing_invite_with_transport<T: VaultTransport + ?Sized>(
     })
 }
 
-/// Cancel an uncommitted host invitation, including a request that the user rejected.
-///
-/// Immutable remote request objects are harmless without a signed handoff and expire naturally.
-/// Once a handoff exists, cancellation is refused because the joining device may already be an
-/// active remote member; the prepared approval must instead be installed and finalized.
+/// Refuses cancellation once a handoff exists because the joining device may already be active remotely.
 pub fn cancel_pairing_invite(
     current_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -221,9 +217,7 @@ fn cancel_pairing_invite_with_transport<T: VaultTransport + ?Sized>(
         return Err(SyncServiceError::AlreadyConfigured);
     }
     if let Some(request_device_id) = host.durable.request_device_id() {
-        // A lost response may leave the remote AddDevice/checkpoint committed before the local
-        // handoff journal is written. Re-read authenticated membership before deleting the only
-        // recovery context; an active target must resume/finalize instead of becoming an orphan.
+        // Re-read remote membership before deleting invite context: a lost response may have committed AddDevice.
         let anchor = membership_anchor(private)?;
         let membership = load_remote_membership(current_state, private, &anchor, transport)?;
         let verified = membership.verify(&anchor)?;
@@ -358,10 +352,6 @@ pub fn approve_pairing_request(
     )
 }
 
-/// Publish an authenticated approval handoff without installing its local ledger candidate.
-///
-/// This is the network-worker half of host approval. The caller must route the returned candidate
-/// through the primary persistence owner, then call [`finalize_prepared_pairing_approval`].
 pub fn prepare_pairing_approval(
     current_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -488,7 +478,6 @@ fn prepare_pairing_approval_with_transport<T: VaultTransport + ?Sized>(
     })
 }
 
-/// Install a prepared host approval through the same exact manual-sync transaction as the CLI.
 pub fn apply_prepared_pairing_approval(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -507,10 +496,6 @@ pub fn apply_prepared_pairing_approval(
     Ok(installed)
 }
 
-/// Remove the durable host invite only after its exact target is present in the installed ledger.
-///
-/// This step is idempotent so a persistence acknowledgement lost after the ledger transaction can
-/// be retried without regenerating or republishing any secret-bearing pairing object.
 pub fn finalize_prepared_pairing_approval(
     installed_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -654,8 +639,6 @@ fn load_prepared_checkpoint<T: VaultTransport + ?Sized>(
         return Err(SyncServiceError::InvalidRemoteData);
     }
     Ok((
-        // A complete age decrypt, membership/signature validation, and exact signed payload/hash
-        // comparison above make this readback safe to stage and publish to the joining device.
         encrypted_checkpoint.authenticated_after_verification(),
         checkpoint_hash,
         verified_membership.head_hash,
@@ -783,8 +766,7 @@ fn start_pairing_join_with_transport<T: VaultTransport + ?Sized>(
         if existing_profile {
             return Err(SyncServiceError::PairingNeedsCleanup);
         }
-        // A request without its signed journal, private keys, or profile cannot recover or
-        // authorize anything. Discarding this local ciphertext does not change remote state.
+        // Orphaned request ciphertext without journal, keys, or profile cannot affect remote state.
         for path in [
             paths.pending_join_request(),
             paths.pending_join_checkpoint(),
@@ -888,8 +870,7 @@ fn start_pairing_join_with_transport<T: VaultTransport + ?Sized>(
             return Err(error.into());
         }
         if let Err(error) = profile_store.create(&mut profile, private.device()) {
-            // Leave the signed pending journal and private keys intact. A retry with the same code
-            // can reconstruct the missing profile without minting a second device identity.
+            // Keep pending journal and keys so retrying the same code rebuilds the profile without new keys.
             return Err(error.into());
         }
         (sealed_request, device_id)
@@ -907,7 +888,6 @@ fn start_pairing_join_with_transport<T: VaultTransport + ?Sized>(
     })
 }
 
-/// Preserve the CLI's blocking behavior on top of the one-shot lifecycle API.
 #[allow(clippy::too_many_arguments)]
 pub fn begin_pairing_join(
     current_state: &PersonalStateV2,
@@ -937,9 +917,6 @@ pub fn begin_pairing_join(
     }
 }
 
-/// Perform one bounded read of the approval lifecycle.
-///
-/// `Ok(None)` means the host has not completed approval yet. No sleep or retry occurs here.
 pub fn poll_pairing_join(
     current_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -985,8 +962,6 @@ fn load_or_create_join_profile(
     Ok(profile)
 }
 
-/// Rebuild the deletion-free merge preview from the exact authenticated checkpoint saved before
-/// the private store entered `PendingLedgerCommit`.
 pub fn resume_pairing_join(
     current_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -1197,7 +1172,6 @@ pub fn apply_pairing_join(
     )
 }
 
-/// Validate and detach a join activation without writing the ledger or private store.
 pub fn prepare_pairing_join_activation(
     current_state: &PersonalStateV2,
     paths: &SyncPaths,
@@ -1207,7 +1181,6 @@ pub fn prepare_pairing_join_activation(
     Ok(preview.into_activation())
 }
 
-/// Apply a clone-safe join activation on the persistence-owner lane.
 pub fn apply_prepared_pairing_join(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -1289,9 +1262,7 @@ pub(super) fn prepare_pairing_join_commit(
     playlist_revision: u64,
     mut candidate: PersonalStateV2,
 ) -> Result<PersonalStateCommit, SyncServiceError> {
-    // Joining replaces the fresh device's local dataset with the authenticated remote dataset.
-    // PersonalState transactions are still ordered by one local revision counter, so the first
-    // remote candidate must be strictly newer than whichever local ledger is currently visible.
+    // Force remote candidate revision strictly above local revision to satisfy PersonalState ordering.
     candidate.revision = candidate.revision.max(current_state.next_revision()?);
     let commit = PersonalStateCommit::prepare_for_runtime(candidate, playlist_revision)?;
     if commit.state().revision <= current_state.revision {
@@ -1300,7 +1271,6 @@ pub(super) fn prepare_pairing_join_commit(
     Ok(commit)
 }
 
-/// Leave an authenticated join staged for a later code-independent `--resume`.
 pub fn defer_pairing_join(
     paths: &SyncPaths,
     preview: &PairingJoinPreview,
@@ -1316,13 +1286,8 @@ pub fn defer_pairing_join(
     Ok(())
 }
 
-/// Explicitly discard only an unapproved local join attempt.
-///
-/// A checkpoint-anchored `PendingLedgerCommit` is deliberately retained because its device may
-/// already be an active remote member. Cleanup removes the profile before the private key store,
-/// then removes the signed journal before its request. A crash therefore leaves either an
-/// authenticatable journal/request pair or a request-only ciphertext with no surviving local
-/// key/profile, which is safe to discard without changing remote state.
+/// Retains checkpoint-anchored PendingLedgerCommit (device may be active remotely).
+/// Removes profile before private store, then journal before request, so crashes leave discardable state.
 pub fn cancel_pairing_join(paths: &SyncPaths) -> Result<(), SyncServiceError> {
     let private_exists = regular_file_exists(paths.private_store())?;
     let profile_exists = regular_file_exists(paths.profile())?;

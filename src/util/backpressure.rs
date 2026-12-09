@@ -1,12 +1,8 @@
-//! Explicit queue policies for actor inboxes.
-
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueuePolicy {
-    /// A bounded FIFO queue. Producers must decide what to do when it is full.
     Bounded { name: &'static str, capacity: usize },
-    /// Logically coalesced by a domain key before work starts.
     CoalescedByKey { name: &'static str, capacity: usize },
 }
 

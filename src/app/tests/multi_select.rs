@@ -34,8 +34,6 @@ fn drag_after_a_toggle_returns_to_range_mode() {
     });
     assert_eq!(app.selected_library_songs().len(), 2);
 
-    // Dragging onto another row is a range gesture: picks yield to a fresh range
-    // anchored at the first dragged-over row (a toggle click arms no drag session).
     app.update(Msg::MouseDrag { col: c3, row: r3 });
     assert!(app.library_ui.picked.is_empty(), "drag clears the picks");
     assert_eq!((app.library_ui.selected, app.library_ui.anchor), (3, 3));
@@ -57,8 +55,6 @@ fn app_with_search_results(n: usize) -> App {
 
 fn app_with_one_search_pick_off_cursor() -> App {
     let mut app = app_with_search_results(3);
-    // Toggle row 2 on and back off. The remaining picked row is 0, while the cursor stays
-    // where the last toggle happened (row 2).
     app.search_toggle_pick(2);
     app.search_toggle_pick(2);
     assert_eq!(app.search_selection_indices(), vec![0]);
@@ -87,7 +83,6 @@ fn search_click_anchors_and_drag_extends_the_range() {
     );
     assert_eq!(app.selected_search_songs().len(), 3);
 
-    // Release, then a fresh drag starts its own range (no stale anchor).
     app.update(Msg::MouseLeftUp);
     app.update(Msg::MouseDrag { col: c2, row: r2 });
     assert_eq!((app.search.selected, app.search.anchor), (2, 2));
@@ -101,7 +96,6 @@ fn search_shift_nav_extends_like_the_library() {
     assert_eq!((app.search.selected, app.search.anchor), (2, 0));
     assert_eq!(app.selected_search_songs().len(), 3);
 
-    // Plain nav collapses the range onto the cursor.
     app.update(Msg::Key(key(KeyCode::Down)));
     assert_eq!((app.search.selected, app.search.anchor), (3, 3));
     assert_eq!(app.selected_search_songs().len(), 1);
@@ -132,8 +126,6 @@ fn search_ctrl_click_toggles_and_enter_plays_the_selection() {
         .collect();
     assert_eq!(ids.len(), 2, "rows 0 and 2 are selected");
 
-    // Enter prepares the whole multi-selection as one player transaction. The queue projection
-    // stays untouched until the runtime admits that transaction.
     let mut cmds = app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(app.queue.is_empty(), "queue replacement is admission-gated");
     admit_player_transition(&mut app, &mut cmds);

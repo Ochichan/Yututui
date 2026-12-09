@@ -1,5 +1,3 @@
-//! Owner-only OpenSubsonic profile metadata and storage paths.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +37,7 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// Fixed paths for the OpenSubsonic owner-only store set. Deliberately not `Debug`.
+/// Must not implement Debug so store paths stay out of diagnostics.
 #[derive(Clone)]
 pub struct OpenSubsonicPaths {
     root: PathBuf,
@@ -62,11 +60,8 @@ impl OpenSubsonicPaths {
             profile: root.join("open-subsonic-profile-v1.json"),
             private_store: root.join("open-subsonic-private-v1.json"),
             bridge_store: root.join("open-subsonic-bridge-v1.json"),
-            // Deliberately outside the store-set transaction. Nothing in the publish ledger has to
-            // stay consistent with a rating shadow or a playlist link, and a file an older binary
-            // never opens is the only shape here that survives a downgrade: both `DiskProfile` and
-            // `DiskBridgeState` are `deny_unknown_fields` behind versioned decoders, so a new field
-            // in either makes the whole store unreadable to the previous release.
+            // Kept outside the store-set transaction for downgrade compatibility: DiskProfile
+            // and DiskBridgeState use deny_unknown_fields behind versioned decoders.
             publish_store: root.join("open-subsonic-publish-v1.json"),
             transaction_manifest: root.join("store-set-transaction-v1.json"),
             transaction_profile: root.join("store-set-profile-v1.stage"),
@@ -88,7 +83,6 @@ impl OpenSubsonicPaths {
         &self.root
     }
 
-    /// The publish ledger, which is committed on its own rather than with the store set.
     pub fn publish_store(&self) -> &Path {
         &self.publish_store
     }
@@ -130,7 +124,7 @@ impl OpenSubsonicPaths {
     }
 }
 
-/// A local profile deliberately lacking `Debug` and serde implementations.
+/// Must not implement Debug or serde.
 pub struct OpenSubsonicProfile {
     revision: u64,
     backend_id: BackendId,

@@ -1,5 +1,3 @@
-//! Windows notification-area backend for `yututray`.
-
 use std::collections::HashMap;
 use std::error::Error;
 use std::panic;
@@ -37,10 +35,7 @@ const ICO_BYTES: &[u8] = include_bytes!("../../../assets/icons/yututui.ico");
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
 const MINI_WEBVIEW_GRACE: Duration = Duration::from_secs(15);
 
-/// Give the mini player a true tool-window identity. tao's skip-taskbar flag
-/// removes the taskbar tab, while WS_EX_TOOLWINDOW also excludes the window
-/// from Alt-Tab. Deliberately do not set WS_EX_NOACTIVATE: keyboard users must
-/// still be able to focus and operate the panel.
+/// Set WS_EX_TOOLWINDOW to hide from Alt-Tab without WS_EX_NOACTIVATE so keyboard focus works.
 pub(super) fn configure_mini_window(window: &tao::window::Window) -> Result<(), Box<dyn Error>> {
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::{GetLastError, HWND, SetLastError, WIN32_ERROR};
@@ -64,8 +59,7 @@ pub(super) fn configure_mini_window(window: &tao::window::Window) -> Result<(), 
         SetLastError(WIN32_ERROR(0));
         let previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, role);
         let set_error = GetLastError();
-        // SetWindowLongPtrW legitimately returns zero when the previous style was zero, so a
-        // zero return is an error only when GetLastError was also set by this call.
+        // SetWindowLongPtrW returns 0 on a zero prior style; only fail when GetLastError is non-zero.
         if window_long_call_failed(previous, set_error.0) {
             return Err(windows::core::Error::from(set_error).into());
         }
@@ -86,8 +80,6 @@ fn window_long_call_failed(result: isize, last_error: u32) -> bool {
     result == 0 && last_error != 0
 }
 
-/// Physical work area for the monitor nearest a point, excluding taskbars and
-/// other app bars. This is the native source of truth missing from tao 0.34.
 pub(super) fn work_area_for_point(
     (x, y): (f64, f64),
 ) -> Option<crate::desktop::window_state::MonitorRect> {
@@ -161,8 +153,7 @@ pub fn run(
 ) -> Result<(), Box<dyn Error>> {
     set_app_user_model_id();
 
-    // Single GUI instance: a second launch activates the first and exits.
-    // Held until the process exits (tao's run() diverges, so this never drops early).
+    // Held for process lifetime (tao::EventLoop::run diverges, so this never drops early).
     let _instance = match single_instance::acquire()? {
         Acquire::Primary(guard) => Some(guard),
         Acquire::AlreadyRunning => {
@@ -171,9 +162,7 @@ pub fn run(
         }
     };
 
-    // Own the activation endpoint immediately after the process lock. Startup self-heal and
-    // native event-loop creation happen afterward; requests arriving in that interval are kept
-    // in a bounded FIFO and replayed once the proxy exists.
+    // Bind immediately after primary lock; DeferredActivations buffers intents until tao proxy exists.
     let deferred_activations =
         single_instance::DeferredActivations::<EventLoopProxy<UserEvent>>::new();
     single_instance::spawn_activation_listener({
@@ -189,8 +178,7 @@ pub fn run(
     let log_guard = init_file_logging();
     install_tray_panic_hook();
 
-    // Only the primary may mutate startup registration; concurrent secondaries must not race
-    // the same registry value during login storms.
+    // Run only in primary so concurrent secondaries never race Run registry writes.
     startup::self_heal();
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -214,8 +202,6 @@ pub fn run(
     TrayIconEvent::set_event_handler(Some({
         let proxy = proxy.clone();
         move |event: TrayIconEvent| match event {
-            // Left click is the media-companion convention: pop the mini player,
-            // anchored near the icon. The context menu lives on right click.
             TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -356,20 +342,14 @@ struct WindowsTrayApp {
     last_conn: gateway::ConnState,
     initial_intent: ActivationIntent,
     last_update: PollUpdate,
-    /// Cached while the core is online so a later offline recovery surface does not need to
-    /// parse the session/library files on the native event loop.
     resume_available: bool,
-    // Menu/tooltip fingerprint of the last poll — lets `apply_update` skip the native menu
-    // rebuild + tooltip set when nothing the menu shows changed (see `menu_signature`).
     last_menu_signature: menu_model::MenuSignature,
     poll_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     poll_thread: Option<thread::JoinHandle<()>>,
     poll_done: Option<std::sync::mpsc::Receiver<()>>,
     poll_generation: Arc<AtomicU64>,
     poll_lane: status::PollLane,
-    // Held until LoopDestroyed: tao's run() never returns (it exits the process), so
-    // dropping this in shutdown() is the only chance the non-blocking appender gets
-    // to flush the final log lines.
+    // Dropped in LoopDestroyed because tao::run() diverges; flushes non-blocking logs.
     log_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
     menu_dismissed_at: Option<Instant>,
     geometry_dirty_at: Option<Instant>,
@@ -404,7 +384,6 @@ impl WindowsTrayApp {
                 resume_available,
             ),
             resume_available,
-            // Matches the Disconnected menu built in `init`; the first real poll re-applies.
             last_menu_signature: menu_model::MenuSignature::Disconnected { resume_available },
             poll_shutdown: None,
             poll_thread: None,
@@ -430,8 +409,7 @@ impl WindowsTrayApp {
             .with_menu(Box::new(menu.root.clone()))
             .with_tooltip(tooltip_for_state(&self.last_update.state))
             .with_icon(icon)
-            // Show the menu from the tao event loop instead of tray-icon's Windows
-            // WindowProc callback; this avoids click-time menu reentrancy crashes.
+            // Open menu from the tao event loop rather than tray-icon's WndProc to avoid reentrancy crashes.
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(false)
             .build()?;
@@ -443,8 +421,6 @@ impl WindowsTrayApp {
         Ok(())
     }
 
-    /// Spawn the persistent v8 session thread; connection-state events route back to the
-    /// loop as `UserEvent::Gateway`.
     fn start_gateway(&mut self) {
         if self.gateway.is_some() {
             return;
@@ -488,22 +464,16 @@ impl WindowsTrayApp {
                     gateway::ConnState::Offline { reason } if reason == "no_v8" => {
                         self.start_polling();
                     }
-                    // The compatibility poll belongs exclusively to the explicit
-                    // no-v8 state.  Stop it while reconnecting and for every other
-                    // offline reason so an old fallback result cannot outlive the
-                    // core/session that authorized it.
+                    // v7 polling applies only to no_v8; cancel on any other transition.
                     _ => self.stop_polling(),
                 }
                 if let Some(error) = disconnected {
-                    // Never leave stale track/actions interactive across a core disconnect.
                     self.apply_update(PollUpdate::disconnected_with_resume(
                         error,
                         self.resume_available,
                     ));
                 }
             }
-            // A topic push or correlated reply from the session. Only native-command results
-            // (correlated by id) have a consumer; page-bound frames are dropped.
             gateway::GatewayEvent::Frame(env) => self.handle_gateway_frame(env, None),
             gateway::GatewayEvent::PageFrame {
                 envelope: env,
@@ -542,7 +512,6 @@ impl WindowsTrayApp {
         };
         if crate::i18n::current() != language {
             crate::i18n::set_language(language);
-            // Force one native menu rebuild even when playback fields did not change.
             self.last_menu_signature = menu_model::MenuSignature::Disconnected {
                 resume_available: !self.resume_available,
             };
@@ -558,14 +527,12 @@ impl WindowsTrayApp {
                 .as_ref()
                 .is_none_or(|panel| panel.page_generation() != generation)
         }) {
-            // The source page no longer exists. Drop the whole result—including its native
-            // error projection—so a rejected gen-1 command cannot toast over a rebuilt gen-2.
+            // Drop stale-generation results so a gen-1 error cannot toast over a rebuilt gen-2 page.
             return;
         }
         match env.kind {
             bridge::InKind::Res => {
-                // v8 push snapshots are authoritative. A response status can be older than a
-                // push already accepted by DesktopApp, so it must never overwrite projection.
+                // v8 pushes are authoritative; response statuses can lag behind accepted pushes.
                 self.complete_panel_request(panel_request, None);
             }
             bridge::InKind::Err => {
@@ -610,7 +577,6 @@ impl WindowsTrayApp {
         let _ = self.dispatch_desktop_event(DesktopEvent::Activation(intent), target, None);
     }
 
-    /// Persist the pinned mini player's current geometry so relaunch restores it.
     fn persist_geometry(&self) {
         let mut state = DesktopState::load();
         if let Some(panel) = &self.panel
@@ -682,7 +648,6 @@ impl WindowsTrayApp {
     }
 
     fn stop_polling(&mut self) {
-        // Invalidate already-queued results before asking the worker to stop.
         self.next_poll_generation();
         if let Some(tx) = self.poll_shutdown.take() {
             let _ = tx.send(());
@@ -707,8 +672,6 @@ impl WindowsTrayApp {
         if generation != self.poll_generation.load(Ordering::Acquire) {
             return;
         }
-        // A fallback result already in the event queue when v8 came online is stale by
-        // definition. Typed pushes remain authoritative for that whole session.
         if !matches!(self.last_conn, gateway::ConnState::Online { .. }) {
             self.apply_update(update);
         }
@@ -731,12 +694,6 @@ impl WindowsTrayApp {
         update
             .state
             .update_known_resume_available(&mut self.resume_available);
-        // The native menu + tooltip derive from only a small field subset (see
-        // `menu_model::menu_signature`); skip the allocating menu-model rebuild + the native
-        // per-item set_text/set_enabled walk + the tooltip set whenever that subset is
-        // unchanged from the last poll — which, during steady playback, is every poll. The
-        // mini-player panel consumes the full update (elapsed, artwork, …) and is always
-        // refreshed, so it is deliberately outside the guard.
         let signature = menu_model::menu_signature(&update.state);
         if signature != self.last_menu_signature {
             if let Some(menu) = &self.menu {
@@ -777,10 +734,8 @@ impl WindowsTrayApp {
     }
 
     fn show_menu(&mut self) {
-        // A click on the tray icon while the menu is open dismisses it, but tao
-        // buffers that click during the modal menu loop and delivers it as another
-        // ShowMenu right after show_menu() returns — treat it as "close", not
-        // "reopen".
+        // Clicking the tray icon while the menu is open dismisses it, but tao delivers the
+        // buffered click right after show_menu() returns; suppress that immediate reopen.
         if self
             .menu_dismissed_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
@@ -794,8 +749,6 @@ impl WindowsTrayApp {
     }
 
     fn handle_daemon_primary(&self) {
-        // One physical menu item whose meaning tracks the menu model: "Stop Music
-        // Daemon" while a daemon owns playback, otherwise "Start Music Daemon".
         let daemon_owner = self
             .last_update
             .state
@@ -871,7 +824,6 @@ impl WindowsTrayApp {
             return panel.ensure_surface();
         }
 
-        // Unknown / corrupt persisted ids degrade to the default skin.
         let state = DesktopState::load();
         let theme = state
             .mini_theme
@@ -965,8 +917,6 @@ impl WindowsTrayApp {
                 self.complete_panel_request(correlated, None);
             }
             PanelCommand::SetTheme(theme) => {
-                // Same load-mutate-save as persist_geometry, so
-                // concurrent writes are never clobbered.
                 let mut state = DesktopState::load();
                 state.mini_theme = Some(theme.id().to_string());
                 let error = state.save_checked().err().map(|error| {
@@ -1279,7 +1229,5 @@ impl WindowsTrayApp {
     }
 }
 
-// Kept as an include so the platform support code and its tests retain access
-// to the backend's private event types without widening their visibility.
 include!("windows_desktop_app.rs");
 include!("windows_support.rs");

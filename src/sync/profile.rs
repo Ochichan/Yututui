@@ -1,10 +1,3 @@
-//! Authenticated, device-local WebDAV profile storage.
-//!
-//! The endpoint is intentionally absent from portable state, recovery-independent audit output,
-//! and user-facing errors. Credentials remain in [`super::PrivateStore`]; this file only binds the
-//! canonical endpoint to the dataset and device signing identity so a local file replacement
-//! cannot silently redirect those credentials.
-
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -24,10 +17,7 @@ const MAX_PROFILE_BYTES: u64 = 256 * 1024;
 const MAX_ENDPOINT_BYTES: usize = 4096;
 pub const MAX_CUSTOM_CA_PEM_BYTES: usize = 192 * 1024;
 
-/// Device-local paths used by manual sync.
-///
-/// This type deliberately has no `Debug` implementation: filesystem paths are excluded from
-/// retained sync outcomes and audit messages.
+/// Must not implement Debug so filesystem paths stay out of diagnostics.
 pub struct SyncPaths {
     root: PathBuf,
     profile: PathBuf,
@@ -153,10 +143,7 @@ impl SyncPaths {
     }
 }
 
-/// A canonical endpoint authenticated by this device.
-///
-/// This type deliberately has no `Debug` or serde implementation so callers cannot accidentally
-/// retain the endpoint in status snapshots or logs.
+/// Must not implement Debug or serde so the endpoint stays out of status snapshots and logs.
 pub struct WebDavProfile {
     revision: u64,
     dataset_id: String,
@@ -205,12 +192,10 @@ impl WebDavProfile {
         &self.device_id
     }
 
-    /// Only transport construction should consume this value. Do not include it in errors.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
-    /// A device-local trust anchor for transport construction. It is never exported or logged.
     pub fn custom_ca_pem(&self) -> Option<&[u8]> {
         self.custom_ca_pem.as_deref().map(str::as_bytes)
     }
@@ -225,7 +210,6 @@ impl Drop for WebDavProfile {
     }
 }
 
-/// Atomic owner of one authenticated WebDAV profile.
 pub struct WebDavProfileStore {
     path: PathBuf,
 }
@@ -279,7 +263,6 @@ impl WebDavProfileStore {
         )
     }
 
-    /// Verify an orphaned pending profile through its code-bound pairing request identity.
     pub(crate) fn load_for_pairing_record(
         &self,
         record: &DeviceRecord,

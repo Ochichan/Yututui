@@ -19,10 +19,6 @@ pub struct RecoveryExportResult {
     pub checksum: String,
 }
 
-/// Verify an existing recovery kit and make a no-overwrite owner-only copy.
-///
-/// Paths never enter the return value, audit entry, or error. The caller may retain its own
-/// transient field while the wizard is open, but status/toast layers only need the checksum.
 pub fn export_recovery_kit(
     state: &PersonalStateV2,
     paths: &SyncPaths,

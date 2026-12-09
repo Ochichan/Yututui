@@ -1,10 +1,5 @@
-//! Exclusive terminal input ownership and terminal-client liveness.
-//!
-//! Crossterm cursor-position queries consume their replies from the same global input source as
-//! ordinary events. Keeping both operations on this one thread prevents the heartbeat from
-//! stealing keys (or the event loop from stealing CPR replies). The owner receives events over a
-//! bounded channel. Saturation is terminal-owner failure: the reader kills media rather than
-//! dropping input or blocking the liveness deadline behind an unresponsive reducer.
+//! Single crossterm input/CPR reader thread (both share one global input source).
+//! Channel saturation is fatal so an unresponsive reducer cannot stall liveness checks.
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -42,9 +37,6 @@ use output_gate::OutputRole;
 pub(in crate::terminal_runtime::runner) use output_gate::TerminalOutputLock;
 use schedule::{LivenessAction, LivenessSchedule};
 
-// Multiplexer CLIs are materially heavier than CPR and need not run for every input heartbeat.
-// A detach immediately after a successful query is detected within 2.5 s plus the bounded 500 ms
-// query; explicit no-client results remain immediate rather than consuming ambiguity retries.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const WATCHDOG_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WATCHDOG_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(350);
@@ -72,12 +64,10 @@ fn cancel_terminal_output() {
     crate::tui::cancel_output();
 }
 
-// TUI writer tests share a process-global active-writer slot. Liveness unit tests exercise the
-// gate wake separately and must not cancel a different concurrently running PTY fixture.
+// Active writer is process-global; keep unit tests from cancelling parallel PTY fixtures.
 #[cfg(test)]
 fn cancel_terminal_output() {}
 
-/// The async side of the exclusive terminal input source.
 pub(super) struct TerminalEventReceiver {
     events: tokio::sync::mpsc::Receiver<Event>,
     failure: SharedFailure,
@@ -92,13 +82,11 @@ impl TerminalEventReceiver {
         self.events.try_recv()
     }
 
-    /// Return a non-consuming snapshot of the immutable first failure plus any teardown details.
     pub(super) fn take_failure(&self) -> Option<io::Error> {
         self.failure.error_snapshot()
     }
 }
 
-/// Join ownership for the blocking terminal reader.
 pub(super) struct TerminalEventWorker {
     stop: Arc<AtomicBool>,
     watchdog_wake: WatchdogWake,
@@ -111,7 +99,7 @@ pub(super) struct TerminalEventWorker {
 
 impl TerminalEventWorker {
     pub(super) async fn shutdown(&mut self) -> Option<io::Error> {
-        // Win terminal-failure arbitration before cancelling an in-flight CPR/gate operation.
+        // Claim terminal-failure arbitration before cancelling in-flight CPR/gate ops.
         self.shutdown.trigger();
         self.stop.store(true, Ordering::Release);
         notify_watchdog(&self.watchdog_wake);
@@ -137,8 +125,6 @@ impl TerminalEventWorker {
 
 impl Drop for TerminalEventWorker {
     fn drop(&mut self) {
-        // The normal teardown path joins the thread. The atomic is the non-blocking fallback for
-        // panic/cancellation; process teardown remains the ultimate boundary in that path.
         self.shutdown.trigger();
         self.stop.store(true, Ordering::Release);
         notify_watchdog(&self.watchdog_wake);
@@ -225,16 +211,11 @@ fn stop_and_join_startup_threads(
         if thread.is_finished() {
             let _ = thread.join();
         }
-        // A call stuck below crossterm or the OS cannot be cancelled portably. Dropping an
-        // unfinished JoinHandle detaches it; no media has been admitted on this startup path.
+        // Stuck OS reads cannot be cancelled portably; detach on startup failure (no media exists yet).
     }
 }
 
-/// Start the sole crossterm input reader and wait for its first liveness check.
-///
-/// On Unix readiness includes a successful CPR round trip, whose crossterm implementation has a
-/// two-second response timeout. This function therefore returns before any long-lived player is
-/// spawned, or fails closed if the terminal cannot prove that a client is present.
+/// Proves client presence (2 s Unix CPR round trip) before any player is spawned.
 pub(super) fn start(
     shutdown: ShutdownLatch,
 ) -> io::Result<(
@@ -298,9 +279,7 @@ pub(super) fn start(
         .spawn(move || {
             let worker_output = thread_output_lock.clone();
             let worker_shutdown = input_shutdown.clone();
-            // A panic unwinds through `run_input_loop` and drops both reporting senders. Keep one
-            // of each alive until the wrapper publishes the exact panic failure and triggers
-            // shutdown, so neither startup nor the owner can synthesize a generic disconnect first.
+            // Keep sender guards alive across unwind so panic failure is published before channels close.
             let event_channel_guard = event_tx.clone();
             let ready_channel_guard = ready_tx.clone();
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -703,8 +682,7 @@ fn run_watchdog_with_wake(
         let now = Instant::now();
         let scheduling_gap = now.saturating_duration_since(last_tick);
         if scheduling_gap >= WATCHDOG_SCHEDULING_GAP {
-            // A delayed watchdog alone is not evidence that the process was suspended. Preserve
-            // absolute hard deadlines and merely request a fresh liveness observation.
+            // Preserve hard deadlines on watchdog delay; only request a fresh probe.
             progress.request_probe();
         }
         last_tick = now;
@@ -727,9 +705,7 @@ fn run_watchdog_with_wake(
         let suspect_expired = snapshot
             .suspect_elapsed
             .is_some_and(|elapsed| elapsed >= deadline);
-        // Owner output has its own shorter contract (currently 7 s). A CPR request's 500 ms write
-        // budget must instead return through the ambiguity policy; only an indefinitely wedged
-        // CPR reaches the independent 8 s worker deadline.
+        // Owner output: 7 s timeout; CPR: 500 ms ambiguity retries up to the 8 s worker deadline.
         let operation_expired = owner_output_operation_expired(operation, gate.holder_role);
         let owner_deadline_expired = gate.owner_deadline_expired;
         if stage_expired || suspect_expired || operation_expired || owner_deadline_expired {
@@ -800,8 +776,7 @@ fn run_watchdog_with_wake(
             );
             return;
         }
-        // Adaptive sleep: 2.8 Hz when healthy and far from any deadline, ramping smoothly down to
-        // 20 Hz as any deadline approaches. Stays well below the 1s scheduling-gap threshold.
+        // Adaptive poll: 2.8 Hz when healthy, ramping to 20 Hz near deadlines (< 1 s gap threshold).
         let sleep_for = if deadline < Duration::from_secs(2) {
             WATCHDOG_POLL_INTERVAL
         } else {
@@ -860,8 +835,7 @@ fn evaluate_probe_outcomes(
                 progress.alive();
             }
             ProbeOutcome::OwnerOutputBusy => {
-                // Gate contention is not terminal evidence. It neither confirms an ambiguous CPR
-                // nor clears it; only an actual reply or real input can do that.
+                // Gate contention neither confirms nor clears an ambiguous CPR.
                 progress.idle();
             }
             ProbeOutcome::NoEvidence => progress.idle(),
@@ -1029,9 +1003,7 @@ fn fail_runtime(
     kill_media: &dyn Fn(),
     output_lock: Option<&TerminalOutputLock>,
 ) {
-    // Ordinary teardown sets `stop` before cancelling output or waking the gate. Arbitration here
-    // is intentionally adjacent to publication so those derived BrokenPipe/ConnectionAborted
-    // results cannot become a false terminal primary.
+    // Arbitrate adjacent to publication so teardown-induced BrokenPipe/ConnectionAborted cannot win.
     let competing_failure = terminal_failure.clone();
     if runtime_is_stopping(stop, shutdown) {
         if failure.has_primary() {
@@ -1048,7 +1020,6 @@ fn fail_runtime(
     let mut diagnostic_recorded = false;
     let won_arbitration = shutdown.try_trigger_with_before_publish(
         || {
-            // The latch claim is not externally visible until this immutable cause is published.
             diagnostic_recorded = failure.record_primary(terminal_failure.clone());
             if !diagnostic_recorded {
                 failure.record_secondary(terminal_failure);
@@ -1096,8 +1067,6 @@ fn signal_abnormal_worker_exit(
     output_lock: &TerminalOutputLock,
 ) {
     if unwind.is_ok() && runtime_is_stopping(stop, shutdown) {
-        // A worker that published the primary failure returns through its ordinary epilogue after
-        // setting the shared stop/latch. That is expected completion, not secondary corruption.
         return;
     }
     let detail = if unwind.is_err() {

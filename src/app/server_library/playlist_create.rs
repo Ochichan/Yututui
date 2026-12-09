@@ -1,5 +1,3 @@
-//! Explicit, deletion-free creation of a linked server copy from one local playlist.
-
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{

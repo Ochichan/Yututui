@@ -1,5 +1,3 @@
-//! Download reducer methods.
-
 use super::*;
 use std::collections::HashSet;
 
@@ -7,21 +5,12 @@ use crate::transfer::organize_plan::{
     ImportOrganizeDecision, apply_import_organize_plan, build_import_organize_plan,
 };
 
-/// Ceiling on in-flight (dispatched-but-unfinished) downloads. Held comfortably below the
-/// bounded command channel (`backpressure::DOWNLOAD_QUEUE` = 128) so a bulk batch drains
-/// through `Downloads::pending` instead of overflowing the actor's `try_send`.
+/// Kept below backpressure::DOWNLOAD_QUEUE (128) so bulk batches drain without overflowing try_send.
 const BULK_INFLIGHT_CAP: usize = 96;
 
-/// Hard ceiling on the `Downloads::pending` backlog. The bulk confirm popup and playlist
-/// caps keep normal batches far below this; the bound just stops an unexpectedly huge batch
-/// (or a future caller) from growing the queue without limit. Overflow remains in the confirm
-/// popup for an explicit retry instead of being discarded.
 const DOWNLOAD_PENDING_MAX: usize = 999;
 
 impl App {
-    /// Mark a single download as starting and emit the effect to run it. Routes through the
-    /// same pending/pump path as bulk downloads; a lone song dispatches immediately since the
-    /// in-flight cap dwarfs 1, so the visible behavior is unchanged.
     pub(in crate::app) fn start_download(&mut self, song: Song) -> Vec<Cmd> {
         if song.source == crate::search_source::SearchSource::OpenSubsonic {
             self.status.kind = StatusKind::Info;
@@ -54,16 +43,11 @@ impl App {
         self.pump_downloads()
     }
 
-    /// Filter a batch down to the songs actually worth fetching: drop local files, drop tracks
-    /// already downloaded in a past session (matched by YouTube id against the manifest and the
-    /// current on-disk scan), and collapse duplicate ids within the batch. Preserves order.
     pub(in crate::app) fn downloadable_batch(&self, songs: Vec<Song>) -> Vec<Song> {
         let mut seen: HashSet<String> = HashSet::new();
         songs
             .into_iter()
             .filter(|song| {
-                // Local files are already on disk; radio stations are live streams, not
-                // downloadable tracks — neither belongs in a bulk fetch.
                 if song.is_local()
                     || song.is_radio_station()
                     || song.source == crate::search_source::SearchSource::OpenSubsonic
@@ -80,20 +64,17 @@ impl App {
                                     .is_some_and(crate::downloads::is_existing_manifest_artifact)
                         }))
                 {
-                    return false; // already downloaded before
+                    return false;
                 }
                 let key = song
                     .youtube_id()
                     .unwrap_or(song.video_id.as_str())
                     .to_string();
-                seen.insert(key) // false when this id already appeared in the batch
+                seen.insert(key)
             })
             .collect()
     }
 
-    /// Compute the real downloadable batch for `songs` and, if any remain, raise the bulk
-    /// confirm popup ("Download N songs?"). An empty batch (everything local/already fetched)
-    /// just surfaces a toast — no modal.
     pub(in crate::app) fn open_confirm_download(&mut self, songs: Vec<Song>) -> Vec<Cmd> {
         let batch = self.downloadable_batch(songs);
         self.dirty = true;
@@ -111,14 +92,10 @@ impl App {
         Vec::new()
     }
 
-    /// Confirm the bulk-download popup: queue the stored (already-deduped) batch and start
-    /// draining it into the actor.
     pub(in crate::app) fn confirm_download_apply(&mut self) -> Vec<Cmd> {
         let Some(batch) = self.library_ui.confirm_download.take() else {
             return Vec::new();
         };
-        // Bound the pending backlog (defensive; normal batches are far smaller). Preserve any
-        // overflow in the confirmation popup so the user can retry after the backlog drains.
         let free = DOWNLOAD_PENDING_MAX.saturating_sub(self.downloads.pending.len());
         let mut batch = batch.into_iter();
         let accepted: Vec<Song> = batch.by_ref().take(free).collect();
@@ -145,10 +122,6 @@ impl App {
         self.pump_downloads()
     }
 
-    /// Hand pending downloads to the actor up to [`BULK_INFLIGHT_CAP`], marking each `Running`
-    /// so its indicator shows at once. Returns one `DownloadCmd::Start` per dispatched song. Called
-    /// on every enqueue and again as each download finishes, so the queue keeps flowing without
-    /// ever exceeding the channel bound.
     pub(in crate::app) fn pump_downloads(&mut self) -> Vec<Cmd> {
         let missing = self
             .runtime_tool_checks
@@ -162,8 +135,7 @@ impl App {
             let Some(song) = self.downloads.pending.pop_front() else {
                 break;
             };
-            // Ordinary downloads dedupe by video id. Import work is owned by session row, so two
-            // sessions selecting the same video remain independent and each gets a completion.
+            // Import work is keyed per session row so two sessions fetching the same video stay independent.
             let tracking_key = crate::download::download_tracking_key(&song);
             if matches!(
                 self.downloads.active.get(&tracking_key),
@@ -242,9 +214,7 @@ impl App {
             .sources
             .get(&tracking_key)
             .and_then(|song| song.import_session_id.clone());
-        // A terminal completion no longer needs the source metadata, even when a worker reports
-        // an empty path. Retaining it until process exit leaks one full `Song` per such result.
-        // Capture import ownership first so its settled check still runs after removal.
+        // Remove source metadata even on empty-path completions to avoid leaking Song values.
         let source = self.downloads.sources.remove(&tracking_key);
         if saved {
             let path_buf = PathBuf::from(&path);
@@ -302,10 +272,7 @@ impl App {
         commands
     }
 
-    /// Publish only the import rows admitted in this runtime batch once every queued/running
-    /// download from the same session has reached a terminal state. A saved session may contain
-    /// older inbox artifacts, so the full deterministic plan is filtered to the tracked source
-    /// orders before it is applied.
+    /// Filter the plan to this batch's source orders so older saved inbox files stay untouched.
     fn auto_organize_settled_import(&mut self, session_id: &str) -> Vec<Cmd> {
         let still_pending = self
             .downloads
@@ -457,8 +424,6 @@ impl App {
     }
 
     pub(in crate::app) fn add_downloaded_track(&mut self, song: Song) {
-        // Remember the enriched record (id + real metadata) BEFORE the move below — `insert`
-        // takes `song` by value, so recording after it would not compile.
         self.download_store.record(&song);
         self.library_ui.downloaded_rev = self.library_ui.downloaded_rev.wrapping_add(1);
         self.library_ui
@@ -468,17 +433,11 @@ impl App {
         self.library_ui.downloaded.truncate(DOWNLOADED_TRACKS_MAX);
     }
 
-    /// Turn a bare disk scan into the Downloads-tab list, restoring each track's YouTube
-    /// identity where possible: first from the persisted manifest (by `video_id` — brings back
-    /// the real artist/duration too), then, for anything still id-less (e.g. files downloaded
-    /// before the id-in-filename scheme), a best-effort normalized-title match against remote
-    /// favorites/history entries. Files with no recoverable origin stay local-only (correct).
     pub fn enrich_downloads(&self, scanned: Vec<Song>) -> Vec<Song> {
         let mut enriched = self.download_store.enrich(scanned);
         if !enriched.iter().any(|song| song.youtube_id().is_none()) {
             return enriched;
         }
-        // Build the normalized-title index once instead of scanning favorites + history per file.
         let mut title_to_yt_id = std::collections::HashMap::new();
         for entry in self
             .library

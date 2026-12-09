@@ -1,5 +1,3 @@
-//! OS-neutral menu model for desktop companion backends.
-
 use crate::remote::proto::{InstanceMode, RemoteCommand, StatusSnapshot, ToggleState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,8 +8,6 @@ pub enum TrayStateKind {
     Disconnected,
 }
 
-// Connected carries the full snapshot inline; one lives at a time (2s poll cadence,
-// never collected in bulk), so boxing would buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayState {
@@ -47,10 +43,7 @@ impl TrayState {
         }
     }
 
-    /// Merge a fresh projection into the desktop process's offline recovery capability cache.
-    /// An idle connected snapshot cannot prove the persisted cache is empty, so it preserves the
-    /// last known value; a playable snapshot proves resumability and an offline snapshot carries
-    /// the disk-verified answer.
+    /// Idle snapshots cannot prove the persisted session cache is empty, so preserve prior state.
     pub fn update_known_resume_available(&self, known: &mut bool) {
         match self {
             TrayState::Connected(status) if !is_idle(status) => *known = true,
@@ -60,16 +53,8 @@ impl TrayState {
     }
 }
 
-/// The exact subset of a poll state that the native menu **and** tooltip are derived from
-/// (`build_menu` + each platform's `tooltip_for_state`). Equal signatures ⇒ a byte-identical
-/// menu and tooltip, so a platform tray can skip the native rebuild — an allocating
-/// `Vec<String>` model build plus a per-item ObjC/Win32 `set_text`/`set_enabled` walk and the
-/// tooltip set — whenever this is unchanged between polls. During steady playback it *is*
-/// unchanged on every 2s poll: `position`/`volume`/`elapsed`/`queue`/`shuffle`/`repeat`/
-/// `artwork`/`settings` feed the mini-player panel, never the menu, so they are deliberately
-/// excluded. Keep this in lockstep with what `build_menu` + `tooltip_for_state` read (the
-/// `menu_signature_*` tests fail if a menu-relevant field is dropped or an irrelevant one is
-/// added).
+/// Subset of `TrayState` read by `build_menu` and platform tooltips; equal signatures skip
+/// native menu/tooltip rebuilds on unchanged playback polls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuSignature {
     Disconnected {
@@ -244,8 +229,6 @@ fn visit_items(entries: &[MenuEntry], visitor: &mut impl FnMut(&MenuItem)) {
     }
 }
 
-/// Allocation-free capability query matching [`build_menu`]'s enabled state for every action.
-/// Keep in lockstep with [`build_menu`] (verified by `action_enabled_matches_build_menu`).
 pub fn action_enabled(state: &TrayState, action: MenuAction) -> bool {
     let kind = state.kind();
     let connected = !matches!(kind, TrayStateKind::Disconnected);
@@ -573,9 +556,6 @@ mod tests {
 
     #[test]
     fn menu_signature_ignores_playback_only_fields() {
-        // These fields feed the mini-player panel, never the menu/tooltip — changing them must
-        // NOT change the signature, or the tray would rebuild the native menu on every poll
-        // during playback (the exact churn the guard removes).
         let base = playing_status();
         let sig = menu_signature(&TrayState::Connected(base.clone()));
         let mut s = base.clone();
@@ -591,8 +571,6 @@ mod tests {
 
     #[test]
     fn menu_signature_reflects_every_menu_field() {
-        // Every field `build_menu` + `tooltip_for_state` read must move the signature, so the
-        // guard can never suppress a real menu change.
         let base = playing_status();
         let sig = menu_signature(&TrayState::Connected(base.clone()));
         let mut variants = Vec::new();
@@ -617,7 +595,6 @@ mod tests {
         for s in variants {
             assert_ne!(sig, menu_signature(&TrayState::Connected(s)));
         }
-        // Disconnected is its own signature.
         assert_ne!(sig, menu_signature(&TrayState::disconnected(false)));
         assert_ne!(
             menu_signature(&TrayState::disconnected(false)),

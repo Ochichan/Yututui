@@ -1,12 +1,5 @@
-//! The `ytt -r <command>` client: a short-lived process that connects to the running
-//! instance, sends one command, prints the result, and exits.
-//!
-//! Critically, this path NEVER touches terminal raw mode or the alternate screen (no
-//! `tui::init`, no graphics probe) — it must leave the caller's terminal pristine so it's
-//! safe to wire to a window-manager keybinding or a status-bar click.
-//!
-//! Exit codes follow the i3-msg / swaymsg convention:
-//!   0 = applied, 1 = transport / no running instance, 2 = usage or semantic rejection.
+//! Short-lived `ytt -r` client; never enters raw mode or the alternate screen.
+//! Exit codes: 0 applied, 1 transport/no instance, 2 usage or semantic rejection.
 
 use std::time::Duration;
 
@@ -34,8 +27,6 @@ const EXIT_OK: i32 = 0;
 const EXIT_TRANSPORT: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
-/// Transport-level failures from the local control socket. Semantic command rejection is
-/// represented by an `ok: false` [`RemoteResponse`], not by this error type.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientError {
     NoRunningInstance,
@@ -48,8 +39,7 @@ pub enum ClientError {
     FlushFailed(String),
     NoResponse,
     MalformedResponse,
-    /// A mutating request may have reached the owner, but neither the original exchange nor the
-    /// same-ID retry produced an authoritative result.
+    /// Mutation may have reached the owner, but neither the initial attempt nor same-ID retry confirmed it.
     ConfirmationLost,
 }
 
@@ -82,16 +72,12 @@ impl ClientError {
     }
 }
 
-/// A descriptor exists, but its owner predates a caller-required additive capability.
-/// Kept separate from [`ClientError`] so adding capability discovery does not add a variant to
-/// the established transport-error enum and break exhaustive downstream matches.
+/// Kept separate from `ClientError` to avoid breaking exhaustive matches on transport errors.
 #[derive(Debug, PartialEq, Eq)]
 pub struct MissingCapability {
     capability: String,
 }
 
-/// Personal-export owner discovery must fail closed when the descriptor exists but cannot be
-/// trusted; only a genuinely absent descriptor permits an offline disk snapshot.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CapabilityLookupError {
     Missing(MissingCapability),
@@ -128,9 +114,6 @@ impl MissingCapability {
     }
 }
 
-/// Entry point from `main` for `ytt -r …`. Parses args, runs the exchange on a tiny
-/// current-thread runtime, and returns the process exit code. Never returns to the normal
-/// TUI startup path.
 pub fn run(args_in: &[String]) -> i32 {
     let parsed = match args::parse(args_in) {
         Ok(p) => p,
@@ -157,22 +140,13 @@ pub fn run(args_in: &[String]) -> i32 {
     rt.block_on(exchange_for_cli(parsed))
 }
 
-/// Send one semantic command to the running instance and return its raw response.
-///
-/// This is the reusable control path for both `ytt -r` and desktop companions. It never touches
-/// terminal state and never prints; callers decide how to render success, rejection, or transport
-/// failures.
 pub async fn send(command: RemoteCommand) -> Result<RemoteResponse, ClientError> {
     let instance = read_current_instance()?;
     send_to(instance, command).await
 }
 
-/// Resolve the advertised owner only when it explicitly supports `capability`.
-///
-/// `Ok(None)` is the only discovery result that directly permits an offline disk fallback. A
-/// present-but-old descriptor is an error. A later transport failure from [`send_to`] does not by
-/// itself permit fallback: stale-descriptor recovery must also hold the exclusive data guard and
-/// use [`prove_primary_endpoints_absent`] before reading persisted state.
+/// Only `Ok(None)` permits offline disk fallback; a present descriptor without `capability` is an error.
+/// Post-discovery transport errors require holding the data guard and proving primary endpoints absent.
 pub async fn instance_with_capability(
     capability: &str,
 ) -> Result<Option<InstanceFile>, CapabilityLookupError> {
@@ -189,12 +163,8 @@ pub async fn instance_with_capability(
         .map_err(CapabilityLookupError::Missing)
 }
 
-/// Prove that neither the current nor legacy primary control endpoint has a listener.
-///
-/// This intentionally ignores the instance descriptor: callers use it only after a connection
-/// to an otherwise valid advertised owner failed. `Ok(())` means every canonical endpoint
-/// returned an OS error that proves absence; live, malformed, timed-out, permission-denied, and
-/// otherwise ambiguous endpoints fail closed. The descriptor is never removed or rewritten.
+/// Probe canonical current and legacy endpoints directly, ignoring the descriptor.
+/// Returns `Ok(())` only when every endpoint reports an OS absence error; ambiguous errors reject fallback.
 pub async fn prove_primary_endpoints_absent() -> Result<(), CapabilityLookupError> {
     let primary =
         endpoint::socket_endpoint().map_err(|_| CapabilityLookupError::OwnerProbeFailed)?;
@@ -219,8 +189,6 @@ async fn probe_primary_endpoints(endpoints: &[String]) -> Result<(), CapabilityL
                 return Err(CapabilityLookupError::UnpublishedOwner);
             }
             Ok(Err(error)) if probe_error_proves_absence(endpoint, &error) => {}
-            // A timeout, permission failure, busy named pipe, or any other ambiguous result is
-            // not evidence that persisted state has no live owner. Personal export fails closed.
             _ => return Err(CapabilityLookupError::OwnerProbeFailed),
         }
     }
@@ -237,9 +205,7 @@ fn probe_error_proves_absence(_endpoint: &str, error: &std::io::Error) -> bool {
 
     #[cfg(unix)]
     {
-        // GenericFilePath uses the endpoint verbatim. A NUL-free absolute filesystem path that
-        // the OS rejects as InvalidInput (not PermissionDenied/TimedOut) cannot fit in sockaddr_un
-        // and therefore cannot be the name of a live listener. The server uses the same mapping.
+        // An absolute NUL-free path returning `InvalidInput` exceeds `sockaddr_un`, so no listener can bind it.
         if error.kind() == std::io::ErrorKind::InvalidInput
             && std::path::Path::new(_endpoint).is_absolute()
             && !_endpoint.as_bytes().contains(&0)
@@ -268,8 +234,6 @@ fn require_capability(
     }
 }
 
-/// Send to a descriptor already selected by the caller. This keeps capability selection and
-/// the exchange tied to the same owner descriptor instead of re-reading it between the checks.
 async fn send_current(command: RemoteCommand) -> Result<RemoteResponse, ClientError> {
     let instance = read_current_instance()?;
     send_to(instance, command).await
@@ -315,21 +279,14 @@ async fn send_to_instance_with_request_id(
                     .iter()
                     .any(|capability| capability == RETAINED_REQUEST_OUTCOMES_CAPABILITY))
         {
-            // A v8 version number alone is not evidence of deduplication: older v8 servers ignore
-            // the additive request ID. Retrying a mutation against one could apply it twice.
+            // Protocol v8 alone does not prove dedupe support; older v8 servers ignore `request_id`.
             return Err(ClientError::ConfirmationLost);
         }
-        // Retained mutations can observe the first owner's late completion without a second
-        // admission; explicitly reexecuted queries instead issue safe fresh work. Client and
-        // server use the same nominal deadline, so a timeout can race the response write and
-        // surface as `NoResponse`; read failures and malformed/truncated replies are equally
-        // post-flush and therefore ambiguous. A write/flush failure can likewise happen after
-        // the complete request reached the server. Every retry reuses this exact identity.
+        // Post-flush timeouts and read/write errors are ambiguous; reuse the exact `request_id` so
+        // mutations join retained outcomes while read-only queries re-execute.
         let retry = send_attempt(&instance, &command, request_id, version).await;
         let retry_is_authoritative = match retry_class {
             RequestRetryClass::RetainedOutcome => attempt_is_retained_replay(&retry),
-            // Read-only commands are deliberately executed afresh: Status does not require
-            // confirmation and accepts any well-formed fresh retry response below.
             RequestRetryClass::ReexecuteReadOnly => {
                 !requires_confirmation || attempt_confirms_fresh_dispatch(&retry)
             }
@@ -381,7 +338,6 @@ async fn send_attempt(
 
     let conn = match timeout(CONNECT_TIMEOUT, Stream::connect(name)).await {
         Ok(Ok(c)) => c,
-        // Connect refused / timed out: the descriptor is stale or the instance just exited.
         _ => return Err(ClientError::ConnectFailed),
     };
 
@@ -481,7 +437,6 @@ fn exchange_default_response(
         }
         EXIT_OK
     } else {
-        // Errors always print, even under `-q`. The machine reason is the actionable bit.
         let reason = resp.reason.as_deref().unwrap_or("rejected");
         eprintln!("ytt -r: {reason}");
         EXIT_USAGE
@@ -496,8 +451,7 @@ async fn exchange_info(json: bool, quiet: bool) -> i32 {
             return EXIT_TRANSPORT;
         }
     };
-    // A descriptor can be stale. Authenticate a harmless status request before claiming that
-    // its owner is alive, then render only the explicitly allow-listed descriptor fields.
+    // Authenticate a status check before trusting the descriptor, then print allow-listed fields only.
     let response = match send_to(instance.clone(), RemoteCommand::Status).await {
         Ok(response) => response,
         Err(error) => {

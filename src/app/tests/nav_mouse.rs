@@ -62,9 +62,8 @@ fn clicking_the_search_input_focuses_the_query_box() {
 #[test]
 fn clicking_a_settings_tab_switches_it() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::General);
-    // SettingsTab::ALL[1] is Playback.
     click_target(&mut app, MouseTarget::SettingsTab(1));
     assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::ALL[1]);
 }
@@ -88,7 +87,6 @@ fn clicking_the_position_label_opens_the_queue_window() {
     assert!(!app.queue_popup.open);
     click_target(&mut app, MouseTarget::QueuePos);
     assert!(app.queue_popup.open);
-    // It opens focused on the currently playing track.
     assert_eq!(app.queue_popup.cursor, 2);
     assert_eq!(app.queue_popup.anchor, 2);
 }
@@ -96,7 +94,7 @@ fn clicking_the_position_label_opens_the_queue_window() {
 #[test]
 fn double_clicking_a_queue_row_jumps_to_it() {
     let mut app = app_playing(5, 0);
-    app.update(Msg::Key(key(KeyCode::Char('c')))); // open queue window
+    app.update(Msg::Key(key(KeyCode::Char('c'))));
     assert!(app.queue_popup.open);
     render_app(&app);
     let (col, row) = button_center(&app, MouseTarget::QueueRow(3));
@@ -115,8 +113,7 @@ fn double_clicking_a_queue_row_jumps_to_it() {
 fn clicking_outside_the_queue_window_closes_it() {
     let mut app = app_playing(5, 0);
     app.update(Msg::Key(key(KeyCode::Char('c'))));
-    render_app(&app); // publishes queue_popup.rect
-    // Top-left corner is well outside the centered popup.
+    render_app(&app);
     let cmds = app.update(Msg::MouseClick {
         col: 1,
         row: 1,

@@ -168,8 +168,6 @@ fn auto_probe_cannot_outlive_eligibility_facts() {
     );
     assert_eq!(policy.status().effective, CacheEffectiveState::RamOnly);
 
-    // The reply path independently rechecks facts, so even a caller that cannot deliver the
-    // intervening policy action never turns a revoked candidate into a true write.
     let mut direct = controller(LongFormSeekOptimization::Auto);
     direct.begin_media(8, eligible_facts(), 0, Some(budget()));
     let CacheAction::QueryRanges(probe) = direct

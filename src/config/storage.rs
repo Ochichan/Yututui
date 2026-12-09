@@ -1,9 +1,7 @@
 use super::*;
 
 impl Config {
-    /// Defaults written only for a genuinely new profile. Keep this separate from [`Default`]:
-    /// serde recovery, legacy configs, tests, and non-TUI reset paths all rely on conservative
-    /// defaults that do not opt an existing user into a walkthrough.
+    /// New-profile defaults; kept separate from `Default` so recovery/tests do not enable onboarding.
     pub(crate) fn fresh_install() -> Self {
         Self {
             beginner_mode: true,
@@ -24,11 +22,8 @@ impl Config {
         )
     }
 
-    /// Load config, importing from the old app on first run. Never fails: a missing or
-    /// corrupt file falls back to defaults (+ migration).
     pub fn load() -> Self {
         let Some(path) = config_path() else {
-            // No config dir on this platform: migrate from the old app but don't persist.
             let old = old_config_path();
             let mut cfg = config_for_missing_profile(old.as_deref());
             if let Some(old) = old {
@@ -39,19 +34,15 @@ impl Config {
         Self::load_from(&path)
     }
 
-    /// Load from an explicit path (also the test seam). `config.json` is the only
-    /// secret-bearing store (YTM cookie, Gemini key, Last.fm/ListenBrainz tokens), so a
-    /// present-but-unloadable file is set aside *before* the defaults `save()` below can
-    /// overwrite it — matching `safe_fs::load_json_or_default_limited`'s backup-aside policy.
+    /// Backs up an unloadable file before writing defaults so stored secrets are not overwritten.
     pub(super) fn load_from(path: &std::path::Path) -> Self {
         recovery::load_from_path(path)
     }
 
-    /// Persist atomically (write a temp file, then rename over the target).
     pub fn save(&self) -> std::io::Result<()> {
         crate::persist::ensure_persistence_writes_allowed()?;
         let Some(path) = config_path() else {
-            return Ok(()); // no config dir on this platform; nothing to do
+            return Ok(());
         };
         self.save_to(&path)
     }
@@ -61,10 +52,6 @@ impl Config {
     }
 }
 
-/// Default location for an optional exported Netscape cookies file.
-///
-/// macOS: `~/Music/yututui/cookies.txt`
-/// Windows: `%USERPROFILE%\Music\yututui\cookies.txt`
 pub fn default_cookies_file() -> Option<PathBuf> {
     default_ytm_dir().map(|dir| dir.join("cookies.txt"))
 }
@@ -136,18 +123,10 @@ pub(super) fn external_cookies_warning(error: &std::io::Error) -> String {
     )
 }
 
-/// Default directory for downloaded tracks.
-///
-/// macOS: `~/Music/yututui`
-/// Windows: `%USERPROFILE%\Music\yututui`
 pub fn default_download_dir() -> PathBuf {
     default_ytm_dir().unwrap_or_else(|| PathBuf::from("yututui"))
 }
 
-/// Normalize a user-supplied directory (env override or stored config): trim surrounding
-/// whitespace, treat a whitespace-only value as "unset" (→ fall through to the default), and
-/// expand a leading `~` / `~/` to the home directory. Without this a value like `~/Music` was
-/// stored/used literally (creating a dir named `~`), and `"   "` created a spaces-named dir.
 pub(super) fn normalize_user_dir(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -164,7 +143,6 @@ pub(super) fn normalize_user_dir(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-/// Default directory for saved radio recordings: `<music>/yututui/recordings`.
 pub fn default_recording_dir() -> PathBuf {
     default_ytm_dir()
         .map(|d| d.join("recordings"))
@@ -185,13 +163,8 @@ pub(crate) fn config_path() -> Option<PathBuf> {
     crate::paths::config_dir().map(|d| d.join("config.json"))
 }
 
-/// Read-only peek at the saved UI language for pre-persistence surfaces.
-///
-/// The second-launch chooser renders before the writer lease exists, so it must not go
-/// through `Config::load` (which can migrate, repair, and write). A 2-field serde read of
-/// the current config is enough: `retro_mode` forces English exactly like
-/// `Config::effective_language`. Any failure — missing file, oversize, corrupt JSON —
-/// falls back to English. Saves are atomic temp+rename, so a torn read cannot happen.
+/// Read-only language peek used before the writer lease exists; must not migrate or write.
+/// Mirrors `Config::effective_language` (`retro_mode` forces English) and falls back to English.
 pub fn peek_saved_language() -> crate::i18n::Language {
     config_path()
         .map(|path| peek_saved_language_at(&path))
@@ -218,9 +191,7 @@ pub(super) fn peek_saved_language_at(path: &std::path::Path) -> crate::i18n::Lan
 }
 
 pub(super) fn old_config_path() -> Option<PathBuf> {
-    // Never import the original app's config while a config-dir override is active (a non-blank
-    // env override — mirroring `paths::config_dir`'s blank-is-unset rule — or the test sandbox):
-    // tests must not read the developer's real `~/.youtube-music-cli`.
+    // Skip legacy `~/.youtube-music-cli` import under `YTM_CONFIG_DIR` or `cfg!(test)`.
     let overridden = std::env::var("YTM_CONFIG_DIR").is_ok_and(|v| !v.trim().is_empty());
     if overridden || cfg!(test) {
         return None;
@@ -228,9 +199,7 @@ pub(super) fn old_config_path() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().join(".youtube-music-cli/config.json"))
 }
 
-/// Pick the base for a missing current config. A legacy path that cannot be inspected counts as
-/// present: surprising an existing user with onboarding is worse than conservatively leaving it
-/// off, and the import itself will still use the hardened bounded/no-symlink reader below.
+/// Uninspectable legacy paths count as present so existing users are not shown onboarding.
 pub(super) fn config_for_missing_profile(old: Option<&Path>) -> Config {
     let legacy_present = old.is_some_and(|path| match fs::symlink_metadata(path) {
         Ok(_) => true,
@@ -244,10 +213,7 @@ pub(super) fn config_for_missing_profile(old: Option<&Path>) -> Config {
     }
 }
 
-/// Pull whatever we can reuse out of the old TypeScript app's config. Favorites,
-/// history and playlists are migrated later when the library view consumes them.
 pub(super) fn import_old_from(path: &std::path::Path, cfg: &mut Config) {
-    // Legacy import: cap the read and refuse a symlink, like every other persisted-state read.
     let Ok(bytes) = crate::util::safe_fs::read_no_symlink_limited(path, MAX_CONFIG_BYTES) else {
         return;
     };
@@ -276,8 +242,6 @@ pub(super) fn import_old_from(path: &std::path::Path, cfg: &mut Config) {
     }
 }
 
-/// Turn a Netscape `cookies.txt` body into a `name=value; ...` header, keeping only
-/// youtube.com cookies (where the YTM auth cookies — SAPISID etc. — live).
 pub(super) fn parse_netscape_cookies(content: &str) -> String {
     let mut pairs = Vec::new();
     for raw in content.lines() {
@@ -290,16 +254,13 @@ pub(super) fn parse_netscape_cookies(content: &str) -> String {
         if fields.len() < 7 {
             continue;
         }
-        // Suffix-boundary match, not `contains`: `evil-youtube.com` / `notyoutube.com` must not
-        // slip through. A Netscape domain field may carry a leading dot (`.youtube.com`).
+        // Require exact or subdomain boundary so `evil-youtube.com` is rejected.
         let domain = fields[0].trim_start_matches('.');
         if !(domain == "youtube.com" || domain.ends_with(".youtube.com")) {
             continue;
         }
         let (name, value) = (fields[5].trim(), fields[6].trim());
-        // Drop any pair carrying header-breaking characters. A genuine cookie value never
-        // contains CR/LF/`;`; rejecting them keeps a crafted cookies.txt from injecting extra
-        // header pairs into the `name=value; …` string.
+        // Reject CR/LF/`;` to prevent header-pair injection from crafted cookie files.
         if name.is_empty() || name.contains(['\r', '\n', ';']) || value.contains(['\r', '\n', ';'])
         {
             continue;

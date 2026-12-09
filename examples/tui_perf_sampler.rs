@@ -1,11 +1,5 @@
-//! Cross-platform process-tree sampler used by `scripts/tui-perf.{sh,ps1}`.
-//!
-//! The sampler must itself run in an interactive terminal (tmux on Unix, a local
-//! ConPTY/console on Windows). It launches exactly one `ytt`, follows only that PID's
-//! descendants, and writes NDJSON outside the measured terminal. On Unix the measured owner
-//! keeps its dedicated cleanup process group, but temporarily owns the terminal foreground so
-//! its raw-mode and capability probes cannot be job-control stopped. No process-name-wide cleanup
-//! is ever performed.
+//! Process-tree sampler for `scripts/tui-perf.{sh,ps1}` (must run in an interactive terminal).
+//! Gives `ytt` a dedicated cleanup PGID and temporary terminal foreground so probes do not SIGTTOU-stop.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -64,8 +58,7 @@ fn tcsetpgrp_blocking_sigttou(fd: libc::c_int, group: libc::pid_t) -> std::io::R
 
 #[cfg(unix)]
 fn child_claim_terminal_foreground(fd: libc::c_int) -> std::io::Result<()> {
-    // Only async-signal-safe libc calls run here: this function is called from `pre_exec` after
-    // fork and before exec, while the parent may have other threads.
+    // Called from pre_exec (fork..exec): async-signal-safe libc calls only.
     // SAFETY: zero selects the calling child for both PID and process group.
     if unsafe { libc::setpgid(0, 0) } != 0 {
         return Err(std::io::Error::last_os_error());
@@ -163,8 +156,7 @@ impl TerminalForegroundGuard {
                 self.producer_group, owner_group, observed_owner_group
             ));
         }
-        // A defensive SIGCONT closes any platform race that stopped the exact group before the
-        // child-side pre-exec handoff. Both the PGID and terminal foreground were verified above.
+        // Defensive SIGCONT in case the group stopped before pre_exec handoff.
         // SAFETY: a negative PID targets only the verified dedicated owner process group.
         if unsafe { libc::kill(-owner_group, libc::SIGCONT) } != 0 {
             return Err(format!(
@@ -489,9 +481,7 @@ struct DescendantIdentity {
     command: Vec<String>,
 }
 
-/// The exact mpv descendant identity retained for cleanup after ytt exits. `start_time_unix_s`
-/// protects against ordinary PID reuse, while the run-unique IPC argv protects platforms whose
-/// process start time is only reported at second resolution. Cleanup never falls back to a name.
+/// Exact mpv identity for cleanup (`start_time_unix_s` + unique IPC argv guard against PID reuse).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct MpvIdentity {
     pid: u32,
@@ -612,8 +602,7 @@ fn visible_cache_inventory(root: &Path) -> Result<VisibleCacheInventory, String>
                 inventory.regular_file_bytes =
                     inventory.regular_file_bytes.saturating_add(metadata.len());
             } else {
-                // Do not follow symlinks, junctions, devices, or sockets. The count makes the
-                // limitation visible without leaking cache filenames into evidence.
+                // Do not follow symlinks/junctions; count non-regular entries without recording names.
                 inventory.non_regular_entries = inventory.non_regular_entries.saturating_add(1);
             }
         }
@@ -786,7 +775,6 @@ fn run(args: Args) -> Result<(), String> {
             &mut last_descendant_identities,
         )
     } else {
-        // Close the smaller non-controller startup window before the first timed sample.
         capture_live_descendant_identities(
             root_pid,
             &args.identity_file,
@@ -1353,8 +1341,7 @@ fn process_role(root_pid: u32, pid: u32, name: &str, command: &[String]) -> &'st
     }
 }
 
-/// mpv is last-option-wins. Merely finding the two safety flags is insufficient because a
-/// later argument could re-enable sound, so this parser records the final value of each option.
+/// mpv is last-option-wins; track the final `--ao` and `--volume` values.
 fn silent_mpv_args(command: &[String]) -> bool {
     let mut ao = None;
     let mut volume = None;
@@ -1381,8 +1368,6 @@ fn silent_mpv_args(command: &[String]) -> bool {
             .is_some_and(|value| value == 0.0)
 }
 
-/// Preserve the exact argv spelling for every IPC-server occurrence. Both `--key=value` and
-/// split `--key value` forms are supported; a malformed split option is not an identity.
 fn input_ipc_server_argv(command: &[String]) -> Option<Vec<String>> {
     let mut identity = Vec::new();
     let mut saw_nonempty_value = false;
@@ -1692,8 +1677,7 @@ fn discover_descendant_identities(
                 identity.clone()
             } else {
                 let Some(path) = process.exe() else {
-                    // A just-forked process may not have completed exec. Retrying is safer than
-                    // publishing an incomplete recursive-tree claim.
+                    // Just-forked child may not have exec'd yet; retry rather than publish an incomplete tree.
                     return Ok(None);
                 };
                 let executable = path.canonicalize().map_err(|e| {
@@ -1835,8 +1819,7 @@ fn write_live_identity(
         })
         .is_some_and(|existing| live_identity_update_is_stale(state, &existing))
     {
-        // The external cleanup orchestrator has frozen this producer and published
-        // cleanup_requested. Once resumed, it must never be overwritten by stale startup data.
+        // Do not overwrite `cleanup_requested` published while this producer was frozen.
         return Ok(());
     }
     let run_id = std::env::var("TUI_PERF_RUN_ID")
@@ -2711,9 +2694,7 @@ fn shutdown_child_with_grace(
             .is_none()
         {
             hard_fallback = true;
-            // This is the exact Child handle launched above, never a process-name lookup. On
-            // Unix it is a hard signal and can bypass ytt Drop hooks, so the recorded exact mpv
-            // descendants are verified and reaped below.
+            // Unix SIGKILL can bypass ytt Drop hooks; recorded mpv descendants are reaped below.
             child
                 .kill()
                 .map_err(|e| format!("hard-kill exact ytt child PID {}: {e}", child.id()))?;
@@ -2752,8 +2733,7 @@ fn stop_exact_mpv(identity: &MpvIdentity, hard_fallback: bool) -> Result<(), Str
         .without_tasks();
     let mut system = System::new();
 
-    // Give the normal ytt Drop/Windows Job Object path a short opportunity to finish. After a
-    // hard ytt kill we refresh immediately; the descendant may already have been reparented.
+    // Allow normal ytt/Job teardown on clean exit; after hard kill refresh immediately.
     let natural_deadline = Instant::now()
         + if hard_fallback {
             Duration::ZERO
@@ -2822,8 +2802,7 @@ fn stop_exact_mpv(identity: &MpvIdentity, hard_fallback: bool) -> Result<(), Str
         }
     }
 
-    // TERM can be ignored on Unix and is unavailable on some Windows builds. Re-verify all
-    // identity components immediately before the final hard signal.
+    // Re-verify full identity before SIGKILL in case PID was recycled after SIGTERM.
     let Some(process) = system.process(pid) else {
         return Ok(());
     };
@@ -3519,8 +3498,7 @@ mod tests {
         let identity = capture_test_mpv_identity(child.child_mut())
             .expect("cleanup helper publishes its exact identity");
 
-        // Reap the direct test child concurrently. In production mpv is ytt's descendant and
-        // is reaped by the OS after ytt is gone; this preserves the same observable lifecycle.
+        // Reap direct test child concurrently to mirror OS reaping of reparented mpv.
         let waiter = TestWaiterGuard::new(child.take());
         stop_exact_mpv(&identity, true).expect("verified cleanup succeeds");
         let status = waiter.join().expect("wait cleanup helper");

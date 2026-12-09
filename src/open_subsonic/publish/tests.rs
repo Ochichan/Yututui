@@ -101,16 +101,12 @@ fn a_conflict_leaves_the_existing_record_describing_what_is_on_the_server() {
     publish_track(&fixture.paths, &request, NOW).unwrap();
     record_server_confirmation(&fixture.paths, "abcdefghijk").unwrap();
 
-    // A re-download changed the local bytes. Nothing can land, because the published name is
-    // occupied by content that no longer matches.
     fs::write(&source, b"different audio entirely").unwrap();
     let report = publish_track(&fixture.paths, &request, NOW + 60).unwrap();
 
     assert!(matches!(report, PublishReport::Conflict { .. }));
     let ledger = load(&fixture.paths).unwrap();
     let track = ledger.published().get("abcdefghijk").unwrap();
-    // Nothing was written, so the record must keep describing the published copy rather than the
-    // local one, and its confirmation is still true of that copy.
     assert_eq!(track.len, b"audio bytes".len() as u64);
     assert!(track.confirmed_on_server);
     assert!(ledger.pending().is_empty());

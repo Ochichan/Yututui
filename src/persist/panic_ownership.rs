@@ -203,10 +203,7 @@ fn write_panic_delete(
     commit_journal_generation_locked(operation.kind, path, operation.order)
 }
 
-/// Panic-time writes must never panic recursively out of the panic hook, so the whole dispatch is
-/// wrapped in `catch_unwind`. As with `write_operation_caught`, that containment only exists in
-/// unwind builds; under the release `panic = "abort"` profile a nested panic aborts immediately
-/// (which is also the least-bad outcome mid-hook).
+/// Wrapped in `catch_unwind` to prevent recursive panics in unwind builds (`panic = "abort"` aborts immediately).
 pub(super) fn write_panic_operation(operation: &PanicOperation) -> std::io::Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &operation.action {
         PanicAction::PersonalState(commit) => {
@@ -225,8 +222,7 @@ pub(super) fn write_panic_operation(operation: &PanicOperation) -> std::io::Resu
             crate::util::safe_fs::write_private_atomic,
         ),
         PanicAction::Delete { path } => write_panic_delete(operation, path, |path| {
-            // Do not publish a committed delete frontier until the parent directory has crossed
-            // the same durability boundary as an ordinary actor deletion.
+            // Sync parent directory on unlink before publishing the committed delete frontier.
             super::remove_store_file(path).map(|_| ())
         }),
         #[cfg(test)]

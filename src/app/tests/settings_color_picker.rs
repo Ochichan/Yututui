@@ -157,7 +157,6 @@ fn mini_narrow_popup_stays_visible_and_scrolls_to_the_selection() {
     for _ in 0..10 {
         app.update(Msg::Key(key(KeyCode::Down)));
     }
-    // A typeable global must be swallowed while the mode-owned Mini modal is open.
     app.update(Msg::Key(key(KeyCode::Char('s'))));
     assert_eq!(app.mode, Mode::Settings);
     assert_eq!(app.settings.as_ref().unwrap().row, row);

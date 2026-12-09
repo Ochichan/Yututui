@@ -1,17 +1,10 @@
-//! Owner-lane lifetime for the credential-owning OpenSubsonic actor and playback proxy.
-
 use super::{RuntimeEvent, RuntimeHandles};
 
 impl RuntimeHandles {
-    /// Mark a reload generation before its network work starts.
-    ///
-    /// Only the owner calls this method. A later request makes every older completion inert,
-    /// including the process-start load racing a settings save.
     pub(crate) fn begin_open_subsonic_reload(&mut self, generation: u64) {
         self.open_subsonic_reload_generation = generation;
     }
 
-    /// Load the configured profile without blocking first-frame/player startup.
     pub(crate) fn spawn_open_subsonic_reload(
         &mut self,
         generation: u64,
@@ -34,7 +27,6 @@ impl RuntimeHandles {
             })
     }
 
-    /// Install one owner-approved load result. Returns `false` for a stale generation.
     pub(crate) fn install_open_subsonic_runtime(
         &mut self,
         generation: u64,
@@ -50,9 +42,7 @@ impl RuntimeHandles {
 
         match result {
             Ok(Some(runtime)) => {
-                // Activation closes the previously published proxy before this stable forwarding
-                // slot can expose the new one. Dropping the old guard cannot clear the newer
-                // generation because the actor registry compares exact generations.
+                // Activate closes the old proxy first; dropping the old guard cannot clear the newer generation.
                 runtime.activate();
                 self.open_subsonic_routes.install(runtime.route_provider());
                 self.open_subsonic_runtime = Some(runtime);
@@ -62,9 +52,7 @@ impl RuntimeHandles {
                 self.retire_open_subsonic_runtime();
             }
             Err(error) => {
-                // Refresh probes leave the active global owner installed, so their transient
-                // failure may retain the working route. A committed remove/history mutation
-                // revokes that owner first; never keep its stale local route object afterward.
+                // Refresh probes may keep the working route on failure; committed remove/history mutations revoked it first.
                 let retain_existing =
                     retain_after_reload_error(crate::open_subsonic::current_handle().is_some());
                 if !retain_existing {
@@ -80,7 +68,6 @@ impl RuntimeHandles {
         true
     }
 
-    /// Disable new routes before dropping the actor/proxy guard that revokes existing routes.
     pub(crate) fn retire_open_subsonic_runtime(&mut self) {
         self.open_subsonic_routes.disable();
         self.open_subsonic_runtime = None;

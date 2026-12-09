@@ -5,9 +5,6 @@ use crate::player::PlaybackLoad;
 
 const MAX_TENTHS: u8 = 30;
 
-/// A configured crossfade length, 0.1s to 3.0s in tenths.
-///
-/// Zero is unrepresentable. It lives in [`LocalCrossfade::Off`].
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CrossfadeSecs(NonZeroU8);
 
@@ -43,7 +40,6 @@ impl LocalCrossfade {
         Self::from_tenths(tenths.clamp(0.0, f64::from(MAX_TENTHS)) as u8)
     }
 
-    /// Tenths past [`CrossfadeSecs::MAX`] saturate.
     pub const fn from_tenths(tenths: u8) -> Self {
         match CrossfadeSecs::from_tenths(tenths) {
             Some(secs) => Self::On(secs),
@@ -52,8 +48,7 @@ impl LocalCrossfade {
         }
     }
 
-    /// Wire values are rejected rather than saturated, so both owners answer a raw out-of-range
-    /// request with the same error instead of silently storing the maximum.
+    /// Rejects out-of-range wire values instead of saturating.
     pub const fn from_remote_tenths(tenths: u8) -> Option<Self> {
         if tenths > MAX_TENTHS {
             None
@@ -109,14 +104,12 @@ impl FadeLength {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TrackHandoff {
-    /// `loadfile <target> replace` on the deck that owns the transport.
     #[default]
     Cut,
-    /// Start the incoming file on a second deck and ramp both for `fade`.
+    /// Dual-deck overlap ramp.
     Overlap { fade: FadeLength },
 }
 
-/// Whether this build and this machine can hold two audio outputs at once.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OverlapSupport {
     #[default]
@@ -135,13 +128,11 @@ impl OverlapSupport {
 pub enum OverlapBlocker {
     SingleDeckTransport,
     Mpv,
-    /// Exclusive-mode device or ALSA `hw:` refused a second open.
     OutputBusy,
     VideoOverlay,
 }
 
 impl OverlapBlocker {
-    /// Doctor's untranslated reason line.
     pub const fn reason(self) -> &'static str {
         match self {
             Self::SingleDeckTransport => "single-deck transport",
@@ -171,7 +162,6 @@ pub fn remaining_in_overlap_window(duration: Option<f64>, position: f64, fade_se
     remaining > 0.0 && remaining <= fade_secs
 }
 
-/// Immutable inputs used to decide whether progress should start a local overlap.
 pub(crate) struct OverlapDueInput<'a> {
     pub paused: bool,
     pub video_overlay: bool,
@@ -184,7 +174,6 @@ pub(crate) struct OverlapDueInput<'a> {
     pub next: Option<&'a PlaybackLoad>,
 }
 
-/// Return the effective fade when a progress report should advance into a local overlap.
 pub(crate) fn overlap_due(input: OverlapDueInput<'_>) -> Option<FadeLength> {
     if input.paused
         || input.video_overlay
@@ -282,7 +271,6 @@ pub fn handoff(
     }
 }
 
-/// Canonicalize because the raw string is not identity.
 fn distinct_files(from: &str, to: &str) -> bool {
     from != to
         && match (std::fs::canonicalize(from), std::fs::canonicalize(to)) {
@@ -300,7 +288,6 @@ impl FadeGain {
     }
 }
 
-/// Equal-power `(outgoing, incoming)` gains at `elapsed` into a `length` fade.
 pub fn envelope(elapsed: Duration, length: FadeLength) -> (FadeGain, FadeGain) {
     let progress = (elapsed.as_secs_f64() / length.as_secs_f64()).clamp(0.0, 1.0);
     let angle = progress * std::f64::consts::FRAC_PI_2;

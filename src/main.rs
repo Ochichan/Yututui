@@ -9,9 +9,7 @@ use yututui::{
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
-/// The owner loop already gives tracked blocking work 3.5 seconds to finish. This small outer
-/// grace only prevents a timed-out `spawn_blocking` closure from making `Runtime::drop` wait
-/// without a bound; normal shutdown should have no work left by the time it starts.
+/// Caps `Runtime::drop` wait if a timed-out `spawn_blocking` task outlives owner shutdown.
 const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
 fn merge_terminal_restore(
@@ -63,17 +61,12 @@ fn initialize_interactive_persistence(
     if capability.allows_writes() {
         persist::initialize_persistence_writer(false)
     } else {
-        // `--new-instance` (and the chooser's read-only path) is an explicit observational
-        // secondary, even when no primary happens to be alive. Never opportunistically promote
-        // it to the shared-root writer: doing so makes the same command mutate or migrate
-        // state depending on startup timing.
+        // Read-only secondary must never promote to writer even when no primary is alive.
         persist::initialize_persistence_reader()
     }
 }
 
-/// Bounded retry over [`initialize_interactive_persistence`] for the restart takeover.
-/// `initialize_writer_state` leaves the process lease `Uninitialized` on a failed acquire,
-/// so retrying is safe.
+/// Retrying is safe because a failed acquire leaves the process lease uninitialized.
 fn initialize_interactive_persistence_with_retry(
     read_only: bool,
     attempts: u32,
@@ -119,24 +112,18 @@ fn main() -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    // Tune glibc malloc arenas/thresholds before spawning any threads (covers both ytt and
-    // the same-binary mpv guardian).
+    // Must run before any thread spawns (covers both `ytt` and `__mpv-guardian`).
     yututui::util::process::tune_allocator_for_low_dirty_ram();
 
-    // The private mpv guardian must run before process identity, persistence, a Tokio runtime,
-    // or terminal setup. Its only authority comes from the one-shot protocol on inherited
-    // stdio; it is intentionally absent from help and is never a user-facing subcommand.
+    // Private mpv guardian must dispatch before process identity, persistence, runtime, or TTY setup.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__mpv-guardian")) {
         std::process::exit(player::guardian::run_cli());
     }
 
-    // Windows shell identity (media flyout, taskbar grouping). Before anything else:
-    // the daemon path below inherits it, and it must precede any window/session.
+    // Must precede any window, media session, or daemon spawn on Windows.
     #[cfg(windows)]
     media::identity::adopt_process_identity();
 
-    // `ytt --new-instance` deliberately launches a second, independent player even when one
-    // is already running (bypassing the single-instance guard); threaded into `async_main`.
     let mut new_instance = false;
     if let Some(arg) = std::env::args_os().nth(1) {
         match arg.to_string_lossy().as_ref() {
@@ -181,20 +168,14 @@ fn run() -> Result<()> {
                 println!("  -h, --help               Print this help and exit");
                 return Ok(());
             }
-            // Remote-control client: connect to a running instance, print the result, exit
-            // with its status code. This path never builds the multi-thread runtime and
-            // never touches terminal raw mode / the alternate screen.
             "-r" | "--remote" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(remote::client::run(&rest));
             }
-            // Headless daemon entrypoints must run before any TUI/terminal setup.
             "daemon" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(daemon::run_cli(&rest));
             }
-            // One-shot account connections (Last.fm approval flow, ListenBrainz token,
-            // Spotify PKCE) - usable without a terminal UI, e.g. for daemon-only setups.
             "auth" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 if !initialize_cli_persistence(OneShotCommand::Auth, &rest) {
@@ -202,7 +183,6 @@ fn run() -> Result<()> {
                 }
                 std::process::exit(auth_cli::run(&rest));
             }
-            // Playlist transfer (Spotify ↔ YTM ↔ files) - batch jobs, never the TUI.
             "transfer" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 if !initialize_cli_persistence(OneShotCommand::Transfer, &rest) {
@@ -210,27 +190,19 @@ fn run() -> Result<()> {
                 }
                 std::process::exit(transfer::cli::run(&rest));
             }
-            // Portable settings/library export. This one-shot path never initializes the TUI;
-            // it delegates to a capable live owner or snapshots persisted state when offline.
             "data" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(data_cli::run(&rest));
             }
-            // Always-encrypted WebDAV personal-state synchronization. This one-shot surface
-            // prompts for credentials rather than accepting them in process arguments.
             "sync" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(sync_cli::run(&rest));
             }
-            // OpenSubsonic/Navidrome connection setup. Credentials are prompted with echo
-            // disabled and are never accepted in process arguments.
             "server" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(server_cli::run(&rest));
             }
             "--new-instance" => new_instance = true,
-            // One-shot environment diagnostic; never touches the terminal. Exits with its
-            // own status code (non-zero if a required tool or directory is unusable).
             "doctor" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 if !initialize_cli_persistence(OneShotCommand::Doctor, &rest) {
@@ -238,8 +210,6 @@ fn run() -> Result<()> {
                 }
                 std::process::exit(doctor::run_with_args(&rest));
             }
-            // Managed yt-dlp maintenance (status / forced update) - same one-shot,
-            // no-terminal shape as `doctor`.
             "tools" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 if !initialize_cli_persistence(OneShotCommand::Tools, &rest) {
@@ -247,8 +217,6 @@ fn run() -> Result<()> {
                 }
                 std::process::exit(tools::cli::run(&rest));
             }
-            // App update check - reports whether a newer YuTuTui! release exists and how to
-            // upgrade for this install method. One-shot, no terminal, like `doctor`/`tools`.
             "update" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 if !initialize_cli_persistence(OneShotCommand::Update, &rest) {
@@ -256,9 +224,7 @@ fn run() -> Result<()> {
                 }
                 std::process::exit(update::cli::run(&rest));
             }
-            // Hidden maintenance command (run by install.ps1 / Scoop post_install): registers
-            // the AppUserModelId so the Windows media flyout shows "YuTuTui!" + icon instead of
-            // "Unknown app". Kept out of --help; errors out on other platforms.
+            // Hidden Windows installer hook (`install.ps1`/Scoop) to register AppUserModelId.
             "register-media-identity" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(media::identity::register_cli(&rest));
@@ -270,12 +236,8 @@ fn run() -> Result<()> {
     let mut startup = StartupTrace::from_env();
     startup.mark("args_parsed");
 
-    // Custom runtime: 2 workers + 512 KB stacks keeps stack RSS ~1.5 MB (vs ~4.5 MB
-    // at the 2 MB default). The render loop runs on the main task; actors run on the
-    // worker threads so a blocked IPC read never stalls rendering.
-    // Debug builds get the tokio default instead: the unoptimized poll frames of the
-    // anonymous yt-dlp search chain overflow 512 KiB and abort the worker (SIGABRT),
-    // while optimized frames fit comfortably.
+    // Release uses 512 KiB worker stacks for low RSS; debug keeps 2 MiB because unoptimized
+    // yt-dlp search futures overflow 512 KiB.
     let worker_stack = if cfg!(debug_assertions) {
         2 * 1024 * 1024
     } else {
@@ -333,16 +295,12 @@ fn pause_explorer_console(result: &Result<()>) {
 }
 
 async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()> {
-    // Register termination streams before any pre-TUI chooser or capability probe can enter raw
-    // mode. Main retains this same owner through final terminal restoration so a first signal
-    // cannot be forgotten by re-registering or by stopping escalation early in teardown.
+    // Install signal handlers before any chooser or probe enters raw mode, and retain this
+    // owner through final restore so escalation state is not reset during teardown.
     let terminal_signals = terminal_runtime::InteractiveSignals::install()?;
     let early_shutdown = terminal_signals.shutdown_latch();
 
-    // Single-instance guard + control socket. Done BEFORE the terminal is touched so the
-    // second-launch UX renders on a clean screen and, critically, before any config loader
-    // can migrate or repair state. `--new-instance` skips the guard and binds a private
-    // socket; a bind failure degrades to running without remote control rather than refusing.
+    // Run single-instance check before terminal setup and before config loaders can migrate state.
     let (remote, read_only, via_restart) = match remote::bind_or_detect(new_instance).await {
         remote::BindOutcome::AlreadyRunning => {
             match second_launch::handle_already_running(&early_shutdown).await {
@@ -362,9 +320,6 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         terminal_signals.shutdown().await;
         return Ok(());
     }
-    // Advertise where this TUI lives so a later second launch can focus this terminal.
-    // Only the interactive player: the daemon path never attaches a hint, and a private
-    // `--new-instance` socket never publishes the descriptor anyway.
     let remote = remote.map(|server| {
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut hint = remote::proto::HostTerminalHint::capture_from_env();
@@ -377,13 +332,8 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
     });
     startup.mark("remote_bound");
 
-    // The primary owner must hold one process-wide writer lease before Config::load can migrate
-    // anything. A deliberate secondary player remains available, but only as strict read-only;
-    // normal owners and mutating CLI paths fail rather than accepting state a newer epoch discards.
-    // A restart takeover retries for a few seconds: the restart sequence waits for the
-    // owner's pid to exit when the descriptor names one, but a stale/foreign descriptor
-    // degrades that wait to a fixed grace — the flock lease is then the only arbiter, and
-    // the old owner may still be flushing behind its already-released socket.
+    // Acquire the writer lease before `Config::load` can migrate state; restart retries while
+    // a previous owner finishes flushing behind its released socket.
     let persistence_access = if via_restart {
         initialize_interactive_persistence_with_retry(read_only, 10)?
     } else {
@@ -391,8 +341,6 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
     };
     let (cfg, persistent_state) = persist::load_verified_startup_state()?;
     startup.mark("config_loaded");
-    // Apply the saved UI language before anything renders, so the first frame is already
-    // translated. The Settings dropdown updates this global live as the user changes it.
     i18n::set_language(cfg.effective_language());
     let mouse = cfg.effective_mouse();
     terminal_signals.set_mouse(mouse);
@@ -400,25 +348,10 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         terminal_signals.shutdown().await;
         return Ok(());
     }
-    // Validate stdin/stdout identity before a probe can raw-mode one TTY and write queries to
-    // another. This is read-only and opens no shared/blocking descriptor.
+    // Verify stdin/stdout share a TTY before probes change termios or write queries.
     tui::preflight_interactive_terminal()?;
-    // Probe the terminal for its graphics protocol + font size, and do it BEFORE `tui::init`
-    // so the 1x1 probe image and its cursor-position reports never land on the app's alternate
-    // screen. The probe is fully synchronous (see `ratatui_image::picker`): it raw-modes the
-    // tty, queries, and restores the previous mode before returning. The whole synchronous
-    // transaction runs on a bounded worker; timeout/shutdown restores the pre-probe termios and
-    // fails startup instead of letting `tui::init` race a detached raw-mode owner. Ordinary
-    // unsupported/absent capabilities still fall back to halfblocks.
-    //
-    // Unconditional (not gated on `album_art`): the About card's embedded icon needs the
-    // detected protocol to render at full resolution even when album art is off, and the probe
-    // can't be deferred to when About opens (mid-run it would fight the event loop for the
-    // terminal's query replies). Album art itself stays independently gated on
-    // `effective_album_art()` - see `App::art_active` / `App::artwork_source` - so a present
-    // picker never turns the feature on; it only means "a protocol is known." Repeat probes on
-    // terminals without native graphics are cheap: `build_art_picker` short-circuits via the
-    // 24h halfblocks cache.
+    // Probe graphics protocol before `tui::init` (avoids polluting alt-screen or racing the
+    // event loop); runs unconditionally because About uses native rendering even with art off.
     let terminal_negotiation_deadline = Instant::now() + terminal_runtime::STARTUP_OUTPUT_TIMEOUT;
     let art_picker = match terminal_runtime::build_art_picker_with_access_until_bounded(
         &persistence_access,
@@ -440,8 +373,6 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         terminal_signals.shutdown().await;
         return Ok(());
     }
-    // Shared by the zoom backend (draw scaling), the event translator (mouse-cell
-    // mapping), and the reducer (Ctrl+wheel / Ctrl+-/= steps).
     let zoom = zoom::ZoomHandle::default();
     let (mut terminal, keyboard_input_mode) =
         match tui::init_until(mouse, zoom.clone(), terminal_negotiation_deadline) {
@@ -476,9 +407,7 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         cli_identity().1,
     )
     .await;
-    // Successful draws flush at ratatui's normal frame boundary. AppTerminal arms its per-instance
-    // drop fence here, so any failed-frame remainder and Ratatui's destructor-time cursor write are
-    // discarded before the bounded restore becomes the sole physical terminal-output owner.
+    // Drop first so `AppTerminal`'s fence discards Ratatui teardown writes before `tui::restore`.
     drop(terminal);
     let restored = tui::restore(mouse);
     terminal_signals.shutdown().await;

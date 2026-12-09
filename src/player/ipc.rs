@@ -1,10 +1,3 @@
-//! The mpv IPC client: connect to the socket/pipe, then run the actor loop.
-//!
-//! `interprocess` gives us one async `LocalSocket` API over Unix sockets and Windows
-//! named pipes. mpv creates the endpoint a moment after spawn, so [`connect_retry`]
-//! polls briefly. The actor holds a single connection and reads events while writing
-//! commands concurrently by sharing `&conn` (the documented `interprocess` pattern).
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -44,79 +37,49 @@ use audio_output::{
     selection_command as audio_device_selection_command, timeout as timeout_audio_device_selection,
 };
 
-/// Upper bound on a single mpv IPC line. mpv's JSON events are well under a kilobyte; the
-/// cap only guards against a broken/hostile endpoint growing one line without limit.
 pub(crate) const MPV_IPC_MAX_LINE: usize = 1024 * 1024;
 
 struct DispatchState {
     last_sent_time_sec: Option<i64>,
     last_sent_cache_sec: Option<i64>,
-    /// Whether a real (numeric) duration was forwarded for the current file — the latch
-    /// that turns the FIRST `duration: null` into a `Duration(None)` loss signal while
-    /// keeping repeated nulls (a stream that never had one) silent.
+    // Latch that forwards only the first duration=null after a real value as Duration(None).
     duration_known: bool,
     pending: HashMap<u64, PendingCommand>,
-    /// FIFO identity consumed by every accepted Load/Stop, including a validation later
-    /// cancelled before dispatch. Kept separate so readiness follows only an issued boundary.
     admitted_file_generation: u64,
-    /// Latest physical load/alias/stop boundary published by this actor.
     issued_file_generation: u64,
     active_file_generation: Option<u64>,
     active_playlist_entry_id: Option<u64>,
-    /// Correlated load lifecycle boundaries. A seek waits through both so the load's own
-    /// `playback-restart` can never become that seek's completion proof.
+    // Seeks wait for both so a load's own playback-restart cannot complete a subsequent seek.
     file_loaded_generation: Option<u64>,
     playback_ready_generation: Option<u64>,
     pending_load_restart_generation: Option<u64>,
-    /// Load lifecycle events can race ahead of the reply which supplies generation identity.
     uncorrelated_file_loaded: bool,
     uncorrelated_load_restart: bool,
-    /// mpv returns the stable playlist entry ID in each successful `loadfile` reply. This map
-    /// is the authoritative correlation boundary; start-file ordering alone is ambiguous when
-    /// a redirect or a rapid replacement creates additional entries.
+    // Authoritative playlist_entry_id -> file_generation map from loadfile replies.
     entry_generations: HashMap<u64, u64>,
-    /// Owner-provided semantics keyed by the exact admitted file generation. Redirect children
-    /// inherit the generation, while rapid replacements can never inherit the previous source.
     media_source_contexts: HashMap<u64, MediaSourceContext>,
-    /// Credential-owning loopback routes keyed by the exact physical file generation.
-    /// Removing a lease synchronously and idempotently revokes the route.
     playback_route_leases: HashMap<u64, crate::playback_target::PlaybackRouteLease>,
     route_revocations: Arc<RouteRevocationRegistry>,
     stream_resolver: crate::playback_target::DirectStreamResolverHandle,
-    /// Tracks watch URLs resolved directly to CDN URLs for each file generation so a playback
-    /// failure can evict/cooldown that entry and let the owner retry via `yt-dlp`.
     resolved_watch_urls: HashMap<u64, (String, String)>,
-    /// Redirect replacement ranges may be announced before the originating load reply reaches
-    /// this client. Retain the relation until the old entry's generation becomes known.
+    // Redirects can arrive before the loadfile reply; hold until the old entry's generation is known.
     pending_redirects: HashMap<u64, (u64, u64)>,
     failed_load_generations: HashSet<u64>,
     playlist_identity_mode: PlaylistIdentityMode,
-    /// Legacy mpv 0.32 predates playlist-entry IDs in events, command results, and playlist
-    /// properties. Keep its accepted direct loads ordered, and explicitly inherit a redirect's
-    /// generation into the next start-file event. Newer mpv never consults this fallback.
+    // Legacy mpv 0.32 fallback (no playlist entry IDs in events or replies).
     legacy_loads: VecDeque<LegacyLoad>,
     legacy_redirect_generation: Option<u64>,
     legacy_latest_playlist_filename: Option<String>,
     legacy_start_waiting: bool,
-    /// `--keep-open` makes the observable `eof-reached` property the primary natural-end
-    /// signal on every supported mpv; explicit newer end-file reasons remain a fallback.
     eof_emitted: bool,
-    /// A reasonless legacy end waits for the ordered idle/start/eof boundary: idle means a
-    /// playback failure, start means a redirect, and eof is handled by the property latch.
+    // Legacy mpv 0.32 reasonless end-file waits for idle (error), start (redirect), or eof-reached.
     legacy_pending_end_generation: Option<u64>,
-    /// Property notifications can race ahead of the `loadfile` reply. Hold a small bounded set
-    /// until the start-file entry is correlated instead of tagging them as the newest track.
+    // Holds property events arriving after start-file before the loadfile reply supplies generation.
     quarantined_file_events: VecDeque<PlayerEvent>,
-    /// Facts delivered after `start-file` but before load-reply correlation. Each field keeps
-    /// the latest observation, including an explicit mpv `null`.
     quarantined_cache_facts: QuarantinedCacheFacts,
-    /// Raw mpv numeric-property traffic for the opt-in `YTM_PERF` trace. Kept behind an
-    /// `Option` so normal runs pay only one predictable branch per incoming IPC line.
     numeric_perf: Option<NumericPerfWindow>,
     audio_output: audio_output::State,
-    /// One actor-local seek completion observation produced by the latest parsed IPC line.
     seek_observation: Option<SeekObservation>,
-    /// Managed packet-cache policy. Unit parser tests leave this absent.
     cache: Option<CacheRuntime>,
     cache_actions: VecDeque<CacheAction>,
     cache_status: Option<Arc<std::sync::Mutex<SharedLongFormSeekStatus>>>,
@@ -170,8 +133,6 @@ impl Default for DispatchState {
             pending: HashMap::new(),
             admitted_file_generation: 0,
             issued_file_generation: 0,
-            // Property observation echoes before the first app load belong to the initial
-            // generation and are harmless; subsequent starts always replace this value by ID.
             active_file_generation: Some(0),
             active_playlist_entry_id: None,
             file_loaded_generation: None,
@@ -363,11 +324,7 @@ pub(crate) const MPV_IPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MPV_IPC_CONNECT_INITIAL_DELAY: Duration = Duration::from_millis(1);
 const MPV_IPC_CONNECT_MAX_DELAY: Duration = Duration::from_millis(15);
 
-/// Connect to the mpv IPC endpoint while mpv finishes starting up.
-///
-/// Cold Intel Macs can take longer than three seconds to initialize a Homebrew mpv after a
-/// resource-heavy build. Keep the retry bounded, but back off exponentially from 1 ms so fast
-/// local spawns connect immediately instead of waiting a fixed 15 ms tick.
+/// Exponential backoff from 1 ms up to 10 s while mpv creates the IPC endpoint.
 pub async fn connect_retry(path: &str) -> io::Result<Stream> {
     let deadline = Instant::now() + MPV_IPC_CONNECT_TIMEOUT;
     let mut delay = MPV_IPC_CONNECT_INITIAL_DELAY;
@@ -386,9 +343,6 @@ pub async fn connect_retry(path: &str) -> io::Result<Stream> {
     }
 }
 
-/// Drive one mpv connection: subscribe to progress properties, then loop forwarding
-/// mpv events to the runtime (`emit`) and writing player commands (`cmd_rx`) to mpv.
-/// Returns when mpv closes the connection or all command senders drop.
 pub(super) struct ActorInput {
     pub(super) conn: Stream,
     pub(super) cmd_rx: Receiver<PlayerCmd>,
@@ -428,7 +382,6 @@ pub(super) async fn run_actor(input: ActorInput) {
         state.numeric_perf = Some(NumericPerfWindow::new());
     }
 
-    // Subscribe to the properties the player view needs. IDs are arbitrary but stable.
     let observed_properties = [
         (1u64, "time-pos"),
         (2, "duration"),
@@ -436,31 +389,20 @@ pub(super) async fn run_actor(input: ActorInput) {
         (4, "volume"),
         (5, "metadata"),
         (6, "demuxer-cache-time"),
-        // For the radio recorder: pick the passthrough container from the stream codec.
         (7, "audio-codec-name"),
         (8, "file-format"),
-        // Legacy mpv 0.32 has no playlist entry IDs, but its playlist property still exposes the
-        // selected filename. That is the legacy correlation key for rapid replacements.
+        // mpv 0.32 legacy correlation (playlist) and natural-EOF fallback (eof-reached).
         (9, "playlist"),
-        // Legacy mpv 0.32 also omits end-file reasons from JSON IPC. This observed property is its
-        // reliable natural-EOF signal; newer mpv remains covered by explicit end-file data.
         (10, "eof-reached"),
-        // Interactive seeks stay in flight until mpv reports a stable seeking transition or a
-        // playback restart. This property exists as far back as the legacy mpv 0.32 line.
         (11, "seeking"),
-        // Narrow long-form policy facts. Unsupported properties fail only their observation;
-        // the player keeps running and the policy remains fail-closed in RAM.
         (12, "demuxer-via-network"),
         (13, "seekable"),
         (14, "partially-seekable"),
         (15, "cache-speed"),
         (16, "paused-for-cache"),
-        // Audio-output observation IDs follow the seek/cache range.
         (17, "audio-device-list"),
         (18, "audio-device"),
         (19, "current-ao"),
-        // Chapter boundaries for the long-form player (`!`/`@` jumps + seekbar ticks). mpv
-        // re-emits this per file, so an empty list reliably clears the previous file's markers.
         (20, "chapter-list"),
     ];
     let mut batch_wire = Vec::with_capacity(observed_properties.len() * 64);
@@ -485,8 +427,7 @@ pub(super) async fn run_actor(input: ActorInput) {
 
     let mut reader = BufReader::new(&conn);
     let mut line: Vec<u8> = Vec::new();
-    // Dynamic command ids continue above every observation id, so a command reply can never
-    // share a pending-table key with a property subscription.
+    // Start dynamic request IDs above observation IDs so pending keys never collide.
     let mut request_id: u64 = observed_properties
         .iter()
         .map(|&(id, _)| id)
@@ -494,9 +435,7 @@ pub(super) async fn run_actor(input: ActorInput) {
         .unwrap_or(0);
     let mut validating_load: Option<PendingLoadValidation> = None;
     let mut pending_load_boundary: Option<PendingLoadBoundary> = None;
-    // This barrier is process-global rather than load-owned. A newer Load/Stop may supersede
-    // the validated destination, but it must not erase uncertainty about cache-on-disk still
-    // being true in the existing mpv process.
+    // Process-global barrier: a newer Load/Stop must not clear uncertainty over cache-on-disk.
     let mut cache_reset_pending = false;
     let mut command_backlog = VecDeque::new();
     let mut seek_flight: Option<SeekFlight> = None;
@@ -564,9 +503,7 @@ pub(super) async fn run_actor(input: ActorInput) {
                 "discarded validated load after a newer file admission"
             );
         }
-        // Pull every command already waiting in the bounded transport into the semantic queue
-        // before selecting a dispatch target. A ready synthetic burst therefore collapses at
-        // the actor boundary instead of leaking an arbitrary direct-channel prefix to mpv.
+        // Drain ready commands into the semantic backlog so bursts coalesce before hitting mpv.
         if validating_load.is_none() && seek_flight.is_none() {
             while command_backlog.len() < LOAD_VALIDATION_BACKLOG_CAPACITY {
                 match cmd_rx.try_recv() {
@@ -587,8 +524,7 @@ pub(super) async fn run_actor(input: ActorInput) {
                 }
             }
         }
-        // A command admitted while cache cleanup completed must get the first chance to strip a
-        // recovery resume intent. Only then may the newly-ready physical load boundary dispatch.
+        // Drain admitted commands first so user input can supersede recovery before load dispatch.
         let pending_load_boundary_ready = pending_load_boundary
             .as_ref()
             .is_some_and(|boundary| !boundary.wait_for_cache_reset() || !cache_reset_pending);
@@ -624,8 +560,6 @@ pub(super) async fn run_actor(input: ActorInput) {
                 );
             }
         }
-        // Every command passes through this semantic queue. While a seek owns mpv's lifecycle
-        // evidence, later targets collapse where allowed and ordering barriers wait.
         let dispatch_check_at = Instant::now();
         let next_command_ready = state
             .resume
@@ -741,9 +675,6 @@ pub(super) async fn run_actor(input: ActorInput) {
                 &mut pending_load_boundary,
                 &mut cache_reset_pending,
             ),
-            // Bounded read (shared with the remote protocol): a well-behaved mpv sends tiny
-            // JSON lines, so a line past the cap means a broken/hostile endpoint — tear down
-            // rather than let one line grow memory without limit.
             read = crate::util::io::read_bounded_line_buf(&mut reader, &mut line, MPV_IPC_MAX_LINE) => {
                 if let Some(exit) = actor_handlers::handle_read(
                     read,
@@ -831,8 +762,7 @@ pub(super) async fn run_actor(input: ActorInput) {
                     .front_command()
                     .or_else(|| command_backlog.front())
                     .is_some_and(PlayerCmd::is_interactive_seek) => actor_handlers::handle_debounce_ready(),
-            // Give the read side a scheduling point between queued command writes so replies and
-            // lifecycle events cannot be starved by a full actor backlog.
+            // Yield between queued writes so IPC reads are not starved by a full backlog.
             _ = tokio::task::yield_now(), if validating_load.is_none()
                 && pending_load_boundary.is_none()
                 && !cache_reset_pending
@@ -850,12 +780,10 @@ pub(super) async fn run_actor(input: ActorInput) {
 
     let barrier_error = exit.barrier_reason();
     audio_output::fail_pending_commands(&state, &emit, &barrier_error);
-    // Revocation must win before the owner observes TransportClosed and starts a replacement
-    // player whose file generation may begin at one again.
+    // Revoke routes before TransportClosed so a replacement player cannot reuse generation 1 alongside old routes.
     revoke_all_playback_routes(&mut state);
 
-    // This is deliberately the actor's final action. The owner may start a replacement only
-    // after processing this event, so no event from the old actor can follow the terminal one.
+    // Must be last: the owner may spawn a replacement upon receiving this terminal event.
     finish_actor(exit, &emit);
 }
 
@@ -967,8 +895,7 @@ async fn dispatch_command(
             .as_mut()
             .and_then(|cache| cache.before_interactive_seek(state.last_confirmed_time, *seconds));
         if let Some(action) = action {
-            // The immutable range snapshot must be ordered before the user seek, but its reply
-            // never delays that seek.
+            // Order range snapshot before the user seek without waiting on its reply.
             dispatch_cache_action(conn, emit, state, request_id, action).await?;
             publish_cache_status(state);
         }

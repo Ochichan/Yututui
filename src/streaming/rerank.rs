@@ -1,21 +1,9 @@
-//! Diversity-aware final selection: MMR re-ranking + artist/album cooldown + softmax
-//! sampling. Turns the scored pool into the actual `n` picks.
-//!
-//! - **MMR**: each step trades relevance against similarity to what's already picked
-//!   (`λ·base − (1−λ)·max_sim`), so the station doesn't collapse onto one sound.
-//! - **Cooldown**: a hard minimum spacing between same-artist (and same-album) picks.
-//! - **Softmax**: the next pick is *sampled* (not argmax) from the MMR scores at a per-mode
-//!   temperature, so identical seeds don't always yield an identical station.
-
 use crate::api::Song;
 use crate::streaming::StationState;
 use crate::streaming::candidate::Candidate;
 use crate::streaming::config::{SimWeights, StreamingConfig};
 use crate::streaming::cooccurrence::Cooc;
 
-/// Select up to `n` tracks from the scored pool, applying MMR diversity, artist/album
-/// cooldown, and softmax sampling. Uses the global `fastrand` RNG (seed it for determinism
-/// in tests).
 pub fn select(
     mut scored: Vec<Candidate>,
     st: &StationState,
@@ -26,7 +14,6 @@ pub fn select(
     if n == 0 || scored.is_empty() {
         return Vec::new();
     }
-    // Sample only from the strongest candidates.
     scored.sort_by(|a, b| b.base_score.total_cmp(&a.base_score));
     let profile = st.mode.profile(cfg);
     scored.truncate(profile.sample_top_k.max(n));
@@ -37,8 +24,6 @@ pub fn select(
     let album_gap = profile.album_gap;
     let simw = &cfg.sim_weights;
 
-    // Cooldown windows seeded with what was recently played (so the first picks don't clash
-    // with the tail of the current queue/history).
     let mut artist_window: Vec<String> = st.recent_artist_keys.clone();
     let mut album_window: Vec<String> = Vec::new();
     let mut selected: Vec<Candidate> = Vec::new();
@@ -56,7 +41,6 @@ pub fn select(
             })
             .collect();
 
-        // Prefer candidates that clear the cooldown; relax only if every one violates it.
         let eligible: Vec<usize> = (0..remaining.len())
             .filter(|&i| {
                 cooldown_ok(
@@ -87,10 +71,7 @@ pub fn select(
     selected.into_iter().map(|c| c.song).collect()
 }
 
-/// Deterministically pick the top `k` candidates by greedy MMR (relevance traded against
-/// diversity), with NO softmax sampling. This is the shortlist handed to the DJ Gem reranker — it
-/// should be the engine's best diverse set, not a sampled one, so the model reranks a stable,
-/// non-redundant list. Returns the candidates (the DJ Gem needs their metadata), highest-ranked first.
+/// Greedy MMR shortlist without softmax sampling for deterministic AI reranking.
 pub fn mmr_topk(
     mut scored: Vec<Candidate>,
     st: &StationState,
@@ -128,13 +109,11 @@ pub fn mmr_topk(
     selected
 }
 
-/// Behavioral + metadata similarity in [0,1] (weights sum to 1). Title-token overlap is
-/// intentionally excluded as noisy; co-occurrence is the primary signal.
 fn similarity(a: &Candidate, b: &Candidate, cooc: &Cooc, simw: &SimWeights) -> f32 {
     let w = cooc
         .weight(a.video_id(), b.video_id())
         .max(cooc.weight(b.video_id(), a.video_id()));
-    let cooc_sim = 1.0 - 1.0 / (1.0 + w); // 0 when unrelated, →1 as affinity grows
+    let cooc_sim = 1.0 - 1.0 / (1.0 + w);
     let artist_sim = if a.artist_key == b.artist_key {
         1.0
     } else {
@@ -147,7 +126,6 @@ fn similarity(a: &Candidate, b: &Candidate, cooc: &Cooc, simw: &SimWeights) -> f
     simw.cooc * cooc_sim + simw.artist * artist_sim + simw.album * album_sim
 }
 
-/// Whether `c` clears the artist/album spacing against the recent windows.
 fn cooldown_ok(
     c: &Candidate,
     artist_window: &[String],
@@ -177,8 +155,6 @@ fn cooldown_ok(
     true
 }
 
-/// Sample an index from `scores` via a temperature-softmax (numerically stable). Low
-/// temperature → near-greedy; high → more exploratory.
 fn softmax_sample(scores: &[f32], temp: f32) -> usize {
     if scores.len() <= 1 {
         return 0;
@@ -237,7 +213,6 @@ mod tests {
     #[test]
     fn artist_cooldown_spaces_same_artist_picks() {
         fastrand::seed(7);
-        // Five tracks by "dominant" (high score) + plenty of alternatives.
         let mut pool: Vec<Candidate> = (0..5)
             .map(|i| scored(&format!("d{i}"), "dominant", 1.0))
             .collect();
@@ -249,7 +224,6 @@ mod tests {
             &StreamingConfig::default(),
             5,
         );
-        // With gap 8 and 5 picks, "dominant" can appear at most once.
         let dominant = picks.iter().filter(|s| s.artist == "dominant").count();
         assert!(dominant <= 1, "artist clumped: {dominant} dominant picks");
     }

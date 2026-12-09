@@ -1,32 +1,14 @@
-//! The compact, position-bias-resistant candidate pack handed to the DJ Gem reranker.
-//!
-//! Instead of a plain `video_id | title | artist` list, each candidate becomes one terse line
-//! of *evidence* — the per-feature scores the local engine already computed (see
-//! [`crate::streaming::candidate::FeatureScores`]) as 0-100 integers, plus source and version —
-//! under a short opaque `cid`. Two anti-bias measures matter for LLM rerankers:
-//!   * **Opaque ids**: a hashed base36 `cid` (not the score rank, not the video id), so the
-//!     model can't read "candidate 1 is best" off the id.
-//!   * **Shuffled order**: candidates are bucket-interleaved (strong / middle / exploratory by
-//!     `base_score`) and shuffled within each bucket by a seed-derived hash — fully
-//!     deterministic and testable, with no dependence on input order. The prompt flags the set
-//!     as unordered so the model ranks on the evidence, not the position.
-
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use crate::streaming::candidate::Candidate;
 
-/// A candidate's opaque pack id paired with the real video id it stands for. The reducer uses
-/// this to resolve the model's chosen `cid`s back to playable tracks.
 #[derive(Debug, Clone)]
 pub struct PackedCand {
     pub cid: String,
     pub video_id: String,
 }
 
-/// Build the `CANDS` block (one evidence line per candidate) plus the `cid → video_id` map.
-/// `seed` (the current track's video id) seeds the within-bucket shuffle so the order is stable
-/// for a given station refill but does not track `base_score`.
 pub fn build_cands_block(shortlist: &[Candidate], seed: &str) -> (String, Vec<PackedCand>) {
     let order = interleaved_order(shortlist, seed);
 
@@ -59,9 +41,7 @@ pub fn build_cands_block(shortlist: &[Candidate], seed: &str) -> (String, Vec<Pa
     (s, map)
 }
 
-/// Indices into `shortlist`, bucket-interleaved: split into thirds by `base_score`, shuffle each
-/// third by a `seed`-derived hash, then round-robin across the thirds. Strong/middle/exploratory
-/// candidates alternate, so no contiguous run reflects the score ranking.
+/// Interleaves score thirds shuffled by seed hash to avoid LLM position bias.
 fn interleaved_order(shortlist: &[Candidate], seed: &str) -> Vec<usize> {
     let n = shortlist.len();
     if n == 0 {
@@ -75,7 +55,6 @@ fn interleaved_order(shortlist: &[Candidate], seed: &str) -> Vec<usize> {
         .chunks(chunk)
         .map(|c| {
             let mut v = c.to_vec();
-            // Shuffle within the bucket by a stable seed-derived hash (no input-order leak).
             v.sort_by_key(|&i| hash64(&format!("{seed}|{}", shortlist[i].video_id())));
             v
         })
@@ -94,8 +73,7 @@ fn interleaved_order(shortlist: &[Candidate], seed: &str) -> Vec<usize> {
     order
 }
 
-/// A short opaque base36 id for a video id, unique within `taken` (rehash with a salt on the
-/// rare collision).
+/// Opaque base36 id (not rank or video_id) so the reranker cannot infer order.
 fn unique_cid(video_id: &str, taken: &mut HashSet<String>) -> String {
     for k in 0..64 {
         let key = if k == 0 {
@@ -108,14 +86,13 @@ fn unique_cid(video_id: &str, taken: &mut HashSet<String>) -> String {
             return cid;
         }
     }
-    // Astronomically unlikely; fall back to a longer id derived from the video id.
     let cid = base36(hash64(video_id), 6);
     taken.insert(cid.clone());
     cid
 }
 
 fn hash64(s: &str) -> u64 {
-    // `DefaultHasher::new()` uses fixed keys → deterministic across runs (unlike `RandomState`).
+    // DefaultHasher::new() uses fixed keys for cross-run determinism.
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
@@ -128,16 +105,13 @@ fn base36(mut n: u64, len: usize) -> String {
         *slot = ALPH[(n % 36) as usize];
         n /= 36;
     }
-    // ALPH is ASCII, so the bytes are always valid UTF-8.
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// Clamp a [0,1] feature to a 0-100 integer for the wire format.
 fn pct(x: f32) -> i32 {
     (x.clamp(0.0, 1.0) * 100.0).round() as i32
 }
 
-/// Strip the line-protocol delimiter / newlines and truncate, so a title can't break the pack.
 fn clean(s: &str, max: usize) -> String {
     s.chars()
         .take(max)

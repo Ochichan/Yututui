@@ -1,5 +1,3 @@
-//! Per-[`Field`] metadata: widget kind, animation-flag mapping, display label, secrecy.
-
 use crate::config::AnimationsConfig;
 use crate::t;
 
@@ -127,11 +125,6 @@ impl Field {
         }
     }
 
-    /// For an animation toggle field, a mutable handle to its flag inside an
-    /// [`AnimationsConfig`]; `None` for any non-animation field. This single mapping is the
-    /// source of truth used for both rendering the checkbox and flipping it on input — so the
-    /// 41 toggles (master + 40 effects) never drift out of sync across the display / toggle /
-    /// persist paths.
     pub(crate) fn anim_flag(self, a: &mut AnimationsConfig) -> Option<&mut bool> {
         Some(match self {
             Field::AnimMaster => &mut a.master,
@@ -484,7 +477,6 @@ impl Field {
         self.label_cow().into_owned()
     }
 
-    /// Whether the field's value must be hidden when displayed (keys / tokens).
     pub fn is_secret(self) -> bool {
         matches!(self, Field::ApiKey | Field::ListenBrainzToken)
     }

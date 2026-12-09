@@ -13,7 +13,7 @@ fn esc_backs_out_of_an_opened_playlist() {
 #[test]
 fn a_on_the_playlist_root_plays_that_playlist_as_a_fresh_queue() {
     let mut app = app_with_playlists();
-    app.update(Msg::Key(key(KeyCode::Down))); // cursor to "Beta"
+    app.update(Msg::Key(key(KeyCode::Down)));
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('a'))));
     assert_eq!(app.mode, Mode::Library, "mode changes only after admission");
     admit_player_transition(&mut app, &mut cmds);
@@ -28,7 +28,6 @@ fn delete_on_the_playlist_root_asks_then_deletes_on_confirm() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_with_playlists();
     app.update(Msg::Key(key(KeyCode::Delete)));
-    // Nothing deleted yet — the modal is pending.
     assert_eq!(
         app.library_ui.confirm_playlist_delete.as_deref(),
         Some("alpha")
@@ -63,8 +62,8 @@ fn any_other_key_cancels_the_playlist_delete_confirm() {
 #[test]
 fn delete_in_the_drilldown_removes_the_song_from_the_playlist() {
     let mut app = app_with_playlists();
-    app.update(Msg::Key(key(KeyCode::Enter))); // open "Alpha"
-    let cmds = app.update(Msg::Key(key(KeyCode::Delete))); // remove a1, no confirm
+    app.update(Msg::Key(key(KeyCode::Enter)));
+    let cmds = app.update(Msg::Key(key(KeyCode::Delete)));
     assert!(
         cmds.iter()
             .any(|c| matches!(c, Cmd::Persist(PersistCmd::Playlists)))
@@ -93,7 +92,6 @@ fn n_opens_the_create_popup_and_enter_creates_and_selects() {
     );
     assert!(app.library_ui.create_input.is_none());
     assert!(app.playlists.find("My Mix").is_some());
-    // The cursor lands on the new playlist (appended last).
     assert_eq!(app.library_ui.selected, 2);
     assert!(app.status.text.contains("Created playlist"));
 }
@@ -134,7 +132,6 @@ fn blank_create_popup_enter_hints_instead_of_creating() {
         cmds.iter()
             .all(|c| !matches!(c, Cmd::Persist(PersistCmd::Playlists)))
     );
-    // The popup stays open for a correction.
     assert!(app.library_ui.create_input.is_some());
     assert_eq!(app.playlists.list().len(), 2);
     assert!(app.status.text.contains("Enter a playlist name"));
@@ -142,7 +139,6 @@ fn blank_create_popup_enter_hints_instead_of_creating() {
 
 #[test]
 fn backslash_on_the_playlist_root_enqueues_the_whole_playlist() {
-    // Playing state, so the enqueue is a pure append (idle enqueues start playback).
     let mut app = app_playing(1, 0);
     app.playlists_mut().create("Alpha");
     app.playlists_mut()
@@ -153,33 +149,30 @@ fn backslash_on_the_playlist_root_enqueues_the_whole_playlist() {
     let before = app.queue.len();
 
     let cmds = app.update(Msg::Key(key(KeyCode::Char('\\'))));
-    assert_no_load(&cmds); // no interruption
-    assert_eq!(app.queue.len(), before + 2); // both "Alpha" tracks
-    assert_eq!(app.mode, Mode::Library); // enqueue never leaves the screen
+    assert_no_load(&cmds);
+    assert_eq!(app.queue.len(), before + 2);
+    assert_eq!(app.mode, Mode::Library);
 }
 
 #[test]
 fn playlists_reload_reconciles_a_dangling_drilldown() {
     let mut app = app_with_playlists();
-    app.update(Msg::Key(key(KeyCode::Enter))); // open "Alpha"
+    app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(app.library_ui.open_playlist.is_some());
-    // Simulate an external rewrite (finished transfer job) that dropped "alpha".
     app.playlists = Arc::new(crate::playlists::Playlists::default());
     app.reconcile_playlists_reload();
     assert!(app.library_ui.open_playlist.is_none());
     assert_eq!(app.library_ui.selected, 0);
 }
 
-/// Favorites tab with two tracks and one existing playlist ("Mix").
-
 #[test]
 fn adding_a_duplicate_reports_already_there_without_saving() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_with_picker_fixture();
     app.update(Msg::Key(key(KeyCode::Char('p'))));
-    app.update(Msg::Key(key(KeyCode::Enter))); // first add
+    app.update(Msg::Key(key(KeyCode::Enter)));
     app.update(Msg::Key(key(KeyCode::Char('p'))));
-    let cmds = app.update(Msg::Key(key(KeyCode::Enter))); // same song again
+    let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(
         cmds.iter()
             .all(|c| !matches!(c, Cmd::Persist(PersistCmd::Playlists)))
@@ -193,7 +186,7 @@ fn picker_n_creates_a_playlist_and_adds_in_one_go() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = app_with_picker_fixture();
     app.update(Msg::Key(key(KeyCode::Char('p'))));
-    app.update(Msg::Key(key(KeyCode::Char('n')))); // jump to the name entry
+    app.update(Msg::Key(key(KeyCode::Char('n'))));
     assert!(app.playlist_picker.as_ref().unwrap().naming.is_some());
     for c in "Road".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
@@ -217,7 +210,7 @@ fn picker_esc_backs_out_of_naming_then_closes() {
     assert!(picker.naming.is_none());
     app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(app.playlist_picker.is_none());
-    assert!(app.playlists.find("Mix").unwrap().songs.is_empty()); // nothing added
+    assert!(app.playlists.find("Mix").unwrap().songs.is_empty());
 }
 
 #[test]
@@ -229,7 +222,7 @@ fn shift_p_on_the_player_picks_up_the_current_track() {
     assert_eq!(picker.songs[0].video_id, "id0");
     app.update(Msg::Key(key(KeyCode::Enter)));
     assert_eq!(app.playlists.find("Mix").unwrap().songs[0].video_id, "id0");
-    assert_eq!(app.mode, Mode::Player); // adding never leaves the screen
+    assert_eq!(app.mode, Mode::Player);
 }
 
 #[test]

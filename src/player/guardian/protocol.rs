@@ -1,5 +1,3 @@
-//! Pure-safe wire protocol, child guard, and heartbeat helpers for the same-binary mpv guardian.
-
 use std::io::{Read, Write};
 use std::process::Child;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -24,8 +22,7 @@ pub(super) struct GuardianRequest {
     pub(super) args: Vec<String>,
     pub(super) detached: bool,
     pub(super) mode: GuardianMode,
-    /// A handle valid in the guardian process. Windows requires the guardian-only inner Job;
-    /// Unix uses a private fd lease instead and leaves this empty.
+    /// Windows guardian-only inner Job handle; unused on Unix.
     pub(super) windows_inner_job: Option<u64>,
 }
 
@@ -67,11 +64,6 @@ pub(super) enum RuntimeHeartbeatMsg {
     Stop,
 }
 
-/// Own a spawned child from the instant it exists until its status has been synchronously reaped.
-///
-/// Every error after `Command::spawn` unwinds through this guard. That includes a broken Ready
-/// response pipe, a failed output reader, and an unexpected supervision error: none may hand an
-/// exited mpv (or a blocked guardian during owner-side bootstrap) to container PID 1.
 pub(super) struct ProtectedChild {
     // Terminate the group/Job before the Child handle can be dropped.
     tree: Option<ChildTreeGuard>,
@@ -116,8 +108,7 @@ impl ProtectedChild {
 
     pub(super) fn reap_exited(&mut self) -> std::io::Result<std::process::ExitStatus> {
         if let Some(tree) = self.tree.as_mut() {
-            // The direct child still owns its pid/process object, so killing its group/Job here
-            // cannot target a reused generation and also removes any helper it left behind.
+            // Terminate group/Job before wait() releases the pid so no helper survives or pid is reused.
             tree.terminate();
         }
         let status = self.child_mut().wait()?;
@@ -151,17 +142,13 @@ impl Drop for ProtectedChild {
     }
 }
 
-/// Bounded output from a probe executed under the same guardian boundary as playback.
-///
-/// Only [`ProbeOutput::Exited`] carries a success bit. A timeout or lease teardown is
-/// [`ProbeOutput::Incomplete`] and must not be written to the probe cache.
+/// Only `Exited` carries a cacheable result; `Incomplete` (timeout/teardown) must not be cached.
 pub(crate) enum ProbeOutput {
     Exited { success: bool, stdout: Vec<u8> },
     Incomplete { stdout: Vec<u8> },
 }
 
 impl ProbeOutput {
-    /// `success` is kept only when `exited` is true. The guardian wire still sends both.
     pub(crate) fn from_response(exited: bool, success: bool, stdout: Vec<u8>) -> Self {
         if exited {
             Self::Exited { success, stdout }
@@ -170,8 +157,6 @@ impl ProbeOutput {
         }
     }
 
-    /// `Some` only when the process exited on its own. `None` is not a negative result
-    /// and must not be written to the probe cache.
     pub(crate) fn decided_success(&self) -> Option<bool> {
         match self {
             Self::Exited { success, .. } => Some(*success),
@@ -211,8 +196,6 @@ pub(super) fn runtime_heartbeat_writer(
     {
         return;
     }
-    // Event-driven: wakes only when the Tokio pulse task delivers a heartbeat (1 Hz) or when
-    // the stale timeout expires (meaning Tokio froze), eliminating 10 Hz polling.
     loop {
         match control.recv_timeout(stale_timeout) {
             Ok(RuntimeHeartbeatMsg::Pulse) => {
@@ -348,12 +331,11 @@ pub(super) fn install_native_lease_arg(
                     "mpv lifetime protection unavailable: early-exit option cannot be used for playback"
                 );
             }
-            // Last-option-wins prevents user/config arguments from replacing the safety client.
+            // Appended last so user/config args cannot override the safety IPC client.
             args.push(lease_arg);
         }
         GuardianMode::Probe { .. } => {
-            // mpv short-circuits option parsing at --version. Insert immediately before it so an
-            // old build fails the capability probe instead of silently ignoring the lease.
+            // mpv short-circuits at --version; insert before it so old builds fail the probe.
             let index = args
                 .iter()
                 .position(|arg| matches!(arg.as_str(), "--version" | "-V" | "--help" | "-h"))
@@ -381,8 +363,6 @@ mod probe_output_tests {
 
     #[test]
     fn a_timeout_has_no_success_bit_to_cache() {
-        // 60a0b42f^ stored `out.success` unconditionally. The guardian had already
-        // turned a timeout into `success: false`, so the cache learned "unsupported".
         assert_eq!(
             ProbeOutput::from_response(false, false, Vec::new()).decided_success(),
             None

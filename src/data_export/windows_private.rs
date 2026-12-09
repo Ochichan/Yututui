@@ -1,11 +1,5 @@
-//! Windows-only creation and verification of private personal-export files.
-//!
-//! A normal `OpenOptions::create_new` inherits the destination directory's DACL. Downloads may
-//! be readable by other local accounts, so inheritance is not a safe default for an export that
-//! contains listening history. This helper opens the new file without read/write sharing, replaces
-//! its DACL through the file handle, protects that DACL from inheritance, and reads it back before
-//! returning the handle. Any failure removes the new file instead of allowing an inherited ACL to
-//! escape into the publish path.
+//! `OpenOptions::create_new` inherits the parent DACL. Open without read/write sharing,
+//! install and read back a protected single-user DACL, and delete on any failure.
 
 #![cfg(windows)]
 
@@ -41,8 +35,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-// Keep the security-specific values together here; these stable access-mask values are defined by
-// winnt.h and are not exported from the Authorization module that provides SetSecurityInfo.
+// winnt.h access masks not re-exported by Authorization.
 const READ_CONTROL_ACCESS: u32 = 0x0002_0000;
 const WRITE_DAC_ACCESS: u32 = 0x0004_0000;
 const FILE_ALL_ACCESS_MASK: u32 = 0x001f_01ff;
@@ -64,11 +57,8 @@ const DESTINATION_DANGEROUS_ACCESS: u32 = 0x0000_0002 // FILE_ADD_FILE / FILE_WR
     | 0x0200_0000 // MAXIMUM_ALLOWED
     | GENERIC_WRITE
     | GENERIC_ALL;
-// An intermediate directory may normally allow users to create unrelated siblings (the default
-// C:\ ACL grants narrow FILE_ADD_FILE / FILE_ADD_SUBDIRECTORY rights). Those rights alone cannot
-// redirect an already-existing next component, so they remain compatible. Delete/rename or ACL
-// takeover rights do redirect it and fail closed. Metadata-only writes are likewise insufficient;
-// a fully mapped FILE_GENERIC_WRITE is detected separately by its complete specific-rights set.
+// Intermediate dirs (e.g. C:\) may grant narrow sibling creation without allowing component
+// redirection; reject delete/rename/ACL takeover or full mapped FILE_GENERIC_WRITE.
 const ANCESTOR_DANGEROUS_ACCESS: u32 = 0x0000_0040 // FILE_DELETE_CHILD
     | 0x0001_0000 // DELETE
     | 0x0004_0000 // WRITE_DAC
@@ -102,30 +92,19 @@ impl DirectoryRole {
     }
 }
 
-/// Keeps every root-to-destination directory handle open without delete sharing.
-///
-/// The caller retains this guard through no-replace publication and its final directory sync, so
-/// no ancestor name can be renamed or deleted after its identity and security descriptor have
-/// been accepted.
 #[must_use = "keep the destination-chain guard alive through publication and directory sync"]
 pub(super) struct DestinationChainGuard {
     _directories: Vec<File>,
 }
 
-/// Stable identity captured from an open temp-file handle before it is closed for publication.
-/// FILE_ID_INFO carries the full 128-bit identifier needed by ReFS, unlike the older 64-bit file
-/// index exposed by BY_HANDLE_FILE_INFORMATION.
+/// Uses `FILE_ID_INFO` (128-bit) for ReFS compatibility instead of 64-bit `BY_HANDLE_FILE_INFORMATION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
     volume_serial_number: u64,
     file_id: [u8; 16],
 }
 
-/// Create a new non-reparse file whose protected DACL grants access only to the current user.
-///
-/// Preparation that can fail (token/SID/ACL construction) happens before the path is created.
-/// While the DACL is replaced, the handle denies read/write sharing; delete sharing is retained so
-/// the path can be marked for deletion before closing if hardening or verification fails.
+/// Retains `FILE_SHARE_DELETE` while replacing the DACL so failed files can be unlinked before close.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     let current_user = current_user_sid()?;
     let private_acl = AclBuffer::for_sid(current_user.as_ptr())?;
@@ -158,20 +137,13 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Verify the protected DACL and owner through an existing credential/key file handle.
 pub(crate) fn verify_current_user_private_file(file: &File) -> io::Result<()> {
     let current_user = current_user_sid()?;
     verify_private_dacl(file, current_user.as_ptr())
 }
 
-/// Verify the complete volume-root-to-destination chain and pin it against rename/delete races.
-///
-/// Every component is opened without following a reparse point and without delete sharing. Normal
-/// Windows roots may grant narrow sibling-creation rights to built-in users, so intermediate
-/// components reject only grants that can delete/rename the next component or take over the ACL.
-/// The destination retains the stricter create/delete/write check needed to protect export names.
-/// Owners and dangerous writers are limited to the current user, LocalSystem, Administrators, and
-/// the exact Windows Modules Installer (TrustedInstaller) service SID.
+/// Opens every volume-root-to-destination dir without following reparse points or sharing delete.
+/// Trusts only current user, LocalSystem, Administrators, and TrustedInstaller.
 pub(super) fn verify_private_destination_chain(path: &Path) -> io::Result<DestinationChainGuard> {
     if !path.is_absolute() {
         return Err(io::Error::new(
@@ -203,9 +175,7 @@ pub(super) fn verify_private_destination_chain(path: &Path) -> io::Result<Destin
         opened.push((component.clone(), directory, identity));
     }
 
-    // Reopen every name after the full chain is pinned. This catches a component that changed
-    // between lexical enumeration and its original handle open; the original handles remain live
-    // so their kernel identities can be retained through publication.
+    // Reopen after pinning the full chain to catch renames during enumeration.
     for (component, _, expected) in &opened {
         revalidate_directory_path_identity(component, *expected)?;
     }
@@ -222,9 +192,7 @@ fn open_chain_directory(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options
         .access_mode(READ_CONTROL_ACCESS)
-        // Deliberately omit FILE_SHARE_DELETE so ordinary delete/rename opens conflict while the
-        // export holds the verified directory object. POSIX-semantics renames may still move the
-        // name, but the returned guard continues to own the verified kernel object.
+        // Omit FILE_SHARE_DELETE so ordinary delete/rename opens conflict while held.
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     let directory = options.open(path)?;
@@ -433,11 +401,7 @@ impl TrustedSids {
     }
 }
 
-/// Atomically move `from` to a new `to` name without replacing an existing destination.
-///
-/// Export temp and final names are in the same directory, so this is a same-volume rename that
-/// preserves the file's verified security descriptor. `MoveFileW` has no replace mode: Windows
-/// fails the operation when `to` already exists.
+/// Same-volume rename via `MoveFileW`, which has no replace mode and preserves the DACL.
 pub(super) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let from = null_terminated_path(from)?;
     let to = null_terminated_path(to)?;
@@ -451,7 +415,6 @@ pub(super) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Capture the volume plus 128-bit file identifier from an already-open temp file.
 pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     let mut info = FILE_ID_INFO::default();
     // SAFETY: the File handle is live, `info` is correctly aligned writable storage, and the
@@ -475,7 +438,6 @@ pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     })
 }
 
-/// Reopen a path without following a reparse point and require the same captured file identity.
 pub(crate) fn revalidate_path_identity(path: &Path, expected: FileIdentity) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options
@@ -588,14 +550,8 @@ fn verify_private_dacl(file: &File, expected_sid: PSID) -> io::Result<()> {
     if unsafe { IsValidSid(owner) } == 0 {
         return Err(invalid_acl("private file has an invalid owner SID"));
     }
-    // Confidentiality comes from the protected single-ACE DACL verified below, not from the owner.
-    // `apply_private_dacl` deliberately passes a null owner to `SetSecurityInfo`, so the file keeps
-    // whatever owner Windows assigned at creation. Under the default "System objects: Default owner
-    // for objects created by members of the Administrators group" policy that owner is
-    // BUILTIN\Administrators, not the creating account, so demanding an exact match rejected files
-    // this process had just created. Accept the same two owners `verify_private_destination_chain`
-    // already accepts for the directories above this file; any other owner means the file was not
-    // created by this account and is still refused.
+    // Under Windows default admin-owner policy, files created by admins are owned by
+    // BUILTIN\Administrators; accept current user or Administrators (the DACL enforces privacy).
     let administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
     // SAFETY: `owner` is a valid SID inside the live descriptor, `expected_sid` is the caller's
     // valid current-account SID, and `administrators` stays live across both comparisons.
@@ -618,7 +574,6 @@ fn verify_private_dacl(file: &File, expected_sid: PSID) -> io::Result<()> {
         return Err(invalid_acl("export DACL is absent or still inheritable"));
     }
     if dacl.is_null() {
-        // A null DACL grants everyone full access, so this must be an explicit hard failure.
         return Err(invalid_acl("export has a null DACL"));
     }
 
@@ -676,8 +631,7 @@ fn verify_private_dacl(file: &File, expected_sid: PSID) -> io::Result<()> {
     if sid_bytes < 8 {
         return Err(invalid_acl("export ACL SID is truncated"));
     }
-    // A SID is an 8-byte fixed header followed by SubAuthorityCount u32 values. Bound that
-    // self-described length to the ACE before asking Windows to inspect it.
+    // SID layout: 8-byte header + SubAuthorityCount u32 values.
     // SAFETY: the ACE contains at least the eight-byte SID header checked immediately above.
     let sub_authority_count = unsafe { *ace_ptr.cast::<u8>().add(sid_offset + 1) };
     let expected_sid_bytes = 8usize
@@ -827,13 +781,11 @@ fn sid_from_string(value: &str) -> io::Result<SidBuffer> {
 }
 
 fn remove_failed_file(path: &Path, file: File, cause: io::Error) -> io::Error {
-    // If deletion itself is blocked, an empty protected DACL keeps any rejected leftover closed
-    // to every account. The owner can still recover/delete it later through Windows owner rights.
+    // Apply empty protected DACL so an undeletable leftover stays inaccessible to other accounts.
     let deny_all = AclBuffer::empty()
         .and_then(|acl| apply_private_dacl(&file, acl.as_ptr()))
         .is_ok();
-    // FILE_SHARE_DELETE allows this call to mark the path for deletion while `file` still denies
-    // read/write opens. Once the handle drops, a successful call removes the file atomically.
+    // FILE_SHARE_DELETE lets remove_file mark deletion while read/write sharing stays denied.
     let first_remove = fs::remove_file(path);
     drop(file);
     if first_remove.is_ok() || fs::remove_file(path).is_ok() {

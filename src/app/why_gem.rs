@@ -1,9 +1,3 @@
-//! Session-only per-track WhyGem provenance for the native App owner.
-//!
-//! Producer paths normalize untrusted model metadata here, then commit it only after the
-//! corresponding queue mutation is accepted. Rendering and input use the narrow accessors below
-//! instead of reaching into the ledger directly.
-
 use super::*;
 use crate::remote::proto::WhyGemModel;
 

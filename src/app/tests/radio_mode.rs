@@ -99,8 +99,6 @@ fn alt_shift_r_radio_mode_switch_only_works_on_player() {
 
 #[test]
 fn persisted_radio_theme_survives_restart_into_radio_session() {
-    // Quit while in radio mode with a saved radio theme, relaunch: the session restore
-    // must find the persisted radio theme instead of falling back to Radio.
     let mut cfg = crate::config::Config::default();
     let mut radio_theme = crate::theme::ThemeConfig::default();
     radio_theme.set_preset(crate::theme::ThemePreset::RosePine);
@@ -118,7 +116,6 @@ fn persisted_radio_theme_survives_restart_into_radio_session() {
 #[test]
 fn radio_art_animates_when_animation_master_is_on() {
     let mut app = App::new(100);
-    // The set piece rides the album-art toggle (off by default).
     app.config.album_art = Some(true);
     apply_radio_mode_and_admit(&mut app, RadioModeConfirm::Enter);
     app.queue.set(vec![radio_station("moving")], 0);
@@ -152,8 +149,6 @@ fn radio_art_animates_when_animation_master_is_on() {
     );
 }
 
-/// Read one buffer row as a string of cell symbols (index == column, one symbol per cell).
-
 #[test]
 fn toggle_animations_in_radio_mode_flips_radio_master_not_master() {
     let mut app = App::new(100);
@@ -175,7 +170,6 @@ fn toggle_animations_in_radio_mode_flips_radio_master_not_master() {
         !app.animations().master,
         "radio mode now resolves to its own switch"
     );
-    // The raw config (music master intact) is what gets persisted, never the resolved copy.
     assert!(matches!(
         &cmds[..],
         [Cmd::Persist(PersistCmd::Config(c))] if c.animations.master && c.animations.radio_master == Some(false)

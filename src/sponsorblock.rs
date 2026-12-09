@@ -1,9 +1,4 @@
-//! SponsorBlock `music_offtopic` segments: the fetch actor and the response parser.
-//!
-//! The API is queried by a 4-character SHA-256 prefix of the video id, so the server never sees
-//! the exact id. The response covers every video sharing that prefix; only the entry whose
-//! `videoID` equals ours is kept. The actor mirrors the lyrics actor: latest request wins, a
-//! per-video cache, and a short cooldown after a failure.
+//! Queries SponsorBlock by 4-hex-char SHA-256 prefix so exact video IDs are not sent.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -25,8 +20,6 @@ const ACTION: &str = "skip";
 const TIMEOUT: Duration = Duration::from_secs(8);
 const JSON_MAX: usize = 512 * 1024;
 const CACHE_MAX_ENTRIES: usize = 128;
-/// A failed fetch is retried only after this cooldown. A resolved answer, including "no
-/// segments", is kept for the session.
 const FAILURE_COOLDOWN: Duration = Duration::from_secs(120);
 const USER_AGENT: &str = concat!(
     "yututui/",
@@ -41,15 +34,12 @@ pub struct SponsorBlockRequest {
 
 #[derive(Debug, Clone)]
 pub enum SponsorBlockEvent {
-    /// `segments` is empty when the track has none or the fetch failed.
     Result {
         video_id: String,
         segments: Vec<Segment>,
     },
 }
 
-/// YouTube id of a track that may have SponsorBlock data: a real YouTube video, not a local
-/// file or a radio stream.
 pub fn eligible_id(song: &crate::api::Song) -> Option<&str> {
     if song.is_local() || song.is_radio_station() {
         return None;
@@ -57,7 +47,6 @@ pub fn eligible_id(song: &crate::api::Song) -> Option<&str> {
     song.youtube_id()
 }
 
-/// First four lowercase hex characters of the SHA-256 of `video_id`.
 pub fn hash_prefix(video_id: &str) -> String {
     let digest = Sha256::digest(video_id.as_bytes());
     format!("{:02x}{:02x}", digest[0], digest[1])
@@ -89,8 +78,6 @@ struct RawSegment {
     action_type: String,
 }
 
-/// Keep only our video's `music_offtopic` skip segments, sanitized without a duration (the
-/// owners apply the duration rules at decision time).
 fn segments_for(entries: &[Entry], video_id: &str) -> Vec<Segment> {
     let raw: Vec<(f64, f64)> = entries
         .iter()
@@ -105,7 +92,6 @@ fn segments_for(entries: &[Entry], video_id: &str) -> Vec<Segment> {
     sanitize(&raw, None)
 }
 
-/// Parse a response body for `video_id`. An empty or foreign-only array is "no segments".
 pub fn parse_response(body: &[u8], video_id: &str) -> Result<Vec<Segment>, serde_json::Error> {
     let entries: Vec<Entry> = serde_json::from_slice(body)?;
     Ok(segments_for(&entries, video_id))
@@ -158,8 +144,7 @@ impl Cache {
 }
 
 pub struct SponsorBlockHandle {
-    /// Capacity-one wake queue; the request itself lives in `latest` so a newer request
-    /// replaces a pending one without a second queue entry.
+    /// Capacity-1 wake queue; newer requests overwrite `latest` in place.
     wake_tx: mpsc::Sender<()>,
     latest: Arc<Mutex<Option<SponsorBlockRequest>>>,
 }
@@ -190,7 +175,6 @@ impl SponsorBlockHandle {
     }
 }
 
-/// Spawn the actor; results return as [`SponsorBlockEvent`]s.
 pub fn spawn<F>(emit: F) -> SponsorBlockHandle
 where
     F: Fn(SponsorBlockEvent) + Send + Sync + 'static,
@@ -208,8 +192,7 @@ async fn run_actor<F>(
 ) where
     F: Fn(SponsorBlockEvent) + Send + Sync + 'static,
 {
-    // Lazily initialize the HTTP/TLS client on the first cache miss so SponsorBlock pays zero
-    // OpenSSL / CA-store heap when `skip_non_music` is off or idle.
+    // Lazy client init avoids TLS/CA-store allocation while SponsorBlock is idle.
     let mut client: Option<Option<reqwest::Client>> = None;
     let mut cache = Cache::default();
 

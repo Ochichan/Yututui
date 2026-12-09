@@ -191,7 +191,7 @@ async fn a_chapter_list_left_from_another_track_reads_as_empty_in_both_owners() 
     let mut engine_player = engine.install_seek_parity_player("b", 10.0, 240.0);
     deliver(&mut app, &mut engine, &chapter_list()).await;
 
-    // The next track has no chapters, so mpv reports no change and the old list stays stored.
+    // Next track has no chapters, so mpv emits no change and the previous list stays stored.
     app.install_seek_parity_state("c", 10.0, 240.0);
     let mut engine_player_c = engine.install_seek_parity_player("c", 10.0, 240.0);
     let epochs = PositionEpochs::capture(&app, &engine);

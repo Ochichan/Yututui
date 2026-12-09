@@ -1,6 +1,3 @@
-//! Daemon owner for non-music segment skipping. The App mirrors this in
-//! `app/sponsorblock.rs`; both feed `yututui_core::sponsorblock::SkipPolicy`.
-
 use yututui_core::sponsorblock::{Observation, SkipGate, SkipPolicy};
 
 use super::*;
@@ -9,7 +6,6 @@ use crate::sponsorblock::{Segment, SponsorBlockRequest, eligible_id};
 #[derive(Default)]
 pub(super) struct DaemonSkip {
     policy: SkipPolicy,
-    /// A fetch the serve loop has not yet handed to the actor.
     request: Option<SponsorBlockRequest>,
 }
 
@@ -18,7 +14,6 @@ impl DaemonEngine {
         self.config.streaming.effective_skip_non_music()
     }
 
-    /// YouTube id of the loaded track when it is the queue's current, eligible track.
     fn sponsorblock_loaded_id(&self) -> Option<String> {
         let song = self.queue.current()?;
         (self.loaded_video_id.as_deref() == Some(song.video_id.as_str()))
@@ -40,7 +35,6 @@ impl DaemonEngine {
         }
     }
 
-    /// The fetch queued by the latest load, if any. The serve loop forwards it to the actor.
     pub(crate) fn take_sponsorblock_request(&mut self) -> Option<SponsorBlockRequest> {
         self.sponsorblock.request.take()
     }
@@ -92,7 +86,6 @@ impl DaemonEngine {
         );
     }
 
-    /// Enable the setting and install `segments` for the loaded current track.
     #[cfg(test)]
     pub(crate) fn install_sponsorblock_parity_state(&mut self, segments: &[(f64, f64)]) {
         self.config.streaming.skip_non_music = Some(true);

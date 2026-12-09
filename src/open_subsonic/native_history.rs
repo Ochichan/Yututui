@@ -1,5 +1,3 @@
-//! Bounded, credential-owning access to Navidrome's experimental native history API.
-
 use std::collections::BTreeSet;
 use std::error::Error as _;
 use std::time::Duration;
@@ -18,8 +16,7 @@ pub const NATIVE_HISTORY_PAGE_SIZE: usize = 200;
 pub const MAX_NATIVE_HISTORY_PAGES: usize = 100;
 pub const MAX_NATIVE_HISTORY_ROWS: usize = NATIVE_HISTORY_PAGE_SIZE * MAX_NATIVE_HISTORY_PAGES;
 const NATIVE_HISTORY_HEAD_PAGE_BUDGET: usize = MAX_NATIVE_HISTORY_PAGES / 2;
-/// Offset remains bounded independently from the per-refresh row budget so a large same-second
-/// slice can make progress over several refreshes without relaxing that budget.
+/// Bounded independently of per-refresh row cap so large same-second slices span refreshes.
 pub(crate) const MAX_NATIVE_HISTORY_OFFSET: usize = 20_000_000;
 
 const MAX_LOGIN_RESPONSE_BYTES: usize = 64 * 1024;
@@ -68,7 +65,7 @@ impl std::fmt::Display for NativeHistoryError {
 
 impl std::error::Error for NativeHistoryError {}
 
-/// Password authentication for Navidrome's native API. Deliberately not `Debug` or `Clone`.
+/// Password credential; must not implement Debug or Clone.
 pub struct NativeHistoryCredential {
     username: SecretString,
     password: SecretString,
@@ -89,7 +86,7 @@ impl NativeHistoryCredential {
     }
 }
 
-/// An in-memory native API session. The JWT is never serialized and the type is not `Debug`.
+/// Ephemeral JWT session; must not implement Debug or Serialize.
 pub struct NativeHistorySession {
     token: Zeroizing<String>,
 }
@@ -121,7 +118,6 @@ impl NativeHistorySession {
 pub struct NativeScrobbleRow {
     pub id: u64,
     pub media_file_id: ItemId,
-    /// Seconds since the Unix epoch, as supplied by Navidrome's native API.
     pub submission_time_unix: u64,
 }
 
@@ -179,31 +175,25 @@ pub struct NativeScrobblePage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeScrobbleScan {
     pub rows: Vec<NativeScrobbleRow>,
-    /// Largest immutable row ID observed during the scan. Submission timestamps are
-    /// client-supplied, so the first timestamp-sorted row is not necessarily the newest ID.
+    /// Max immutable row ID seen; client timestamps can sort older IDs ahead of newer ones.
     pub next_high_water_id: Option<u64>,
     pub reached_high_water: bool,
     pub truncated: bool,
     pub continuation: Option<NativeScrobbleScanContinuation>,
 }
 
-/// Resume point for a scan that used its bounded page/row budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeScrobbleScanContinuation {
     pub candidate_high_water_id: Option<u64>,
     pub next_start: usize,
     pub through_unix: Option<u64>,
     pub reached_high_water: bool,
-    /// The next inclusive time window can repeat these preceding-page rows.
     pub overlap_row_ids: Vec<u64>,
-    /// The original backlog may finish while a newer head sweep is still in progress.
     pub backlog_complete: bool,
-    /// Stable insertion-ID threshold for a durable head sweep. The candidate high-water is not
-    /// promoted into this threshold until the entire bounded overlap has been scanned.
+    /// Insertion-ID anchor promoted only after the full bounded overlap finishes scanning.
     pub head_anchor_high_water_id: Option<u64>,
-    /// `Some` means a head sweep is active; zero is therefore distinct from no sweep.
+    /// Some(0) starts an active head sweep; None means inactive.
     pub head_next_start: Option<usize>,
-    /// Fixed lower time bound captured when the head sweep started.
     pub head_from_unix: Option<u64>,
     pub head_through_unix: Option<u64>,
     pub head_overlap_row_ids: Vec<u64>,
@@ -290,12 +280,11 @@ fn advance_scan_lane(
 ) -> Result<(), NativeHistoryError> {
     let oldest_timestamp = oldest_timestamp.ok_or(NativeHistoryError::InvalidResponse)?;
     if through_unix.is_none_or(|through| oldest_timestamp < through) {
-        // Re-anchor at the oldest timestamp from the preceding page. Inclusive overlap makes
-        // head insertions unable to shift unseen older rows past the next offset.
+        // Re-anchor at oldest timestamp so inclusive overlap prevents head inserts from shifting older rows.
         *through_unix = Some(oldest_timestamp);
         *start = 0;
     } else {
-        // More than one page may share the same second. Advance inside that stable slice.
+        // Advance offset within a multi-page same-second slice.
         *start = start
             .checked_add(NATIVE_HISTORY_PAGE_SIZE)
             .ok_or(NativeHistoryError::InvalidRequest)?;
@@ -303,7 +292,6 @@ fn advance_scan_lane(
     Ok(())
 }
 
-/// DNS-pinned Navidrome native transport. It owns no long-lived password or JWT.
 pub struct NavidromeNativeClient {
     transport: PinnedOriginClient,
 }
@@ -362,7 +350,6 @@ impl NavidromeNativeClient {
         Err(NativeHistoryError::OriginRejected)
     }
 
-    /// A bounded capability probe. Status errors deliberately do not affect standard API use.
     pub async fn probe(
         &self,
         session: &mut NativeHistorySession,
@@ -426,7 +413,6 @@ impl NavidromeNativeClient {
         Ok(NativeScrobblePage { rows, next_start })
     }
 
-    /// Fetches at most 20,000 newest rows and stops as soon as the known row is observed.
     pub async fn scan_recent(
         &self,
         session: &mut NativeHistorySession,
@@ -435,8 +421,6 @@ impl NavidromeNativeClient {
         self.scan_recent_from(session, high_water_id, None).await
     }
 
-    /// Continue a timestamp-stable scan while keeping each invocation below the public
-    /// 100-page/20,000-row limit. The committed high-water remains external to this cursor.
     pub async fn scan_recent_from(
         &self,
         session: &mut NativeHistorySession,
@@ -447,9 +431,7 @@ impl NavidromeNativeClient {
             .await
     }
 
-    /// Scan a bounded overlap window. While an older continuation is active, half of every
-    /// refresh remains available to a durable current-head sweep and half to the old backlog.
-    /// The two lanes share the public 100-page/20,000-row budget.
+    /// Splits the 100-page/20,000-row budget evenly between current-head sweep and active backlog.
     pub(crate) async fn scan_recent_from_window(
         &self,
         session: &mut NativeHistorySession,
@@ -579,11 +561,8 @@ impl NavidromeNativeClient {
             let oldest_timestamp = page.rows.last().map(|row| row.submission_time_unix);
             overlap_row_ids = page.rows.iter().map(|row| row.id).collect();
             for row in page.rows {
-                // Row IDs are immutable insertion identities, but submission time is supplied by
-                // the client. A newly inserted offline scrobble can therefore sort well below the
-                // prior high-water row. Scan the bounded timestamp window to completion and use
-                // the ID only as the newness predicate; stopping at the known row would lose that
-                // legitimate backfill.
+                // Client-supplied submission times can sort new offline scrobbles below the prior
+                // high-water row; scan the full window and filter by row ID instead of stopping early.
                 collect_scan_row(
                     row,
                     high_water_id,
@@ -1193,8 +1172,6 @@ mod tests {
             "one refresh must advance both the old tail and the newly inserted head"
         );
 
-        // IDs 501..=20,250 model rows returned before the serialized crash point. Every later
-        // invocation receives only a cloned cursor; no in-memory seen set survives the restart.
         let mut ids = (501..=PRIOR_CANDIDATE).collect::<BTreeSet<_>>();
         for row in &scan.rows {
             assert!(ids.insert(row.id), "a resumed scan replayed row {}", row.id);

@@ -1,5 +1,3 @@
-//! Compile-time compatibility checks for public facade paths retained across refactors.
-
 use yututui::{ai, app};
 
 #[test]

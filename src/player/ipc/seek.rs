@@ -76,12 +76,8 @@ impl SeekFlight {
         }
     }
 
-    /// The exact command reply and one same-generation lifecycle boundary jointly complete this
-    /// sequence. mpv may emit the lifecycle event before its JSON command reply, so retain either
-    /// ordering but never complete until the exact request is acknowledged. The actor permits only
-    /// one seek flight at a time and generation changes reject load/resync lifecycle evidence.
-    /// When `seeking` completes first, a short drain grace keeps that flight installed so its
-    /// trailing restart cannot be credited to the next sequence.
+    // Requires both the command reply and a same-generation seeking/restart boundary (in either order).
+    // When seeking finishes first, hold briefly so a trailing playback-restart cannot satisfy the next seek.
     fn observe(&mut self, observation: SeekObservation, active_generation: Option<u64>) -> bool {
         match observation {
             SeekObservation::CommandReply {

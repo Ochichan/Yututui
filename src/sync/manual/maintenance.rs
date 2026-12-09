@@ -1,10 +1,3 @@
-//! Authenticated compaction acknowledgement and conservative remote garbage collection.
-//!
-//! A device may acknowledge only the exact signed checkpoint already recorded in its durable
-//! private rollback anchor. The lowest active device performs deletion only after every device
-//! active in that checkpoint's membership epoch has published the same authenticated
-//! acknowledgement.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -132,8 +125,7 @@ pub(super) fn acknowledge_and_collect<T: VaultTransport + ?Sized, G: LocalRevisi
         return Ok(summary);
     }
 
-    // Optional physical cleanup has its own short deadline and accounting. Exhausting it must not
-    // consume the budget needed for the merge, segment upload, or manifest CAS below.
+    // Separate short budget so optional GC cannot starve merge, upload, or manifest CAS.
     let mut gc_budget = ManualSyncBudget::with_deadline(VaultDeadline::from_now(GC_DEADLINE));
     let checkpoint_gc = delete_old_checkpoints(
         transport,
@@ -530,9 +522,7 @@ fn count_obsolete_acknowledgements<T: VaultTransport + ?Sized>(
             outcome.deferred = true;
             continue;
         }
-        // A non-current namespace may belong to a newer manifest observed by another client.
-        // Retain it unless its exact introducing checkpoint is authenticated as an ancestor being
-        // retired. We currently report the residual instead of risking a stale-client deletion.
+        // Retain unauthenticated non-current namespaces in case another client advanced the manifest.
         outcome.retained = outcome.retained.saturating_add(1);
     }
     Ok(outcome)
@@ -582,7 +572,6 @@ fn valid_acknowledgement_key(root: &ObjectKey, key: &ObjectKey) -> bool {
             .is_some()
 }
 
-/// Matches the single derived component produced by `compaction_ack_prefix`.
 fn is_ack_path_scope(scope: &str) -> bool {
     scope.len() == crate::sync::compaction::ACK_PATH_SCOPE_CHARS
         && scope

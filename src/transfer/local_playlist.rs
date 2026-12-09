@@ -1,22 +1,14 @@
-//! Owner-neutral local-playlist patch planning and storage adapters.
-//!
-//! Transfer workers describe the rows they want to append. The active application owner applies
-//! that patch to its current store and decides how durability is confirmed; the CLI keeps the
-//! same direct, atomic on-disk behavior through [`DiskLocalPlaylistStore`].
-
 use std::fmt;
 
 use crate::api::Song;
 use crate::playlists::{AddResult, Playlists};
 
-/// One checkpoint row and the playable song it wants to append.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalPlaylistPatchRow {
     pub(crate) checkpoint_index: usize,
     pub(crate) song: Song,
 }
 
-/// A create-or-append request which can be safely reapplied to a newer owner revision.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalPlaylistPatch {
     pub(crate) observed_revision: u64,
@@ -25,14 +17,12 @@ pub(crate) struct LocalPlaylistPatch {
     pub(crate) rows: Vec<LocalPlaylistPatchRow>,
 }
 
-/// Exact result for one checkpoint row after the destination commit became durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LocalPlaylistRowOutcome {
     pub(crate) checkpoint_index: usize,
     pub(crate) result: AddResult,
 }
 
-/// Exact destination and row outcomes returned to the transfer checkpoint owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalPlaylistWriteOutcome {
     pub(crate) destination_id: String,
@@ -40,27 +30,23 @@ pub(crate) struct LocalPlaylistWriteOutcome {
     pub(crate) rebased: bool,
 }
 
-/// Pure result of applying a patch to an immutable owner snapshot.
 pub(crate) struct LocalPlaylistApplyPlan {
     pub(crate) candidate: Playlists,
     pub(crate) outcome: LocalPlaylistWriteOutcome,
 }
 
-/// Typed request sent from a transfer worker to the active playlist owner.
 #[derive(Debug, Clone)]
 pub(crate) enum LocalPlaylistOwnerRequest {
     Snapshot,
     Apply(LocalPlaylistPatch),
 }
 
-/// Typed owner reply. Apply replies are sent only after the candidate is durable.
 #[derive(Debug)]
 pub(crate) enum LocalPlaylistOwnerReply {
     Snapshot(Playlists),
     Applied(LocalPlaylistWriteOutcome),
 }
 
-/// Storage-boundary failure with an explicit checkpoint-resume policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalPlaylistStoreError {
     message: String,
@@ -95,10 +81,6 @@ impl fmt::Display for LocalPlaylistStoreError {
 
 impl std::error::Error for LocalPlaylistStoreError {}
 
-/// Apply a patch to `current` without mutating it.
-///
-/// Destination resolution is id-first and then case-insensitive name, matching the historical
-/// transfer behavior. Every row result stays correlated with its checkpoint index.
 pub(crate) fn plan_apply_local_playlist_patch(
     current: &Playlists,
     patch: &LocalPlaylistPatch,
@@ -148,7 +130,6 @@ pub(crate) fn plan_apply_local_playlist_patch(
     })
 }
 
-/// Minimal store boundary needed by the transfer engine.
 pub(crate) trait LocalPlaylistStore: Send {
     async fn snapshot(&mut self) -> Result<Playlists, LocalPlaylistStoreError>;
 
@@ -158,7 +139,6 @@ pub(crate) trait LocalPlaylistStore: Send {
     ) -> Result<LocalPlaylistWriteOutcome, LocalPlaylistStoreError>;
 }
 
-/// CLI adapter retaining the historical atomic `playlists.json` commit.
 #[derive(Default)]
 pub(crate) struct DiskLocalPlaylistStore;
 
@@ -171,12 +151,10 @@ impl LocalPlaylistStore for DiskLocalPlaylistStore {
         &mut self,
         patch: LocalPlaylistPatch,
     ) -> Result<LocalPlaylistWriteOutcome, LocalPlaylistStoreError> {
-        // Reload at commit time so a long-running CLI match rebases instead of writing its stale
-        // start-of-job snapshot over another owner's newer rows.
+        // Reload at commit time so long CLI jobs rebase onto newer playlist edits.
         let current = Playlists::load();
         let plan = plan_apply_local_playlist_patch(&current, &patch)?;
         plan.candidate.save().map_err(|error| {
-            // Preserve the CLI's existing non-resumable save-failure exit behavior.
             LocalPlaylistStoreError::fatal(format!("saving playlists.json: {error}"))
         })?;
         Ok(plan.outcome)

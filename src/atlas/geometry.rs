@@ -103,7 +103,7 @@ fn zigzag_decode(value: u32) -> i32 {
     ((value >> 1) as i32) ^ -((value & 1) as i32)
 }
 
-/// Even-odd point-in-ring; `(yj - yi)` is floored at 1e-12 as in the reference JS.
+/// Even-odd point-in-ring; floors `(yj - yi)` at 1e-12 to avoid division by zero.
 pub fn point_in_ring(pts: &[LatLon], at: LatLon) -> bool {
     let mut inside = false;
     for i in 0..pts.len() {
@@ -177,7 +177,6 @@ impl Country {
         self.rings.iter().max_by(|a, b| a.area.total_cmp(&b.area))
     }
 
-    /// Deterministic FNV-1a/LCG random point inside the largest ring; centroid fallback.
     pub fn estimated_location(&self, seed: &str) -> LatLon {
         let Some(ring) = self.largest_ring() else {
             return self.centroid;
@@ -229,7 +228,6 @@ impl World {
             .and_then(|&i| self.countries.get(usize::from(i)))
     }
 
-    /// BBox reject first, then even-odd over every stored (outer) ring.
     pub fn country_at(&self, at: LatLon) -> Option<&Country> {
         self.countries.iter().find(|c| {
             c.bbox.contains(at)
@@ -291,8 +289,7 @@ pub fn decode(bytes: &[u8]) -> Result<World, DecodeError> {
             bbox,
             rings,
         };
-        // A code can appear twice in the source (Somalia/Somaliland, Cyprus/Northern
-        // Cyprus); the larger territory owns the lookup so station estimates land sensibly.
+        // Duplicate country codes in Natural Earth (e.g. CY, SO) resolve to the larger territory.
         let area = |c: &Country| c.rings.iter().map(|r| r.area).sum::<f32>();
         let keep = by_code
             .get(&country.code)

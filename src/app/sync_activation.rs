@@ -1,8 +1,3 @@
-//! Owner-lane completion for setup and device-pairing activation.
-//!
-//! Network workers only prepare transitions. This module sends the exact candidate through the
-//! PersonalState persistence lane, rebasing any local operations that race the durable commit.
-
 use super::sync_ui::localized_sync_error;
 use super::*;
 use crate::sync::service::{
@@ -62,11 +57,7 @@ impl SyncActivationKind {
         }
     }
 
-    /// Extend an activation which has already crossed its private/ledger commit boundary.
-    ///
-    /// A joining device is special: its first deletion-free import is now part of the
-    /// authenticated dataset, so every later local snapshot must extend that durable baseline
-    /// instead of rebuilding a replacement baseline from the original checkpoint.
+    /// Joining devices extend the committed baseline rather than rebuilding from the initial checkpoint.
     fn target_state_after_commit(
         &self,
         durable: &crate::personal_state::PersonalStateV2,

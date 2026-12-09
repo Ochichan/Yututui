@@ -1,5 +1,3 @@
-//! Local Deck import session rows and playback helpers.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -1197,9 +1195,7 @@ fn load_import_session_recovering(session_id: &str) -> anyhow::Result<ImportSess
             {
                 Ok(guard) => guard,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    // Another process (or another view refresh) may already be repairing this
-                    // same corrupt session from its checkpoint. Wait only for that short repair
-                    // window; never block the TUI for the lifetime of an active import.
+                    // Bounded wait for a concurrent checkpoint repair without blocking the TUI on an active import.
                     for _ in 0..50 {
                         if let Ok(session) = ImportSession::load(session_id) {
                             return Ok(session);

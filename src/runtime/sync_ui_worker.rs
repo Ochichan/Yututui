@@ -1,5 +1,3 @@
-//! Bounded blocking operations for the Settings Sync wizard.
-
 use crate::app::{SyncFormError, SyncUiCommand, SyncUiEvent};
 use crate::sync::service::SyncServiceError;
 

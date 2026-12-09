@@ -1,12 +1,6 @@
-//! Chapter navigation shared by the interactive and headless playback owners.
-//!
-//! Both owners keep mpv's chapter list and must resolve `chapter next|prev` and the current
-//! chapter identically, so the arithmetic lives here over bare start times.
-
 use serde::{Deserialize, Serialize};
 
-/// Margin around the playhead so a jump lands on the neighbouring boundary instead of
-/// re-selecting the boundary the playhead already sits on.
+/// Margin so jumps land on the neighboring chapter instead of re-selecting the current boundary.
 const BOUNDARY_HYSTERESIS_SECS: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +17,6 @@ pub enum ChapterJumpRefusal {
 }
 
 impl ChapterJumpRefusal {
-    /// The stable `reason` string a remote reply carries for this refusal.
     pub fn reason(self) -> &'static str {
         match self {
             Self::NoChapters => "no_chapters",
@@ -32,8 +25,6 @@ impl ChapterJumpRefusal {
     }
 }
 
-/// The start time to seek to for a jump from `position_secs`, given the chapters' ascending
-/// start times.
 pub fn jump_target(
     mut starts: impl DoubleEndedIterator<Item = f64> + ExactSizeIterator,
     position_secs: f64,
@@ -53,8 +44,7 @@ pub fn jump_target(
     target.ok_or(ChapterJumpRefusal::AtBoundary)
 }
 
-/// Index of the chapter containing `position_secs`. A position before the first chapter
-/// belongs to the first chapter. `None` only when there are no chapters.
+/// Positions before the first chapter resolve to index 0; `None` only when empty.
 pub fn current_index(
     starts: impl DoubleEndedIterator<Item = f64> + ExactSizeIterator,
     position_secs: f64,

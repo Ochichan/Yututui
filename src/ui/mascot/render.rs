@@ -29,17 +29,14 @@ pub fn render(
         width: asset.width,
         height: asset.height,
     };
-    // Rows are written straight into the buffer (no widget clipping), so refuse any rect
-    // that hangs off the frame instead of indexing outside it.
+    // Refuse rects extending outside frame.area() because rows write directly to the buffer.
     if rect.intersection(frame.area()) != rect {
         return None;
     }
     let frame_data = &asset.frames[current_frame_index(app, asset)];
     let base = resolve_style(app, frame_data.style);
-    // Paint only each row's inked span: the margin cells stay untouched so a mascot placed
-    // beside text never erases it. Interior blanks still paint, clearing whatever sits
-    // under the art's body. Only ASCII spaces count as margin so byte and cell offsets agree;
-    // column == char index is guaranteed by the single-width-glyph asset test.
+    // Paint only inked spans so outer margins preserve adjacent text while interior blanks clear behind the art.
+    // Only ASCII spaces count as margin; single-width glyph tests guarantee char index == column.
     let buf = frame.buffer_mut();
     let has_regions = !asset.regions.is_empty();
     for (y, line) in frame_data.lines.iter().enumerate() {
@@ -187,9 +184,6 @@ mod tests {
             })
             .unwrap();
 
-        // The asset centers in the 30x20 area: origin (3, 2). A cell inside the cat-head
-        // region (asset 15,4 -> buffer 18,6) must differ in style from one inside the
-        // laptop region (asset 10,9 -> buffer 13,11) — proof the span splitting works.
         let buffer = terminal.backend().buffer();
         let cat = buffer[(18u16, 6u16)].style();
         let laptop = buffer[(13u16, 11u16)].style();

@@ -29,7 +29,6 @@ fn windows_file_change_time_uses_a_transient_handle() {
     fs::write(&path, b"{}").unwrap();
 
     assert!(windows_file_change_time(&path).unwrap() > 0);
-    // The helper's local handle has already been dropped, so the artifact is not pinned.
     fs::remove_file(&path).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -155,25 +154,20 @@ fn limited_load_reads_within_cap_and_sets_oversized_aside() {
     let dir = temp_root("limited");
     let path = dir.join("s.json");
 
-    // Under the cap → loads normally.
     write_private_atomic(&path, br#"{"n":7}"#).unwrap();
     assert_eq!(load_json_or_default_limited::<S>(&path, 1024), S { n: 7 });
 
-    // Over the cap → default, and the offending file is moved to `*.too-large.bak`
-    // (never destroyed, so nothing is silently lost).
     let big = format!(r#"{{"n":7,"pad":"{}"}}"#, "x".repeat(2048));
     write_private_atomic(&path, big.as_bytes()).unwrap();
     assert_eq!(load_json_or_default_limited::<S>(&path, 1024), S::default());
     assert!(!path.exists());
     assert!(path.with_extension("too-large.bak").exists());
 
-    // Invalid UTF-8 under the cap is still present-but-unreadable and must be preserved.
     write_private_atomic(&path, &[0xff, 0xfe, 0xfd]).unwrap();
     assert_eq!(load_json_or_default_limited::<S>(&path, 1024), S::default());
     assert!(!path.exists());
     assert!(path.with_extension("unreadable.bak").exists());
 
-    // Missing file → default (no panic, no backup).
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(load_json_or_default_limited::<S>(&path, 1024), S::default());
 }
@@ -250,7 +244,6 @@ mod recover {
 
     #[test]
     fn unknown_nested_enum_defaults_only_that_field() {
-        // `inner.mode` is a variant this build no longer knows; everything else survives.
         let value = json!({
             "volume": 55,
             "name": "keep me",
@@ -273,7 +266,7 @@ mod recover {
         let value = json!({
             "log": [
                 { "id": "a", "kind": "balanced" },
-                { "id": "b", "kind": "wild" },        // drifted enum
+                { "id": "b", "kind": "wild" },
                 { "id": "c", "kind": "aggressive" },
             ],
         });
@@ -296,9 +289,6 @@ mod recover {
 
     #[test]
     fn overwhelmingly_incompatible_array_drops_to_default() {
-        // 300 rows whose enum variant this build no longer knows. Element-wise recovery
-        // would try each one; the early-abort keeps the default once the keep-ratio
-        // collapses, bounding startup CPU on a crafted under-size-cap file.
         let rows: Vec<Value> = (0..300)
             .map(|i| json!({ "id": format!("r{i}"), "kind": "wild" }))
             .collect();

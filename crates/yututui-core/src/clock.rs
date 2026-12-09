@@ -1,15 +1,10 @@
-//! Playback position clock shared by the interactive and headless playback owners.
-//!
-//! `epoch` is the media-session discontinuity token: OS sessions re-announce the position
-//! whenever it changes (MPRIS `Seeked`, SMTC timeline reset, macOS elapsed update). The fields
-//! are private so an owner cannot move the playhead without choosing between a discontinuity
-//! (bumps) and a plain progress or anchor update (does not bump).
+//! Playhead clock with private fields so every position update explicitly chooses between
+//! bumping the media-session discontinuity `epoch` or updating progress/anchor quietly.
 
 use std::time::Instant;
 
 use crate::ab_loop::AbLoopState;
 
-/// Why the playhead moved discontinuously. Carried for call-site intent; every variant bumps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discontinuity {
     Seek,
@@ -23,12 +18,9 @@ pub enum Discontinuity {
     IdleReset,
 }
 
-/// Last reported playhead, its interpolation anchor, and the discontinuity epoch.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PositionClock {
     time_pos: Option<f64>,
-    /// When `time_pos` was last (re)based, so the OS media session can interpolate the live
-    /// position between reports (`time_pos + elapsed × speed` while playing).
     time_pos_at: Option<Instant>,
     epoch: u64,
 }
@@ -46,9 +38,7 @@ impl PositionClock {
         self.epoch
     }
 
-    /// A normalized progress report from the player. mpv wraps an active A–B loop from B back
-    /// to A without either owner sending a seek, so a report that wraps is a discontinuity.
-    /// Returns whether it bumped.
+    /// Bumps `epoch` if mpv automatically wrapped an active A-B loop from B back to A.
     pub fn observe_progress(&mut self, pos: f64, now: Instant, ab_loop: AbLoopState) -> bool {
         let wrapped = ab_loop.is_loop_wrap(self.time_pos, pos);
         self.time_pos = Some(pos);
@@ -59,35 +49,29 @@ impl PositionClock {
         wrapped
     }
 
-    /// Move the playhead to `time_pos` anchored at `anchor` and announce the discontinuity.
     pub fn jump(&mut self, reason: Discontinuity, time_pos: Option<f64>, anchor: Option<Instant>) {
         self.time_pos = time_pos;
         self.time_pos_at = anchor;
         self.bump(reason);
     }
 
-    /// Announce a discontinuity whose landing position is not known yet (a relative seek or a
-    /// live-edge resync). The last reported playhead stays until the player reports again.
+    /// Bump `epoch` when the landing position is not yet known (relative seek, live resync).
     pub fn mark_discontinuity(&mut self, reason: Discontinuity) {
         self.bump(reason);
     }
 
-    /// Re-anchor interpolation without moving the playhead (pause/resume flips), so a long
-    /// pause never reads as elapsed progress.
+    /// Re-anchor interpolation on pause/resume without bumping `epoch`.
     pub fn rebase(&mut self, now: Instant) {
         self.time_pos_at = Some(now);
     }
 
-    /// Restate the playhead for a reload whose discontinuity was already announced (transport
-    /// recovery bumps once when the transport drops; each reload attempt must not bump again).
+    /// Update playhead during transport recovery without repeating the already-announced bump.
     pub fn reposition_quietly(&mut self, time_pos: Option<f64>) {
         self.time_pos = time_pos;
         self.time_pos_at = None;
     }
 
-    /// Fixture seam for owner tests. The owners wrap it in `seed_*` methods (`#[cfg(test)]` on
-    /// the daemon; `#[doc(hidden)] pub` on the App because `examples/tui_render_perf.rs` seeds
-    /// positions), and `scripts/check-app-boundaries.sh` rejects every non-test caller in `src/`.
+    /// Test/perf fixture seam; `scripts/check-app-boundaries.sh` rejects non-test callers in `src/`.
     #[doc(hidden)]
     pub fn set_raw(&mut self, time_pos: Option<f64>, time_pos_at: Option<Instant>, epoch: u64) {
         self.time_pos = time_pos;
@@ -95,7 +79,7 @@ impl PositionClock {
         self.epoch = epoch;
     }
 
-    // INVARIANT(PLAY-EPOCH-001): every position discontinuity bumps through this method.
+    // Sole `epoch` increment; every position discontinuity goes through this method.
     fn bump(&mut self, _reason: Discontinuity) {
         self.epoch = self.epoch.wrapping_add(1);
     }

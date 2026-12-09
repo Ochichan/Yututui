@@ -1,5 +1,3 @@
-//! macOS menu bar backend for `yututray`.
-
 use std::collections::HashMap;
 use std::error::Error;
 use std::panic;
@@ -43,8 +41,6 @@ const COMMAND_THREAD_NAME: &str = "yututray-command";
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
 const MINI_WEBVIEW_GRACE: Duration = Duration::from_secs(15);
 
-// Status carries the poll snapshot inline; events are dispatched one at a time
-// (never queued in bulk), so boxing would buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum UserEvent {
@@ -64,14 +60,12 @@ enum UserEvent {
         error: Option<DesktopCommandError>,
     },
     Menu(MenuAction),
-    /// The first daemon menu slot; whether it means Start or Stop depends on the
-    /// state at click time, so the decision lives in the app, not in the menu id.
+    /// First daemon menu slot; maps to Start or Stop based on state at click time.
     DaemonPrimary,
     Refresh,
     StartupChanged {
         error: Option<String>,
     },
-    /// Live connection state from the persistent v8 gateway thread.
     Gateway(gateway::GatewayEvent),
     Activation(ActivationIntent),
     Quit,
@@ -81,8 +75,7 @@ pub fn run(
     initial_intent: ActivationIntent,
     secondary_intent: ActivationIntent,
 ) -> Result<(), Box<dyn Error>> {
-    // Single GUI instance: a second launch activates the first and exits.
-    // Held until the process exits (tao's run() diverges, so this never drops early).
+    // Held for process lifetime (tao::EventLoop::run diverges, so this never drops early).
     let _instance = match single_instance::acquire()? {
         Acquire::Primary(guard) => Some(guard),
         Acquire::AlreadyRunning => {
@@ -91,8 +84,7 @@ pub fn run(
         }
     };
 
-    // Bind while the primary lock is already held but before startup repair or tao setup.
-    // A bounded FIFO acknowledges and preserves activation intents until the proxy is installed.
+    // Bind immediately after primary lock; DeferredActivations buffers intents until tao proxy exists.
     let deferred_activations =
         single_instance::DeferredActivations::<EventLoopProxy<UserEvent>>::new();
     single_instance::spawn_activation_listener({
@@ -108,8 +100,7 @@ pub fn run(
     let log_guard = init_file_logging();
     install_tray_panic_hook();
 
-    // Only the primary may mutate the LaunchAgent; concurrent secondaries must not race the
-    // same plist/temp file during login storms.
+    // Run only in primary so concurrent secondaries never race LaunchAgent plist rewrites.
     crate::desktop::startup::self_heal();
 
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -252,20 +243,14 @@ struct MacTrayApp {
     last_conn: gateway::ConnState,
     initial_intent: ActivationIntent,
     last_update: PollUpdate,
-    /// Cached while the core is online so a later offline recovery surface does not need to
-    /// parse the session/library files on the native event loop.
     resume_available: bool,
-    // Menu/tooltip fingerprint of the last poll — lets `apply_update` skip the native menu
-    // rebuild + tooltip set when nothing the menu shows changed (see `menu_signature`).
     last_menu_signature: menu_model::MenuSignature,
     poll_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     poll_thread: Option<thread::JoinHandle<()>>,
     poll_done: Option<std::sync::mpsc::Receiver<()>>,
     poll_generation: Arc<AtomicU64>,
     poll_lane: status::PollLane,
-    // Held until LoopDestroyed: tao's run() never returns (it exits the process), so
-    // dropping this in shutdown() is the only chance the non-blocking appender gets
-    // to flush the final log lines.
+    // Dropped in LoopDestroyed because tao::run() diverges; flushes non-blocking logs.
     log_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
     geometry_dirty_at: Option<Instant>,
     command_executor: Option<DesktopCommandExecutor>,
@@ -298,7 +283,6 @@ impl MacTrayApp {
                 resume_available,
             ),
             resume_available,
-            // Matches the Disconnected menu built in `init`; the first real poll re-applies.
             last_menu_signature: menu_model::MenuSignature::Disconnected { resume_available },
             poll_shutdown: None,
             poll_thread: None,
@@ -334,8 +318,6 @@ impl MacTrayApp {
         Ok(())
     }
 
-    /// Spawn the persistent v8 session thread; connection-state events route back to the
-    /// loop as `UserEvent::Gateway`.
     fn start_gateway(&mut self) {
         if self.gateway.is_some() {
             return;
@@ -428,9 +410,7 @@ impl MacTrayApp {
                     gateway::ConnState::Offline { reason } if reason == "no_v8" => {
                         self.start_polling();
                     }
-                    // The v7 poll is an exclusive compatibility fallback, not a
-                    // general offline loop.  Cancel it as soon as the connection
-                    // leaves the explicit no-v8 state.
+                    // v7 polling applies only to no_v8; cancel on any other transition.
                     _ => self.stop_polling(),
                 }
                 if let Some(error) = disconnected {
@@ -440,8 +420,6 @@ impl MacTrayApp {
                     ));
                 }
             }
-            // A topic push or correlated reply from the session. Only native-command results
-            // (correlated by id) have a consumer; page-bound frames are dropped.
             gateway::GatewayEvent::Frame(env) => self.handle_gateway_frame(env, None),
             gateway::GatewayEvent::PageFrame {
                 envelope: env,
@@ -499,8 +477,7 @@ impl MacTrayApp {
         }
         match env.kind {
             bridge::InKind::Res => {
-                // v8 push snapshots are authoritative. A response status can be older than a
-                // push already accepted by DesktopApp, so it must never overwrite projection.
+                // v8 pushes are authoritative; response statuses can lag behind accepted pushes.
                 self.complete_panel_request(panel_request, None);
             }
             bridge::InKind::Err => {
@@ -647,12 +624,6 @@ impl MacTrayApp {
         update
             .state
             .update_known_resume_available(&mut self.resume_available);
-        // The native menu + tooltip derive from only a small field subset (see
-        // `menu_model::menu_signature`); skip the allocating menu-model rebuild + the native
-        // per-item set_text/set_enabled walk + the tooltip set whenever that subset is
-        // unchanged from the last poll — which, during steady playback, is every poll. The
-        // mini-player panel consumes the full update (elapsed, artwork, …) and is always
-        // refreshed, so it is deliberately outside the guard.
         let signature = menu_model::menu_signature(&update.state);
         if signature != self.last_menu_signature {
             if let Some(menu) = &self.menu {
@@ -693,8 +664,6 @@ impl MacTrayApp {
     }
 
     fn handle_daemon_primary(&self) {
-        // One physical menu item whose meaning tracks the menu model: "Stop Music
-        // Daemon" while a daemon owns playback, otherwise "Start Music Daemon".
         let daemon_owner = self
             .last_update
             .state
@@ -739,7 +708,6 @@ impl MacTrayApp {
             return panel.ensure_surface();
         }
 
-        // Unknown / corrupt persisted ids degrade to the default skin.
         let state = DesktopState::load();
         let theme = state
             .mini_theme
@@ -828,8 +796,6 @@ impl MacTrayApp {
                 self.complete_panel_request(correlated, None);
             }
             PanelCommand::SetTheme(theme) => {
-                // Same load-mutate-save as persist_geometry, so concurrent
-                // geometry writes are never clobbered.
                 let mut state = DesktopState::load();
                 state.mini_theme = Some(theme.id().to_string());
                 let error = state.save_checked().err().map(|error| {
@@ -927,7 +893,6 @@ impl MacTrayApp {
         }
     }
 
-    /// Persist the pinned mini player's current geometry so relaunch restores it.
     fn persist_geometry(&self) {
         let mut state = DesktopState::load();
         if let Some(panel) = &self.panel

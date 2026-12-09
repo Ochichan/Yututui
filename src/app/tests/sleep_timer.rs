@@ -1,6 +1,3 @@
-//! Sleep-timer reducer tests: popup editing, arming/cancel, the fade tick, and the fire
-//! path's canonical player intents.
-
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -42,8 +39,6 @@ fn popup_rejects_garbage_and_reopens_with_error() {
         app.on_key_sleep_popup(key(KeyCode::Backspace));
     }
     app.on_key_sleep_popup(key(KeyCode::Char('x')));
-    // Non-digit characters never enter the buffer, so clear it and type letters via
-    // direct state to exercise the parse error path.
     app.sleep.popup.as_mut().expect("popup").input.clear();
     app.sleep
         .popup
@@ -66,7 +61,6 @@ fn popup_off_cancels_an_armed_timer() {
     app.arm_sleep_timer(30);
     assert!(app.sleep.timer.is_some());
     app.open_sleep_popup();
-    // Typing `off` from the untouched preset replaces it and cancels on Enter.
     for c in ['o', 'f', 'f'] {
         app.on_key_sleep_popup(key(KeyCode::Char(c)));
     }
@@ -109,7 +103,6 @@ fn tick_fires_past_deadline_and_restores_pre_fade_volume() {
     let mut app = App::new(100);
     app.playback.volume = 100;
     app.playback.paused = false;
-    // A timer whose deadline already passed with a recorded pre-fade volume.
     app.sleep.timer = Some(SleepTimer {
         deadline: Instant::now() - Duration::from_secs(1),
         fade: Duration::from_secs(30),
@@ -143,12 +136,10 @@ fn tick_fires_past_deadline_and_restores_pre_fade_volume() {
 fn tick_fades_through_the_canonical_set_volume_path() {
     let mut app = App::new(100);
     app.playback.volume = 100;
-    // Start halfway through the fade so even a same-timestamp tick lowers the volume.
     let now = Instant::now();
     let mut timer = SleepTimer::armed(now, 1, 10);
     timer.deadline = now + Duration::from_secs(5);
     app.sleep.timer = Some(timer);
-    // The fade window began: the first tick emits one volume step through player_intent.
     let cmds = app.handle_sleep_tick();
     let intents = player_intent_commands(&cmds);
     assert_eq!(
@@ -214,7 +205,6 @@ fn chapter_jump_seeks_to_the_next_boundary_through_the_intent_path() {
         "chapter seek bumps position_epoch through the central path"
     );
 
-    // A track without chapters explains itself instead of seeking.
     let mut plain = App::new(100);
     plain.playback.duration = Some(600.0);
     plain.playback.chapters.clear();

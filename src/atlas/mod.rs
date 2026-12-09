@@ -1,13 +1,3 @@
-//! Atlas: the interactive terminal globe for dedicated Radio mode.
-//!
-//! Pure core with no `App` dependency. Split by concern so each piece is testable alone:
-//! `geometry` (embedded Natural Earth polygons, point-in-polygon, centroids),
-//! `mask` (equirectangular land raster sampled per screen dot), `view` (orthographic
-//! camera, unprojection, kinetic rotation), `raster` (dot grid → Braille/ASCII cells),
-//! `stations` (Radio Browser catalog, merge policy, hit-testing), `fetch` (network actor +
-//! disk cache). The App integration lives in `crate::app::atlas`, rendering in
-//! `crate::ui::views::atlas`.
-
 pub mod fetch;
 pub mod geometry;
 pub mod mask;
@@ -15,7 +5,7 @@ pub mod raster;
 pub mod stations;
 pub mod view;
 
-/// A geographic coordinate in degrees. `lon` is kept in (−180, 180].
+/// Degrees; `lon` is normalized to (-180, 180].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatLon {
     pub lat: f32,
@@ -27,8 +17,7 @@ impl LatLon {
         Self { lat, lon }
     }
 
-    /// Unit vector on the sphere: x toward lon 0 on the equator, z toward the north pole.
-    /// Every module projects through this one definition so world vectors never disagree.
+    /// Sphere unit vector: +x at (lat 0, lon 0), +z at north pole.
     pub fn to_unit(self) -> [f32; 3] {
         let (lat, lon) = (self.lat.to_radians(), self.lon.to_radians());
         let c = lat.cos();
@@ -36,7 +25,6 @@ impl LatLon {
     }
 }
 
-/// Wrap a longitude in degrees into (−180, 180].
 pub fn wrap_longitude(lon: f32) -> f32 {
     let mut w = lon % 360.0;
     if w > 180.0 {
@@ -47,8 +35,6 @@ pub fn wrap_longitude(lon: f32) -> f32 {
     w
 }
 
-/// Something that answers "is there land here?" for a coordinate. The land mask
-/// implements it; tests use closures/stubs so the raster never depends on real geometry.
 pub trait LandLookup {
     fn is_land(&self, at: LatLon) -> bool;
 }
@@ -59,8 +45,7 @@ impl<F: Fn(LatLon) -> bool> LandLookup for F {
     }
 }
 
-/// What a station marker means visually. Priority when several share a cell:
-/// `Selected > Highlight > Favorite > Normal > Estimated`.
+/// Variant order defines cell collision priority (higher wins).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MarkerKind {
     Estimated,
@@ -70,8 +55,6 @@ pub enum MarkerKind {
     Selected,
 }
 
-/// A station as the renderer sees it: a precomputed unit vector plus its visual kind.
-/// `index` points back into the catalog so hit-tests can name the station.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
     pub index: usize,

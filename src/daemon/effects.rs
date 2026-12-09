@@ -1,5 +1,3 @@
-//! Off-owner execution and re-entry for effects emitted by the daemon engine.
-
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,12 +9,6 @@ use crate::player::lifetime::ShutdownLatch;
 
 const TERMINAL_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// Background work spawned by the daemon owner.
-///
-/// These tasks are deliberately owned by `serve`: dropping a detached self-heal or retry while
-/// shutdown is flushing durable state would let it re-enter a dead owner lane (or outlive the
-/// daemon entirely). Every task also observes the out-of-band latch so long sleeps and update
-/// checks are cancelled as soon as shutdown starts.
 pub(super) struct DaemonEffectTasks {
     tasks: JoinSet<()>,
 }
@@ -129,11 +121,8 @@ impl DaemonEffectTasks {
         });
     }
 
-    /// Run a personal-data export on Tokio's blocking pool while retaining ownership in the
-    /// daemon task set. Unlike cancellable network/retry work, a started filesystem projection
-    /// cannot be safely interrupted. `JoinSet::abort_all` prevents queued work from starting and
-    /// `join_next` still waits for a blocking closure that has begun, so shutdown never detaches a
-    /// writer from the process that owns its persistence lease.
+    /// `JoinSet::abort_all` only cancels queued work; `join_next` still waits for
+    /// a started blocking export so shutdown never detaches a lease-holding writer.
     pub(super) fn schedule_personal_export<F>(
         &mut self,
         event_tx: &DaemonEventSender,
@@ -150,10 +139,7 @@ impl DaemonEffectTasks {
         let tx = event_tx.clone();
         let completion_shutdown = shutdown.clone();
         self.tasks.spawn_blocking(move || {
-            // Contain export panics so the Finished event always fires and the requester is never
-            // left waiting on a completion that died. This holds in unwind builds (dev/test);
-            // release builds use `panic = "abort"`, where an export panic aborts the daemon
-            // before this closure can report it.
+            // Catch unwind panics (dev/test) so Finished still fires and unblocks the requester.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(export))
                 .unwrap_or_else(|_| {
                     Err("personal-data export worker failed: task panicked".to_owned())
@@ -176,7 +162,6 @@ impl DaemonEffectTasks {
         }
     }
 
-    /// Cancel and join every owner-spawned task before durable shutdown work begins.
     pub(super) async fn shutdown(&mut self) {
         self.tasks.abort_all();
         while let Some(result) = self.tasks.join_next().await {
@@ -316,8 +301,7 @@ pub(super) fn dispatch_engine_effects(
                     }
                 }
             }
-            // Off-loop: the update check may download ~40 MiB. The verdict re-enters
-            // the serve loop as a DaemonEvent so the engine can retry or skip.
+            // Run off-loop: update check may download ~40 MiB.
             engine::EngineEffect::YtdlpSelfHeal { video_id, tools } => {
                 tasks.schedule_ytdlp_heal(event_tx, shutdown, video_id, async move {
                     crate::tools::ytdlp::clear_probe_cache();

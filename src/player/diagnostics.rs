@@ -1,9 +1,3 @@
-//! Bounded, process-local diagnostics for long-form seeking and cache lifecycle.
-//!
-//! The production surface is deliberately counters, durations, and finite reason codes. It never
-//! retains media identifiers, URLs, request IDs, or property samples. High-rate observations only
-//! update counters; one cumulative summary is emitted at most once per minute (plus actor close).
-
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;

@@ -248,9 +248,6 @@ async fn owner_ingress_closes_before_task_fallback_and_prevents_late_overtaking(
 
     assert!(crate::runtime::emit(&runtime_tx, RuntimeEvent::App(Msg::Noop)).is_ok());
 
-    // The real owner boundary closes worker ingress first, then lets already-running tasks retain
-    // terminal completions, and only then closes task admission. A producer which arrives after
-    // the fallback therefore cannot enter the earlier main-queue drain.
     assert!(runtime_tx.close_admission());
     assert!(emitter.emit_terminal_blocking(terminal_event("fallback")));
     assert_eq!(

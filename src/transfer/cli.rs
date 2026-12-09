@@ -1,12 +1,3 @@
-//! `ytt transfer …` and `ytt auth spotify` — the terminal surface of the transfer
-//! engine. Follows the `daemon::run_cli` pattern: hand-parsed args, a current-thread
-//! runtime per invocation, plain exit codes.
-//!
-//! The pre-write confirmation gate reuses the dry-run→resume machinery: without
-//! `--yes`, the job first runs `dry_run` (fetch + match + checkpoint), prints the match
-//! summary, asks, and on "y" resumes the same checkpoint to perform the writes — so the
-//! confirmation costs zero duplicate matching.
-
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -32,7 +23,6 @@ use parsing::{parse_common, parse_spotify_playlist_id, parse_ytm_source};
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
-/// Aborted but resumable (rate-limit budget, expired YTM cookie mid-job).
 pub const EXIT_RESUMABLE: i32 = 3;
 
 const USAGE: &str = "\
@@ -180,7 +170,6 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Build the clients the spec needs (and only those), with setup hints on failure.
 async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
     let needs_spotify = matches!(
         spec.source,
@@ -189,7 +178,6 @@ async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
         spec.dest,
         TransferDest::SpotifyNewPlaylist { .. } | TransferDest::SpotifyMirrorPlaylist { .. }
     );
-    // LocalPlaylist writes locally but still *matches* against YouTube Music.
     let needs_ytm = matches!(spec.source, TransferSource::YtmPlaylist { .. })
         || matches!(
             spec.dest,
@@ -245,7 +233,6 @@ async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
     })
 }
 
-/// New job: honor the confirmation gate by running dry first unless `--yes`/`--dry-run`.
 async fn execute_new(spec: JobSpec, yes: bool, kind: &str) -> i32 {
     let cfg = Config::load();
     let job_id = new_job_id(kind);
@@ -298,7 +285,6 @@ async fn execute_new(spec: JobSpec, yes: bool, kind: &str) -> i32 {
             );
             return EXIT_OK;
         }
-        // Perform the writes by resuming the checkpoint we just made.
         let cp = match Checkpoint::load(&job_id) {
             Ok(cp) => cp,
             Err(e) => {
@@ -392,7 +378,6 @@ fn confirmation_prompt(report: &TransferReport) -> String {
 }
 
 async fn finish_resumed(job_id: String, cp: Checkpoint, cfg: &Config) -> i32 {
-    // A resumed dry-run means "now do the writes".
     let spec = JobSpec {
         dry_run: false,
         rematch: false,
@@ -702,8 +687,6 @@ async fn backup(dir: PathBuf, also_csv: bool) -> i32 {
     };
     let mut pace = super::matching::Pacing::ytm_default();
     let mut ok = 0usize;
-    // Two playlist names that sanitize to the same stem would otherwise overwrite each other's
-    // export; track used stems so colliding ones get a `-2`, `-3`, … suffix instead.
     let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (id, title, _count) in &playlists {
         pace.tick().await;
@@ -741,8 +724,6 @@ async fn backup(dir: PathBuf, also_csv: bool) -> i32 {
     EXIT_OK
 }
 
-/// Disambiguate export filenames: return `base` if unused, else `base-2`, `base-3`, … so two
-/// playlists that sanitize to the same stem don't clobber each other. Records the winner.
 fn unique_stem(base: String, used: &mut std::collections::HashSet<String>) -> String {
     if used.insert(base.clone()) {
         return base;
@@ -773,7 +754,6 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-/// `ytt auth spotify [--client-id ID] [--status] [--logout]`.
 pub fn run_auth(args: &[String]) -> i32 {
     let mut client_id_flag: Option<String> = None;
     let mut status = false;
@@ -842,7 +822,6 @@ pub fn run_auth(args: &[String]) -> i32 {
 
 async fn connect(client_id_flag: Option<String>) -> i32 {
     let mut cfg = Config::load();
-    // A --client-id flag also persists (it's step one of the setup guide).
     if let Some(id) = client_id_flag
         .as_deref()
         .map(str::trim)

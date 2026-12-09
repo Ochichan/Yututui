@@ -1,13 +1,3 @@
-//! The chooser's `[r]` path: ask the running player to quit, wait until it is truly
-//! gone, then take over as the primary.
-//!
-//! Ordering matters here. The old owner's teardown releases its socket *before* it
-//! flushes persistence (`complete_owner_teardown`), and the single-writer lease is only
-//! released at process exit — so a socket going quiet is NOT permission to initialize
-//! persistence. The sequence therefore waits for the old *process* to exit (when its pid
-//! is known) before reporting takeover, and never force-kills: a stuck owner is reported,
-//! not displaced.
-
 use std::time::Duration;
 
 use crate::remote;
@@ -30,22 +20,15 @@ impl Default for RestartBudget {
 }
 
 pub enum RestartResult {
-    /// We are the new primary (or run degraded without remote control, like any startup).
     TookOver {
         remote: Option<Box<remote::RemoteServer>>,
     },
-    /// Someone else bound the socket between the old owner's exit and our rebind.
     LostRace,
-    /// The old owner did not release/exit within budget. Nothing was killed.
     OldOwnerStuck,
 }
 
 pub async fn restart_into_primary(old: Option<&InstanceFile>) -> RestartResult {
-    // The caller's snapshot predates the chooser, which can sit for its whole timeout —
-    // the primary may have handed over in the meantime. Quit targets whatever currently
-    // owns the socket, so the exit wait must track the CURRENT owner's pid, not the
-    // snapshot's (a long-gone pid degrades the wait to nothing while the real owner is
-    // still flushing). The stale snapshot remains the fallback location hint only.
+    // Re-read after the chooser delay so the exit wait tracks the current socket owner.
     let fresh = crate::remote::endpoint::read_current_instance().ok();
     restart_with_budget(fresh.as_ref().or(old), RestartBudget::default()).await
 }
@@ -54,7 +37,6 @@ async fn restart_with_budget(old: Option<&InstanceFile>, budget: RestartBudget) 
     match tokio::time::timeout(budget.quit_ack, remote::client::send(RemoteCommand::Quit)).await {
         Ok(Ok(_)) | Ok(Err(remote::client::ClientError::NoRunningInstance)) => {}
         Ok(Err(first_error)) => {
-            // One retry after a beat: the owner may have been mid-teardown already.
             tokio::time::sleep(Duration::from_millis(500)).await;
             match tokio::time::timeout(budget.quit_ack, remote::client::send(RemoteCommand::Quit))
                 .await
@@ -73,9 +55,7 @@ async fn restart_with_budget(old: Option<&InstanceFile>, budget: RestartBudget) 
         return RestartResult::OldOwnerStuck;
     }
 
-    // The writer-lease guarantee: only process exit proves the old owner finished
-    // flushing. Without a pid (foreign/absent descriptor) a fixed grace is the best
-    // available approximation.
+    // Socket release precedes persistence flush; wait for process exit so the writer lease is released.
     match old.map(|instance| instance.app_pid) {
         Some(pid) => {
             if !await_process_exit(pid, budget.process_exit).await {
@@ -109,8 +89,6 @@ fn process_is_alive(pid: u32) -> bool {
     system.process(pid).is_some()
 }
 
-/// Poll `probe` every `interval` until it returns true or `deadline` elapses.
-/// Checks the probe first so an already-true condition never sleeps.
 async fn poll_until(
     deadline: Duration,
     interval: Duration,

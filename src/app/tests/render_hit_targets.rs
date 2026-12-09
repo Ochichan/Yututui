@@ -16,7 +16,6 @@ fn beginner_control_row_tracks_volume_rebinds_and_responsive_fallbacks() {
             .is_some_and(|rect| rect.width > 0)
     );
 
-    // The Player block contributes two border cells, leaving a 35-cell control area.
     let narrow = render_app_buffer(&app, 37, 20);
     let narrow_row = (0..37).map(|x| narrow[(x, 6)].symbol()).collect::<String>();
     assert!(
@@ -98,7 +97,6 @@ fn beginner_coach_actions_fit_the_full_minimum_and_mini_only_offers_skip() {
         rect.width > 0 && rect.height > 0 && rect.right() <= 32 && rect.bottom() <= 14
     }));
 
-    // The Language step's wider 4-button row must also fit the full-tier minimum.
     let mut language_app = app_playing(1, 0);
     language_app.config.beginner_mode = true;
     language_app.prepare_beginner_onboarding(true);
@@ -182,8 +180,7 @@ fn exporting_personal_data_disables_its_mouse_action_without_breaking_narrow_ren
     }
 
     const WIDTH: u16 = 48;
-    // Keep the height above the dedicated mini-player tier; this regression is about horizontal
-    // clipping and the busy button's hit target, not the intentionally player-only mini layout.
+    // Height stays above the mini-player threshold to test full-tier horizontal clipping.
     let backend = TestBackend::new(WIDTH, 20);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| crate::ui::render(f, &app)).unwrap();
@@ -239,7 +236,6 @@ fn outside_click_dismisses_eq_dropdown_without_seeking() {
         width: 100,
         height: 1,
     });
-    // A click on the seekbar with the dropdown open just closes it (no seek emitted).
     let cmds = app.update(Msg::MouseClick {
         col: 50,
         row: 5,

@@ -557,8 +557,7 @@ fn publish_to_server_is_complete_at_thirty_columns_in_all_languages() {
         crate::i18n::set_language(language);
         let label = ContextMenuItem::new(ContextCommand::PublishToServer).label(1);
         assert_eq!(label, expected);
-        // The menu renders inside a bordered box, so the label has to fit well inside 30 columns
-        // or the narrow layout truncates it into something the user cannot act on.
+        // Labels must fit within the 30-column bordered menu without truncating.
         let width: usize = unicode_width::UnicodeWidthStr::width(label.as_str());
         assert!(
             width <= 26,
@@ -568,7 +567,6 @@ fn publish_to_server_is_complete_at_thirty_columns_in_all_languages() {
     crate::i18n::set_language(original);
 }
 
-/// Put one downloaded track in the Library and register its row for a right-click.
 fn downloads_app_with_one_track() -> App {
     let mut app = App::new(50);
     app.mode = Mode::Library;

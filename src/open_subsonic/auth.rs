@@ -1,5 +1,3 @@
-//! Per-request OpenSubsonic authentication material.
-
 use age::secrecy::ExposeSecret as _;
 use data_encoding::HEXLOWER;
 use md5::{Digest as _, Md5};
@@ -20,7 +18,7 @@ impl std::fmt::Display for AuthError {
 
 impl std::error::Error for AuthError {}
 
-/// Authentication query/form fields. Deliberately lacks `Debug` and `Clone`.
+/// Secret-bearing auth fields; must not implement Debug or Clone.
 pub struct AuthParameters {
     fields: Vec<(String, String)>,
 }

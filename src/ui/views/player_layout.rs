@@ -1,8 +1,4 @@
-//! Pure geometry for the ordinary music Player filler.
-//!
-//! Rendering stays in `player`: this module only decides the final album-art and lyrics
-//! rectangles. Keeping that decision separate lets the canvas use the same rectangles as hard
-//! masks before either foreground surface is drawn.
+//! Pure Player filler geometry shared by foreground rendering and canvas hard masks.
 
 use ratatui::layout::{Rect, Size};
 
@@ -11,9 +7,7 @@ use crate::config::PlayerBarPosition;
 
 pub(super) const ART_MIN_WIDTH: u16 = 6;
 pub(super) const ART_MIN_HEIGHT: u16 = 3;
-// The classic Top art-only band inside the canonical 160x50 frame is 158x21 cells. Sharing that
-// complete box (rather than only its height) keeps square covers and wide thumbnails identical
-// between Top and Bottom at the large-frame reference size.
+// 158x21 matches the Top art-only band in a 160x50 frame, keeping Top and Bottom identical there.
 pub(super) const ART_PREFERRED_WIDTH: u16 = 158;
 pub(super) const ART_PREFERRED_HEIGHT: u16 = 21;
 pub(super) const LYRICS_MIN_WIDTH: u16 = 24;
@@ -25,7 +19,6 @@ const TOP_ART_GAP: u16 = 1;
 const SIDE_GAP: u16 = 2;
 const STACK_GAP: u16 = 1;
 
-/// How the ordinary music filler placed its visible foreground surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayerFillerArrangement {
     Empty,
@@ -35,7 +28,6 @@ pub(super) enum PlayerFillerArrangement {
     Stacked,
 }
 
-/// Final, non-overlapping foreground rectangles inside the Player filler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlayerFillerLayout {
     pub(super) art: Option<Rect>,
@@ -61,12 +53,7 @@ impl PlayerFillerLayout {
     }
 }
 
-/// Calculate the ordinary music-mode filler geometry.
-///
-/// `art_visible` is deliberately supplied by the caller. In production it is
-/// `App::art_active()`, but taking the resolved value keeps loading, zoom suppression, and the
-/// album-art toggle out of this pure layout policy. Dedicated Radio mode has its own renderer and
-/// must not call this helper.
+/// Music-mode filler geometry only (Radio mode uses its own renderer); `art_visible` is pre-resolved.
 pub(super) fn calculate_player_filler_layout(
     app: &App,
     area: Rect,
@@ -83,8 +70,6 @@ pub(super) fn calculate_player_filler_layout(
     }
 }
 
-/// Top keeps its classic anchor and full-width stacked lyrics, but shares Bottom's stable
-/// preferred art box: outer padding collapses before the art itself has to shrink.
 fn top_layout(
     app: &App,
     area: Rect,
@@ -93,8 +78,6 @@ fn top_layout(
 ) -> PlayerFillerLayout {
     match (art_visible, lyrics_visible) {
         (true, true) => {
-            // Preserve the classic top gap, the art/lyrics gap, and a readable lyrics window.
-            // The art keeps its preferred size until those fixed reservations consume the filler.
             let art_budget_height = area
                 .height
                 .saturating_sub(TOP_ART_GAP + STACK_GAP + LYRICS_MIN_HEIGHT);
@@ -164,9 +147,6 @@ fn bottom_art_and_lyrics(app: &App, area: Rect) -> PlayerFillerLayout {
     stacked_layout(app, area).unwrap_or_else(|| PlayerFillerLayout::lyrics_only(area))
 }
 
-/// Prefer the fully fitted art and spend width on lyrics down toward their minimum. Only after
-/// that minimum is reached may the art shrink. Height constraints aspect-fit the art immediately;
-/// there is no useful vertical padding left once the preferred 21-row box no longer fits.
 fn side_by_side_layout(app: &App, area: Rect) -> Option<PlayerFillerLayout> {
     if area.width < ART_MIN_WIDTH + SIDE_GAP + LYRICS_MIN_WIDTH
         || area.height < ART_MIN_HEIGHT.max(LYRICS_MIN_HEIGHT)
@@ -222,8 +202,6 @@ fn stacked_layout(app: &App, area: Rect) -> Option<PlayerFillerLayout> {
         return None;
     }
 
-    // Reserve the minimum readable lyrics window first. The art retains its preferred size while
-    // it fits in the remaining space, then aspect-fits monotonically as rows/columns disappear.
     let art_budget_height = area.height.saturating_sub(STACK_GAP + LYRICS_MIN_HEIGHT);
     let art = fitted_preferred_art(app, area.width, art_budget_height)?;
     let lyrics_height = area
@@ -259,9 +237,6 @@ fn stacked_layout(app: &App, area: Rect) -> Option<PlayerFillerLayout> {
     })
 }
 
-/// Fit the source aspect into the preferred 158x21-cell box, clipped by the available size.
-/// Reject the result (not merely its bounding box) when aspect fitting makes it smaller than the
-/// legibility floor.
 fn fitted_preferred_art(app: &App, available_width: u16, available_height: u16) -> Option<Size> {
     let bounds = Rect::new(
         0,
@@ -304,7 +279,7 @@ mod tests {
     fn app_with_art(position: PlayerBarPosition, dimensions: (u32, u32)) -> App {
         let mut app = App::new(100);
         app.config.player_bar_position = Some(position);
-        app.art.picker = Some(Picker::halfblocks()); // 10x20-pixel cells
+        app.art.picker = Some(Picker::halfblocks());
         app.art.dims = dimensions;
         app
     }

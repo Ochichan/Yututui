@@ -1,15 +1,7 @@
-//! Abort-on-drop ownership for optional Tokio background work.
-
 use std::future::Future;
 
 use tokio::task::JoinHandle;
 
-/// An optional background task that cannot become detached when its owner is dropped.
-///
-/// Disabled producers return [`Self::disabled`]. Enabled producers return
-/// [`Self::spawn`], and the caller retains the value for exactly as long as the work is
-/// allowed to emit events or mutate disk state. Normal shutdown aborts and joins through
-/// [`Self::shutdown`]; early-return and panic paths get the abort fallback in [`Drop`].
 #[must_use = "background work must remain owned for its complete lifetime"]
 pub struct BackgroundTask {
     label: &'static str,
@@ -35,15 +27,13 @@ impl BackgroundTask {
         self.task.is_some()
     }
 
-    /// Stop admission immediately and wait until Tokio confirms cancellation.
     pub async fn shutdown(&mut self) {
         let Some(task) = self.task.as_mut() else {
             return;
         };
         task.abort();
         let result = task.await;
-        // Keep the handle in `self` across the await. If this shutdown future is itself
-        // cancelled, `Drop` still owns the task and can enforce the abort fallback.
+        // Keep handle in `self` across the await so Drop still aborts if shutdown is cancelled.
         self.task.take();
         match result {
             Ok(()) => {}

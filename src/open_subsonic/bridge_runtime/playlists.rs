@@ -1,5 +1,3 @@
-//! Durable linked-playlist projection and remote-observation lifecycle.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use age::secrecy::ExposeSecret as _;
@@ -235,9 +233,8 @@ impl BridgeRuntime {
         }
         let before = store_set.bridge_state.clone();
         let mutation = (|| {
-            // The explicit delete is causally newer than every unacknowledged observation for
-            // this local playlist. Retire the older batch in the same bridge-store transaction so
-            // lexical BTree ordering or restart replay can never resurrect it before the delete.
+            // Retire unacknowledged observations in the same transaction so BTree order or
+            // replay cannot resurrect before the delete.
             store_set
                 .bridge_state
                 .retire_playlist_import(&link.local_playlist_id);
@@ -280,11 +277,7 @@ impl BridgeRuntime {
         Ok(())
     }
 
-    /// Queue the canonical local winners for linked server projection.
-    ///
-    /// A missing local playlist uses the documented safe default: unlink it while leaving the
-    /// server copy untouched. A projection already in an ambiguous/readback stage is never
-    /// replaced; after its readback settles, the latest local snapshot queues a follow-up.
+    /// Missing local playlists unlink without server changes; in-flight readbacks are kept.
     pub(crate) fn reconcile_linked_playlists(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -313,14 +306,11 @@ impl BridgeRuntime {
                     .cloned()
                 {
                     match (snapshot, pending.purpose) {
-                        // Until the owner acknowledges the initial merge, absence is not evidence
-                        // of deletion and the pre-import snapshot is not a new local winner.
+                        // Pre-ack absence is not a deletion; pre-import snapshots are not new local winners.
                         (_, PendingPlaylistImportPurpose::InitialOrImportCopy) | (Some(_), _) => {
                             continue;
                         }
-                        // The owner has no current local playlist despite a later remote
-                        // observation. Treat that as the explicit/current local deletion: discard
-                        // the stale observation and unlink while keeping the server copy.
+                        // Local playlist absent after remote observation: drop stale observation and unlink.
                         (None, PendingPlaylistImportPurpose::RemoteObservation) => {
                             store_set
                                 .bridge_state
@@ -336,8 +326,7 @@ impl BridgeRuntime {
                                 .remove_playlist_link(&link.local_playlist_id);
                             continue;
                         }
-                        // A delete batch should already have atomically removed its link. If an
-                        // older/corrupt in-memory caller presents both, never advance either side.
+                        // Delete batches remove their link atomically; do not advance either side if both appear.
                         (None, PendingPlaylistImportPurpose::Delete) => continue,
                     }
                 }
@@ -373,9 +362,7 @@ impl BridgeRuntime {
                         let mut attention = link.clone();
                         attention.content_needs_attention = true;
                         store_set.bridge_state.upsert_playlist_link(attention)?;
-                        // First settle a write that may already be on the server. The independent
-                        // content bit keeps status red without abandoning or replacing its
-                        // ambiguous/readback record.
+                        // Settle any in-flight write before replacing it; content bit tracks incompatibilities.
                         if in_flight_projection {
                             continue;
                         }
@@ -544,9 +531,7 @@ impl BridgeRuntime {
             return Ok(());
         };
 
-        // A changed readback is always merged using the durable delivery stage. In particular,
-        // Queued means the local write was not sent, even when equal item IDs happen to exist on
-        // both sides; those are distinct occurrences.
+        // Queued means local write was unsent, so equal item IDs on both sides are distinct.
         if remote_changed {
             return self.observe_pending_remote_playlist(
                 store_set,
@@ -1109,9 +1094,6 @@ impl BridgeRuntime {
         self.commit_remote_observation(store_set, link, final_state, shadow, batch, None)
     }
 
-    /// Single restore-on-error transaction shared by both remote-observation flavors: queue
-    /// the import batch, retire the superseded projection, queue the optional follow-up
-    /// write, verify the link against the exact remote shadow, then persist and emit once.
     fn commit_remote_observation(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -1179,11 +1161,8 @@ fn pending_remote_merge_name<'a>(
     }
 }
 
-/// A server can move from A → B → A more than once. The current fingerprint alone would
-/// reuse acknowledgement IDs on the second transition back to A, causing the personal
-/// ledger to deduplicate a real later observation. The bridge revision is the durable
-/// observation sequence: retries before a commit reuse it, while every committed remote
-/// transition advances it.
+/// Bridge revision sequences A -> B -> A transitions so returning to A does not
+/// reuse ack IDs and get deduplicated by the ledger.
 fn next_observation_revision(store_set: &OpenSubsonicStoreSet) -> u64 {
     store_set.bridge_state.revision().saturating_add(1)
 }

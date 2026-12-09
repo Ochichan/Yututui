@@ -1,5 +1,3 @@
-//! Bounded OpenSubsonic capability discovery.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::client::{Endpoint, OpenSubsonicClient, ServerError, ServerInfo};
@@ -34,8 +32,7 @@ impl ServerCapabilities {
         client: &OpenSubsonicClient,
         credential: &ServerCredential,
     ) -> Result<Self, ServerError> {
-        // This endpoint is explicitly public in OpenSubsonic. A missing/broken implementation is
-        // a feature downgrade, not a failed standard Subsonic connection.
+        // Extensions endpoint is public in OpenSubsonic; errors downgrade features, not connection.
         let extensions = match client.request_public_json(Endpoint::Extensions, &[]).await {
             Ok(response) => bounded_extensions(response.open_subsonic_extensions),
             Err(_) => BTreeMap::new(),

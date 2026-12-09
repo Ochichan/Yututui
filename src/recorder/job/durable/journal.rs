@@ -1,5 +1,3 @@
-//! Bounded append-only save journal with self-identified file generations.
-
 use super::*;
 
 pub(super) fn create_journal(path: &Path, intent: &mut SaveIntent) -> io::Result<()> {
@@ -258,8 +256,7 @@ pub(super) fn validate_journal_budget(intent: &SaveIntent) -> io::Result<()> {
     let worst_snapshot = initial
         .checked_add(MAX_SNAPSHOT_GROWTH_BYTES)
         .ok_or_else(|| io::Error::other("recording journal budget overflow"))?;
-    // Appends carry a leading delimiter (which terminates a torn tail) and a trailing newline.
-    // Charging both bytes to every record safely overcounts the initial record by one byte.
+    // Each appended record adds a leading delimiter and trailing newline (+2 bytes).
     let framed_snapshot = worst_snapshot
         .checked_add(2)
         .ok_or_else(|| io::Error::other("recording journal budget overflow"))?;

@@ -1,21 +1,3 @@
-//! The DJ Gem assistant: a multi-turn Gemini function-calling agent that drives playback.
-//!
-//! Mirrors `youtube-music-cli`'s LLM service, adapted to the dual-owner architecture: the
-//! actor cannot touch either owner, so tool side-effects flow back as [`AiEvent`]s for the
-//! active owner to reduce. The model invokes tools (search, play, queue, streaming, playlists);
-//! resolves run inside the actor via yt-dlp; mutations are reported back as intents.
-//!
-//! The loop (`converse`):
-//! 1. Send the conversation + tool schemas to Gemini.
-//! 2. If the reply has `functionCall` parts, **echo the model turn verbatim** (preserving
-//!    `thoughtSignature`), execute each tool, append the results as a new `user` turn, and
-//!    loop — up to the actor's round cap.
-//! 3. Otherwise emit the reply text and stop.
-//!
-//! Safety rails: a client-side rate limiter; an RAII guard that always clears the
-//! thinking spinner; and model fallback that is **disabled once a side-effecting tool has
-//! run** (so a retry on another model can't double-apply a playback change).
-
 mod actor;
 pub mod client;
 mod context;

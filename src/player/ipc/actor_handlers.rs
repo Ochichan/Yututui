@@ -106,8 +106,7 @@ pub(super) async fn handle_read(
             {
                 finish_seek_flight(emit, state, completed);
             }
-            // Keep a partial frame across cancellation of the read branch by a ready
-            // command. Clear only after a complete newline-delimited frame was handled.
+            // Retain partial line across select! wakes; clear only after a complete frame.
             line.clear();
             None
         }

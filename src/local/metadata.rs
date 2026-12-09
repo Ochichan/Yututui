@@ -1,5 +1,3 @@
-//! Metadata extraction for Local Deck tracks.
-
 use std::path::PathBuf;
 
 use lofty::file::{AudioFile, TaggedFileExt};

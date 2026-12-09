@@ -1,5 +1,3 @@
-//! Shared import-review mutations for CLI and TUI surfaces.
-
 use anyhow::{Context as _, anyhow, bail};
 
 use super::checkpoint::{Checkpoint, ReviewDecision};

@@ -1,6 +1,3 @@
-//! Fast anonymous YouTube search backed by `crate::innertube`, with transparent fallback to
-//! `yt-dlp ytsearch` and a single-result fast path for remote `play`/`enqueue`.
-
 use anyhow::{Result, bail};
 
 use super::{

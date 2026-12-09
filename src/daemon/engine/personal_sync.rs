@@ -1,5 +1,3 @@
-//! Owner-lane installation for detached manual-sync candidates.
-
 use super::DaemonEngine;
 use crate::personal_state::DeviceId;
 use crate::sync::service::{AppliedManualSync, PreparedManualSync, SyncServiceError};
@@ -62,8 +60,7 @@ impl DaemonEngine {
         Ok((state, sync_paths))
     }
 
-    /// Reconcile and durably commit the current live projections before deciding whether a
-    /// detached candidate still describes this owner generation.
+    /// Commit live projections before checking whether the detached candidate matches this generation.
     pub(in crate::daemon) fn personal_sync_source_is_current(
         &mut self,
         expected_revision: u64,

@@ -1,5 +1,3 @@
-//! Explicit recovery for outbound reports whose delivery cannot be proven.
-
 use super::{BridgeRuntime, OutboundScrobbleResolution, mutation_error, outbound_echo};
 use crate::open_subsonic::actor::ServiceError;
 use crate::open_subsonic::bridge_store::{BridgeMutationError, OutboundScrobbleDelivery};

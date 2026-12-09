@@ -1,5 +1,3 @@
-//! Spotify import settings and playlist-picker reducer helpers.
-
 use super::*;
 
 impl App {
@@ -104,7 +102,6 @@ impl App {
         Vec::new()
     }
 
-    /// Keys while the Spotify playlist picker overlay is open (up/down/Enter/Esc).
     pub(in crate::app) fn spotify_picker_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let action = self
             .keymap
@@ -132,7 +129,6 @@ impl App {
         }
     }
 
-    /// Start importing the picker's selected item, shared by keyboard and mouse confirm paths.
     pub(in crate::app) fn spotify_picker_confirm(&mut self) -> Vec<Cmd> {
         let Some(item) = self
             .overlays

@@ -1,5 +1,3 @@
-//! Session-aware import download planning.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -126,9 +124,7 @@ fn plan_row(
     existing: &ImportDownloadDedupeIndex,
     seen: &mut HashMap<String, u32>,
 ) -> ImportDownloadDecision {
-    // `written` can come from a legacy LocalPlaylist write with no downloaded artifact. Local
-    // readiness is represented by `local_path`/the durable receipt, so those playlist-only rows
-    // must remain downloadable after bulk Ready selection.
+    // LocalPlaylist writes set written without downloading audio; check artifact ownership instead.
     if super::session::row_has_artifact_ownership(row) {
         return ImportDownloadDecision::AlreadyWritten {
             path: row.local_path.clone(),

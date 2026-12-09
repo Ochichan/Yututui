@@ -4,7 +4,7 @@ use super::*;
 fn ctrl_p_toggles_playlist_search_kind_and_routes_submit() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('s')))); // Search screen, input focus
+    app.update(Msg::Key(key(KeyCode::Char('s'))));
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
     assert_eq!(app.search.kind, SearchKind::Playlists);
 
@@ -20,7 +20,6 @@ fn ctrl_p_toggles_playlist_search_kind_and_routes_submit() {
     );
     assert!(app.search.searching);
 
-    // Cycling on (through Artists) restores ordinary source-routed search.
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
     assert_eq!(app.search.kind, SearchKind::Artists);
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
@@ -31,8 +30,6 @@ fn ctrl_p_toggles_playlist_search_kind_and_routes_submit() {
             .any(|c| matches!(c, Cmd::Search(SearchCmd::Query { .. })))
     );
 }
-
-/// A search-results screen with one playlist row selected.
 
 #[test]
 fn enqueue_and_import_keys_map_to_their_playlist_intents() {

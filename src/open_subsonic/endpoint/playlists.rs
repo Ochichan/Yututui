@@ -1,5 +1,3 @@
-//! Replay-safe playlist endpoints and strict write snapshots.
-
 use age::secrecy::ExposeSecret as _;
 
 use super::super::super::auth::{AuthParameters, common_parameters};
@@ -86,10 +84,6 @@ impl OpenSubsonicClient {
         .await
     }
 
-    /// Mutates only a playlist whose durable link is already marked `managed_by_yututui`.
-    ///
-    /// The actor/store must prove that link before selecting this path. The current remote
-    /// snapshot must still prove that the configured account is the exact writable owner.
     pub(crate) async fn update_managed_playlist(
         &self,
         credential: &ServerCredential,
@@ -156,7 +150,7 @@ impl OpenSubsonicClient {
             parameters.push(("name", name));
         }
         for entry in entries_to_add {
-            // Repeated IDs are positional occurrences. Never deduplicate them.
+            // Repeated IDs are positional occurrences; never deduplicate.
             parameters.push(("songIdToAdd", entry.item_id().as_str().to_owned()));
         }
         for index in indexes_to_remove {
@@ -180,10 +174,6 @@ impl OpenSubsonicClient {
         .await
     }
 
-    /// Deletes only a playlist whose durable link is already marked `managed_by_yututui`.
-    ///
-    /// The actor/store must prove that link before selecting this path. The current remote
-    /// snapshot must still prove that the configured account is the exact writable owner.
     pub(crate) async fn delete_managed_playlist(
         &self,
         credential: &ServerCredential,
@@ -246,8 +236,7 @@ impl OpenSubsonicClient {
             .await
             .map_err(classify_mutation_request_error)?;
 
-        // Playlist mutations are replay-unsafe (especially repeated adds and index removals).
-        // A server may have committed before returning a redirect, so no redirect is followed.
+        // Playlist writes are replay-unsafe and may commit before redirecting; never follow redirects.
         if response.status().is_redirection() {
             return Err(MutationDeliveryError::Ambiguous(
                 ServerError::OriginRejected,
@@ -437,9 +426,7 @@ fn ensure_playlist_write_allowed(
     credential: &ServerCredential,
     _access: PlaylistWriteAccess,
 ) -> Result<(), ServerError> {
-    // A durable managed link proves which remote object the user selected; it cannot prove that
-    // the server still grants this account write access. Missing access metadata therefore fails
-    // closed on both paths.
+    // Reject when remote write access metadata is missing; a local link cannot prove current server ACLs.
     let permitted = snapshot.read_only() == Some(false)
         && credential
             .username()

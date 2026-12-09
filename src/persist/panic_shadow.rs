@@ -16,12 +16,8 @@ enum PanicShadowPhase {
     Sealed,
 }
 
-/// Fixed-size newest-owned persistence frontier read by the panic hook.
-///
-/// Expensive or fallible preparation happens outside this lock. Slots contain Arc-backed
-/// operations, so the critical section is limited to order comparison and pointer-count swaps;
-/// inherited panic-hook work can therefore wait out a concurrent publisher without observing a
-/// torn pending/in-flight transition. A same-order prepared operation supersedes its pending form.
+/// Fixed-size newest-owned frontier for the panic hook. Keep fallible preparation outside this lock;
+/// same-order prepared ops supersede their pending form.
 pub(super) struct PanicShadow {
     state: RwLock<PanicShadowState>,
 }
@@ -36,7 +32,6 @@ impl PanicShadow {
         }
     }
 
-    /// Publish one operation unless the panic hook has already fixed its one-shot frontier.
     #[must_use = "a sealed panic frontier rejects new persistence ownership"]
     pub(super) fn publish(&self, operation: PanicOwnedOperation) -> Result<(), PanicShadowSealed> {
         self.publish_with_lock_hook(operation, || {})
@@ -61,7 +56,6 @@ impl PanicShadow {
         Ok(())
     }
 
-    /// Atomically publish an owner's complete final batch or reject the whole batch.
     #[must_use = "a sealed panic frontier rejects new persistence ownership"]
     pub(super) fn publish_batch(
         &self,
@@ -96,17 +90,12 @@ impl PanicShadow {
         drop(retired);
     }
 
-    /// Clone the current durability frontier without closing panic-time publication.
-    ///
-    /// Clean shutdown uses this after ordinary admission is sealed. Every returned Arc remains
-    /// hook-owned until its write is confirmed and [`Self::clear_through`] retires it, so a timed
-    /// out fallback can truthfully return while preserving recovery ownership.
+    /// Clones the frontier without sealing; entries stay hook-owned until `clear_through` retires them.
     pub(super) fn snapshot(&self) -> [Option<PanicOwnedOperation>; 9] {
         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
         std::array::from_fn(|index| state.slots[index].clone())
     }
 
-    /// Atomically close every publisher and take the panic hook's frontier exactly once.
     #[must_use = "only the first panic hook owns the sealed persistence frontier"]
     pub(super) fn seal_and_snapshot(
         &self,

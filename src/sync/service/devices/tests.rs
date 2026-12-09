@@ -284,8 +284,6 @@ impl VaultTransport for HeadOnlyRacingTransport<'_> {
         if key == &self.target_head_key {
             let count = self.target_head_gets.get().saturating_add(1);
             self.target_head_gets.set(count);
-            // The first read is the pre-revoke merge, the second freezes the cutoff, and the
-            // third is the final head revalidation immediately before the revocation manifest CAS.
             if count == 3 && !self.injected.replace(true) {
                 let transport = ManifestCasRejectingTransport { inner: &self.inner };
                 let input = ManualSyncInput {
@@ -392,8 +390,6 @@ fn saved_profile_no_op_path_never_probes_or_writes() {
     assert!(opened.get());
     assert!(!prepared.has_changes());
     assert_eq!(prepared.summary.remote_writes, 0);
-    // The transport factory exposes only VaultTransport operations; the saved-profile path has
-    // no capability-probe surface to call. A true no-op therefore performs no remote PUT.
     assert_eq!(prepared.summary.uploaded_operations, 0);
     assert_eq!(puts.get(), 0);
 }

@@ -41,8 +41,6 @@ async fn subscribe_owner_pressure_returns_server_busy_without_closing_the_sessio
         other => panic!("expected subscribe saturation reply, got {other:?}"),
     }
 
-    // Temporary owner ingress pressure is not owner shutdown. Keep this session usable so
-    // clients can choose their own bounded retry/reconnect policy.
     write_json(
         &mut write_half,
         &ClientFrame {
@@ -114,8 +112,6 @@ async fn equal_request_ids_from_two_sessions_keep_their_origins() {
             &mut write_half,
             &ClientFrame {
                 id: 1,
-                // A read-only command re-executes on a same-ID retry instead of
-                // joining the first session's retained outcome.
                 request_id: Some("same-reconnect-id".to_owned()),
                 page_id: Some(page_id.to_owned()),
                 op: ClientOp::Command(RemoteCommand::Status),

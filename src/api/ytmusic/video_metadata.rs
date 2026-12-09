@@ -36,8 +36,7 @@ pub(crate) struct YtdlpVideoMeta {
     pub channel_id: Option<String>,
     #[serde(default)]
     pub uploader_id: Option<String>,
-    /// A yt-dlp/YouTube verification signal only. This is not proof that the channel is
-    /// an Official Artist Channel and must never be treated as such by ranking policy.
+    /// yt-dlp verification badge only; does not prove an Official Artist Channel.
     #[serde(default)]
     pub channel_is_verified: Option<bool>,
     #[serde(default)]

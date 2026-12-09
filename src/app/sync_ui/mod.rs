@@ -16,8 +16,7 @@ use crate::sync::service::{
 };
 use crate::sync::{SyncAuditEntry, SyncHealthState};
 
-/// Blocking sync-settings work. Secret-bearing variants intentionally implement neither
-/// `Debug` nor `Clone`; each is moved exactly once from the owner to a worker.
+/// Secret-bearing variants are move-only; omit Debug and Clone.
 pub enum SyncUiCommand {
     Refresh {
         flow_id: u64,
@@ -195,11 +194,7 @@ pub(crate) enum SyncBusy {
 }
 
 impl SyncBusy {
-    /// Whether this worker may mutate the encrypted WebDAV vault.
-    ///
-    /// Personal sync shares one primary-owner network lane with these pairing/setup phases.
-    /// Poll-only host review, local recovery/refresh work, and the personal-sync variants
-    /// themselves deliberately stay outside this classification.
+    /// True for WebDAV-mutating phases that share the primary network lane with personal sync.
     pub(crate) fn blocks_personal_sync(self) -> bool {
         matches!(
             self,
@@ -263,9 +258,7 @@ impl Drop for SyncRecoveryForm {
     }
 }
 
-/// Interactive sync state owned by the primary App lane.
-///
-/// No `Debug` or `Clone`: wizard variants may own pairing material and private path/input values.
+/// Omit Debug and Clone; wizard variants may hold pairing secrets.
 pub(crate) struct SyncUiState {
     pub(crate) flow_id: u64,
     pub(crate) page: SyncPage,

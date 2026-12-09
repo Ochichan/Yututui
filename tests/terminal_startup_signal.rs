@@ -178,8 +178,7 @@ impl KillChildOnDrop {
                     "PTY session supervisor failed after release: {status:?}"
                 )));
             }
-            // On XNU a controlling-session leader waits for the PTY output queue to drain before
-            // exit/revoke. Keep reading the libtest suffix after release so that wait stays bounded.
+            // XNU blocks session-leader exit until the PTY output queue drains; keep reading after release.
             drain_master(master, &mut trailing_output)?;
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
@@ -298,9 +297,7 @@ fn spawn_pty_child_with(
         .env(SUPERVISOR_MARKER, "1")
         .env(SUPERVISOR_TARGET_TEST, child_test_name)
         .env(CHILD_MARKER, "1")
-        // Keep keyboard negotiation deterministic, then deliberately force the zoom CPR probe.
-        // With no synthetic CPR reply, SIGTERM is guaranteed to land inside `init_until` rather
-        // than racing an initialization path that finishes between two parent polls.
+        // Force the zoom CPR probe without a reply so SIGTERM always lands inside `init_until`.
         .env("TERM", "dumb")
         .env("YTM_TUI_KEYBOARD_ENHANCEMENT", "off")
         .env("YTM_TUI_WIN32_INPUT", "off")
@@ -329,7 +326,7 @@ fn spawn_pty_child_with(
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            // libc's ioctl request type varies across Unix targets.
+            // libc ioctl request type varies across Unix targets.
             if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
@@ -362,10 +359,9 @@ fn spawn_repeated_signal_art_query_child(slave: &File) -> io::Result<KillChildOn
     ));
     spawn_pty_child_with(slave, REPEATED_SIGNAL_CHILD_TEST_NAME, |command| {
         command
-            // A native-image hint bypasses the halfblocks cache and guarantees a real query.
+            // Native-image hint bypasses the halfblocks cache and forces a real query.
             .env("TERM", "xterm-kitty")
             .env("KITTY_WINDOW_ID", "1")
-            // Every path is synthetic and the child uses a read-only persistence capability.
             .env("HOME", &isolated_root)
             .env("XDG_CONFIG_HOME", isolated_root.join("config"))
             .env("XDG_DATA_HOME", isolated_root.join("data"))
@@ -502,9 +498,7 @@ fn assert_termios_restored(before: &rustix::termios::Termios, after: &rustix::te
     {
         let mut before_local_modes = before.local_modes;
         let mut after_local_modes = after.local_modes;
-        // XNU sets this kernel-managed, transient bit when TIOCSETA changes ICANON from off to
-        // on. The next terminal read processes the pending canonical input and clears it, so it
-        // is not evidence that the application failed to restore the user's terminal modes.
+        // XNU sets transient PENDIN when TIOCSETA re-enables ICANON until the next read.
         before_local_modes.remove(LocalModes::PENDIN);
         after_local_modes.remove(LocalModes::PENDIN);
         assert_eq!(after_local_modes, before_local_modes);
@@ -782,12 +776,7 @@ fn repeated_sigterm_during_art_query_forces_bounded_exit_and_restores_the_pty() 
         .expect("PTY session supervisor should exit after restoration is checked");
 }
 
-/// Own the controlling PTY while the actual fixture runs as an ordinary child of this session.
-///
-/// XNU revokes a controlling terminal when its session leader exits, invalidating even the
-/// parent test's already-open slave descriptor. Keeping this process alive until the parent has
-/// compared termios mirrors a real shell-owned terminal and preserves the post-exit restoration
-/// assertion on macOS without weakening it to accept `ENOTTY`.
+/// Holds the controlling PTY open until the parent compares termios (XNU revokes `/dev/tty` on session-leader exit).
 #[test]
 #[ignore = "subprocess fixture; run through the parent PTY lifecycle tests"]
 fn pty_session_supervisor() {
@@ -884,8 +873,7 @@ fn pty_session_supervisor() {
     }
 }
 
-/// Invoked only by [`sigterm_during_terminal_init_restores_the_controlling_pty`]. The marker makes
-/// `cargo test -- --ignored` harmless on a developer's real terminal.
+/// Subprocess fixture; marker env keeps direct `cargo test -- --ignored` runs inert.
 #[test]
 #[ignore = "subprocess fixture; run through sigterm_during_terminal_init_restores_the_controlling_pty"]
 fn startup_signal_pty_child() {
@@ -899,7 +887,6 @@ fn startup_signal_pty_child() {
         .build()
         .expect("Tokio runtime should start for the signal fixture");
     runtime.block_on(async {
-        // Registration intentionally precedes every raw-mode and alternate-screen operation.
         let signals = InteractiveSignals::install().expect("signal streams should install");
         signals.set_mouse(false);
 
@@ -922,8 +909,6 @@ fn startup_signal_pty_child() {
         .await
         .is_ok();
 
-        // This is the startup caller's ordinary cooperative teardown path. It is safe whether
-        // initialization succeeded or already performed its own bounded error restoration.
         drop(terminal);
         tui::restore(false).expect("cooperative signal teardown should restore the PTY");
         signals.shutdown().await;
@@ -934,9 +919,7 @@ fn startup_signal_pty_child() {
     });
 }
 
-/// Repeated-signal fixture: issue a real pre-TUI art capability query, report that the first
-/// signal reached the latch, then deliberately leave startup wedged so the second signal must use
-/// the hard-exit path. The marker keeps direct `--ignored` runs inert on a developer terminal.
+/// Subprocess fixture: wedges after first SIGTERM so the second exercises hard exit(143).
 #[test]
 #[ignore = "subprocess fixture; run through repeated_sigterm_during_art_query_forces_bounded_exit_and_restores_the_pty"]
 fn repeated_signal_art_query_pty_child() {
@@ -976,14 +959,12 @@ fn repeated_signal_art_query_pty_child() {
             .await
             .expect("first-signal observer task should complete");
 
-        // Model a startup owner wedged after the first cooperative request. Keeping `signals`
-        // alive is essential: the second SIGTERM must reach the escalation phase and exit(143).
+        // Keep `signals` alive while wedged so the second SIGTERM escalates to exit(143).
         let _signals = signals;
         std::future::pending::<()>().await;
     });
 }
 
-/// Normal teardown fixture for [`app_terminal_drop_defers_physical_cursor_restore_to_bounded_owner`].
 #[test]
 #[ignore = "subprocess fixture; run through app_terminal_drop_defers_physical_cursor_restore_to_bounded_owner"]
 fn terminal_drop_pty_child() {
@@ -1003,7 +984,6 @@ fn terminal_drop_pty_child() {
     tui::restore(false).expect("terminal-drop fixture should restore its PTY");
 }
 
-/// Panic teardown fixture for [`panic_unwind_does_not_reenter_unbounded_ratatui_cursor_output`].
 #[test]
 #[ignore = "subprocess fixture; run through panic_unwind_does_not_reenter_unbounded_ratatui_cursor_output"]
 fn terminal_panic_pty_child() {

@@ -1,17 +1,14 @@
-//! Move-only WebDAV credentials owned by the local private store.
-
 use age::secrecy::{ExposeSecret, SecretString};
 
 use super::{MAX_CREDENTIAL_BYTES, MAX_USERNAME_BYTES, VaultError, validate_credential_part};
 
-/// Authentication form used by the state-vault WebDAV endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultCredentialKind {
     Password,
     BearerToken,
 }
 
-/// A WebDAV credential whose secret values have no `Debug`, `Clone`, or serde implementation.
+/// Secret WebDAV credential; must not implement Debug, Clone, or serde.
 pub struct VaultCredential {
     kind: VaultCredentialKind,
     username: Option<SecretString>,

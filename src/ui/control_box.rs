@@ -1,9 +1,3 @@
-//! The player control box: title, seekbar, transport strip, and status line — the block
-//! every screen's "now playing" chrome is built from. Three consumers: the Player view's
-//! legacy Top layout (`render_at`, byte-identical rows), the bottom-docked box every
-//! screen shows in Bottom mode (`render_docked`), and the miniplayer's rows
-//! (`ui::views::mini`).
-
 use std::cell::RefCell;
 use std::fmt::Write as _;
 
@@ -34,9 +28,6 @@ use status_line::{fitted_status_line_parts_reusing, render_plain_title_row, rend
 #[cfg(test)]
 mod why_gem_tests;
 
-/// Render the control block into four caller-provided single-height rows — the Player
-/// view's legacy top layout passes its own `rows[1]/[3]/[5]/[7]`, so the output is
-/// byte-identical to the pre-extraction rendering.
 pub fn render_at(
     frame: &mut Frame,
     app: &App,
@@ -50,9 +41,7 @@ pub fn render_at(
     render_controls(frame, app, controls, true);
     render_status_line(frame, app, status, true);
 
-    // Heart burst around the title when the current track is liked. Skipped while a status
-    // message covers the title (nothing to celebrate over) — drawn after the neighbours so the
-    // sparks sit on top of the blank gap rows.
+    // Drawn after neighbours so sparks can paint into the blank gap rows around the title.
     if app.status.text.is_empty()
         && crate::ui::anim::like_burst_active(app, title.width)
         && let Some(s) = app.queue.current()
@@ -65,9 +54,6 @@ pub fn render_at(
     }
 }
 
-/// Rows the docked control box occupies (its separator rule plus the four control rows) on
-/// the current screen — `0` in the legacy `Top` position, where no screen carries docked
-/// chrome and every view's constraints collapse to their pre-dock bytes.
 pub fn docked_rows(app: &App) -> u16 {
     if app.control_box_active() {
         DOCKED_BOX_ROWS
@@ -76,14 +62,9 @@ pub fn docked_rows(app: &App) -> u16 {
     }
 }
 
-/// Separator rule + title + seekbar + controls + status. The Top layout's gap rows are
-/// deliberately absent: they are top-of-screen airiness, and a docked bar reads better dense.
 pub const DOCKED_BOX_ROWS: u16 = 5;
 
-/// Render the docked control box above a view's footer row. The player animation clock only
-/// ticks on the Player screen, so every other screen gets the static forms — a marquee or
-/// VU bar frozen mid-frame reads as a glitch, not a pause. One-shot effects (status-toast
-/// typewriter, volume flash) stay: their windows are wall-clock-driven and mode-independent.
+/// Uses static forms off the Player screen where the player animation clock is parked.
 pub fn render_docked(frame: &mut Frame, app: &App, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -122,17 +103,8 @@ pub fn render_docked(frame: &mut Frame, app: &App, area: Rect) {
     render_status_line(frame, app, rows[4], animated);
 }
 
-/// Title (or an error, if playback failed). With the title/heart animations off this is the
-/// plain bold line exactly as before; with them on, `anim::title_line` returns a shimmering /
-/// scrolling line (and a pulsing ♥), which we render in place of it. A just-changed track's
-/// intro cascade and a just-set status message's typewriter reveal each take precedence for
-/// their short one-shot window, then fall through to these steady-state forms.
-///
-/// `marquee` opts the plain fallback into `selected_marquee` on overflow. Only the mini
-/// tier may pass true: it replaces the whole UI, so no other marquee surface (list cursor
-/// rows, the radio card) can render in the same frame and fight over the single-slot
-/// `marquee_key` — two same-frame callers would keep resetting each other's origin and
-/// freeze both crawls while pinning the animation clock awake.
+/// Only the Mini tier may pass `marquee = true`: it replaces the full UI, preventing
+/// same-frame callers from fighting over the single-slot `marquee_key`.
 pub(in crate::ui) fn render_title_row(
     frame: &mut Frame,
     app: &App,
@@ -193,8 +165,6 @@ pub(in crate::ui) fn render_title_row(
     }
 }
 
-/// Seekbar. Ratio + label (incl. the None/zero-duration handling) live in `format` so the
-/// edge cases are unit-tested without a frame buffer.
 pub(in crate::ui) fn render_seekbar(frame: &mut Frame, app: &App, area: Rect, animated: bool) {
     app.hits.set_seekbar_rect(area);
     let gauge_style = Style::default()
@@ -344,16 +314,6 @@ fn fitted_status_line_parts(app: &App, width: u16, animated: bool) -> (u16, Stat
     fitted_status_line_parts_reusing(app, width, animated, StatusLineParts::with_capacity(16))
 }
 
-/// Build the transport status-line as `(target, text)` segments from app state, kept apart
-/// from [`render_status_line`] so the conditional assembly (queue position, rating, shuffle /
-/// repeat, speed, EQ, streaming mode, download tag) is unit-testable without a frame
-/// buffer. A `None` target is a static label/spacing; spacing is its own label so a clickable
-/// segment's hit rect hugs just its text.
-/// The `minimal` variant is the last responsive tier: the playback state shrinks to its
-/// one-cell glyph and purely informational tags (speed, VU bars, download progress)
-/// drop away, so the clickable toggles never fall off the right edge.
-/// `animated` is false in the docked box's static (off-Player) forms: the clock-driven
-/// decorations (spinner, VU bars) drop instead of freezing mid-frame.
 #[cfg(test)]
 fn status_line_parts(
     app: &App,
@@ -381,17 +341,7 @@ fn status_line_parts_with_labels(
     )
 }
 
-/// The transport strip under the seekbar: skip-back / play-pause / skip-forward, then a
-/// volume nudge cluster (`- 50% +`). No boxes — the glyphs *are* the buttons, so it
-/// reads like a real now-playing bar rather than a row of GUI buttons. Each control is
-/// padded to a few cells so it's an easy click target. The toggle shows the action
-/// (`▸` play when paused, `‖` pause when playing) and both glyphs are one cell, so the
-/// strip never reflows. Volume lives here (not the status line) to anchor the `-`/`+`
-/// controls to the number they change.
-///
-/// Every glyph is a plain non-emoji symbol (EAW-neutral, one cell everywhere) — unlike
-/// the ⏮/⏯ media emoji, which some terminals widen to two cells and so drift the click
-/// rects off the rendered glyph.
+/// Uses EAW-neutral 1-cell glyphs (not ⏮/⏯ emoji) so hit rects stay aligned across terminals.
 pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, animated: bool) {
     let toggle = if app.playback.paused {
         " ▸ "
@@ -406,9 +356,6 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
         let _ = write!(vol_buf, "{}%", app.playback.volume);
     }
     let vol = vol_buf.as_str();
-    // Roomy gaps normally; tighter ones when the strip wouldn't fit (a narrow terminal or
-    // text zoom shrinking the virtual grid). Beginner mode first shortens Volume to `vol`,
-    // then sheds its keycaps, while the legacy path retains exactly the old segment bytes.
     let compact_volume_label = t!("vol ", "볼륨 ", "音量 ");
     let beginner_volume_label = if app.retro_mode() {
         "Volume "
@@ -417,13 +364,10 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
     };
     let plain_down = " - ";
     let plain_up = " + ";
-    // Resolving display keycaps allocates two strings. The legacy/non-beginner path never
-    // displays them, so do not build them on every animated frame just to discard them.
     let beginner_buttons = app
         .beginner_labels_enabled()
         .then(|| beginner::volume_buttons(app));
-    // The transport strip is three 3-cell glyph buttons plus the two gaps between them and
-    // the gap before the volume cluster: 9 + 1 + 1 + 2 tight, 9 + 3 + 3 + 6 roomy.
+    // Three 3-cell glyph buttons plus inter-button and pre-volume gaps (9+1+1+2 tight, 9+3+3+6 roomy).
     const TIGHT_TRANSPORT_WIDTH: u16 = 13;
     const ROOMY_TRANSPORT_WIDTH: u16 = 21;
     let cluster_width = |label: &str, down: &str, up: &str| {
@@ -484,8 +428,6 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
         .theme
         .style(R::PlayerControl)
         .add_modifier(Modifier::BOLD);
-    // The pulse lerps by the animation clock, which only ticks on the Player screen — the
-    // static forms keep the plain control colour instead of a frozen mid-pulse tint.
     let controls = if animated {
         crate::ui::anim::controls_style(app, controls_base)
     } else {
@@ -501,18 +443,10 @@ pub(in crate::ui) fn render_controls(frame: &mut Frame, app: &App, area: Rect, a
         labels,
         Alignment::Center,
     );
-    // Right after a volume nudge, the transient gauge paints directly over the
-    // `vol - 50% +` cells (no-op outside its one-shot window). Paint only — the -/+ and
-    // wheel hit rects registered above stay live, so the buttons keep taking clicks
-    // while the gauge covers their glyphs (repeated +/+/+ nudges land blind).
     crate::ui::anim::volume_flash_overlay(frame, app, vol_rect);
-    // And right after a play/pause toggle, a light wave washes across the row (recolour
-    // only — glyphs and hit rects untouched; no-op outside its window).
     crate::ui::anim::pause_flash_overlay(frame, app, area);
 }
 
-/// The EQ preset dropdown, anchored under the `EQ:` label and listing the built-in presets
-/// (the active one highlighted). Each row is a click target that selects that preset.
 pub fn render_eq_dropdown(frame: &mut Frame, app: &App, area: Rect) {
     let rows: Vec<(String, bool, MouseTarget)> = crate::eq::EqPreset::CYCLE
         .iter()
@@ -527,9 +461,6 @@ pub fn render_eq_dropdown(frame: &mut Frame, app: &App, area: Rect) {
     render_dropdown(frame, app, area, MouseTarget::EqMenu, " EQ ", &rows);
 }
 
-/// The streaming-mode dropdown, anchored under the `streaming:` label and listing the station modes
-/// (the active one highlighted). Each row is a click target that switches the mode. Mirrors
-/// the `EQ:` dropdown exactly.
 pub fn render_streaming_dropdown(frame: &mut Frame, app: &App, area: Rect) {
     let cur = app.config.streaming.mode;
     let rows: Vec<(String, bool, MouseTarget)> = crate::streaming::StreamingMode::CYCLE
@@ -552,7 +483,6 @@ pub fn render_streaming_dropdown(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Compact dropdown box width: the widest label + a one-cell left inset + two border columns.
 fn dropdown_width<'a>(labels: impl Iterator<Item = &'a str>) -> u16 {
     labels
         .map(|l| UnicodeWidthStr::width(l) as u16)
@@ -562,11 +492,6 @@ fn dropdown_width<'a>(labels: impl Iterator<Item = &'a str>) -> u16 {
         + 2
 }
 
-/// A compact status-line dropdown shared by the `EQ:` and `streaming:` labels. Anchored under the
-/// label whose hit rect matches `anchor_target`; titled `title`; lists `rows` of
-/// `(label, is_active, click-target)`. The active row is a full-width highlight bar (no arrow
-/// gutter) so the box stays exactly as wide as the longest label. Drawn over whatever is
-/// beneath it with an opaque text-cell background; dismissed by picking a row or clicking elsewhere.
 fn render_dropdown(
     frame: &mut Frame,
     app: &App,
@@ -575,16 +500,13 @@ fn render_dropdown(
     title: &str,
     rows: &[(String, bool, MouseTarget)],
 ) {
-    // Anchor under the label, whose hit rect the status line just published.
     let Some(anchor) = app.hits.rect_of_target(anchor_target) else {
         return;
     };
 
     let box_w = dropdown_width(rows.iter().map(|(l, _, _)| l.as_str()));
     let box_h = rows.len() as u16 + 2;
-    // Drop below the label; when the anchor sits low (the docked box's status line) and
-    // there's room above, drop up instead — bottom-clamping would smother the very line
-    // the menu was opened from. Clamp against the screen edges either way.
+    // Flip above the anchor when room below is insufficient so clamping does not cover the status line.
     let x = anchor.x.min(area.right().saturating_sub(box_w));
     let below_room = area.bottom().saturating_sub(anchor.y + 1);
     let y = if below_room >= box_h || anchor.y.saturating_sub(area.y) < box_h {
@@ -615,7 +537,7 @@ fn render_dropdown(
     for (i, (label, active, target)) in rows.iter().enumerate() {
         let i = i as u16;
         if i >= list.height {
-            break; // out of room (tiny terminal) — don't register off-box rows
+            break;
         }
         let row = Rect {
             x: list.x,
@@ -623,8 +545,6 @@ fn render_dropdown(
             width: list.width,
             height: 1,
         };
-        // One-cell inset, then pad to the full row width so the active row's highlight bar
-        // spans it (the trailing cells read as the selection bar, not as empty box).
         let mut text = format!(" {label}");
         let pad = (list.width as usize).saturating_sub(UnicodeWidthStr::width(text.as_str()));
         text.push_str(&" ".repeat(pad));
@@ -653,10 +573,6 @@ mod tests {
 
     #[test]
     fn toggle_glyphs_share_one_width_per_mode() {
-        // The status line is centered, so a width change in any always-present segment
-        // shifts the whole line. Every state of shuffle / repeat / rating must therefore
-        // measure the same in its mode — including retro, where the old post-pass scrub
-        // rewrote enabled/disabled glyphs to unequal widths and nudged the line on every toggle.
         let w = UnicodeWidthStr::width;
         for retro in [false, true] {
             assert_eq!(
@@ -701,7 +617,6 @@ mod tests {
         let mut app = App::new(100);
         app.queue.set(vec![radio_song()], 0);
         let parts = status_line_parts(&app, "    ", false, true);
-        // The same two actions stay clickable, but read as the live transport.
         let live = parts
             .iter()
             .find(|(t, _)| matches!(t, Some(MouseTarget::Player(Action::ToggleShuffle))))
@@ -718,7 +633,6 @@ mod tests {
                 .any(|(_, s)| s.starts_with("x:") || s.starts_with("r:")),
             "music-mode shuffle/repeat labels must not appear on radio"
         );
-        // The minimal responsive tier keeps both controls reachable.
         let parts = status_line_parts(&app, " ", true, true);
         assert!(has_target(&parts, |t| matches!(
             t,
@@ -751,7 +665,6 @@ mod tests {
         for retro in [false, true] {
             app.config.retro_mode = retro;
             let mut widths = Vec::new();
-            // Synced, behind, and unknown must all measure the same.
             for (pos, edge) in [
                 (Some(100.0), Some(103.0)),
                 (Some(100.0), Some(300.0)),

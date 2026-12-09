@@ -1,5 +1,3 @@
-//! Privacy-preserving rolling write accounting for the managed packet cache.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,8 +11,7 @@ const BUCKET_SECS: u64 = 60 * 60;
 const WINDOW_SECS: u64 = 24 * BUCKET_SECS;
 const LEDGER_MAX_BYTES: u64 = 64 * 1024;
 pub(crate) const LEDGER_FILE: &str = "write-budget-v1.json";
-/// Persist wear budget ahead of observed writes. The worker rounds whole-lifetime reservations to
-/// this quantum, while the actor only consumes already-durable tokens in memory.
+// Durable reservation quantum persisted ahead of writes; actor consumes tokens in memory.
 const PERSIST_RESERVATION_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,8 +28,6 @@ struct Bucket {
     bytes: u64,
 }
 
-/// One coarse, media-agnostic 24-hour ledger. Any read/write/clock failure exhausts admission
-/// rather than silently losing wear accounting.
 pub(crate) struct RollingWriteBudget {
     path: Option<PathBuf>,
     ledger: Ledger,
@@ -70,8 +65,7 @@ pub(crate) struct ReservationCompletion {
 }
 
 impl PendingReservation {
-    /// Execute only from a blocking worker. The actor receives [`ReservationCompletion`] and
-    /// cannot enable disk writes until this atomic write has durably acknowledged.
+    /// Must run on a blocking worker; actor withholds disk writes until completion.
     pub(crate) fn persist(self) -> ReservationCompletion {
         let result = crate::util::safe_fs::write_private_atomic_json(&self.path, &self.ledger);
         ReservationCompletion {
@@ -129,8 +123,7 @@ impl RollingWriteBudget {
             path: Some(path),
             ledger,
             failed_closed: false,
-            // A reopened process cannot prove how much of the last persisted reservation was
-            // consumed before exit, so it conservatively reserves a fresh chunk on first write.
+            // Reopened processes cannot prove prior unconsumed tokens; reserve fresh on first write.
             reservation_hour: None,
             reservation_remaining: 0,
             pending: None,
@@ -153,8 +146,6 @@ impl RollingWriteBudget {
         }
     }
 
-    /// Reserve enough durable accounting to cover the whole bounded writer lifetime. This only
-    /// prepares an immutable worker payload; it performs no filesystem operation.
     pub(crate) fn prepare_reservation(&mut self, minimum: u64) -> io::Result<ReservationPlan> {
         self.prepare_reservation_at(minimum, unix_now())
     }
@@ -258,8 +249,6 @@ impl RollingWriteBudget {
         true
     }
 
-    /// Consume already-durable reservation tokens. This is the only ledger operation on the mpv
-    /// observation path and deliberately performs neither serialization nor filesystem I/O.
     pub(crate) fn record_observed(&mut self, delta: u64) -> u64 {
         self.record_observed_at(delta, unix_now())
     }

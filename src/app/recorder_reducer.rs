@@ -1,13 +1,4 @@
-//! Radio recorder state machine (a Shortwave-style feature).
-//! Pure in-memory transitions driven by the ICY-title diff in `PlayerMsg::Metadata`
-//! and the 1 Hz `Msg::RecordingTick`; the actual disk work is emitted as `Cmd::Recorder` jobs
-//! (run off the loop) and mpv writes the audio itself via the `stream-record` property.
-//!
-//! Rotation model: keep a rolling recording so the *next* track is captured from its start.
-//! On each real title change we finalize the segment we were writing (the track that just
-//! ended, whose title we knew) and open a fresh one for the new title. The very first segment
-//! after tuning in was joined mid-song, so it is flagged incomplete and dropped — exactly like
-//! Shortwave.
+//! Rolling radio recorder: finalizes the prior segment on title change and drops the mid-song initial segment.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,13 +40,10 @@ impl App {
         commands
     }
 
-    /// A segment is currently being written (drives the guarded recording tick).
     pub fn recorder_active(&self) -> bool {
         self.recorder.current.is_some()
     }
 
-    /// Recording should be running right now: mpv supports it, a mode is selected, and the
-    /// active track is a radio stream.
     fn recorder_enabled(&self) -> bool {
         self.recorder.supported
             && !self.config.recording.mode.is_off()
@@ -72,14 +60,11 @@ impl App {
             .map(|s| s.title.clone())
     }
 
-    /// The ICY title changed (to `new`, or `None` for an ad / station-ID / lost metadata).
-    /// Finalize the segment we were writing, then — for a real title — open the next one.
     pub(in crate::app) fn recorder_on_title(&mut self, new: Option<&StreamNowPlaying>) -> Vec<Cmd> {
         if self.recorder.pending_transition.is_some() {
             return Vec::new();
         }
         if !self.recorder_enabled() {
-            // Recording was turned off (or we left radio) while a segment was open: stop it.
             return self.recorder_teardown();
         }
         if self.recorder.current.is_none() && new.is_none() {
@@ -103,8 +88,6 @@ impl App {
         self.recorder_transition_intent(plan)
     }
 
-    /// 1 Hz while recording: force-split a track that has run past the max duration. The audio
-    /// is kept; a fresh segment reopens for the same title (inheriting incomplete-ness).
     pub(in crate::app) fn recorder_on_tick(&mut self) -> Vec<Cmd> {
         if self.recorder.pending_transition.is_some() {
             return Vec::new();
@@ -115,7 +98,6 @@ impl App {
         if (seg.started_at.elapsed().as_secs() as u32) < self.config.effective_recording_max() {
             return Vec::new();
         }
-        // Snapshot the label + incomplete flag before finalize consumes the segment.
         let np = StreamNowPlaying {
             title: seg.title.clone(),
             artist: seg.artist.clone(),
@@ -334,7 +316,7 @@ impl App {
             .then(|| planned_open.as_ref().map(|open| open.temp_path.clone()))
             .flatten();
         if let Some(open) = planned_open.as_ref() {
-            // Never reuse an admitted output path: a timed-out mpv reply can arrive late.
+            // Never reuse an admitted output path; a timed-out mpv reply can arrive late.
             self.recorder.temp_seq = open.id;
         }
         if let Some(finalize) = finalize {
@@ -362,8 +344,7 @@ impl App {
                 self.recorder.execution_blocked = false;
             }
         } else if transport_fenced && let Some(open) = planned_open {
-            // The replacement fence proves this old-generation writer cannot still be live. Its
-            // partial incoming segment was never published as current and is safe to reclaim.
+            // Replacement fence proves the old writer is gone; safe to discard its unpublished segment.
             effects.push(Cmd::Recorder(RecorderJob::Discard {
                 temp: open.temp_path,
                 close_barrier: None,
@@ -373,8 +354,7 @@ impl App {
             && !transport_fenced
             && let Some(temp) = failed_open_temp
         {
-            // The Restart command is returned ahead of this effect below. Once its synchronous
-            // guard drop retires the uncertain writer, an uninstalled incoming path is garbage.
+            // Restart runs first and synchronously reaps the uncertain writer before this Discard executes.
             effects.push(Cmd::Recorder(RecorderJob::Discard {
                 temp,
                 close_barrier: retirement_barrier.clone(),
@@ -396,9 +376,8 @@ impl App {
                 .or_else(|| open.as_ref().and_then(|result| result.as_ref().err()))
                 .cloned()
                 .unwrap_or_else(|| "mpv did not confirm the recorder command".to_owned());
-            // Return the Restart first. Runtime dispatch synchronously drops/reaps the old mpv
-            // guard before it reaches any following Save acceptance, so source fsync/journal
-            // publication can never race a writer whose close command failed.
+            // Emit Restart first so runtime synchronously reaps the old mpv guard before any following
+            // Save acceptance; fsync/journal publication cannot race an uncertain writer.
             let mut recovery =
                 self.recover_player_transport(format!("recorder command failed: {detail}"));
             recovery.extend(effects);
@@ -421,9 +400,7 @@ impl App {
         effects
     }
 
-    /// Mark every recorder command owned by the failed actor as fenced by its replacement. The
-    /// exact replies may arrive after replacement readiness, but can no longer justify another
-    /// restart or install an old-generation open segment.
+    /// Fence commands from the failed actor so late replies cannot trigger another restart or install segments.
     pub(in crate::app) fn recorder_player_transport_recovery_started(&mut self) {
         self.recorder.transport_recovery_active = true;
         self.recorder.execution_blocked = true;
@@ -434,8 +411,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Complete the recorder-specific failure latch only after the runtime installed a fresh
-    /// player generation. Fresh metadata from that actor may then open a new segment.
     pub(crate) fn recorder_player_restart_completed(&mut self, succeeded: bool) {
         self.recorder.transport_recovery_active = false;
         if !std::mem::take(&mut self.recorder.restart_unblock_pending) {
@@ -447,9 +422,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Reconcile recorder execution with the latest config/capacity/metadata projection. Every
-    /// external state change uses this one path; a pending exact-reply transition coalesces the
-    /// request and its resolver runs reconciliation once more.
     pub(in crate::app) fn reconcile_recorder(&mut self) -> Vec<Cmd> {
         if self.recorder.pending_transition.is_some() {
             return Vec::new();
@@ -470,10 +442,6 @@ impl App {
         }
     }
 
-    /// Retire a durable-spool backpressure latch and resume from the latest radio metadata.
-    /// The first segment after the pause remains incomplete because the capacity gap means we
-    /// necessarily joined it mid-song. If teardown is still awaiting mpv, its resolver performs
-    /// the same latest-metadata reconciliation once that transition completes.
     fn remember_recorder_health(&mut self, warning: String, sticky: bool) {
         if sticky || !self.recorder.health_sticky {
             self.recorder.health_warning = Some(warning);
@@ -521,8 +489,7 @@ impl App {
             return Vec::new();
         }
         let Some(owner_id) = self.recorder.capacity_blocked_id else {
-            // Startup inventory uncertainty has no correlated live owner. Only a fresh startup
-            // recovery scan may clear it; an unrelated worker's stale capacity bit cannot.
+            // Startup inventory uncertainty clears only on a fresh startup scan, not an unrelated worker reply.
             return Vec::new();
         };
         if self.recorder.capacity_owner_settled {
@@ -549,8 +516,7 @@ impl App {
         if let Some(position) = self.recorder.history.iter().position(|track| {
             track.id == owner_id && matches!(track.state, RecordingState::AutomaticSaveBlocked)
         }) {
-            // Keep capacity_blocked set until this exact retry reports Saved/AlreadySettled.
-            // A synchronous second CapacityBlocked can therefore never race a precomputed open.
+            // Hold capacity_blocked until this retry settles so a second CapacityBlocked cannot race an open.
             self.recorder.history[position].state = RecordingState::AutomaticSaveRetrying;
             let id = self.recorder.history[position].id;
             self.recorder.capacity_retry_id = Some(id);
@@ -621,9 +587,7 @@ impl App {
         effects
     }
 
-    /// The runtime calls this only after dropping the failed actor and synchronously reaping its
-    /// mpv process. A pending title boundary may therefore keep its outgoing segment, while an
-    /// unplanned current segment is forced incomplete and never promoted to history.
+    /// Called only after the failed mpv process is synchronously reaped.
     pub(crate) fn settle_recorder_player_retired(&mut self) -> Vec<Cmd> {
         if let Some(barrier) = self.recorder.retirement_barrier.take() {
             barrier.signal().succeed();
@@ -633,9 +597,7 @@ impl App {
         self.settle_recorder_retired_segments(barrier.clone(), barrier)
     }
 
-    /// Settle recorder ownership during orderly owner teardown. Player retirement happens first;
-    /// a deliberately failed barrier makes accepted Saves defer their copy to barrier-free startup
-    /// recovery, while dispatch still publishes each journal synchronously before admission closes.
+    /// Player retires first; failed barriers defer copy to startup recovery while journals publish synchronously.
     pub(crate) fn settle_recorder_owner_shutdown(&mut self) -> Vec<Cmd> {
         if let Some(barrier) = self.recorder.retirement_barrier.take() {
             barrier.signal().succeed();
@@ -653,9 +615,7 @@ impl App {
         self.recorder.transport_recovery_active = false;
         self.recorder.capacity_retry_id = None;
 
-        // Decide-mode history is session-scoped. Once the player process is retired, reclaim
-        // every ordinary unsaved source explicitly so the next startup does not mistake a clean
-        // quit for a hard-cut orphan. Durable Save ownership states remain in history below.
+        // Reclaim unsaved Decide-mode temps on clean quit so next startup does not treat them as crash orphans.
         let ordinary = self
             .recorder
             .history
@@ -703,9 +663,7 @@ impl App {
             .collect::<Vec<_>>();
         for index in requested {
             if self.recorder.history[index].save_request.is_some() {
-                // The exact request snapshot is preserved, but shutdown replaces any earlier
-                // successful close acknowledgement with an execution fence. Acceptance still
-                // publishes the journal synchronously; copy/tag work waits for startup recovery.
+                // Replace prior close ack with a shutdown fence so journal publishes now and copy waits for startup.
                 self.recorder.history[index].close_barrier = Some(save_barrier.clone());
                 effects.push(save_requested_cmd(
                     &self.recorder.history[index],
@@ -741,9 +699,7 @@ impl App {
                     bypass_limits: true,
                 });
                 let temp_dir = self.recorder.temp_dir.clone();
-                // This is the sole source which caused recording to pause. Its bytes already
-                // count toward owned inventory; bypass only numeric/inventory admission so one
-                // tiny recovery journal can protect it during graceful exit.
+                // Source bytes are already counted; bypass inventory cap once to journal it before graceful exit.
                 effects.push(save_requested_cmd(&self.recorder.history[index], &temp_dir));
             }
             _ => {
@@ -767,9 +723,7 @@ impl App {
         effects
     }
 
-    /// Apply the non-player half of a finalized segment only after exact mpv replies prove the
-    /// old writer was replaced or closed. When closure remains uncertain, the failed barrier is
-    /// carried into the disk job so the source cannot be copied or removed.
+    /// Carries failed close barriers into the disk job so uncertain writers are never copied or unlinked.
     fn commit_finalized_segment(
         &mut self,
         seg: OpenSegment,
@@ -833,8 +787,6 @@ impl App {
         cmds
     }
 
-    /// Cut recording immediately (leaving radio, stopping, or app quit). The open segment is
-    /// mid-song and is discarded only after mpv confirms the stream-record clear.
     pub(in crate::app) fn recorder_teardown(&mut self) -> Vec<Cmd> {
         if self.recorder.pending_transition.is_some() {
             return Vec::new();
@@ -849,9 +801,6 @@ impl App {
         self.recorder_transition_intent(plan)
     }
 
-    /// Push a finished track to the front of the bounded history, de-duplicating a consecutive
-    /// same-title unsaved entry (station re-sent the title / a flap) and evicting past the cap.
-    /// Returns discard jobs for any temp file that is no longer reachable.
     fn recorder_push_history(&mut self, track: RecordedTrack) -> Vec<Cmd> {
         let mut cmds = Vec::new();
         let dup = matches!(track.state, RecordingState::Recorded)
@@ -871,9 +820,7 @@ impl App {
 
         let cap = self.config.effective_recording_past_tracks();
         while self.recorder.history.len() > cap {
-            // Pending/blocked Saves are ownership records, not disposable UI history. Evict the
-            // oldest ordinary row around them; if every row is protected, allow the bounded
-            // durable-spool inventory to exceed the presentation cap until settlement.
+            // Pending/blocked Saves are ownership records; evict ordinary rows first and allow temporary overflow.
             let Some(position) = self
                 .recorder
                 .history
@@ -892,8 +839,6 @@ impl App {
         cmds
     }
 
-    /// Save a kept history track (Decide-mode "save"), or cancel the in-progress recording when
-    /// `id` is the open segment.
     pub(in crate::app) fn recorder_save(&mut self, id: u64) -> Vec<Cmd> {
         let dir = self.config.effective_recording_dir();
         let temp_dir = self.recorder.temp_dir.clone();
@@ -961,8 +906,6 @@ impl App {
         Vec::new()
     }
 
-    /// Discard a track: cancel it if it is the in-progress segment, else remove it from the
-    /// browser (deleting its temp; an already-saved final file is kept).
     pub(in crate::app) fn recorder_discard(&mut self, id: u64) -> Vec<Cmd> {
         if self.recorder.current.as_ref().is_some_and(|s| s.id == id) {
             let plan = self.prepare_recorder_transition(
@@ -1033,8 +976,6 @@ impl App {
         Vec::new()
     }
 
-    /// Ids addressable in the recordings browser: the in-progress segment (if any) first,
-    /// then the finished-track history (most-recent first).
     pub(in crate::app) fn recordings_browser_ids(&self) -> Vec<u64> {
         let mut ids = Vec::new();
         if let Some(seg) = self.recorder.current.as_ref() {
@@ -1044,7 +985,6 @@ impl App {
         ids
     }
 
-    /// Open a saved recording with the OS default handler; a not-yet-saved track hints to save.
     pub(in crate::app) fn recorder_reveal(&mut self, id: u64) {
         let path = self
             .recorder
@@ -1066,7 +1006,6 @@ impl App {
         }
     }
 
-    /// A recorder disk job finished: update the history row and toast (if enabled).
     pub(in crate::app) fn on_recorder_event(
         &mut self,
         ev: crate::recorder::job::RecorderEvent,
@@ -1164,8 +1103,6 @@ impl App {
                 Language::Japanese => ("録音を保存しました".to_owned(), name.clone()),
                 _ => ("Recording saved".to_owned(), name.clone()),
             };
-            // In-app toast (always visible in the terminal) + a real desktop notification
-            // (OSC / native, resolved in the main loop). The toast is the final fallback.
             self.status.kind = StatusKind::Info;
             self.status.text = format!("{title}: {name}");
             cmds.push(Cmd::DesktopNotify { title, body });
@@ -1203,8 +1140,7 @@ impl App {
             recording_id = id,
             "stale recording worker observed peer settlement"
         );
-        // A peer removed the exact journal while holding the same destination lock. Keep
-        // the optimistic Saved state and never offer a duplicate retry.
+        // A peer settled this journal under the destination lock; keep Saved and suppress duplicate retry.
         self.status.kind = StatusKind::Info;
         self.status.text = match crate::i18n::current() {
             Language::Korean => "녹음 저장은 다른 복구 작업에서 이미 완료됐어요".to_owned(),
@@ -1235,8 +1171,7 @@ impl App {
             track.state = RecordingState::SavePending;
             track.save_request = None;
         }
-        // Keep the accepted/recovery-owned state: the original intent still owns this
-        // source and will retry at startup. Re-enabling Save would create a second intent.
+        // Keep recovery-owned state for startup retry; re-enabling Save would create a duplicate intent.
         self.status.kind = StatusKind::Error;
         self.status.text = match crate::i18n::current() {
             Language::Korean => {
@@ -1383,7 +1318,6 @@ impl App {
     }
 }
 
-/// Build the off-loop copy+tag job for a kept track.
 fn save_cmd_for(
     track: &RecordedTrack,
     temp_dir: &Path,

@@ -27,15 +27,11 @@ const QUERY_CACHE_MAX: usize = 512;
 const VIDEO_META_CACHE_MAX: usize = 2048;
 const ALBUM_TRACKS_MAX: usize = 512;
 const QUERY_RESULT_SONGS_MAX: usize = 50;
-/// Keep insertion hot paths O(1) while retaining a strict bound at prune/save time.
-/// Once slack is exhausted, one bulk eviction amortizes the full-map ordering cost.
+/// Amortizes full-map eviction sorting by allowing brief slack before bulk pruning.
 const MATCH_CACHE_PRUNE_SLACK: usize = 256;
 const ALBUM_CACHE_PRUNE_SLACK: usize = 32;
 
-/// Counts records removed while making the on-disk cache safe to reuse and bounded.
-///
-/// Successfully empty query results use a short negative TTL. Failed provider/video lookups are
-/// never persisted as empty, so an outage cannot poison future imports.
+/// Empty results use a short negative TTL; failed lookups are never cached as empty.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CacheMaintenanceStats {
     pub expired: usize,
@@ -102,8 +98,7 @@ pub(crate) struct CachedMatch {
     pub duration_secs: Option<u32>,
     pub source_kind: Option<String>,
     pub quality_tier: Option<String>,
-    /// True only when selection also satisfied the default Strict provenance and margin.
-    /// Older entries default to false and cannot cross a policy boundary.
+    /// True only for default-Strict-safe selections; defaults to false so legacy entries cannot cross policies.
     #[serde(default)]
     pub policy_safe: bool,
     pub updated_at: i64,
@@ -177,8 +172,7 @@ impl TransferMatchCache {
         }
     }
 
-    /// Persist a compact cache and return the accumulated maintenance. Pruning in place avoids
-    /// cloning a cache that may legitimately approach the 32 MiB disk ceiling.
+    /// Prunes in place to avoid cloning up to the 32 MiB cache ceiling.
     pub fn save(&mut self) -> CacheMaintenanceStats {
         let mut stats = self.maintenance;
         stats.add(self.prune());
@@ -226,9 +220,6 @@ impl TransferMatchCache {
         None
     }
 
-    /// Drop accepted outcomes which cannot satisfy the current run's threshold. Match entries
-    /// are already restricted to policy-independent Strict-safe selections on write; this final
-    /// filter prevents a prior lower `min_score` from bypassing the current configuration.
     pub fn retain_compatible_matches(&mut self, cfg: &MatchConfig) -> bool {
         let now = crate::signals::unix_now();
         let before = self.source_key.len() + self.isrc.len() + self.normalized.len();
@@ -461,8 +452,7 @@ impl TransferMatchCache {
                 ))
             });
 
-            // Remove approximately the excess fraction, then measure again. This avoids one
-            // full-cache serialization per record while still evicting strictly oldest-first.
+            // Estimate excess fraction per pass to avoid re-serializing per evicted record while staying oldest-first.
             let excess = json.len().saturating_sub(max_bytes);
             let remove_count = candidates
                 .len()

@@ -1,5 +1,3 @@
-//! App construction and config application.
-
 use super::*;
 
 impl App {
@@ -15,8 +13,7 @@ impl App {
         Self {
             should_quit: false,
             dirty: true,
-            // Launch armed: the first 640 ms behave like the old always-on scrub clock, covering
-            // any preedit ghost left by the shell prompt the app was started from.
+            // Armed at launch to scrub any IME preedit ghost left by the parent shell.
             ime_scrub_burst: IME_SCRUB_BURST_TICKS,
             mode: Mode::Player,
             authenticated: false,
@@ -124,9 +121,6 @@ impl App {
         }
     }
 
-    /// Push persisted playback/EQ settings into the app after construction. Kept separate
-    /// from `new` (whose `volume`-only signature many tests rely on) so `main` can apply
-    /// the full config without churning those call sites.
     pub fn apply_config(&mut self, cfg: &Config) {
         let animations_were_on = self.animations().master;
         self.audio.preset = cfg.eq_preset;
@@ -135,13 +129,10 @@ impl App {
         self.playback.speed = cfg.effective_speed();
         self.audio.seek_seconds = cfg.effective_seek_seconds();
         self.audio.local_crossfade = cfg.effective_local_crossfade();
-        // Overlap capability is populated asynchronously after startup tool selection so
-        // `apply_config` never spawns a synchronous `mpv` probe before the first frame paints.
+        // Overlap capability is populated asynchronously after startup to avoid a blocking mpv probe before first frame.
         self.queue.set_shuffle(cfg.effective_shuffle());
         self.queue.repeat = cfg.effective_repeat();
-        // Music-mode invariant (single-sourced with the daemon): streaming and repeat can't
-        // both be on; a legacy/hand-edited config carrying both drops streaming, keeping the
-        // more deliberate repeat. `self.queue.repeat` was just set from the same config above.
+        // Streaming and repeat are mutually exclusive in music mode; repeat wins on hand-edited configs.
         self.autoplay_streaming = crate::playback_policy::streaming_enabled_with_repeat(
             cfg.effective_autoplay_streaming(),
             self.queue.repeat,
@@ -151,14 +142,11 @@ impl App {
         self.keymap = KeyMap::from_config(cfg);
         self.mousemap = MouseMap::from_config(cfg);
         let normal_theme = cfg.effective_theme();
-        // Seed the radio-mode theme stash from its persisted slot. Guarded so a config
-        // without one never clobbers a theme picked live earlier in this session.
+        // Preserve a live in-session radio theme pick when config has none.
         if let Some(radio_theme) = cfg.effective_radio_theme() {
             self.radio_mode.radio_mode_theme = Some(radio_theme);
         }
-        // Seed the Local-Deck stash from its persisted slot. A missing slot is a real default
-        // (Local Launch), but do not overwrite a live in-process pick when a legacy config is
-        // reapplied while the stash already exists.
+        // Preserve a live in-session Local Deck theme pick when reapplying a config without one.
         if cfg.local_theme.is_some() || self.local_mode.local_mode_theme.is_none() {
             self.local_mode.local_mode_theme = Some(cfg.effective_local_theme());
         }
@@ -182,20 +170,12 @@ impl App {
         let search =
             Self::search_config_for_radio_mode(cfg.effective_search(), self.radio_dedicated_mode);
         self.search.source = search.normalized_source(search.source);
-        // Keep the process-wide UI language in sync with the applied config (this is the
-        // central apply path, called at startup and after a settings save).
         crate::i18n::set_language(cfg.effective_language());
-        // Same for the DJ Gem reply language (resolved: retro -> English, `Auto` -> the UI
-        // language). The AI actor reads this global when building its system prompt.
         crate::i18n::set_dj_gem_language(cfg.effective_dj_gem_language());
-        // Restore the persisted text zoom, but only on terminals with a working zoom
-        // mechanism - a config written under kitty must not garble a later tmux session.
-        // (`set` snaps to the mode's levels, so kitty's 150% reads as 200% on a
-        // double-size-line terminal rather than getting lost.)
+        // Guard with supported() so zoom saved under kitty does not garble a later tmux session.
         if self.zoom.supported() {
             self.zoom.set(cfg.effective_text_zoom());
         }
-        // Keep the full config so the settings screen can persist the whole file.
         self.config = cfg.clone();
         self.ensure_radio_mode_constraints();
         if animations_were_on && !self.animations().master {
@@ -232,8 +212,6 @@ impl App {
         search.normalized()
     }
 
-    /// Live retro-mode flag. While Settings is open, the draft is what the user is looking at,
-    /// so render from it before the value is committed to config on close.
     pub fn retro_mode(&self) -> bool {
         self.settings.as_ref().map_or_else(
             || self.config.effective_retro_mode(),
@@ -241,8 +219,6 @@ impl App {
         )
     }
 
-    /// Live Beginner Mode flag. Settings previews the explanatory labels immediately, while the
-    /// persisted value controls whether a walkthrough is eligible on the next writable launch.
     pub fn beginner_mode(&self) -> bool {
         self.settings
             .as_ref()
@@ -251,14 +227,10 @@ impl App {
             })
     }
 
-    /// Whether expanded, explanatory control labels should render on the current frame.
     pub fn beginner_labels_enabled(&self) -> bool {
         self.beginner_mode()
     }
 
-    /// Live player-bar position. Same draft-first rule as [`Self::retro_mode`]: while
-    /// Settings is open the user is looking at the draft, so cycling the row previews the
-    /// layout immediately, before it's committed on close.
     pub fn player_bar_position(&self) -> crate::config::PlayerBarPosition {
         self.settings.as_ref().map_or_else(
             || self.config.effective_player_bar_position(),
@@ -266,10 +238,6 @@ impl App {
         )
     }
 
-    /// Whether the docked control box occupies rows on the current screen: Bottom mode,
-    /// and either the Player screen (it IS the player, never collapsible) or the collapse
-    /// toggle off. Gates both the per-view row reservation and the mouse targets the box
-    /// publishes — a control that isn't rendered must never take clicks.
     pub fn control_box_active(&self) -> bool {
         self.player_bar_position() == crate::config::PlayerBarPosition::Bottom
             && (self.mode == Mode::Player || !self.config.control_box_collapsed())

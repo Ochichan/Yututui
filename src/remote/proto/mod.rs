@@ -1,15 +1,4 @@
-//! Remote-control wire protocol: newline-delimited JSON over a per-user local socket.
-//!
-//! A `ytt -r <command>` client sends one [`RemoteRequest`] line and reads one
-//! [`RemoteResponse`] line (the frozen **one-shot** mode). The running instance
-//! authenticates the client with a per-run token it published in the [`InstanceFile`];
-//! the token guards against accidental / cross-user cross-talk (the real boundary is the
-//! runtime dir's `0700` perms).
-//!
-//! Protocol v8 adds a long-lived **session** mode beside one-shot on the
-//! same listener. The v7 one-shot request/response byte shapes are frozen forever —
-//! additive fields only (`#[serde(default)]` + `skip_serializing_if`); the golden corpus
-//! in [`freeze`] locks them.
+//! Newline-delimited JSON local-socket protocol; v7 one-shot wire shapes are frozen (additive only).
 
 use serde::{Deserialize, Serialize};
 
@@ -44,31 +33,18 @@ pub use session::{
     ClientFrame, ClientOp, HelloAck, HelloBody, HelloRequest, PushEvent, ServerFrame, Topic,
 };
 
-/// The version this build speaks. Servers accept one-shot requests in the
-/// `PROTOCOL_VERSION_V7..=PROTOCOL_VERSION` range (an old client keeps working forever);
-/// anything outside fails loudly with `bad_version` instead of misbehaving.
+/// Current protocol version; one-shot accepts `PROTOCOL_VERSION_V7..=PROTOCOL_VERSION`.
 pub const PROTOCOL_VERSION: u8 = 8;
 
-/// The frozen legacy one-shot version, and the floor of the accepted range. Also the
-/// conservative default for instance descriptors that predate the `protocol_version`
-/// field — such files come from old builds, so assuming anything newer would overstate
-/// what the owner can speak.
+/// Frozen legacy one-shot version and default for descriptors omitting `protocol_version`.
 pub const PROTOCOL_VERSION_V7: u8 = 7;
 
-/// Upper bound the one-shot `ytt -r` client reads for a single reply line. A `status` reply
-/// embeds the full queue (hard-capped at 999 items ⇒ ~150 KB worst case), so the historic
-/// 4 KB client bound rejected legitimate large-queue replies as malformed. Sized to the
-/// session-frame ceiling so the client read bound and the server's notion of a valid reply
-/// share one source, while still refusing an unbounded stream from a corrupt/hostile peer.
+/// Matches the session-frame cap so a 999-item `status` queue (~150 KiB) fits without unbounded reads.
 pub const MAX_ONESHOT_REPLY_BYTES: usize = 256 * 1024;
 
-/// Machine reason returned when a mutating request may have been applied but no authoritative
-/// reply was observed. Clients must ask the user to inspect current state before retrying.
 pub const CONFIRMATION_LOST_REASON: &str = "confirmation_lost";
 
-/// Instance capability proving that same-ID mutation retries return an explicitly marked
-/// retained owner outcome. Clients must not automatically retry an ambiguous mutation unless
-/// the published instance descriptor advertises this capability.
+/// Clients may auto-retry ambiguous mutations only when the owner advertises this capability.
 pub const RETAINED_REQUEST_OUTCOMES_CAPABILITY: &str = "retained-request-outcomes-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -79,7 +55,6 @@ pub enum InstanceMode {
     Daemon,
 }
 
-/// A three-way toggle: flip the current value, or set it explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToggleState {
@@ -90,7 +65,6 @@ pub enum ToggleState {
 }
 
 impl ToggleState {
-    /// Resolve against the current value: `Toggle` flips it; `On`/`Off` set it.
     pub fn resolve(self, current: bool) -> bool {
         match self {
             ToggleState::On => true,
@@ -100,23 +74,17 @@ impl ToggleState {
     }
 }
 
-/// One request line: protocol version, the published token, and the command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRequest {
     pub version: u8,
     pub token: String,
-    /// Stable identity for retaining state-changing outcomes within this advertised owner's
-    /// current 60-second retention window. It is not safe to reuse after that window or after the
-    /// descriptor token/owner changes.
-    /// Status uses it only for validation/correlation and executes afresh. Optional so
-    /// the frozen v7 request stays byte-for-byte compatible; current clients always populate it.
+    /// Stable ID for retaining mutation outcomes within the 60 s window on one advertised owner.
+    /// Optional for v7 wire compatibility; `Status` executes afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub command: RemoteCommand,
 }
 
-/// One response line. `reason` is a stable machine code (e.g. `queue_empty`); `message`
-/// is the human line printed to stdout; `status` carries the snapshot for `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteResponse {
     pub ok: bool,
@@ -129,7 +97,6 @@ pub struct RemoteResponse {
 }
 
 impl RemoteResponse {
-    /// A success carrying a human stdout line.
     pub fn ok(message: String) -> Self {
         Self {
             ok: true,
@@ -139,7 +106,6 @@ impl RemoteResponse {
         }
     }
 
-    /// A semantic rejection carrying a stable machine code.
     pub fn err(reason: &str) -> Self {
         Self {
             ok: false,
@@ -149,9 +115,6 @@ impl RemoteResponse {
         }
     }
 
-    /// A semantic rejection with sanitized, actionable text for human-facing one-shot clients.
-    /// `reason` remains the stable machine contract; `message` is deliberately optional on the
-    /// wire, so adding it does not change how older clients parse errors.
     pub fn err_with_message(reason: &str, message: String) -> Self {
         Self {
             ok: false,
@@ -161,7 +124,6 @@ impl RemoteResponse {
         }
     }
 
-    /// A `status` success: the snapshot plus its one-line human rendering.
     pub fn status(snapshot: StatusSnapshot) -> Self {
         Self {
             ok: true,
@@ -172,11 +134,7 @@ impl RemoteResponse {
     }
 }
 
-/// Additive one-shot transport metadata around the frozen [`RemoteResponse`] body.
-///
-/// `retained_replay` is set only when this exchange observed the completed result of a prior
-/// same-ID mutation admission. It stays absent for ordinary responses, pre-admission rejections,
-/// and old servers, preserving the shipped v7/v8 byte shapes.
+/// Set only on same-ID mutation replay; omitted otherwise for v7/v8 wire stability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RemoteResponseEnvelope {
     #[serde(flatten)]
@@ -189,14 +147,13 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// A point-in-time view of playback for `ytt -r status` (and, later, `--json` bars).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusSnapshot {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub paused: bool,
     pub volume: i64,
-    /// 1-based position of the current track in the queue; `0` when the queue is empty.
+    /// 1-based queue position (`0` when empty).
     pub position: usize,
     pub total: usize,
     #[serde(alias = "radio")]
@@ -211,53 +168,31 @@ pub struct StatusSnapshot {
     pub shuffle: bool,
     #[serde(default)]
     pub repeat: Repeat,
-    /// Playback position within the current track in milliseconds, sampled at
-    /// response time; `None` when nothing is loaded or the position is unknown.
-    /// Additive since v7 (older servers simply omit it).
     #[serde(default)]
     pub elapsed_ms: Option<u64>,
-    /// Current track length in milliseconds; `None` for live streams / unknown.
     #[serde(default)]
     pub duration_ms: Option<u64>,
-    /// Whether the current item is a genuine endless live stream. Duration absence is
-    /// deliberately not sufficient: a normal track may have no measured duration while loading.
-    /// Omitted when false so existing v7 status bytes remain unchanged.
+    /// True only for live streams (duration may be absent mid-load); omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_live: bool,
-    /// Revision of the queue snapshot used to render row positions. Newer clients attach it to
-    /// destructive/indexed commands; absent means an older v7 owner without revision support.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_rev: Option<u64>,
-    /// Stable identity of the current track. Unlike title/artist, this does not change for ICY
-    /// metadata and does distinguish different tracks with identical display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
-    /// Discontinuity counter for seek/track restarts. Omitted at zero to preserve legacy bytes.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub position_epoch: u64,
-    /// Current track's cached artwork file, when the media-art cache has resolved
-    /// one for it. Additive since v8; skip-serialized so pre-artwork shapes (and
-    /// the freeze goldens) stay byte-identical when it is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artwork: Option<ArtworkRef>,
-    /// Privacy-safe encrypted personal-state sync health. Older owners omit this additive v8
-    /// field; endpoints, filesystem paths, credentials, and raw upstream errors are never
-    /// included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_sync: Option<crate::sync::service::SyncStatusReport>,
-    /// Whole seconds until the armed sleep timer pauses playback; `None` when no timer is
-    /// armed. Additive (post-v8); skip-serialized so older shapes stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_remaining_secs: Option<u64>,
-    /// Additive session-only autoplay steering counts. Zero values are omitted, and older owners
-    /// that do not send these fields read as zero.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub banned_tracks: usize,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub banned_artists: usize,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub seed_terms: usize,
-    /// Active track-scoped A–B loop bounds. Omitted when off to preserve frozen status bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ab_loop: Option<AbLoopModel>,
 }
@@ -270,7 +205,6 @@ fn is_zero_usize(value: &usize) -> bool {
     *value == 0
 }
 
-/// A queue row in the currently effective play order.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QueueItemSnapshot {
@@ -280,7 +214,6 @@ pub struct QueueItemSnapshot {
     pub current: bool,
 }
 
-/// The small settings surface exposed to the desktop mini player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsSnapshot {
@@ -291,7 +224,6 @@ pub struct SettingsSnapshot {
     pub seek_seconds: u16,
     pub normalize: bool,
     pub gapless: bool,
-    /// Local-file crossfade in seconds. Absent means off, preserving legacy status bytes.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -300,7 +232,6 @@ pub struct SettingsSnapshot {
     pub local_crossfade_secs: Option<crate::crossfade::CrossfadeSecs>,
     pub ai_enabled: bool,
     pub radio_mode: bool,
-    /// Privacy-safe runtime diagnostics from a daemon owner. Standalone and older owners omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_form_seek: Option<LongFormSeekRuntimeSnapshot>,
 }
@@ -377,7 +308,6 @@ fn speed_tenths(speed: f64) -> u16 {
 }
 
 impl StatusSnapshot {
-    /// One-line human rendering for `ytt -r status` (without `--json`).
     pub fn human_line(&self) -> String {
         let state = if self.paused { "paused" } else { "playing" };
         let track = match (&self.title, &self.artist) {
@@ -399,9 +329,6 @@ impl StatusSnapshot {
     }
 }
 
-/// The on-disk descriptor a `ytt -r` client reads to find and authenticate to the running
-/// instance. Written next to the socket in the per-user runtime dir, so client and server
-/// always agree on its location without consulting the data dir.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceFile {
     pub app_pid: u32,
@@ -414,9 +341,6 @@ pub struct InstanceFile {
     pub protocol_version: u8,
     #[serde(default)]
     pub capabilities: Vec<String>,
-    /// Best-effort identity of the terminal hosting the primary TUI, captured at publish
-    /// time. Absent for daemons, secondaries, and descriptors written by older builds;
-    /// consumers must treat every field as a hint that may be stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_terminal: Option<HostTerminalHint>,
 }
@@ -425,55 +349,39 @@ fn legacy_protocol_version() -> u8 {
     PROTOCOL_VERSION_V7
 }
 
-/// Where the primary TUI's terminal lives, so a second launch can try to focus it.
-///
-/// Every field is optional and additive: serialization skips absent fields, which keeps
-/// the descriptor byte-stable for older readers (see `freeze::v7_lines_with_unknown_
-/// future_fields_still_parse`). Values are session-local window/session identifiers —
-/// nothing here is a secret beyond what the 0600 descriptor already protects.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostTerminalHint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub term_program: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub term: Option<String>,
-    /// X11 window id of the hosting terminal (`$WINDOWID`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windowid: Option<String>,
-    /// Windows Terminal session (`$WT_SESSION`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wt_session: Option<String>,
-    /// `$KONSOLE_DBUS_SERVICE`; `org.kde.yakuake` identifies a Yakuake-hosted session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub konsole_dbus_service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub konsole_dbus_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guake_tab_uuid: Option<String>,
-    /// `$TMUX` — report-only; a second launch never yanks another tmux client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux: Option<String>,
-    /// Controlling tty path (Linux best-effort, via /proc/self/fd/0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tty: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wayland: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x11: Option<bool>,
-    /// `$SSH_CONNECTION` present — the terminal is on another machine; skip focusing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<bool>,
-    /// Windows: `GetConsoleWindow()` at startup (classic conhost consoles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_hwnd: Option<u64>,
-    /// Windows: pid of the terminal-host ancestor (Windows Terminal), when identifiable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_host_pid: Option<u32>,
 }
 
 impl HostTerminalHint {
-    /// Capture the env-derived fields. The Windows-only window fields are filled in by
-    /// the caller (they need Win32 calls that live outside the protocol layer).
     pub fn capture_from_env() -> Self {
         Self::capture_with(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
     }
@@ -684,7 +592,6 @@ mod tests {
 
     #[test]
     fn legacy_status_without_position_fields_still_parses() {
-        // A v7 server predating elapsed_ms/duration_ms: the fields default to None.
         let line = r#"{"title":"Song","artist":"A","paused":false,"volume":50,"position":1,"total":2,"streaming":false}"#;
         let snap: StatusSnapshot = serde_json::from_str(line).unwrap();
         assert_eq!(snap.elapsed_ms, None);
@@ -837,8 +744,6 @@ mod tests {
         let line = r#"{"app_pid":7,"endpoint":"sock","token":"tok","created_unix":1}"#;
         let file: InstanceFile = serde_json::from_str(line).unwrap();
         assert_eq!(file.mode, InstanceMode::StandaloneTui);
-        // A descriptor predating the field comes from an old build: assume the frozen
-        // legacy version, never the current one (a session gate must not fire on it).
         assert_eq!(file.protocol_version, PROTOCOL_VERSION_V7);
         assert!(file.capabilities.is_empty());
     }

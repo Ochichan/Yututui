@@ -145,9 +145,7 @@ impl super::DaemonEngine {
         require_player_delivery(command, player.handle.send(player_command))
     }
 
-    /// Admit an ordered player transaction without exposing a prefix to mpv. This is required
-    /// for state changes whose rollback would otherwise put the queue and transport on different
-    /// tracks after a later command in the sequence is rejected.
+    /// Admit the batch atomically so a later rejection cannot leave queue and mpv on different tracks.
     pub(super) fn send_active_player_batch(
         &self,
         command: &'static str,
@@ -177,7 +175,6 @@ impl super::DaemonEngine {
         RemoteResponse::err(error.reason())
     }
 
-    /// Re-send the current audio filter chain (EQ + normalize) to the live player.
     pub(super) fn apply_audio_filter(&self) -> Result<(), EngineError> {
         let af = self.current_audio_filter();
         self.send_player_command_if_active("set_audio_filter", PlayerCmd::SetAudioFilter(af))

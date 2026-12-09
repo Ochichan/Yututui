@@ -1,8 +1,5 @@
-//! Atomic, no-replace publication for completed personal-data export files.
-//!
-//! Hard links are the preferred path because they leave the private temp name available until the
-//! final directory entry is synced. Filesystems without hard-link support fall back only to an OS
-//! primitive whose contract is an atomic same-directory move that fails if the destination exists.
+//! Atomic no-replace publication: hard-link first so temp survives until dir sync,
+//! falling back to OS atomic exclusive rename.
 
 use std::fs;
 use std::io;
@@ -10,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// The final name and temp name refer to the same file until cleanup removes the temp link.
     Linked,
-    /// The temp name was atomically moved and no longer exists.
     Moved,
 }
 
@@ -95,8 +90,6 @@ fn platform_move_fallback(
     _final_path: &Path,
     hard_link_error: io::Error,
 ) -> io::Result<Outcome> {
-    // Other platforms retain the fail-closed hard-link-only behavior until they have a reviewed
-    // atomic exclusive-rename primitive.
     Err(hard_link_error)
 }
 
@@ -154,10 +147,7 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     super::windows_private::move_no_replace(from, to)
 }
 
-/// Finish durability and temp-link cleanup after publication has already succeeded.
-///
-/// Errors here are observable warnings, not returned failures: the complete final path already
-/// exists, so returning `Err` would tell callers no export exists and invite duplicate retries.
+/// Post-publish sync/cleanup errors are warned, not returned, because the final file already exists.
 pub(super) fn finish(
     directory: &Path,
     temp: &Path,

@@ -1,5 +1,3 @@
-//! Shared semantic coalescing for player commands waiting outside the mpv actor lane.
-
 use std::collections::VecDeque;
 
 use super::{PlayerCmd, SeekPrecision};
@@ -12,8 +10,6 @@ pub(crate) struct StagedPlayerCommands {
     pub(crate) receipt: DeliveryReceipt,
 }
 
-/// Add one command while preserving the barriers and ordering used by the active player
-/// backlog. The caller chooses its own bound and public rejection vocabulary.
 pub(crate) fn push_pending_command(
     cmds: &mut VecDeque<PlayerCmd>,
     cmd: PlayerCmd,
@@ -112,16 +108,12 @@ pub(crate) fn push_pending_command(
             cmds.pop_back();
             Ok(true)
         }
-        // Each accepted Load owns a reducer commit (history, queue cursor, signals, remote
-        // acknowledgement). Replacing it with a later Load would revoke already-committed
-        // work and create a track that existed in state but was never visible to mpv.
+        // Never coalesce Load: each accepted Load matches an already-committed queue/history transition.
         PlayerCmd::Load(url) => push_new(cmds, PlayerCmd::Load(url), capacity, capacity_error),
         cmd => push_new(cmds, cmd, capacity, capacity_error),
     }
 }
 
-/// Stage a batch privately and publish only its final semantic form. Intermediate growth may
-/// exceed the bound when a later command cancels or coalesces it back under the limit.
 pub(crate) fn stage_pending_batch(
     current: &VecDeque<PlayerCmd>,
     batch: Vec<PlayerCmd>,

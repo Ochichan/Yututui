@@ -1,24 +1,11 @@
-//! Pure owner-lane scheduling for automatic personal-state synchronization.
-//!
-//! This module performs no I/O and owns no worker. The TUI and daemon each embed one scheduler
-//! beside their existing primary-owner sync coordinator, feed it monotonic time, and execute the
-//! generation-tagged attempts it returns. Keeping policy here gives both owners identical debounce,
-//! fallback, coalescing, and retry behavior without creating a second state writer.
-
 use std::time::{Duration, Instant};
 
-/// Wait for a quiet period after the latest local personal-state mutation.
 pub const LOCAL_MUTATION_DEBOUNCE: Duration = Duration::from_secs(30);
-/// Poll the encrypted vault even when no local mutation or reconnect was observed.
 pub const FALLBACK_INTERVAL: Duration = Duration::from_secs(15 * 60);
-/// First retry delay after an offline attempt, before bounded jitter.
 pub const BACKOFF_MIN: Duration = Duration::from_secs(2);
-/// Longest client-selected exponential retry delay, including jitter.
-///
-/// A server-provided `Retry-After` is an independent lower bound and may be longer.
+/// Client backoff cap; server Retry-After is an independent lower bound that may exceed it.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
-/// The automatic cause which won when one coalesced sync attempt started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutomaticSyncTrigger {
     Startup,
@@ -28,18 +15,13 @@ pub enum AutomaticSyncTrigger {
     NetworkReconnect,
 }
 
-/// Whether an attempt was automatic or explicitly requested by the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncAttemptKind {
     Automatic(AutomaticSyncTrigger),
     Manual,
 }
 
-/// An opaque generation token which must accompany a completion.
-///
-/// A token is intentionally created only by [`AutomaticSyncScheduler`]. Comparing the complete
-/// value prevents an old detached worker from settling a newer attempt after disable/re-enable,
-/// retry, or owner restart boundaries.
+/// Generation token preventing a stale worker from settling a newer sync attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncAttemptToken {
     generation: u64,
@@ -56,33 +38,22 @@ impl SyncAttemptToken {
     }
 }
 
-/// Scheduling-relevant terminal result of one owner-accepted sync attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncAttemptOutcome {
     Succeeded,
-    /// A transport failure which should retry automatically.
-    ///
-    /// `retry_after` is redacted protocol metadata, never an endpoint or response body. The
-    /// scheduler treats it as an independent lower bound; client-selected backoff remains capped.
     Offline {
         retry_after: Option<Duration>,
     },
-    /// A non-retryable failure. The 15-minute fallback remains armed while automatic sync is on,
-    /// allowing corrected credentials or local state to recover without a process restart.
+    /// Non-retryable failure; the 15-minute fallback stays armed for recovery after config fixes.
     Failed,
 }
 
-/// Result of settling one generation-tagged attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncFinish {
     Stale,
-    Accepted {
-        /// A coalesced cause which was already due when the accepted attempt finished.
-        next: Option<SyncAttemptToken>,
-    },
+    Accepted { next: Option<SyncAttemptToken> },
 }
 
-/// An explicit request cannot start while either owner mode already has a network attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncStartError {
     AlreadyInFlight,
@@ -96,10 +67,6 @@ impl std::fmt::Display for SyncStartError {
 
 impl std::error::Error for SyncStartError {}
 
-/// Stable, injectable jitter for retry scheduling.
-///
-/// Runtime owners may derive the seed from device-local identity. Tests use either [`Self::none`]
-/// for the exact exponential ladder or a fixed seed to prove stable bounded jitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackoffJitter {
     seed: u64,
@@ -121,7 +88,6 @@ impl BackoffJitter {
         }
     }
 
-    /// Derive a non-secret, stable spread from device-local identity.
     pub fn stable_for(device_id: &str) -> Self {
         let seed = device_id
             .as_bytes()
@@ -148,7 +114,6 @@ impl BackoffJitter {
     }
 }
 
-/// Shared automatic-sync policy state. It must live on the primary owner's lane.
 #[derive(Debug)]
 pub struct AutomaticSyncScheduler {
     enabled: bool,
@@ -189,7 +154,6 @@ impl AutomaticSyncScheduler {
         self.in_flight
     }
 
-    /// Whether the owner should listen for a positive local connectivity transition.
     pub fn waiting_for_connectivity(&self) -> bool {
         self.enabled
             && self.in_flight.is_none()
@@ -197,17 +161,12 @@ impl AutomaticSyncScheduler {
             && self.immediate != Some(AutomaticSyncTrigger::NetworkReconnect)
     }
 
-    /// Configure retry spread before this owner enables or starts synchronization.
     pub fn configure_jitter(&mut self, jitter: BackoffJitter) {
         if !self.enabled && self.in_flight.is_none() {
             self.jitter = jitter;
         }
     }
 
-    /// Enable automatic sync and start the startup attempt immediately when the owner is idle.
-    ///
-    /// Enabling while a manual or previous automatic attempt is running coalesces Startup behind
-    /// that attempt instead of creating a second worker.
     pub fn enable(&mut self, now: Instant) -> Option<SyncAttemptToken> {
         if !self.enabled {
             self.enabled = true;
@@ -216,8 +175,7 @@ impl AutomaticSyncScheduler {
         self.poll(now)
     }
 
-    /// Disable future automatic work without cancelling a worker which may already have written
-    /// immutable remote objects. Its exact token may still settle safely; no follow-up is armed.
+    /// Stops future automatic work without cancelling an in-flight worker that may have written objects.
     pub fn disable(&mut self) {
         self.enabled = false;
         self.clear_automatic_work();
@@ -225,7 +183,6 @@ impl AutomaticSyncScheduler {
         self.offline_latched = false;
     }
 
-    /// Record one newly durable local personal-state mutation.
     pub fn local_mutation(&mut self, now: Instant) -> Option<SyncAttemptToken> {
         if !self.enabled {
             return None;
@@ -234,11 +191,7 @@ impl AutomaticSyncScheduler {
         self.poll(now)
     }
 
-    /// Positive connectivity evidence bypasses a pending transport backoff.
-    ///
-    /// Owners call this only after this scheduler latched an offline WebDAV result. Arbitrary
-    /// successful UI events therefore cannot produce extra network traffic. A server-provided
-    /// retry lower bound remains authoritative even after connectivity returns.
+    /// Bypasses client backoff after an offline result while still respecting server Retry-After.
     pub fn network_reconnected(&mut self, now: Instant) -> Option<SyncAttemptToken> {
         if !self.enabled || !self.offline_latched {
             return None;
@@ -255,10 +208,6 @@ impl AutomaticSyncScheduler {
         self.poll(now)
     }
 
-    /// Start an explicit sync through the same single-flight gate.
-    ///
-    /// A manual pass consumes every cause observed before it starts because its owner snapshot
-    /// covers that state. Causes received after it starts remain pending for a follow-up.
     pub fn begin_manual(&mut self, _now: Instant) -> Result<SyncAttemptToken, SyncStartError> {
         if self.in_flight.is_some() {
             return Err(SyncStartError::AlreadyInFlight);
@@ -266,7 +215,6 @@ impl AutomaticSyncScheduler {
         Ok(self.start(SyncAttemptKind::Manual))
     }
 
-    /// Start automatic work whose deadline has arrived, if the owner lane is idle.
     pub fn poll(&mut self, now: Instant) -> Option<SyncAttemptToken> {
         if !self.enabled || self.in_flight.is_some() {
             return None;
@@ -296,10 +244,6 @@ impl AutomaticSyncScheduler {
         Some(self.start(SyncAttemptKind::Automatic(trigger)))
     }
 
-    /// Earliest timer the owner needs to park in its event loop.
-    ///
-    /// There is no timer while a worker is active: causes continue to coalesce, and its completion
-    /// immediately evaluates anything which became due in the meantime.
     pub fn next_deadline(&self) -> Option<Instant> {
         if !self.enabled || self.in_flight.is_some() {
             return None;
@@ -321,7 +265,6 @@ impl AutomaticSyncScheduler {
         }
     }
 
-    /// Settle one exact worker generation and return an already-due coalesced follow-up.
     pub fn finish(
         &mut self,
         token: SyncAttemptToken,
@@ -348,8 +291,7 @@ impl AutomaticSyncScheduler {
                 self.arm_fallback(now);
             }
             SyncAttemptOutcome::Offline { retry_after } => {
-                // A connectivity edge observed before this newer failed request is stale. Keeping
-                // it would immediately bypass the backoff which this failure is about to arm.
+                // Drop any reconnect edge predating this failure so it cannot immediately bypass the new backoff.
                 self.clear_reconnect_signal();
                 self.offline_latched = true;
                 self.arm_fallback(now);

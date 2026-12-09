@@ -1,6 +1,3 @@
-//! The empty Player: what to do when nothing is loaded and no canvas, lyrics, or art fills
-//! the space above the player bar.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -12,8 +9,6 @@ use crate::app::{App, MouseTarget};
 use crate::t;
 use crate::theme::ThemeRole as R;
 
-/// The empty Player: a heading and one row per way in (search, library, DJ Gem), each naming
-/// its current key and clickable. Drawn only when it fits whole.
 pub(super) fn render_idle_card(frame: &mut Frame, app: &App, area: Rect) {
     use crate::keymap::{Action, KeyContext};
     let retro = app.retro_mode();
@@ -39,7 +34,6 @@ pub(super) fn render_idle_card(frame: &mut Frame, app: &App, area: Rect) {
         (action, key, label)
     })
     .collect();
-    // The docked bar's title already says nothing is playing; this names what to do.
     let heading = t!("♪  Start listening", "♪  음악 듣기 시작", "♪  聴きはじめる");
     let key_width = rows
         .iter()
@@ -52,7 +46,6 @@ pub(super) fn render_idle_card(frame: &mut Frame, app: &App, area: Rect) {
         .chain(std::iter::once(UnicodeWidthStr::width(heading)))
         .max()
         .unwrap_or(0) as u16;
-    // Heading, a blank row, then one row per action.
     let height = rows.len() as u16 + 2;
     if area.width < width + 2 || area.height < height {
         return;

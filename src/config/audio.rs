@@ -1,15 +1,11 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Defaults shipped before cache-default migrations were revisioned.
 pub const MPV_CACHE_FORWARD_LEGACY_DEFAULT: &str = "32MiB";
 pub const MPV_CACHE_BACK_LEGACY_DEFAULT: &str = "8MiB";
-/// Keep the migration policy dormant until every native OS selects the same smaller cache pair.
-/// Revision zero is never persisted, so today's 32/8 users remain eligible for that future move.
+/// Dormant at 0 (never persisted) until all OSes adopt a smaller shared cache pair.
 pub const MPV_CACHE_DEFAULTS_REVISION: u64 = 0;
 
-// Keep the runtime defaults at the legacy pair until the cross-platform benchmark selects a
-// smaller common winner. Migration code below deliberately treats these as independent constants
-// so changing only this pair later activates the already-tested exact-pair migration.
+// Kept separate from legacy constants so bumping these activates the exact-pair migration.
 pub const MPV_CACHE_FORWARD_DEFAULT: &str = "32MiB";
 pub const MPV_CACHE_BACK_DEFAULT: &str = "8MiB";
 
@@ -58,10 +54,6 @@ impl<'de> Deserialize<'de> for AudioBackend {
     }
 }
 
-/// User-requested policy for managed long-form seek optimization.
-///
-/// `Off` remains the release default. `Auto` is intentionally available only as an explicit,
-/// experimental opt-in until the cross-platform rollout gate is complete.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LongFormSeekOptimization {
@@ -82,9 +74,7 @@ impl LongFormSeekOptimization {
         }
     }
 
-    /// Strict parser for public mutation boundaries. Persisted config recovery deliberately uses
-    /// the repository's lenient leaf recovery instead, so an unknown future value becomes `Off`
-    /// without discarding sibling mpv settings.
+    /// Strict parser for mutation boundaries; persisted config load uses lenient fallback to `Off`.
     pub fn from_id(value: &str) -> Option<Self> {
         match value {
             "auto" => Some(Self::Auto),
@@ -137,31 +127,23 @@ impl AudioConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MpvAudioConfig {
-    /// Private persisted migration marker. Missing in pre-revision configs means revision 0.
     #[serde(
         rename = "_cache_defaults_revision",
         default = "unrevisioned_cache_defaults",
         skip_serializing_if = "is_zero"
     )]
     pub(crate) cache_defaults_revision: u64,
-    /// mpv audio output driver (`--ao`). `None`, blank, and `auto` leave mpv on its default.
+    /// mpv `--ao`; `None`, blank, or `auto` uses mpv default.
     pub output: Option<String>,
-    /// mpv audio device (`--audio-device`). `None`, blank, and `auto` leave mpv on its default.
+    /// mpv `--audio-device`; `None`, blank, or `auto` uses mpv default.
     pub device: Option<String>,
-    /// Private origin marker for device IDs selected from mpv's detected-device picker.
-    /// Missing in older configs means the ID was entered manually and must not be subject to
-    /// automatic missing-device fallback policy.
+    /// True only for picker-selected IDs; missing/false disables automatic missing-device fallback.
     #[serde(rename = "_device_detected", default, skip_serializing_if = "is_false")]
     pub(crate) device_detected: bool,
-    /// Forward demuxer cache size (`--demuxer-max-bytes`). Takes effect on the next player launch.
     pub cache_forward: String,
-    /// Backward demuxer cache size (`--demuxer-max-back-bytes`). Takes effect on the next player launch.
     pub cache_back: String,
-    /// Requested long-form seek policy. Runtime effective state is reported separately.
     pub long_form_seek_optimization: LongFormSeekOptimization,
-    /// Config-file escape hatch appended after structured audio args.
-    /// Edit `audio.mpv.extra_args` in the config file; there is no settings UI for this yet.
-    /// Takes effect on the next player launch (same as output/device/cache).
+    /// Appended after structured mpv audio flags; takes effect on next player launch.
     pub extra_args: Vec<String>,
 }
 
@@ -181,24 +163,19 @@ impl Default for MpvAudioConfig {
 }
 
 impl MpvAudioConfig {
-    /// Save a device ID selected from mpv's detected-device list. Device routing owns the output
-    /// choice, so a stale explicit `--ao` must be cleared rather than emitted alongside it.
+    /// Clears explicit `--ao` because a detected device ID owns output routing.
     pub(crate) fn set_detected_device(&mut self, device: String) {
         self.set_picker_device(Some(device), true);
     }
 
-    /// Save a device ID entered through the picker's advanced manual fallback.
     pub(crate) fn set_manual_device(&mut self, device: Option<String>) {
         self.set_picker_device(device, false);
     }
 
-    /// Restore mpv's automatic system-default routing.
     pub(crate) fn set_system_default_device(&mut self) {
         self.set_picker_device(None, false);
     }
 
-    /// Whether the configured ID came from the detected-device picker. Treat malformed external
-    /// edits (`_device_detected=true` without a concrete ID) as manual/default defensively.
     pub(crate) fn device_is_detected(&self) -> bool {
         self.device_detected && normalize_optional(&self.device).is_some()
     }
@@ -219,8 +196,7 @@ impl MpvAudioConfig {
         self.mark_cache_defaults_current();
     }
 
-    /// Mark an explicit user edit or reset as belonging to the current defaults policy. Never
-    /// lower a marker written by a future version of the application.
+    /// Never lowers a revision marker written by a newer app version.
     pub(crate) fn mark_cache_defaults_current(&mut self) {
         self.mark_cache_defaults_revision(MPV_CACHE_DEFAULTS_REVISION);
     }
@@ -231,9 +207,7 @@ impl MpvAudioConfig {
         }
     }
 
-    /// Defensive typed fallback after raw migration and lenient schema recovery. Raw migration is
-    /// preferred because it preserves unknown JSON fields; keeping the exact-pair rule here makes
-    /// the in-memory result safe even when an unfamiliar raw marker shape cannot be patched.
+    /// Typed fallback when raw JSON migration could not interpret an unfamiliar marker shape.
     pub(super) fn migrate_cache_defaults(&mut self) -> bool {
         self.migrate_cache_defaults_to(
             MPV_CACHE_FORWARD_DEFAULT,
@@ -281,8 +255,7 @@ impl MpvAudioConfig {
     }
 }
 
-/// Patch an existing raw `Config` JSON value without round-tripping it through the typed schema.
-/// This retains unknown keys and custom cache values while adding the private revision marker.
+/// Patches raw JSON in place to preserve unknown keys and custom cache values.
 pub(super) fn migrate_cache_defaults_json(value: &mut serde_json::Value) -> bool {
     migrate_cache_defaults_json_to(
         value,
@@ -316,8 +289,7 @@ fn migrate_cache_defaults_json_to(
         None => 0,
         Some(value) => match value.as_u64() {
             Some(revision) => revision,
-            // An unknown marker shape may belong to a newer schema. Preserve it instead of
-            // guessing and potentially rewriting intentional user values.
+            // Preserve unrecognized marker shapes from newer schemas without rewriting values.
             None => return false,
         },
     };

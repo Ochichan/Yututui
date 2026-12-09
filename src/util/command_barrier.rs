@@ -1,5 +1,3 @@
-//! Correlated acknowledgement barrier for commands which close an owned resource.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -25,8 +23,7 @@ enum BarrierState {
     Failed(String),
 }
 
-/// The actor-side half. Every clone is counted by `Arc`; dropping the last signal while the
-/// barrier is pending deterministically fails the waiter, covering queue clears and cancellation.
+/// Dropping the last clone while pending fails the waiter (covers queue clears and cancellation).
 #[derive(Debug)]
 pub(crate) struct CommandBarrierSignal {
     inner: Arc<BarrierInner>,

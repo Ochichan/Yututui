@@ -1,5 +1,3 @@
-//! Explicit linked-playlist recovery and destructive confirmation state.
-
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{

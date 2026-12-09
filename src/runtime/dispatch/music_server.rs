@@ -1,5 +1,3 @@
-//! Runtime dispatch for music-server setup and lifecycle commands.
-
 use super::super::*;
 use super::{
     music_server_failure, music_server_summary, prepare_music_server_setup,
@@ -69,9 +67,7 @@ impl RuntimeHandles {
                         .await
                         .map_err(|_| crate::open_subsonic::ServiceError::ActorUnavailable)
                         .and_then(std::convert::identity);
-                        // commit_setup revokes the previous credential owner before its
-                        // transaction begins. Reload on both success and failure so an
-                        // ambiguous post-marker error cannot leave a stale local route.
+                        // `commit_setup` revokes the old credential owner first; always reload so errors cannot leave a stale route.
                         let runtime_result = reload_music_server_runtime(Some(bridge_sink)).await;
                         let mut result = committed
                             .map(music_server_summary)
@@ -79,8 +75,6 @@ impl RuntimeHandles {
                         if runtime_result.is_err()
                             && let Ok(summary) = result.as_mut()
                         {
-                            // The durable commit already succeeded. Keep the configured
-                            // identity visible and offer retry.
                             summary.health = crate::app::MusicServerHealth::NeedsAttention;
                         }
                         emitter
@@ -100,9 +94,7 @@ impl RuntimeHandles {
             }
             crate::app::MusicServerCommand::DisableHistory { generation } => {
                 self.begin_open_subsonic_reload(generation);
-                // The old actor may retain a dedicated native-history password. Drop it
-                // before the owner-only store removes that secret, then reload only from
-                // the committed snapshot.
+                // Drop old actor before removing its native-history secret, then reload from committed state.
                 self.retire_open_subsonic_runtime();
                 let bridge_sink = open_subsonic_bridge_sink(emitter.clone());
                 self.background_tasks.spawn_cancellable(
@@ -148,9 +140,7 @@ impl RuntimeHandles {
             }
             crate::app::MusicServerCommand::Remove { generation } => {
                 self.begin_open_subsonic_reload(generation);
-                // Removal is explicit and destructive. Stop credentialed routes before
-                // deleting their owner-only store; refresh/setup probes retain the active
-                // runtime until a replacement is fully ready.
+                // Retire credentialed routes before deleting their owner-only store.
                 self.retire_open_subsonic_runtime();
                 let bridge_sink = open_subsonic_bridge_sink(emitter.clone());
                 self.background_tasks
@@ -163,9 +153,7 @@ impl RuntimeHandles {
                         .await
                         .map_err(|_| crate::open_subsonic::ServiceError::ActorUnavailable)
                         .and_then(std::convert::identity);
-                        // A failed removal must not strand the process without the actor
-                        // it retired above. Reloading the coherent current snapshot also
-                        // resolves an ambiguous post-commit storage error safely.
+                        // Reload after a failed removal so the retired actor is restored or an ambiguous commit resolves cleanly.
                         let runtime_result = reload_music_server_runtime(Some(bridge_sink)).await;
                         let reload_state = match &runtime_result {
                             Ok(runtime) => Ok(runtime.is_some()),

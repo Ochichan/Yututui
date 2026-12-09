@@ -302,8 +302,7 @@ fn reference_state(events: &[GeneratedEvent]) -> ModelState {
         .max_by(|(left_line, left), (right_line, right)| {
             left.order
                 .cmp(&right.order)
-                // The protocol keeps the first record when an impossible conflicting duplicate
-                // order is encountered, so an earlier physical line wins an exact tie.
+                // Earlier physical line wins an exact duplicate-order tie.
                 .then_with(|| right_line.cmp(left_line))
         })
         .map(|(_, candidate)| candidate)
@@ -474,8 +473,6 @@ fn generated_journal_traces_match_the_reference_model_and_compact_safely() {
             assert_verification_matches(&parsed, &expected, probe, seed);
         }
 
-        // Journal replacement always appends an ordered record after compaction. Prove that
-        // compacting an arbitrary valid/corrupt prefix cannot change that append's meaning.
         let append = if seed % 3 == 0 {
             GeneratedEvent::Commit(journal_order_in_epoch(6, u128::from(seed % 41), 0xe1))
         } else {
@@ -973,8 +970,6 @@ fn journal_publish_fault_matrix_preserves_all_recoverable_frontiers() {
                         "wrong visible frontier for {initial:?} -> {incoming:?} at {fault:?}"
                     );
 
-                    // A failed atomic replacement has two possible durable outcomes. Every
-                    // sidecar referenced by either one must remain until a confirmed retry.
                     assert_referenced_sidecar_available(&path, &before);
                     assert_referenced_sidecar_available(&path, &observed);
                     assert_replayable(&path, &observed);

@@ -21,9 +21,7 @@ use super::{enable_kitty_keyboard_with_state, restore_terminal_state_with, run_b
 use crate::terminal_keyboard::{KeyboardInputMode, KeyboardInputPlan};
 use crate::zoom::{ZoomBackend, ZoomHandle, ZoomMode};
 
-// Asserts the Kitty push/pop bytes directly. On Windows the console, not the writer, decides
-// between ANSI bytes and the winapi fallback, and the legacy console reports the pop as
-// Unsupported, so those byte assertions only describe Unix behavior.
+// Unix-only: Windows console routes ANSI vs winapi internally and legacy consoles reject Kitty pop.
 #[cfg(unix)]
 #[test]
 fn failed_keyboard_enable_flush_keeps_the_marker_for_restore() {
@@ -168,12 +166,7 @@ fn restore_reports_output_failure_but_still_attempts_raw_mode_and_later_controls
 #[cfg(unix)]
 #[test]
 fn raw_mode_restore_cannot_hold_the_caller_past_its_wall_clock_budget() {
-    // The contract is that the caller returns without waiting for the worker, so the two
-    // durations only need to be far enough apart to tell those cases apart. They used to be
-    // 200 ms and a 150 ms assertion, which left 50 ms for thread spawn plus a channel wait to
-    // land in — under load on a shared CI runner that slipped and failed the test. Keep the
-    // budget small and move the worker far away instead: passing still proves the caller did
-    // not wait for it, with room for a scheduler that is not paying attention.
+    // Keep WORKER well above CALLER_LIMIT so scheduler jitter cannot mask non-blocking return.
     const WORKER: std::time::Duration = std::time::Duration::from_secs(4);
     const CALLER_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -238,9 +231,7 @@ fn native_and_legacy_plans_do_not_run_unnecessary_protocol_operations() {
 
 #[test]
 fn keyboard_protocol_cleanup_emits_the_matching_inverse_once() {
-    // The legacy Windows console has no progressive-enhancement support, so popping the Kitty
-    // flags is reported as Unsupported there. The cleanup contract under test is the state
-    // transition and the WIN32 inverse below, both of which still have to hold.
+    // Legacy Windows consoles report Unsupported when popping Kitty flags; state and WIN32 inverse still apply.
     fn expect_cleanup(result: io::Result<()>) {
         match result {
             Ok(()) => {}
@@ -257,8 +248,7 @@ fn keyboard_protocol_cleanup_emits_the_matching_inverse_once() {
         kitty.load(std::sync::atomic::Ordering::Relaxed),
         ACTIVE_KEYBOARD_NONE
     );
-    // On Windows the console — not the writer — decides between ANSI bytes and the winapi
-    // fallback (`Command::is_ansi_code_supported`), so a headless runner captures nothing.
+    // Windows console selects ANSI vs winapi internally, so headless capture buffers see no bytes.
     #[cfg(not(windows))]
     assert_eq!(kitty_output, b"\x1b[<1u");
     #[cfg(windows)]
@@ -283,8 +273,6 @@ fn win32_input_mode_uses_dec_private_mode_9001() {
     assert_eq!(output, b"\x1b[?9001h\x1b[?9001l");
 }
 
-/// Shared byte sink: the terminal backend and synchronized-update writer use clones so tests
-/// observe their real interleaving in one stream.
 #[derive(Clone, Default)]
 struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
 

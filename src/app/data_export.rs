@@ -1,9 +1,3 @@
-//! Owner-lane orchestration for the portable personal-data exporter.
-//!
-//! The reducer captures owned source state and marks the export busy; the runtime projects and
-//! writes it on a blocking worker. This keeps draft settings current without letting projection or
-//! file IO stall input/rendering, and keeps one shared busy guard for TUI and remote requests.
-
 use super::*;
 #[cfg(test)]
 use crate::data_export::live::{NESTED_TEXT_ITEMS_LIMIT, PLAYLIST_TRACK_LIMIT};
@@ -14,9 +8,7 @@ fn personal_export_download_directory() -> Result<PathBuf, crate::data_export::E
     crate::data_export::default_export_directory()
 }
 
-// Settings interaction tests must not depend on a desktop Downloads directory being configured
-// on the host (headless Linux runners intentionally have none). The public resolver itself keeps
-// its platform-specific coverage in `data_export` tests.
+// Avoid depending on a host Downloads directory on headless test runners.
 #[cfg(test)]
 fn personal_export_download_directory() -> Result<PathBuf, crate::data_export::ExportError> {
     Ok(std::env::temp_dir())
@@ -27,8 +19,6 @@ impl App {
         PersonalDataExportStatus::from_busy(self.personal_export.in_progress)
     }
 
-    /// Build the config view the user can currently see, including an open Settings draft and
-    /// live playback values that may not have reached the debounced config store yet.
     fn personal_export_config(&self) -> Config {
         let mut config = self.config.clone();
 
@@ -37,8 +27,7 @@ impl App {
             config.keybindings = settings.keymap.to_overrides();
             config.mouse_bindings = settings.mousemap.to_overrides();
 
-            // In dedicated Radio mode the visible draft edits the radio-only theme slot. Preserve
-            // the normal theme exactly as close_settings does instead of exporting it as radio.
+            // Dedicated Radio drafts edit radio_theme; preserve the normal theme slot.
             if self.radio_dedicated_mode {
                 config.radio_theme = Some(settings.draft.theme.normalized());
                 config.theme = self
@@ -57,8 +46,7 @@ impl App {
                 config.theme = settings.draft.theme.normalized();
             }
         } else {
-            // These controls are mutable during playback and persist asynchronously. Export the
-            // owner state, not a possibly stale on-disk/config snapshot.
+            // Playback controls persist asynchronously; export live owner state.
             config.speed = Some(self.playback.speed);
             config.seek_seconds = Some(self.audio.seek_seconds);
             config.eq_preset = self.audio.preset;
@@ -147,8 +135,6 @@ impl App {
         Vec::new()
     }
 
-    /// Settings-button entrypoint: resolve the platform Downloads directory without a cwd
-    /// fallback. Resolution failure is surfaced in place and no worker is started.
     pub(in crate::app) fn start_personal_export_to_downloads(&mut self) -> Vec<Cmd> {
         match personal_export_download_directory() {
             Ok(directory) => self.start_personal_export(
@@ -174,8 +160,6 @@ impl App {
         }
     }
 
-    /// Start one export from either surface. Remote replies remain open until the runtime worker
-    /// publishes the final file; duplicate remote requests receive a stable busy rejection.
     pub(in crate::app) fn start_personal_export(
         &mut self,
         directory: PathBuf,
@@ -196,8 +180,6 @@ impl App {
             return self.reject_oversized_personal_export(error, reply);
         }
 
-        // Publish busy before capturing potentially large stores. The capture is clone-only;
-        // allowlist projection and serialization happen in the blocking runtime worker.
         self.personal_export.in_progress = true;
         if let Some(settings) = self.settings.as_mut() {
             settings.personal_data_export = PersonalDataExportStatus::Exporting;
@@ -222,9 +204,6 @@ impl App {
         ))]
     }
 
-    /// Fold the worker result back into both the compact Settings row and the detailed status
-    /// line. The success notice calls out that history is private even though credentials/media
-    /// were deliberately omitted.
     pub(in crate::app) fn finish_personal_export(
         &mut self,
         result: Result<PathBuf, String>,

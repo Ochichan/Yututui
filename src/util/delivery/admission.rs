@@ -1,10 +1,7 @@
-//! Producer-side shutdown linearization for shared owner ingress.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Generation-scoped cancellation for callback producers which retain one exact terminal event.
-/// This retires a live platform generation without closing the application-wide owner ingress.
+/// Retires one callback producer generation without closing the shared owner ingress.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CallbackCancellation {
     cancelled: Arc<AtomicBool>,

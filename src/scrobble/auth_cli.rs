@@ -1,7 +1,3 @@
-//! `ytt auth lastfm` — the one-shot terminal connection flow, for daemon/headless
-//! setups where the Settings screen isn't around. Mirrors the TUI flow: request a
-//! token, open the approval page, poll `auth.getSession`, persist the session key.
-
 use std::time::{Duration, Instant};
 
 use super::lastfm::{LastfmClient, SessionPoll};
@@ -27,8 +23,6 @@ pub fn run_lastfm() -> i32 {
     rt.block_on(connect_lastfm())
 }
 
-/// `ytt auth listenbrainz <token>` — validate the token against the configured (or
-/// default) instance, then persist it.
 pub fn run_listenbrainz(token: Option<&str>) -> i32 {
     let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) else {
         eprintln!("ytt auth listenbrainz: missing token.");
@@ -139,7 +133,6 @@ async fn connect_lastfm() -> i32 {
                 );
                 return EXIT_OK;
             }
-            // Transient trouble mid-poll: keep waiting out the budget.
             Err(ScrobbleError::Network(_) | ScrobbleError::RateLimited(_)) => {}
             Err(e) => {
                 eprintln!("ytt auth lastfm: {e}");

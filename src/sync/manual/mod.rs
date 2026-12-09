@@ -1,9 +1,3 @@
-//! Transport-agnostic, user-triggered encrypted vault synchronization.
-//!
-//! This layer owns the immutable object protocol and merge/retry rules. Network policy and
-//! WebDAV request construction live in the adapter; automatic scheduling is intentionally a
-//! later layer.
-
 mod budget;
 mod engine;
 mod maintenance;

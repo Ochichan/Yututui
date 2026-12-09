@@ -1,5 +1,3 @@
-//! Linked server-playlist projection on the interactive owner's durability lane.
-
 use super::RuntimeHandles;
 use crate::app::App;
 

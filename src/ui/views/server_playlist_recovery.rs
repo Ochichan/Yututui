@@ -1,5 +1,3 @@
-//! Linked server-playlist recovery and destructive confirmation modal.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;

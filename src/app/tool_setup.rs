@@ -33,8 +33,7 @@ impl ToolSetupPrompt {
 }
 
 impl App {
-    /// Runtime bootstrapping enables host tool probes after selection is initialized. Keeping
-    /// construction pure makes reducer/render tests independent of the developer machine's PATH.
+    /// Kept off during construction so unit tests stay independent of host PATH.
     pub fn enable_runtime_tool_checks(&mut self) {
         self.runtime_tool_checks = true;
     }
@@ -97,9 +96,7 @@ impl App {
             }
             MouseTarget::ToolSetupRetry => {
                 let mut missing = Self::tool_setup_missing(prompt.context);
-                // Tool selection is intentionally cached, but a package installed after this
-                // card opened can now be executed by its bare PATH name. Only relax a stale
-                // selection error when yt-dlp genuinely appeared since the prompt was created.
+                // Relax cached tool error only when yt-dlp appeared on PATH after this card opened.
                 if !prompt.ytdlp_was_on_path && crate::deps::on_path("yt-dlp") {
                     missing.retain(|tool| *tool != "yt-dlp");
                 }

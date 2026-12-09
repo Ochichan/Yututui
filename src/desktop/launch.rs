@@ -1,5 +1,3 @@
-//! Terminal-launch planning for the desktop companion.
-
 use std::ffi::OsStr;
 use std::fmt;
 #[cfg(unix)]
@@ -82,8 +80,6 @@ pub fn resolve_ytt_path() -> PathBuf {
     resolve_ytt_path_from(
         std::env::current_exe().ok().as_deref(),
         std::env::var_os("PATH").as_deref(),
-        // Windows sets USERPROFILE, not HOME; accept either so the per-user
-        // candidate dirs below stay reachable everywhere.
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .as_deref(),
@@ -141,8 +137,7 @@ fn platform_ytt_candidates(home_env: Option<&OsStr>) -> impl Iterator<Item = Pat
     if let Some(home) = home_env {
         let home = PathBuf::from(home);
         candidates.push(home.join(".cargo").join("bin").join(ytt_binary_name()));
-        // Scoop's default shim directory — a startup-launched tray can see a PATH
-        // that predates the shell profile, so probe it directly too.
+        // Probe Scoop shims directly; startup-launched trays may inherit a pre-profile PATH.
         candidates.push(home.join("scoop").join("shims").join(ytt_binary_name()));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -218,8 +213,7 @@ pub fn open_tui_with_path(ytt_path: &Path) -> Result<LaunchPlan, LaunchError> {
             .stderr(Stdio::null());
         match cmd.spawn() {
             Ok(mut child) => {
-                // Reap the launcher when it exits — a dropped Child sits as a zombie
-                // for the whole life of the long-running tray process on Unix.
+                // Reap the launcher child on Unix so dropped handles do not accumulate zombies.
                 let _ = thread::Builder::new()
                     .name("yututray-reap".to_string())
                     .spawn(move || {
@@ -329,10 +323,8 @@ fn windows_candidate_plans(ytt_path: &Path) -> Vec<LaunchPlan> {
                 command,
             ],
         ),
-        // The bare path, not a pre-quoted one: std::process already quotes an arg
-        // containing spaces once, so pre-quoting handed cmd.exe `"\"…\""` — a command
-        // it can never resolve. With a single level of quotes, cmd's two-quote rule
-        // runs the path as-is.
+        // Pass bare path: std::process quotes space-containing args once, and pre-quoting
+        // gives cmd.exe nested quotes it cannot resolve.
         LaunchPlan::new("cmd.exe", vec!["/D".to_string(), "/K".to_string(), path]),
     ]
 }

@@ -1,18 +1,9 @@
-//! Playlists-tab reducer methods: the root list of local playlists, the opened-playlist
-//! drill-down, the create-playlist popup, and the delete-playlist confirmation.
-//!
-//! The tab has two levels sharing the Library cursor/scroll state: the *root* lists the
-//! playlists themselves (`open_playlist == None`); opening one drills down into its songs,
-//! which then flow through the ordinary Library row paths (play / enqueue / favorite /
-//! download / remove). Every mutation persists immediately via [`Cmd::Persist`] —
-//! the transfer engine writes `playlists.json` directly and the app reloads it on job
-//! completion, so unsaved in-memory edits would be silently dropped.
+//! Every playlist mutation persists immediately; transfer jobs overwrite playlists.json and trigger reload.
 
 use super::*;
 use crate::playlists::Playlist;
 
 impl App {
-    /// The tab actually shown, honoring the radio-mode fallback (mirrors `library_rows`).
     pub fn effective_library_tab(&self) -> LibraryTab {
         if self.library_tab_available(self.library_ui.tab) {
             self.library_ui.tab
@@ -21,14 +12,11 @@ impl App {
         }
     }
 
-    /// Whether the Playlists tab's *root* level (the list of playlists) is showing.
     pub fn playlists_root(&self) -> bool {
         self.effective_library_tab() == LibraryTab::Playlists
             && self.library_ui.open_playlist.is_none()
     }
 
-    /// Root-level rows: playlists narrowed by the in-library filter (name match, mirroring
-    /// `apply_library_filter`'s case-insensitive substring semantics).
     pub fn filtered_playlists(&self) -> Vec<&Playlist> {
         let needle = self.library_ui.filter_query.trim().to_lowercase();
         self.playlists
@@ -38,15 +26,12 @@ impl App {
             .collect()
     }
 
-    /// The playlist under the root-level cursor, if any.
     pub(in crate::app) fn selected_root_playlist(&self) -> Option<&Playlist> {
         self.filtered_playlists()
             .get(self.library_ui.selected)
             .copied()
     }
 
-    /// Enter the drill-down for the playlist under the cursor: its songs become the
-    /// Library rows. Clears the filter (like a tab switch) and resets cursor/scroll.
     pub(in crate::app) fn open_selected_playlist(&mut self) -> Vec<Cmd> {
         let Some((id, songs)) = self
             .selected_root_playlist()
@@ -60,8 +45,6 @@ impl App {
         self.request_romanization_for_songs(&songs)
     }
 
-    /// Leave the drill-down back to the playlist list, restoring the cursor to the row of
-    /// the playlist that was just closed.
     pub(in crate::app) fn close_open_playlist(&mut self) {
         let Some(id) = self.library_ui.open_playlist.take() else {
             return;
@@ -74,8 +57,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Play the playlist under the root cursor as a fresh queue (mirrors
-    /// `AiMsg::PlayPlaylist`).
     pub(in crate::app) fn play_selected_playlist(&mut self) -> Vec<Cmd> {
         let Some(songs) = self.selected_root_playlist().map(|p| p.songs.clone()) else {
             return Vec::new();
@@ -103,7 +84,6 @@ impl App {
         )
     }
 
-    /// Append the playlist under the root cursor to the queue without interrupting playback.
     pub(in crate::app) fn enqueue_selected_playlist(&mut self) -> Vec<Cmd> {
         let Some(songs) = self.selected_root_playlist().map(|p| p.songs.clone()) else {
             return Vec::new();
@@ -122,7 +102,6 @@ impl App {
         self.enqueue_many(songs)
     }
 
-    /// Ask before deleting the playlist at root row `row` (removes the whole list at once).
     pub(in crate::app) fn request_playlist_delete(&mut self, row: usize) {
         let id = self.filtered_playlists().get(row).map(|p| p.id.clone());
         if let Some(id) = id {
@@ -131,8 +110,6 @@ impl App {
         }
     }
 
-    /// Carry out a confirmed playlist deletion. Tolerates the playlist having vanished
-    /// under the modal (e.g. a finished import job reloaded the store).
     pub(in crate::app) fn confirm_playlist_delete_apply(&mut self) -> Vec<Cmd> {
         let Some(key) = self.library_ui.confirm_playlist_delete.take() else {
             return Vec::new();
@@ -158,15 +135,12 @@ impl App {
         vec![Cmd::Persist(PersistCmd::Playlists)]
     }
 
-    /// Open the create-playlist popup with an empty name buffer.
     pub(in crate::app) fn open_playlist_create(&mut self) {
         self.library_ui.create_input = Some(String::new());
         self.library_ui.create_cursor = TextCursor::default();
         self.dirty = true;
     }
 
-    /// Keystrokes while the create-playlist popup is open: type/Backspace edit the name,
-    /// Enter creates, Esc cancels. Mirrors the library filter's plain-char gate.
     pub(in crate::app) fn on_key_playlist_create(&mut self, k: KeyEvent) -> Vec<Cmd> {
         if let Some(action) = self.keymap.text_edit_action(k.into()) {
             if let Some(buf) = self.library_ui.create_input.as_mut()
@@ -205,7 +179,6 @@ impl App {
         Vec::new()
     }
 
-    /// Commit the create-playlist popup: create, select the new row (root level), persist.
     pub(in crate::app) fn playlist_create_commit(&mut self) -> Vec<Cmd> {
         let name = self
             .library_ui
@@ -239,7 +212,6 @@ impl App {
                         "プレイリストを作成"
                     )
                 );
-                // Land the cursor on the new playlist so Enter/`a` act on it right away.
                 if self.playlists_root() {
                     self.clear_library_filter();
                     if let Some(pos) = self.playlists.list().iter().position(|p| p.id == id) {
@@ -249,7 +221,6 @@ impl App {
                 }
                 vec![Cmd::Persist(PersistCmd::Playlists)]
             }
-            // Blank is pre-checked above, so `None` here means the playlist cap.
             None => {
                 self.status.kind = StatusKind::Error;
                 self.status.text = t!(
@@ -263,8 +234,6 @@ impl App {
         }
     }
 
-    /// Drop every Playlists-tab surface (drill-down, create popup, delete confirm) — used
-    /// when leaving the Library or switching tabs so stale state can't act on the wrong list.
     pub(in crate::app) fn reset_playlist_ui_state(&mut self) {
         self.library_ui.open_playlist = None;
         self.library_ui.create_input = None;
@@ -272,9 +241,6 @@ impl App {
         self.library_ui.confirm_playlist_delete = None;
     }
 
-    /// A transient onboarding nudge shown on entering the Playlists tab: the live chord
-    /// bound to [`Action::PlaylistCreate`] (so a rebind updates the message in lock-step),
-    /// riding the shared status line, which auto-expires after `STATUS_TTL`.
     pub(in crate::app) fn hint_playlist_create(&mut self) {
         let key = self.keymap.label_for_display(
             KeyContext::Playlists,
@@ -294,8 +260,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// After an external rewrite of the playlists store (a finished transfer job), drop a
-    /// drill-down or pending delete whose playlist no longer exists and re-clamp the cursor.
     pub(in crate::app) fn reconcile_playlists_reload(&mut self) {
         if let Some(id) = self.library_ui.open_playlist.as_deref()
             && self.playlists.find(id).is_none()
@@ -311,8 +275,6 @@ impl App {
         self.bridges.library_scroll.reset();
     }
 
-    /// Open the picker over the current screen for `songs` (a library selection, one
-    /// search result, or the current track). No-op when there's nothing to add.
     pub(in crate::app) fn open_playlist_picker(&mut self, songs: Vec<Song>) {
         if songs.is_empty() {
             return;
@@ -326,10 +288,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Keystrokes while the picker is open. List phase: ↑/↓ move, Enter chooses (the
-    /// trailing row switches to name entry), `n` jumps straight to name entry, Esc/`q`
-    /// close. Naming phase: type/Backspace edit, Enter creates-and-adds, Esc backs out
-    /// to the list.
     pub(in crate::app) fn on_key_playlist_picker(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let text_action = self.keymap.text_edit_action(k.into());
         let Some(picker) = self.playlist_picker.as_mut() else {
@@ -372,7 +330,7 @@ impl App {
             }
             return Vec::new();
         }
-        let last = self.playlists.list().len(); // the "New playlist…" row
+        let last = self.playlists.list().len();
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.playlist_picker = None;
@@ -400,8 +358,6 @@ impl App {
         Vec::new()
     }
 
-    /// Act on picker row `row`: add the pending songs to that playlist, or open the
-    /// inline name entry when it's the trailing "New playlist…" row.
     pub(in crate::app) fn picker_choose(&mut self, row: usize) -> Vec<Cmd> {
         let Some(picker) = self.playlist_picker.as_mut() else {
             return Vec::new();
@@ -420,7 +376,6 @@ impl App {
         self.picker_add_songs(&key, picker.songs)
     }
 
-    /// Commit the picker's inline name entry: create the playlist, then add the songs.
     pub(in crate::app) fn picker_create_commit(&mut self) -> Vec<Cmd> {
         let Some(name) = self
             .playlist_picker
@@ -449,7 +404,6 @@ impl App {
                     .map_or_else(Vec::new, |p| p.songs);
                 self.picker_add_songs(&id, songs)
             }
-            // Blank is pre-checked above, so `None` here means the playlist cap.
             None => {
                 self.status.kind = StatusKind::Error;
                 self.status.text = t!(
@@ -463,8 +417,6 @@ impl App {
         }
     }
 
-    /// Add `songs` to the playlist at `key` and report the outcome in the status line.
-    /// Saves when anything was actually added (idempotent under duplicates).
     fn picker_add_songs(&mut self, key: &str, songs: Vec<Song>) -> Vec<Cmd> {
         let name = self
             .playlists
@@ -531,5 +483,4 @@ impl App {
     }
 }
 
-/// Create-popup name length bound (bounded memory; far beyond any sensible name).
 const PLAYLIST_NAME_MAX: usize = 100;

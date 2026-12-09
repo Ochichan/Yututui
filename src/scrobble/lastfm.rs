@@ -1,11 +1,3 @@
-//! Last.fm web-service client (scrobble API 2.0): desktop auth flow,
-//! `track.updateNowPlaying`, batched `track.scrobble` (≤50), `track.love`/`unlove`.
-//!
-//! Every call is a signed POST to the one endpoint: parameters are sorted by name,
-//! concatenated `name``value`, the shared secret appended, and the md5 hex of that UTF-8
-//! string travels as `api_sig` (`format=json` is added *after* signing — the spec excludes
-//! `format`/`callback` from the signature).
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -17,20 +9,13 @@ use crate::util::sanitize::sanitize_error_text;
 
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 const BODY_MAX: usize = 512 * 1024;
-/// Last.fm caps `track.scrobble` batches at 50 tracks.
+/// Last.fm caps `track.scrobble` at 50 tracks per request.
 pub const SCROBBLE_BATCH_MAX: usize = 50;
 
-/// Embedded application credentials, registered once by the project at
-/// <https://www.last.fm/api/account/create>. Shipping them in the source is the normal
-/// open-source scrobbler practice (rescrobbled, mpdscribble, …) — the per-user secret is
-/// the *session key*, never these. Self-builders can override both via
-/// `config.scrobble.lastfm.api_key`/`api_secret` without touching the source.
+/// Default Last.fm app credentials; overridable via `config.scrobble.lastfm.api_key`/`api_secret`.
 const EMBEDDED_API_KEY: &str = "1a3d611fb758ebb5e2aafb8116edb1b8";
 const EMBEDDED_API_SECRET: &str = "d59da78c05b8636c71895820bbd14a8d";
 
-/// Resolve the application credentials: config overrides win, embedded values otherwise.
-/// Returns empty strings when neither is configured — callers treat that as "Last.fm
-/// unavailable" rather than an error.
 pub fn app_credentials(
     key_override: Option<&str>,
     secret_override: Option<&str>,
@@ -46,8 +31,6 @@ pub fn app_credentials(
     (key.to_owned(), secret.to_owned())
 }
 
-/// The signature input: parameters sorted by name (BTreeMap order), `name``value` pairs
-/// concatenated, secret appended, md5 hex over the UTF-8 bytes. Pure — golden-tested.
 fn api_sig(params: &BTreeMap<String, String>, secret: &str) -> String {
     let mut src = String::new();
     for (k, v) in params {
@@ -59,15 +42,12 @@ fn api_sig(params: &BTreeMap<String, String>, secret: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What `auth.getSession` said while the user is off approving in the browser.
 pub enum SessionPoll {
-    /// Error 14: token not yet authorized — keep polling.
     Pending,
-    /// Approved: `(session_key, username)`.
     Granted { key: String, username: String },
 }
 
-// No `Debug`: holds the shared secret and the user's session key.
+// Omit Debug: holds the shared secret and session key.
 #[derive(Clone)]
 pub struct LastfmClient {
     http: reqwest::Client,
@@ -77,7 +57,6 @@ pub struct LastfmClient {
 }
 
 impl LastfmClient {
-    /// `http` is shared with the rest of the actor (reqwest clients are cheap handles).
     pub fn new(
         http: reqwest::Client,
         api_key: String,
@@ -92,7 +71,6 @@ impl LastfmClient {
         }
     }
 
-    /// Base parameter set for `method`, pre-authenticated when a session exists.
     fn params(&self, method: &str) -> BTreeMap<String, String> {
         let mut p = BTreeMap::new();
         p.insert("method".to_owned(), method.to_owned());
@@ -103,15 +81,12 @@ impl LastfmClient {
         p
     }
 
-    /// Sign and POST; decode the JSON reply. Last.fm signals errors as
-    /// `{"error": <code>, "message": …}` with assorted HTTP statuses — classify by code
-    /// first, transport problems as `Network`.
     async fn call(
         &self,
         mut params: BTreeMap<String, String>,
     ) -> Result<serde_json::Value, ScrobbleError> {
         params.insert("api_sig".to_owned(), api_sig(&params, &self.api_secret));
-        params.insert("format".to_owned(), "json".to_owned()); // excluded from the signature
+        params.insert("format".to_owned(), "json".to_owned()); // excluded from api_sig
         let resp = self
             .http
             .post(API_URL)
@@ -144,7 +119,6 @@ impl LastfmClient {
         Ok(body)
     }
 
-    /// Step 1: an unauthorized request token (valid 60 minutes, single use).
     pub async fn get_token(&self) -> Result<String, ScrobbleError> {
         let body = self.call(self.unauthed_params("auth.getToken")).await?;
         body.get("token")
@@ -153,7 +127,6 @@ impl LastfmClient {
             .ok_or_else(|| ScrobbleError::Invalid("auth.getToken: no token".to_owned()))
     }
 
-    /// Step 2: where the user approves the app.
     pub fn auth_url(&self, token: &str) -> String {
         format!(
             "https://www.last.fm/api/auth/?api_key={}&token={token}",
@@ -161,7 +134,7 @@ impl LastfmClient {
         )
     }
 
-    /// Step 3: poll until the browser approval lands. Error 14 = still pending.
+    /// Last.fm error 14 means the token is not yet authorized.
     pub async fn get_session(&self, token: &str) -> Result<SessionPoll, ScrobbleError> {
         let mut params = self.unauthed_params("auth.getSession");
         params.insert("token".to_owned(), token.to_owned());
@@ -192,7 +165,7 @@ impl LastfmClient {
         }
     }
 
-    /// Auth-flow calls run before a session exists — never send a stale `sk`.
+    /// Auth-flow calls must not send a stale `sk`.
     fn unauthed_params(&self, method: &str) -> BTreeMap<String, String> {
         let mut p = BTreeMap::new();
         p.insert("method".to_owned(), method.to_owned());
@@ -201,9 +174,7 @@ impl LastfmClient {
     }
 }
 
-/// Map a Last.fm error code onto a retry class. Codes per the API docs: 4/9/10/26 are
-/// credential problems (latch, don't retry), 29 is the rate limit, 8/11/16 are their
-/// "try again later" family, everything else is a content/programming rejection.
+/// Last.fm error codes: 4/9/10/26 = auth, 29 = rate limit, 8/11/16 = transient server error.
 fn classify(code: u64, message: String, retry_after: Option<Duration>) -> ScrobbleError {
     let text = format!("lastfm {code}: {message}");
     match code {
@@ -247,12 +218,9 @@ impl ScrobbleService for LastfmClient {
             if let Some(d) = t.duration_secs {
                 p.insert(format!("duration[{i}]"), d.to_string());
             }
-            // We choose the track (it's a music player), per the scrobble spec.
             p.insert(format!("chosenByUser[{i}]"), "1".to_owned());
         }
         let body = self.call(p).await?;
-        // Per-track "ignored" statuses are content rejections — delivered as far as
-        // retry policy goes, but worth a log line.
         if let Some(ignored) = body
             .pointer("/scrobbles/@attr/ignored")
             .and_then(|v| v.as_u64())
@@ -275,17 +243,13 @@ impl ScrobbleService for LastfmClient {
 mod tests {
     use super::*;
 
-    /// Golden vectors (precomputed with the `md5` CLI over the exact signature input) —
-    /// this is the wire format, so it must never drift.
     #[test]
     fn api_sig_matches_known_digests() {
         let mut p = BTreeMap::new();
         p.insert("method".to_owned(), "auth.getToken".to_owned());
         p.insert("api_key".to_owned(), "abc123".to_owned());
-        // sorted concat: "api_keyabc123methodauth.getToken" + "mysecret"
         assert_eq!(api_sig(&p, "mysecret"), "bbf45b6c683f3b074ed7e9052b099645");
 
-        // UTF-8 params sign over their UTF-8 bytes (K-pop metadata is the common case).
         let mut p = BTreeMap::new();
         p.insert("method".to_owned(), "track.love".to_owned());
         p.insert("api_key".to_owned(), "k".to_owned());

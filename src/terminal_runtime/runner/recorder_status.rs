@@ -1,5 +1,3 @@
-//! User-facing startup status for recorder recovery capacity gates.
-
 pub(super) fn recorder_capacity_blocked_status(
     report: &crate::recorder::job::RecoveryReport,
 ) -> String {

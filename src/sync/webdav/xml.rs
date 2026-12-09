@@ -44,11 +44,6 @@ struct StackElement {
     dav: bool,
 }
 
-/// Parse an already body-bounded WebDAV Multi-Status document.
-///
-/// `quick-xml` advances one event at a time and never constructs a DOM. The caller applies the
-/// separate 4 MiB response cap before entering this function; this layer additionally caps XML
-/// depth, field lengths, and the number of `<response>` elements.
 pub(super) fn parse_multistatus(
     bytes: &[u8],
     max_resources: usize,
@@ -177,8 +172,7 @@ pub(super) fn parse_multistatus(
                 )?;
             }
             Event::CData(_) | Event::DocType(_) => {
-                // DAV href/status/property values do not need CDATA or custom declarations.
-                // Rejecting them keeps alternate-representation tricks out of path handling.
+                // Reject CDATA and declarations to prevent alternate encodings in DAV path handling.
                 return Err(WebDavError::InvalidXml);
             }
             Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}

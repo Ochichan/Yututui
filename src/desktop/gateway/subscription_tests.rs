@@ -39,8 +39,6 @@ async fn live_session_reconciles_the_latest_topic_set_without_command_queue_capa
         reader.read_line(&mut line).await.unwrap();
         let initial: ClientFrame = serde_json::from_str(line.trim()).unwrap();
         let _ = initial_seen_tx.send(());
-        // Change the desired watch value while the initial Subscribe is still
-        // unacknowledged. No delta may be emitted until this reply succeeds.
         let _ = desired_ready_rx.await;
         write_line(
             &peer,
@@ -250,8 +248,6 @@ async fn replacement_command_waits_for_its_page_subscription_ack() {
         let _ = initial_seen_tx.send(());
         replacement_queued_rx.await.unwrap();
 
-        // The page-B command is already queued locally, but cannot overtake page A's pending
-        // subscription acknowledgement.
         let mut early = String::new();
         assert!(
             tokio::time::timeout(Duration::from_millis(10), reader.read_line(&mut early))
@@ -307,8 +303,7 @@ async fn replacement_command_waits_for_its_page_subscription_ack() {
         .await
         .unwrap();
         let _ = command_seen_tx.send(());
-        // Do not drop `peer` until the controller has published shutdown. Otherwise socket EOF
-        // can win before the shutdown signal exists and make the session reason nondeterministic.
+        // Keep `peer` alive until shutdown is published so socket EOF does not win first.
         let _ = shutdown_sent_rx.await;
         transitions
     });

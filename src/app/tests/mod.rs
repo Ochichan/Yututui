@@ -1,7 +1,3 @@
-//! Reducer/integration tests for `App`.
-//! Domain tests live in small sibling modules; shared fixtures and command
-//! assertions live in `support`.
-
 use super::*;
 use crossterm::event::{KeyEventKind, KeyEventState};
 use ratatui::Terminal;

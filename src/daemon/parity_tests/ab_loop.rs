@@ -77,7 +77,6 @@ async fn ab_loop_cycle_and_explicit_seek_stay_in_parity() {
     let mut engine_player = engine.install_seek_parity_player("b", 30.0, 240.0);
     let epochs = PositionEpochs::capture(&app, &engine);
 
-    // 1. Cycle sets point A at 30.0 with no seek / epoch bump.
     let set_a = send_ab(
         &mut app,
         &mut engine,
@@ -102,7 +101,6 @@ async fn ab_loop_cycle_and_explicit_seek_stay_in_parity() {
         })
     );
 
-    // 2. Explicit SetB behind playhead (at 60s, set B=45s) sets A=30, B=45 and seeks to A=30.
     app.install_seek_parity_state("b", 60.0, 240.0);
     engine.set_seek_parity_position(60.0);
     let epochs = PositionEpochs::capture(&app, &engine);
@@ -137,7 +135,6 @@ async fn ab_loop_cycle_and_explicit_seek_stay_in_parity() {
         })
     );
 
-    // 3. Cycle again clears the loop with zero epoch bumps.
     let epochs = PositionEpochs::capture(&app, &engine);
     let cleared = send_ab(
         &mut app,
@@ -168,7 +165,6 @@ async fn ab_loop_refusals_match_across_owners() {
     let mut engine_player = engine.install_seek_parity_player("b", 15.0, 180.0);
     let epochs = PositionEpochs::capture(&app, &engine);
 
-    // SetB before A refuses with ab_loop_missing_a.
     let missing_a = send_ab(
         &mut app,
         &mut engine,
@@ -185,7 +181,6 @@ async fn ab_loop_refusals_match_across_owners() {
     assert!(missing_a.app_cmds.is_empty() && missing_a.engine_cmds.is_empty());
     epochs.assert_delta("missing A", PositionEpochs::capture(&app, &engine), 0);
 
-    // Set A at 15s, then try Cycle at 15.2s -> ab_loop_too_short.
     let _ = send_ab(
         &mut app,
         &mut engine,
@@ -235,7 +230,6 @@ async fn ab_loop_auto_wrap_bumps_position_epoch_in_both_owners() {
     )
     .await;
 
-    // Normal forward tick from 30.0 -> 44.6 must not bump position_epoch.
     let epochs = PositionEpochs::capture(&app, &engine);
     let _ = app.update(Msg::Player(crate::app::PlayerMsg::TimePos(44.6)));
     let _ = engine
@@ -247,7 +241,6 @@ async fn ab_loop_auto_wrap_bumps_position_epoch_in_both_owners() {
         0,
     );
 
-    // Automatic mpv wrap from 44.6 -> 30.1 must bump position_epoch by 1 in both owners.
     let epochs = PositionEpochs::capture(&app, &engine);
     let _ = app.update(Msg::Player(crate::app::PlayerMsg::TimePos(30.1)));
     let _ = engine

@@ -1,5 +1,3 @@
-//! Reusable remote-control wrapper for desktop companion surfaces.
-
 use std::fmt;
 
 use crate::daemon::{self, DaemonError, StartOptions};

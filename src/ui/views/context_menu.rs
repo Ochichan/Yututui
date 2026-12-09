@@ -1,5 +1,3 @@
-//! Small pointer-anchored context menu rendered entirely by ratatui.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};

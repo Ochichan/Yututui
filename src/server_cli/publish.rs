@@ -1,11 +1,5 @@
-//! `ytt server publish` — copy downloaded tracks into the server's music folder.
-//!
-//! The music folder is a plain filesystem path because OpenSubsonic has no upload endpoint:
-//! `stream`, `download` and `getCoverArt` are read-only and Navidrome exposes no ingest API. So the
-//! path cannot be validated against the server — `getMusicFolders` returns ids and names, never
-//! paths — and a successful copy proves only that bytes reached the directory the user named.
-//! Status therefore reports *published* and *confirmed on the server* as separate counts rather
-//! than implying the first means the second.
+//! `ytt server publish`: copies downloaded tracks into a local music folder.
+//! OpenSubsonic has no upload endpoint and `getMusicFolders` omits paths, so copy != server confirmation.
 
 use std::path::{Path, PathBuf};
 
@@ -55,12 +49,7 @@ pub(super) fn parse(args: &[String]) -> Result<PublishCommand, String> {
     }
 }
 
-/// Resolve a user-supplied music folder.
-///
-/// Deliberately not the personal-data-export validators, which prove no other user can write the
-/// directory: a music folder shared with a server daemon fails that by construction. This is the
-/// permissive library-destination check — a real directory, not a symlink — plus the same refusal
-/// of control and bidirectional characters the export path applies to its `--to` argument.
+/// Rejects symlinks and control/bidi chars, but allows shared write perms needed by the server daemon.
 pub(super) fn resolve_music_folder(raw: &str) -> Result<PathBuf, String> {
     let expanded = crate::data_cli::expand_tilde(raw)?;
     if expanded.as_os_str().is_empty() {
@@ -130,8 +119,7 @@ pub(super) fn run_status(json: bool) -> Result<(), String> {
         needing_attention: ledger.pending().len(),
     };
     if json {
-        // The folder path itself is deliberately omitted; it can name a mount the user would not
-        // want in a pasted diagnostic.
+        // Omit the folder path from JSON output so pasted diagnostics do not leak mount paths.
         println!(
             "{}",
             serde_json::to_string_pretty(&status).map_err(|error| error.to_string())?
@@ -255,11 +243,6 @@ fn request_for(video_id: &str) -> Result<PublishRequest, String> {
     })
 }
 
-/// Ask the server to rescan, and say only what was actually established.
-///
-/// The scan is a courtesy, never a gate: the bytes are already in the music folder by the time
-/// this runs. Nothing here can turn a completed publication into a failure, and none of these
-/// messages claims the server has the track — only a later confirmation can say that.
 fn report_scan(paths: &OpenSubsonicPaths) {
     let advice = match run_scan(paths) {
         LibraryScanRequest::Started => {

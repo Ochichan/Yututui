@@ -1,15 +1,5 @@
-//! Per-user resolution of the control socket + instance descriptor, and token minting.
-//!
-//! The socket lives in an app-private runtime dir: a secure `$XDG_RUNTIME_DIR` child when
-//! available, otherwise a private child of the platform temp dir. Unix creates/verifies that
-//! app directory as `0700`; instance descriptors are written as `0600`. The instance
-//! descriptor sits next to the socket, so a `ytt -r` client and the running instance always
-//! agree on its location without the data dir. Reads still fall back to the pre-hardening
-//! descriptor path so a newly installed `ytt -r` can reach an older running instance.
-//!
-//! The path is a filesystem path used with `GenericFilePath` (not the namespaced/abstract
-//! form): on Linux the abstract namespace bypasses filesystem permissions, which would
-//! let any local user connect — the `0700` dir is exactly the boundary we want.
+//! Control socket and instance descriptor live in a `0700` runtime dir (`0600` descriptor).
+//! Uses `GenericFilePath` rather than Linux abstract sockets so filesystem permissions enforce access.
 
 use std::fmt;
 use std::io;
@@ -23,10 +13,7 @@ use crate::util::{runtime, safe_fs};
 
 const MAX_INSTANCE_BYTES: u64 = 8 * 1024;
 
-/// Fail-closed errors from the current (non-legacy) instance descriptor.
-///
-/// Messages deliberately omit paths, endpoint names, and tokens so callers can safely print
-/// them without disclosing control-channel credentials.
+/// Errors omit paths, endpoints, and tokens so callers can safely print them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurrentInstanceError {
     NotFound,
@@ -67,7 +54,6 @@ fn user_tag() -> String {
     runtime::filesystem_user_tag()
 }
 
-/// The primary control-socket endpoint name (Unix path / Windows pipe name).
 pub fn socket_endpoint() -> io::Result<String> {
     #[cfg(windows)]
     {
@@ -82,8 +68,6 @@ pub fn socket_endpoint() -> io::Result<String> {
     }
 }
 
-/// Endpoint for an explicit secondary instance (`--new-instance`): pid-qualified so it can
-/// never collide with or displace the primary.
 pub fn alt_socket_endpoint(pid: u32) -> io::Result<String> {
     #[cfg(windows)]
     {
@@ -98,7 +82,6 @@ pub fn alt_socket_endpoint(pid: u32) -> io::Result<String> {
     }
 }
 
-/// Path to the instance descriptor (endpoint + token), beside the socket.
 pub fn instance_path() -> io::Result<PathBuf> {
     Ok(runtime::app_runtime_dir()?.join(format!("yututui-remote-{}.json", user_tag())))
 }
@@ -149,20 +132,12 @@ fn legacy_instance_path() -> PathBuf {
     runtime::legacy_runtime_base().join(format!("yututui-remote-{}.json", user_tag()))
 }
 
-/// Publish the instance descriptor so `ytt -r` clients can find + authenticate to us.
-///
-/// Written atomically (sibling temp file + rename) so a concurrent `ytt -r` reading the
-/// descriptor never observes a half-written file — rename is atomic within one filesystem,
-/// and the temp file is always beside the target, so it is.
+/// Atomic sibling-temp + rename write so concurrent readers never observe partial descriptors.
 pub fn write_instance(file: &InstanceFile) -> io::Result<()> {
     safe_fs::write_private_atomic_ephemeral_json(&instance_path()?, file)
 }
 
-/// Read the published descriptor, if any (absent / corrupt → `None`).
-///
-/// General remote-control probes retain the historic best-effort behavior and the legacy
-/// shared-runtime fallback. Capability-gated operations must use [`read_current_instance`]
-/// instead so they can distinguish absence from a damaged or untrusted descriptor.
+/// Best-effort read with legacy path fallback; capability-gated callers must use `read_current_instance`.
 pub fn read_instance() -> Option<InstanceFile> {
     let data = instance_path()
         .ok()
@@ -171,16 +146,10 @@ pub fn read_instance() -> Option<InstanceFile> {
     serde_json::from_slice(&data).ok()
 }
 
-/// Read only the current private descriptor and validate its local trust boundary.
-///
-/// Unlike [`read_instance`], this never falls back to the legacy shared-runtime path. The
-/// endpoint must be the exact canonical primary endpoint produced by this build, the token must
-/// retain its generated 128-bit hex shape, and Unix reads require a current-user `0700` parent
-/// plus a current-user `0600` regular descriptor. New remote surfaces use this stricter reader;
-/// legacy one-shot commands keep their compatibility fallback.
+/// Strict descriptor read with no legacy fallback; validates canonical primary endpoint, 128-bit
+/// hex token shape, and Unix `0700` parent / `0600` regular-file ownership.
 pub fn read_current_instance() -> Result<InstanceFile, CurrentInstanceError> {
-    // Resolve only: unlike the server/write path, a strict read must not create the runtime
-    // directory or repair unsafe modes before validating them.
+    // Resolve without creating directories or repairing permissions before validation.
     let path = current_instance_path();
     let expected_endpoint = current_socket_endpoint_path();
     read_current_instance_at(&path, &expected_endpoint)
@@ -232,13 +201,8 @@ fn read_instance_bytes(path: &Path) -> Option<Vec<u8>> {
     safe_fs::read_no_symlink_limited(path, MAX_INSTANCE_BYTES).ok()
 }
 
-/// Remove `path` only while it still advertises `expected`.
-///
-/// A retiring owner can overlap a fast successor which has already published a fresh atomic
-/// descriptor. Comparing the stable instance identity before unlinking prevents the old guard
-/// from deleting that successor's advertisement. Callers additionally release the socket path
-/// before their listener stops, so a cooperative successor cannot replace this file between the
-/// comparison and removal.
+/// Unlink `path` only if it still advertises `expected`, avoiding deletion of a fast successor's
+/// descriptor. Callers release the socket path before stopping the listener.
 pub(crate) fn remove_instance_file_if_matches(
     path: &Path,
     expected: &InstanceFile,
@@ -262,7 +226,6 @@ pub(crate) fn remove_instance_file_if_matches(
     }
 }
 
-/// A 128-bit OS-CSPRNG token, hex-encoded.
 pub fn gen_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;
@@ -274,7 +237,6 @@ pub fn gen_token() -> io::Result<String> {
     Ok(s)
 }
 
-/// Legacy primary endpoint, used only to avoid launching over an older running instance.
 pub fn legacy_primary_endpoint_for_probe() -> String {
     legacy_socket_endpoint()
 }
@@ -289,8 +251,7 @@ mod tests {
         let primary = socket_endpoint().unwrap();
         let alt = alt_socket_endpoint(std::process::id()).unwrap();
         assert_ne!(primary, alt);
-        // Unix sun_path caps at ~104 bytes; keep well under it. The alt (pid-qualified)
-        // endpoint is the longer of the two, so it's the one that matters most.
+        // Keep socket path well under the ~104-byte Unix `sun_path` limit.
         #[cfg(unix)]
         {
             assert!(

@@ -3,10 +3,6 @@ use crate::personal_state::{DeviceId, DeviceRecord, ImportSummary, PersonalState
 use super::super::manual::PreparedManualSync;
 use super::super::{SyncServiceError, rebase_local_operations};
 
-/// Redacted state returned after a join request is durably published.
-///
-/// It contains no endpoint, credential, pairing code, request nonce, or private key and is safe to
-/// retain in UI state while one-shot polling is scheduled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingJoinWaiting {
     pub device_id: String,
@@ -14,10 +10,6 @@ pub struct PairingJoinWaiting {
     pub resumed: bool,
 }
 
-/// A remote pairing handoff prepared by a network worker but not installed in the local ledger.
-///
-/// Debug and serde are intentionally absent so future changes cannot accidentally make this a
-/// retained diagnostic payload. The contained manual-sync candidate is already redacted.
 #[derive(Clone)]
 pub struct PreparedPairingApproval {
     pub(super) candidate: PreparedManualSync,
@@ -62,11 +54,6 @@ impl PreparedPairingApproval {
         }
     }
 
-    /// Rebase a detached host approval over local operations recorded while it was in flight.
-    ///
-    /// The authenticated membership/checkpoint result and private-store revision stay unchanged.
-    /// Only the observed local suffix is re-authored after that result, and the candidate is bound
-    /// to the latest owner revision.
     pub fn retarget(
         &self,
         observed: &PersonalStateV2,
@@ -121,10 +108,6 @@ impl PairingJoinPreview {
     }
 }
 
-/// Clone-safe, secret-free payload for applying a join on the persistence-owner lane.
-///
-/// The exact private-store revision and signed checkpoint stay bound to the preview, so a worker
-/// cannot turn this into an unguarded ledger write.
 #[derive(Clone)]
 pub struct PreparedPairingJoinActivation {
     pub(super) preview: PairingJoinPreview,
@@ -151,11 +134,6 @@ impl PreparedPairingJoinActivation {
         &self.preview.summary
     }
 
-    /// Recompute the deletion-free join target against the latest local owner state.
-    ///
-    /// This performs no file or network I/O. The authenticated checkpoint and the pending private
-    /// revision remain fixed; only the portable local contribution and expected local revision
-    /// are refreshed.
     pub fn retarget(&self, current: &PersonalStateV2) -> Result<Self, SyncServiceError> {
         let device_id = DeviceId::new(self.preview.device_id.clone())
             .map_err(|_| SyncServiceError::InvalidRemoteData)?;

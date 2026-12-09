@@ -75,7 +75,6 @@ async fn shutdown_suppression_prevents_a_queued_transport_terminal_from_replacin
     let old_rx = install_test_player(&mut engine);
     let _unused_replacement_rx = queue_test_player_start(&mut engine);
 
-    // The external latch is handled before the already-queued TransportClosed owner event.
     engine.suppress_transport_recovery_for_shutdown();
     let effects = engine
         .handle_player_event(PlayerEvent::TransportClosed("signal kill".to_owned()))
@@ -229,7 +228,6 @@ async fn replacement_that_closes_before_progress_cannot_enter_a_restart_loop() {
     assert_eq!(engine.transport_recovery, TransportRecoveryState::Disarmed);
     assert!(engine.test_player_starts.is_empty());
 
-    // A stale scheduled retry is inert too; it cannot recreate the replacement.
     assert!(
         engine
             .attempt_transport_recovery(first_generation)

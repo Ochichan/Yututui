@@ -1,9 +1,3 @@
-//! Single-track load validation and post-admission playback projections.
-//!
-//! Queue/cursor transaction planning lives in `track_transition`; this module owns the
-//! mechanics of selecting a playable URL and committing one accepted load (or cleared
-//! playback) into the reducer's dependent caches and side effects.
-
 use super::track_transition::{PreparedTrackLoad, SkippedCandidate, SkippedReason};
 use super::*;
 
@@ -91,8 +85,7 @@ impl App {
         self.begin_source_logical_item();
         self.reset_progress();
         if let Some(warning) = self.recorder.health_warning.as_ref() {
-            // Startup autoplay and ordinary track changes may refresh transient playback status,
-            // but recorder recovery/backpressure remains an actionable persistent condition.
+            // Keep persistent recorder recovery/backpressure error across ordinary status refreshes.
             self.status.kind = StatusKind::Error;
             self.status.text.clone_from(warning);
         } else {
@@ -151,8 +144,7 @@ impl App {
         effects
     }
 
-    /// Call when the resolver was spawned with a cookies file, so the first YouTube load checks
-    /// the cookies even without a next track to prefetch.
+    /// Ensures the first YouTube load validates cookies even without a next track to prefetch.
     pub fn arm_cookie_check(&mut self) {
         self.heal.cookie_check_pending = true;
     }
@@ -201,8 +193,6 @@ impl App {
         }
     }
 
-    /// Test fixtures use the same typed Stay transition as production. Keeping this adapter
-    /// intent-producing prevents reducer tests from reintroducing an eager raw-player bridge.
     #[cfg(test)]
     pub(in crate::app) fn load_song(&mut self, song: Option<Song>) -> Vec<Cmd> {
         let Some(song) = song else {

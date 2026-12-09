@@ -1,11 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
-/// A redacted error from the encrypted personal-state vault.
-///
-/// Variants deliberately carry no source strings: upstream crypto, parser, and I/O
-/// errors may contain secret material or remote resource details. Callers can retain
-/// this value in status snapshots and audit summaries without leaking those details.
+/// Redacted vault error; must never carry raw upstream crypto, parser, or I/O strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultError {
     InvalidDeviceId,

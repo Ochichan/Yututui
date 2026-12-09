@@ -1,10 +1,3 @@
-//! Two long-lived, ordered async lanes for desktop companion actions.
-//!
-//! Native event loops cannot own a Tokio runtime and WebViews are `!Send`, but remote-control
-//! futures do not need a fresh OS thread/runtime per click. This actor runs the ordered media
-//! command lane and the serialized daemon/startup/terminal lifecycle lane independently on one
-//! dedicated runtime thread, preserving order within each lane with separate bounded backpressure.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -130,9 +123,7 @@ impl DesktopCommandExecutor {
             })
     }
 
-    /// Submit work whose projection generation must only advance after the bounded lane has
-    /// accepted it. Allocating inside the queued job prevents a rejected Full/Closed submission
-    /// from invalidating the still-running fallback poll generation.
+    /// Advance generation inside the queued job so Full/Closed rejections do not invalidate active polls.
     pub fn submit_with_generation<F, Fut>(
         &self,
         generation: Arc<AtomicU64>,
@@ -207,8 +198,7 @@ impl Drop for DesktopCommandExecutor {
             }
         } else {
             tracing::warn!(target: "ytt_desktop", "desktop command executor did not stop before deadline");
-            // Rust cannot force-stop an OS thread safely. Detaching is bounded and
-            // the closed channels prevent it from publishing late UI work.
+            // Detach past deadline; closed channels prevent late UI publications.
             self.thread.take();
         }
     }
@@ -335,7 +325,6 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap();
 
-        // Keep the single consumer occupied and fill every bounded queue slot.
         for _ in 0..COMMAND_CAPACITY {
             executor.submit(|| async {}).unwrap();
         }
@@ -346,7 +335,6 @@ mod tests {
         );
         assert_eq!(generation.load(Ordering::Acquire), 7);
 
-        // Closed rejection has the same guarantee.
         executor.command_sender.take();
         assert_eq!(
             executor.submit_with_generation(Arc::clone(&generation), |_| async {}),

@@ -1,5 +1,3 @@
-//! Saved transfer report export surface.
-
 use anyhow::{Context, anyhow};
 
 use super::checkpoint::{MatchStats, ReportCandidate, ReportRow, TransferReport, report_path};

@@ -1,11 +1,3 @@
-//! Click-target rendering shared across views.
-//!
-//! These are deliberately *not* drawn as boxed GUI buttons (no fill, no brackets) —
-//! that chrome looks out of place in a terminal. Instead they're plain colored glyphs
-//! and text that read as part of the player, with invisible hit rects published for
-//! the mouse. Wide media glyphs make `chars().count()` the wrong width measure, so we
-//! use `unicode-width` (the same crate ratatui lays out with) to keep rects aligned.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -17,34 +9,25 @@ use crate::ui::text::{
     StackStr, paragraph_line_offset, paragraph_truncated_width, write_paragraph_text,
 };
 
-/// The nav-bar label for a screen, in the active UI language. (`DJ Gem` is a proper noun, kept
-/// as-is in both languages.)
 fn nav_label(mode: Mode, radio_mode: bool, local_mode: bool) -> &'static str {
     match mode {
         Mode::Player if radio_mode => t!("Radio ", "라 디 오", "ラ  ジ  オ"),
         Mode::Player => t!("Player", "플레이어", "プレイヤー"),
-        // Keep the Search tab's display width stable while Local Deck swaps its meaning.
+        // Pad to match "Search" display width so the nav strip does not shift.
         Mode::Search if local_mode => t!("Find  ", "찾기", "探す"),
         Mode::Search => t!("Search", "검색", "検索"),
         Mode::Library => t!("Library", "라이브러리", "ライブラリ"),
         Mode::Settings => t!("Settings", "설정", "設定"),
         Mode::Ai => t!("DJ Gem", "DJ Gem", "DJ Gem"),
-        // Not a nav tab (reached only from a Search artist row); label kept for completeness.
         Mode::Artist => t!("Artist", "아티스트", "アーティスト"),
     }
 }
 use crate::keymap::Action;
 use crate::theme::ThemeRole as R;
 
-/// One piece of a control strip: either a clickable control (`target` set) or static
-/// label/spacing. Clickable segments get the button style and a published hit rect;
-/// the rest get the label style.
 pub struct Seg<'a> {
     pub target: Option<MouseTarget>,
     pub text: &'a str,
-    /// Extra cells of flanking air (each side) folded into the hit rect — the rendered
-    /// text is untouched. Lets a tiny control annex the dead spacing around it so its
-    /// whole word is an easy click.
     pub hit_pad: u16,
 }
 
@@ -57,10 +40,7 @@ impl<'a> Seg<'a> {
         }
     }
 
-    /// A button whose hit rect grows `pad` cells into the air on each side of its text.
-    /// The caller must own that air (label spacing, not a neighbouring control's cells):
-    /// on overlap the later-registered rect wins (`App::mouse_region_at` scans newest
-    /// first), so padding into an earlier neighbour would steal its clicks.
+    /// Caller must own the flanking air; later hit rects win overlaps in `mouse_region_at`.
     pub fn padded_button(target: MouseTarget, text: &'a str, pad: u16) -> Self {
         Self {
             target: Some(target),
@@ -78,15 +58,10 @@ impl<'a> Seg<'a> {
     }
 }
 
-/// Cell width of `s`, matching ratatui's own layout so a hand-computed hit rect lines
-/// up with the rendered glyphs even for wide symbols (⏮ ⏯ ⏭).
 pub fn text_width(s: &str) -> u16 {
     UnicodeWidthStr::width(s) as u16
 }
 
-/// Render a one-line control strip and register a hit rect for each clickable segment.
-/// `alignment` positions the strip in `area`; the rects are computed with the same
-/// width math ratatui uses to place the text, so clicks land on the right control.
 pub fn render_segments(
     frame: &mut Frame,
     app: &App,
@@ -111,9 +86,6 @@ pub fn render_segments(
     );
 }
 
-/// Render a control strip in `area`, vertically centering its text while allowing clickable
-/// segments to publish a taller hit rect. Used by confirmation popups whose buttons need
-/// more vertical target area without changing normal one-line controls.
 pub fn render_segments_with_hit_height(
     frame: &mut Frame,
     app: &App,
@@ -147,9 +119,6 @@ struct SegmentRenderOptions {
     center_vertically: bool,
 }
 
-// Every in-tree control strip fits comfortably in this budget. Keeping the measured
-// display widths inline avoids one heap allocation on each render; synthetic/plugin-like
-// strips beyond the budget still get an exact-length backing slice.
 const INLINE_SEGMENT_WIDTHS: usize = 32;
 
 enum SegmentWidths {
@@ -231,8 +200,6 @@ fn render_segments_inner(
 
     for (seg, width) in segments.iter().zip(widths.as_slice().iter().copied()) {
         let style = if let Some(target) = seg.target.clone() {
-            // The rect hugs the text, plus any `hit_pad` cells of flanking air —
-            // clamped to `area` so padding never escapes the strip's row.
             let x0 = x.saturating_sub(seg.hit_pad).max(area.x);
             let end = x
                 .saturating_add(width)
@@ -267,8 +234,6 @@ fn render_segments_inner(
     }
 }
 
-/// Every screen in nav order. Radio mode swaps only the player tab's *label*
-/// (see [`nav_label`]), not the set of screens.
 const NAV_ITEMS: [Mode; 5] = [
     Mode::Player,
     Mode::Search,
@@ -277,27 +242,11 @@ const NAV_ITEMS: [Mode; 5] = [
     Mode::Ai,
 ];
 
-/// The screen nav bar shown at the top of every view: `yututui │ Player · Search ·
-/// Library · Settings · DJ Gem` (or `Radio` for the player tab in dedicated Radio mode).
-/// The `yututui` brand sits at the top-left, set off by a muted
-/// `│`; the tabs follow. The active screen is highlighted (selection colors), the rest are
-/// muted, and each tab is a click target that switches screens. Left-aligned, no box chrome
-/// — it reads like a tab strip, consistent with the in-line "text is the button" controls.
-///
-/// When the full strip doesn't fit (a narrow terminal, or text zoom shrinking the virtual
-/// grid), it degrades to a paged strip: `◀ ▶` arrows that switch to the previous / next
-/// screen on click, around a window of tabs centered on the active one — so every screen
-/// stays reachable by mouse no matter how little width remains.
-///
-/// Returns the strip's used width in cells, so a caller sharing the row (the DJ Gem
-/// model label rides the same border line) can tell how much space remains to its right.
+/// Renders the top nav bar (paged when narrow) and returns used width in cells.
 pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
     const GAP: &str = "  ";
     const BRAND: &str = "yututui";
     const SEP: &str = " │ ";
-    // Blank gutters framing the strip: `MARGIN` left of the brand (also nudges the whole bar
-    // right, off the corner); `END_PAD` after the last tab. END_PAD plus that tab's own
-    // trailing space matches MARGIN, so the gap before the border resumes looks symmetric.
     const MARGIN: &str = "  ";
     const END_PAD: &str = " ";
 
@@ -310,9 +259,6 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
     let muted = app.theme.style(R::TextMuted);
     let items: &[Mode] = &NAV_ITEMS;
 
-    // A small ● after the brand when a newer release is available — an always-visible hint
-    // that pairs with the About card's notice. Two cells (` ●`) so it's measured like any
-    // other static label; empty (zero width) when up to date, so the layout is unchanged.
     let update_dot = if app
         .overlays
         .update_status
@@ -324,8 +270,6 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         ""
     };
 
-    // Measure the full strip; when it can't fit, hand over to the paged variant instead
-    // of letting the rightmost tabs clip into unreachability.
     let full: u16 = [MARGIN, BRAND, update_dot, SEP, END_PAD]
         .iter()
         .map(|s| text_width(s))
@@ -345,9 +289,6 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         return render_nav_paged(frame, app, area, items, active, muted);
     }
 
-    // Left-aligned strip starting at the inner edge. Brand + separator are static labels;
-    // each tab is clickable, so we walk `x` in step with direct buffer writes to avoid
-    // allocating a `Vec<Span>` and running `Paragraph`/`LineTruncator` every frame.
     let buf = frame.buffer_mut();
     let can_draw = area.height > 0 && area.width > 0;
     let mut x = area.x;
@@ -361,9 +302,7 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         *x = x.saturating_add(w);
     };
 
-    // Left gutter doubles as the global animation toggle: a ✨ when animations are on, two blank
-    // cells when off. Both are exactly 2 cells wide (`text_width("✨") == text_width("  ") == 2`),
-    // so the brand and tabs never shift between states.
+    // Both states are 2 cells wide so the brand and tabs never shift.
     let spark = if app.animations().master {
         "✨"
     } else {
@@ -380,7 +319,6 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
     );
     draw(buf, &mut x, spark, brand);
 
-    // The brand doubles as a click target that opens the About card.
     app.register_mouse_button(
         Rect {
             x,
@@ -417,7 +355,6 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
             MouseTarget::Nav(*mode),
         );
         let style = if app.mode == *mode {
-            // A brief accent wash on the tab just switched to (identity when off).
             crate::ui::anim::active_tab_style(app, crate::ui::anim::TabPop::Nav, active)
         } else {
             muted
@@ -426,16 +363,10 @@ pub fn render_nav(frame: &mut Frame, app: &App, area: Rect) -> u16 {
         draw(buf, &mut x, label, style);
         draw(buf, &mut x, " ", style);
     }
-    // Right gutter — draw into the exact used cells so the border keeps drawing past it.
     draw(buf, &mut x, END_PAD, Style::default());
     x.saturating_sub(area.x).min(area.width)
 }
 
-/// The narrow-width nav: `◀` and `▶` page to the previous / next screen, and between them
-/// sits a window of tabs centered on the active screen, grown outward while width lasts.
-/// Clicking an arrow both navigates and (because the window follows the active tab) slides
-/// hidden tabs into view — two clicks reach any screen on even the tiniest grid.
-/// Returns the strip's used width, like [`render_nav`].
 fn render_nav_paged(
     frame: &mut Frame,
     app: &App,
@@ -448,8 +379,6 @@ fn render_nav_paged(
     let arrow_on = app.theme.style(R::Accent).add_modifier(Modifier::BOLD);
     let active_idx = items.iter().position(|m| *m == app.mode).unwrap_or(0);
 
-    // Grow the visible window outward from the active tab, right neighbor first (reading
-    // direction), while everything — margins, both arrows, gaps — still fits.
     let tab_w = |i: usize| {
         text_width(nav_label(
             items[i],
@@ -457,7 +386,7 @@ fn render_nav_paged(
             app.local_dedicated_mode,
         )) + 2
     };
-    let chrome = text_width(MARGIN) * 2 + 2 + 2; // margins + "◀ " + " ▶"
+    let chrome = text_width(MARGIN) * 2 + 2 + 2;
     let budget = area.width.saturating_sub(chrome);
     let (mut lo, mut hi) = (active_idx, active_idx);
     let mut used = tab_w(active_idx);
@@ -549,11 +478,7 @@ fn render_nav_paged(
     x.saturating_sub(area.x).min(area.width)
 }
 
-/// Register a `ListRow(i)` click target over each visible row of a ratatui `List`. Call
-/// after `render_stateful_widget` with the list's `area`, the `ListState::offset()` it
-/// produced, and the total item count — so a click maps to the right item even when the
-/// list is scrolled. `index_of` maps a visible item position to the logical index the
-/// reducer expects (identity for song lists; binding-index for the settings Keys tab).
+/// Call after `render_stateful_widget` with the resulting scroll `offset`; `index_of` maps visible to logical index.
 pub fn register_list_rows(
     app: &App,
     area: Rect,
@@ -580,11 +505,6 @@ pub fn register_list_rows(
     }
 }
 
-/// Draw a vertical scrollbar on `track`, but only when the content
-/// overflows the viewport. `position` is the scroll offset (the first visible row), so the
-/// thumb tracks the viewport through the list and reaches both ends. A no-op when everything
-/// fits. The caller decides whether `track` is a right border column or the final in-list
-/// column for borderless list regions.
 pub fn render_list_scrollbar(
     frame: &mut Frame,
     app: &App,
@@ -636,8 +556,6 @@ pub fn render_list_scrollbar(
     }
 }
 
-/// Footer hints: the keybinding cheat-sheet plus a mouse-only cheat-sheet icon. They read as
-/// status-bar hints, not boxed buttons. Shared by every screen's footer.
 pub fn render_help_button(frame: &mut Frame, app: &App, area: Rect) {
     let retro = app.retro_mode();
     let mut key_label = StackStr::<64>::new();
@@ -650,8 +568,7 @@ pub fn render_help_button(frame: &mut Frame, app: &App, area: Rect) {
     key_label.push_str("  ");
     key_label.push_str(t!("keybindings", "단축키", "ショートカット"));
 
-    // CP437 has no mouse glyph, and a `?` icon reads as a second help hint — retro mode
-    // drops the icon and keeps the plain word.
+    // CP437 lacks a mouse glyph; omit the icon in retro mode.
     let mouse_label = if retro {
         t!("mouse", "마우스", "マウス")
     } else {
@@ -685,9 +602,6 @@ pub fn render_help_button(frame: &mut Frame, app: &App, area: Rect) {
         .saturating_add(3)
         .saturating_add(text_width(mouse_label));
 
-    // The docked-bar collapse/expand toggle, right of the mouse hint — only where it can
-    // act (Bottom bar mode, off the Player screen), so the legacy Top footer stays
-    // byte-identical. Retro stand-ins are chosen at the source, like the mouse label.
     if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom
         && app.mode != Mode::Player
     {

@@ -1,7 +1,4 @@
-//! One-shot `ytt sync` commands.
-//!
-//! Credentials are read from the terminal with echo disabled and are never accepted as command
-//! arguments. Human and JSON status output intentionally excludes endpoints, paths, and secrets.
+//! `ytt sync` CLI; prompts credentials with echo disabled and omits endpoints, paths, and secrets from output.
 
 use std::fs;
 use std::io::{self, Write as _};

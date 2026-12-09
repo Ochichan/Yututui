@@ -1,19 +1,4 @@
-//! App self-update *awareness* (not self-install): detect when the running build is
-//! behind the latest GitHub release and tell the user how to upgrade for their install
-//! method.
-//!
-//! Flow (see [`spawn_update_check`]): a background task resolves the latest stable release
-//! tag for `Ochichan/Yututui` via [`crate::util::github::latest_release_tag`] (the
-//! `releases/latest` redirect — no API rate limit), compares it to
-//! `env!("CARGO_PKG_VERSION")`, and emits an [`UpdateEvent::Checked`] the reducer turns
-//! into an About-window notice + brand dot + one-time status toast + desktop notification.
-//! State (last check, last seen tag, last notified tag) persists to `<data>/update.json`,
-//! mirroring the yt-dlp [`crate::tools::ytdlp::ManagedState`] pattern, so we check at most
-//! once a day and notify about a given new version only once.
-//!
-//! Nothing here ever downloads or replaces the executable — [`update_instructions`] only
-//! reports the correct command for the detected channel. Development builds and the
-//! `update_check_enabled = false` opt-out skip the network entirely.
+//! Checks GitHub `releases/latest` (302 redirect) and reports channel-specific upgrade guidance; never self-installs.
 
 pub mod cli;
 
@@ -26,21 +11,14 @@ use crate::t;
 use crate::util::background_task::BackgroundTask;
 use crate::util::safe_fs;
 
-/// Canonical releases page — the click target and CLI hint for every install method.
 pub const RELEASES_URL: &str = "https://github.com/Ochichan/Yututui/releases/latest";
 
-/// The repo whose releases we track.
 pub const REPO: &str = "Ochichan/Yututui";
 
-/// How stale a successful check may get before we look again. Stable releases land weeks
-/// apart, so a day is plenty and keeps launches quiet.
 const CHECK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// After a failed attempt, wait this long before retrying (dead-network backoff).
 const ATTEMPT_BACKOFF: Duration = Duration::from_secs(60 * 60);
-/// Small head start so the check never competes with startup or the first paint.
 const POST_START_DELAY: Duration = Duration::from_secs(4);
 
-/// How the running binary reached this machine — determines the upgrade instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallMethod {
     Homebrew,
@@ -48,20 +26,15 @@ pub enum InstallMethod {
     Aur,
     Nix,
     Cargo,
-    /// `install.sh` (macOS/Linux → `~/.local/bin`).
     InstallerUnix,
-    /// `install.ps1` (Windows → `%LOCALAPPDATA%\Programs\ytt`).
     InstallerWindows,
-    /// A macOS `.app` bundle (from the release tarball / dragged to /Applications).
     MacAppBundle,
     Winget,
-    /// Running from `target/{debug,release}` — never nagged.
     Development,
     Unknown,
 }
 
 impl InstallMethod {
-    /// A short, stable identifier for CLI/doctor output.
     pub fn label(self) -> &'static str {
         match self {
             Self::Homebrew => "Homebrew",
@@ -78,8 +51,6 @@ impl InstallMethod {
         }
     }
 
-    /// Parse a `label()` (case-insensitive) — used only by the debug `YTM_INSTALL_METHOD`
-    /// override so a dev build can preview any channel's notice.
     fn from_label(raw: &str) -> Option<Self> {
         Some(match raw.trim().to_ascii_lowercase().as_str() {
             "homebrew" | "brew" => Self::Homebrew,
@@ -98,7 +69,6 @@ impl InstallMethod {
     }
 }
 
-/// The three host families whose install-path conventions differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Os {
     Macos,
@@ -116,16 +86,11 @@ fn current_os() -> Os {
     }
 }
 
-/// The upgrade guidance for a method: a copy-pasteable `command` when the channel has a
-/// stable self-serve one, plus a short human `note` (both bilingual via [`t!`]).
 pub struct UpdateInstructions {
     pub command: Option<&'static str>,
     pub note: &'static str,
 }
 
-/// Detect the install method of the running binary. Best-effort: resolves symlinks
-/// (Homebrew `bin`→`Cellar`) and matches well-known install-dir signatures. Unknown when
-/// nothing matches — the notice then just points at the Releases page.
 pub fn detect_install_method() -> InstallMethod {
     let exe = std::env::current_exe()
         .ok()
@@ -133,10 +98,6 @@ pub fn detect_install_method() -> InstallMethod {
     detect_from(exe.as_deref(), current_os())
 }
 
-/// The pure core of [`detect_install_method`], with the exe path and OS injected so it is
-/// unit-testable. Signatures mirror the per-OS candidate dirs probed in
-/// `desktop/launch.rs`. First match wins; the haystack is lowercased and `/`-normalized so
-/// the same needles work on Windows.
 fn detect_from(exe: Option<&Path>, os: Os) -> InstallMethod {
     let Some(path) = exe else {
         return InstallMethod::Unknown;
@@ -147,14 +108,12 @@ fn detect_from(exe: Option<&Path>, os: Os) -> InstallMethod {
         .to_ascii_lowercase();
     let has = |needle: &str| hay.contains(needle);
 
-    // Dev build first — running from the build tree should never nag.
     if has("/target/debug/") || has("/target/release/") {
         return InstallMethod::Development;
     }
     if has("/nix/store/") {
         return InstallMethod::Nix;
     }
-    // Homebrew: the `bin` symlink resolves into `Cellar`; works on Linux too.
     if has("/cellar/") || has("/opt/homebrew/") || has("/linuxbrew/") {
         return InstallMethod::Homebrew;
     }
@@ -185,7 +144,6 @@ fn detect_from(exe: Option<&Path>, os: Os) -> InstallMethod {
     InstallMethod::Unknown
 }
 
-/// The upgrade command + note for an install method (localized).
 pub fn update_instructions(method: InstallMethod) -> UpdateInstructions {
     let (command, note) = match method {
         InstallMethod::Homebrew => (
@@ -276,24 +234,16 @@ pub fn update_instructions(method: InstallMethod) -> UpdateInstructions {
     UpdateInstructions { command, note }
 }
 
-/// The result of a check, handed to the reducer.
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
-    /// The running version (`env!("CARGO_PKG_VERSION")`).
     pub current: String,
-    /// The latest release tag resolved from GitHub (as published, may carry a leading `v`).
     pub latest: String,
-    /// Whether `latest` is strictly newer than `current`.
     pub available: bool,
-    /// True only before this newer tag has been accepted by the reducer — gates the
-    /// one-time status toast and desktop notification.
     pub first_seen: bool,
-    /// How this binary was installed.
     pub method: InstallMethod,
 }
 
 impl UpdateStatus {
-    /// `latest` without a leading `v`/`V` — for display next to `current`.
     pub fn latest_display(&self) -> &str {
         self.latest.trim_start_matches(['v', 'V'])
     }
@@ -304,32 +254,19 @@ pub enum UpdateEvent {
     Checked(UpdateStatus),
 }
 
-/// Persisted check bookkeeping. Every field `#[serde(default)]` so the file
-/// forward-migrates and a corrupt one loads as default (worst case: one extra check).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct UpdateState {
-    /// Unix seconds of the last *successful* check.
     last_check_unix: Option<u64>,
-    /// Unix seconds of the last check *attempt* (dead-network backoff).
     last_attempt_unix: Option<u64>,
-    /// The latest tag last resolved from GitHub.
     latest_tag: Option<String>,
-    /// The newest tag the reducer has accepted and requested notification for.
     #[serde(alias = "toasted_tag")]
     notified_tag: Option<String>,
-    /// The running version everything above was learned under.
     checked_for: Option<String>,
 }
 
-/// `state` with every cached conclusion voided when the binary version changed since it
-/// was saved (files from before this field always mismatch). Without this, a cached
-/// `latest_tag` that outranks the freshly installed build — e.g. v1.6.27 cached, then
-/// v1.6.3 installed — nags to "update" backwards until the TTL expires. `notified_tag`
-/// survives: it only suppresses the one-shot toast/notification for a tag the user
-/// already saw, which stays true across an upgrade. Callers key on
-/// `env!("CARGO_PKG_VERSION")`, never the display version — `ytt` and `ytt-dev`
-/// (`X.Y.Z-dev`) share one `update.json` and must agree on the stamp.
+/// Voids cached check state when `CARGO_PKG_VERSION` changes so version changes never nag from a
+/// stale tag; preserves `notified_tag`. Key on `CARGO_PKG_VERSION` (`ytt`/`ytt-dev` share `update.json`).
 fn revalidated(state: UpdateState, current: &str) -> UpdateState {
     if state.checked_for.as_deref() == Some(current) {
         state
@@ -363,7 +300,6 @@ fn save_state(state: &UpdateState) {
     }
 }
 
-/// Mark a release tag as accepted by the app reducer and queued for notification.
 pub fn mark_notified(tag: &str) {
     let tag = tag.trim();
     if tag.is_empty() {
@@ -381,9 +317,6 @@ fn now_unix() -> u64 {
     crate::tools::ytdlp::now_unix()
 }
 
-/// `MAJOR.MINOR.PATCH` from a release tag: strips a leading `v`/`V`, drops any
-/// `-prerelease`/`+build` suffix, and parses the first three dotted numbers (missing
-/// minor/patch default to 0). `None` on anything non-numeric.
 fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
     let core = tag.trim().trim_start_matches(['v', 'V']);
     let core = core.split(['-', '+']).next().unwrap_or(core);
@@ -394,8 +327,6 @@ fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// True when `latest` is a strictly newer version than `current`. Anything unparseable →
-/// false, so we never nag on a garbage tag.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_semver(latest), parse_semver(current)) {
         (Some(l), Some(c)) => l > c,
@@ -403,7 +334,6 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-/// Debug-only latest-tag override for visual verification without a real newer release.
 fn forced_latest_tag() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
@@ -414,7 +344,6 @@ fn forced_latest_tag() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Debug-only install-method override so a dev build can preview any channel's notice.
 fn method_override(detected: InstallMethod) -> InstallMethod {
     if !cfg!(debug_assertions) {
         return detected;
@@ -425,14 +354,10 @@ fn method_override(detected: InstallMethod) -> InstallMethod {
         .unwrap_or(detected)
 }
 
-/// The install method to act on: [`detect_install_method`] plus the debug override. The
-/// About card, `ytt update`, and the background check all resolve through here so they agree.
 pub fn resolved_install_method() -> InstallMethod {
     method_override(detect_install_method())
 }
 
-/// Resolve the latest release for `REPO` once — the exact source `ytt update` and the
-/// background check share. Honors the debug force override.
 pub async fn resolve_latest() -> Result<String, String> {
     if let Some(forced) = forced_latest_tag() {
         return Ok(forced);
@@ -440,19 +365,11 @@ pub async fn resolve_latest() -> Result<String, String> {
     crate::util::github::latest_release_tag(REPO).await
 }
 
-/// The last-known-newer release tag from persisted state, without any network — `Some(tag)`
-/// only when a cached latest is strictly newer than the running build. `ytt doctor` uses this
-/// to report update availability offline.
 pub fn cached_newer_tag() -> Option<String> {
     let latest = revalidated(load_state(), env!("CARGO_PKG_VERSION")).latest_tag?;
     is_newer(&latest, env!("CARGO_PKG_VERSION")).then_some(latest)
 }
 
-/// Spawn the background update check. No-ops (and makes zero network calls) when
-/// `enabled` is false or this is a development build. Never blocks startup: it sleeps
-/// briefly, honors a 24h success TTL and 1h failure backoff, persists what it learns, and
-/// emits [`UpdateEvent::Checked`] with the outcome. The returned abort-on-drop owner must
-/// be retained until application teardown.
 pub fn spawn_update_check<F>(current: &'static str, enabled: bool, emit: F) -> BackgroundTask
 where
     F: Fn(UpdateEvent) + Send + Sync + 'static,
@@ -461,7 +378,6 @@ where
         return BackgroundTask::disabled("application update check");
     }
     let method = resolved_install_method();
-    // Development builds don't nag — unless a debug override is forcing a preview.
     if method == InstallMethod::Development && forced_latest_tag().is_none() {
         return BackgroundTask::disabled("application update check");
     }
@@ -479,14 +395,7 @@ where
                 && state.last_check_unix.is_none_or(|c| c < a)
         });
 
-        let latest = if within_ttl {
-            // Fresh enough — reuse the cached tag (still surfaces a known update).
-            match state.latest_tag.clone() {
-                Some(t) => t,
-                None => return,
-            }
-        } else if backoff_active {
-            // A recent attempt failed — show any previously-known update, don't re-hit net.
+        let latest = if within_ttl || backoff_active {
             match state.latest_tag.clone() {
                 Some(t) => t,
                 None => return,
@@ -599,7 +508,6 @@ mod tests {
             let ins = update_instructions(m);
             assert!(!ins.note.is_empty(), "{}", m.label());
         }
-        // Package-manager methods carry a runnable command; download-only ones don't.
         assert_eq!(
             update_instructions(Homebrew).command,
             Some("brew update && brew upgrade yututui")
@@ -610,9 +518,6 @@ mod tests {
 
     #[test]
     fn cached_tag_from_another_version_is_ignored() {
-        // Wiring guard for the load path itself (tests redirect the data dir): a
-        // semver-higher tag cached under some other running version must not surface,
-        // while the same tag stamped with this build's version must.
         save_state(&UpdateState {
             last_check_unix: Some(100),
             latest_tag: Some("v99.0.0".to_owned()),

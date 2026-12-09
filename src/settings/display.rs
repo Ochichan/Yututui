@@ -1,7 +1,6 @@
 use super::*;
 
 impl SettingsDraft {
-    /// Zero-allocation boolean lookup for every [`FieldKind::Toggle`] field.
     pub fn toggle_value(&self, field: Field) -> Option<bool> {
         Some(match field {
             Field::Atlas(f) => return f.toggle_value(&self.atlas),
@@ -43,7 +42,6 @@ impl SettingsDraft {
         })
     }
 
-    /// Render the current value of `field` for display.
     pub fn value_display(&self, field: Field) -> String {
         if let Some(on) = self.toggle_value(field) {
             return toggle_str(on);
@@ -171,8 +169,6 @@ impl SettingsDraft {
     fn value_display_general(&self, field: Field) -> String {
         match field {
             Field::BeginnerMode => toggle_str(self.beginner_mode),
-            // Each language names itself, so this value is the same regardless of the active
-            // UI language (English / 한국어 / 日本語).
             Field::Language => self.language.native_name().to_owned(),
             Field::CookiesFile => {
                 if self.cookies_file.is_empty() {
@@ -216,7 +212,6 @@ impl SettingsDraft {
             Field::EnqueueNext => toggle_str(self.enqueue_next),
             Field::UpdateCheck => toggle_str(self.update_check_enabled),
             Field::BigText => toggle_str(self.big_text),
-            // Buttons, not values: these rows show how to trigger them.
             Field::ExportPersonalData => PersonalDataExportStatus::Idle.value_display(),
             Field::ResetKeybindings | Field::ResetAll => {
                 t!("↵ press Enter", "↵ Enter로 실행", "↵ Enterで実行").to_owned()
@@ -300,8 +295,6 @@ impl SettingsDraft {
             Field::StreamingMode => self.streaming_mode.label().to_owned(),
             Field::AiEnabled => toggle_str(self.ai_enabled),
             Field::GeminiModel => self.gemini_model.label().to_owned(),
-            // Retro mode forces English replies, so the row says so plainly instead of showing
-            // the (preserved-underneath) picked value that retro would ignore.
             Field::DjGemLanguage => {
                 if self.retro_mode {
                     t!(
@@ -315,8 +308,6 @@ impl SettingsDraft {
                 }
             }
             Field::RomanizedTitles => toggle_str(self.romanized_titles),
-            // Never echo the key. Editing shows a masked buffer (handled in the view); this
-            // is the at-rest summary.
             Field::ApiKey => {
                 if self.gemini_api_key.trim().is_empty() {
                     t!("(none)", "(없음)", "(なし)").to_owned()
@@ -339,13 +330,8 @@ impl SettingsDraft {
                 toggle_str(self.theme.is_role_transparent(ThemeRole::Background))
             }
             Field::ThemeColor(role) => self.theme.effective_hex(role),
-            // The lone numeric animation field: shown as "<n> fps" (clamped to the valid range).
             Field::AnimFps => format!("{} fps", self.animations.effective_fps()),
-            // Behaviour knob, rendered as a checkbox (handled explicitly, not via `anim_flag`).
             Field::AnimPauseUnfocused => toggle_str(self.animations.pause_unfocused),
-            // All 41 animation toggles render as a checkbox; one mapping (`anim_flag`) reads
-            // the live value out of the draft's `animations`, so display never drifts from
-            // the toggle/persist paths. (`field` is the value being matched here.)
             Field::AnimMaster
             | Field::AnimTitle
             | Field::AnimHeart
@@ -397,7 +383,6 @@ impl SettingsDraft {
     fn value_display_accounts(&self, field: Field) -> String {
         match field {
             Field::LastfmEnabled => toggle_str(self.lastfm_enabled),
-            // The Connect button doubles as the connection status line.
             Field::LastfmConnect => {
                 if self.lastfm_session_key.trim().is_empty() {
                     t!(

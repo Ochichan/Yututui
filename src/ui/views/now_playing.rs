@@ -1,10 +1,3 @@
-//! The "what's playing" (지듣노) card: a compact centered popup over the player that shows
-//! the current radio song straight from the stream's ICY metadata, with two actions — save
-//! the song to the music favorites, or (when DJ Gem is connected) hand off to DJ Gem for
-//! the story. Opened with `i` ([`crate::keymap::Action::IdentifyNowPlaying`]); its inner
-//! actions are remappable under [`crate::keymap::KeyContext::NowPlaying`]; `i` / Esc /
-//! Enter close.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -18,7 +11,6 @@ use crate::theme::ThemeRole as R;
 use crate::ui::buttons::{self, Seg};
 use crate::ui::text::truncate_to_width;
 
-/// Render the card as a centered popup over `area`.
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let Some(overlay) = app.overlays.now_playing_overlay.as_ref() else {
         return;
@@ -40,12 +32,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // station
-        Constraint::Length(1), // gap
-        Constraint::Min(3),    // body (identification / state)
-        Constraint::Length(1), // gap
-        Constraint::Length(1), // action buttons
-        Constraint::Length(1), // close hint
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
     ])
     .split(inner);
     let width = inner.width.saturating_sub(2) as usize;
@@ -59,9 +51,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
     draw_body(frame, app, rows[2], &overlay.state, &overlay.raw_title);
 
-    // Action row: only the actions the state supports, plus Close. Labels carry the live
-    // chord (respecting rebinds — the actions are remappable under
-    // `KeyContext::NowPlaying`) so the keyboard path is always discoverable.
     let retro = app.retro_mode();
     let fav_key =
         app.keymap
@@ -69,8 +58,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let ask_key =
         app.keymap
             .label_for_display(KeyContext::NowPlaying, Action::NowPlayingAskAi, retro);
-    // Empty heart until it's actually in the favorites; filled once saved. The fill is driven by
-    // real library state (not merely a resolved YouTube match), so pressing favorite flips ♡ → ♥.
     let fav_label = if overlay.resolving {
         t!("Saving…", "저장 중…", "保存中…").to_owned()
     } else if app.now_playing_is_favorited() {
@@ -127,7 +114,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// The state-dependent body: the playing song, a station-content notice, or an honest miss.
 fn draw_body(
     frame: &mut Frame,
     app: &App,
@@ -145,9 +131,6 @@ fn draw_body(
                 Some(artist) => format!("{title} — {artist}"),
                 None => title.clone(),
             };
-            // Scroll a long "title — artist" so the whole thing is readable. `selected_marquee`
-            // runs with the animation masters OFF too, so a clipped title crawls regardless of
-            // the animation toggle; it returns the text unchanged when it already fits.
             vec![Line::from(Span::styled(
                 crate::ui::anim::selected_marquee(
                     app,
@@ -194,7 +177,6 @@ fn draw_body(
     frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);

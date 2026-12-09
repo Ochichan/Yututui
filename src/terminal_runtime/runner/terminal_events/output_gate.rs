@@ -8,11 +8,7 @@ use crate::terminal_policy::OWNER_OUTPUT_TIMEOUT;
 
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Serialises CPR writes with complete terminal frames and OSC messages.
-///
-/// Acquisition is deliberately policy-free: a caller receives a typed timeout and decides
-/// whether it is one ambiguous liveness observation or a fatal owner I/O error. This prevents a
-/// low-level contended mutex from killing media on its first timeout.
+/// Serializes CPR writes with frames/OSC; returns typed timeouts so callers apply liveness vs I/O policy.
 #[derive(Clone)]
 pub(in crate::terminal_runtime::runner) struct TerminalOutputLock {
     gate: Arc<OutputGate>,
@@ -162,8 +158,7 @@ impl TerminalOutputLock {
             if deadline.is_some_and(|deadline| now >= deadline) {
                 let failure = AcquireFailure::timed_out(state.held);
                 if role == OutputRole::Liveness {
-                    // Preserve priority across the scheduler gap before the next heartbeat. A
-                    // stream of individually legal owner frames must not starve CPR forever.
+                    // Keep priority across the gap before the next heartbeat so owner frames cannot starve CPR.
                     state.liveness_reserved = true;
                 }
                 remove_liveness_waiter(role, &mut state, &self.gate.changed);
@@ -260,7 +255,6 @@ pub(super) struct OutputGateSnapshot {
     pub(super) holder_generation: u64,
     pub(super) held_for: Duration,
     pub(super) liveness_waiters: usize,
-    /// The owner's deadline covers the whole closure, including work before it starts writing.
     pub(super) owner_deadline_expired: bool,
 }
 

@@ -1,28 +1,16 @@
-//! Settings audio-output picker state and interaction.
-//!
-//! The device inventory lives on [`App`] even while Settings is closed so mpv hotplug
-//! notifications are never lost. The overlay owns only ephemeral cursor/editor state; selecting
-//! a row asks the playback intent path to perform the change and does not mutate config itself.
-
 use super::*;
 
 const MANUAL_DEVICE_ID_MAX_BYTES: usize = 512;
 
-/// Live cross-platform audio endpoint state reported by mpv.
 pub struct AudioDeviceRuntime {
     pub loading: bool,
-    /// At least one complete `audio-device-list` snapshot has arrived from mpv.
     pub inventory_observed: bool,
     pub devices: Vec<crate::player::AudioDevice>,
-    /// mpv's selected `audio-device`; `None` is automatic system routing.
     pub current_device: Option<String>,
-    /// The active output driver (`coreaudio`, `wasapi`, `pipewire`, and so on).
     pub current_output: Option<String>,
     pub error: Option<String>,
-    /// The admitted selection awaiting mpv's correlated terminal reply.
     pub pending: Option<AudioOutputPendingSelection>,
-    /// A saved preference which was unavailable, after this session moved to `auto`.
-    /// Kept until an explicit user choice so hotplug does not switch output mid-song.
+    /// Unavailable saved preference for this session; kept until user acts so hotplug will not switch mid-song.
     pub session_fallback_for: Option<String>,
     next_correlation_id: u64,
     latest_requested_id: Option<u64>,
@@ -70,11 +58,10 @@ pub enum AudioOutputSelectionSource {
     SystemDefault,
     Detected,
     Manual,
-    /// Internal safety fallback; never overwrites the saved preference.
+    /// Session-only fallback; never overwrites the saved preference.
     SessionFallback,
 }
 
-/// Ephemeral state for the centered Settings modal.
 pub struct AudioOutputPicker {
     pub selected: usize,
     pub manual_input: String,
@@ -128,7 +115,6 @@ pub struct AudioOutputRow {
 }
 
 impl App {
-    /// Replace the hotplug snapshot while preserving the modal cursor by semantic device ID.
     pub(in crate::app) fn replace_audio_output_devices(
         &mut self,
         devices: Vec<crate::player::AudioDevice>,
@@ -155,7 +141,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Friendly value rendered in the Settings form before the modal is opened.
     pub fn audio_output_display_label(&self, saved: &str) -> String {
         let Some(saved) = normalize_saved_device(saved) else {
             return t!(
@@ -180,7 +165,6 @@ impl App {
             })
     }
 
-    /// Rows are derived from the latest hotplug inventory so a closed/reopened modal is current.
     pub fn audio_output_rows(&self) -> Vec<AudioOutputRow> {
         let saved = self
             .settings
@@ -253,7 +237,6 @@ impl App {
         rows
     }
 
-    /// Open first, then request a fresh inventory. The refresh admission path owns `loading`.
     pub(in crate::app) fn open_audio_output_picker(&mut self) -> Vec<Cmd> {
         let saved = self
             .settings
@@ -459,7 +442,6 @@ impl App {
         }
     }
 
-    /// `Some` means the modal consumed the click, including clicks on non-row chrome/outside.
     pub(in crate::app) fn audio_output_picker_mouse_click(
         &mut self,
         col: u16,

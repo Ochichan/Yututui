@@ -1,12 +1,3 @@
-//! Stream prefetch: resolve a track's direct audio URL ahead of time so skipping to it
-//! is instant (priority #2).
-//!
-//! Normally mpv resolves a `watch?v=…` URL itself via its bundled yt-dlp hook on load —
-//! ~2-3 s. By pre-resolving the *next* track with `yt-dlp -g` while the current one plays,
-//! a skip hands mpv an already-resolved CDN URL it can open immediately (~100 ms). The
-//! resolved URL is the app's; staleness (yt-dlp URLs are ~6 h, IP-bound) only matters for
-//! sessions longer than that, where mpv falls back to a fresh resolve on error.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -25,7 +16,6 @@ use crate::util::backpressure::{QueuePolicy, RESOLVER_QUEUE, bounded_channel};
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 use crate::util::process;
 
-/// Most concurrent resolves (we only look one ahead, but `prev`/retries can overlap).
 const MAX_CONCURRENT: usize = 2;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const RESOLVE_STDOUT_MAX: usize = 16 * 1024;
@@ -83,20 +73,14 @@ pub enum ResolverEvent {
         stream_url: StreamUrl,
         purpose: ResolvePurpose,
     },
-    /// Resolution failed (yt-dlp error/timeout). Consumed by the playback self-heal's
-    /// retry (which must not hang on a silent failure); plain prefetch listeners
-    /// ignore it — a missed prefetch only means a slower skip later.
     Failed {
         video_id: VideoId,
         purpose: ResolvePurpose,
     },
-    /// yt-dlp reported the account cookies as rotated or expired. Sent at most once per
-    /// resolver, so a stale cookie file raises one notice instead of one per track.
     CookiesRejected,
 }
 
-/// What one resolve learned. yt-dlp warns about rejected cookies even when the resolve
-/// itself succeeds (it falls back to anonymous clients), so the flag is independent of the URL.
+/// yt-dlp warns about expired cookies even when fallback resolution succeeds.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResolveOutcome {
     pub stream_url: Option<String>,
@@ -114,19 +98,14 @@ impl From<Option<String>> for ResolveOutcome {
     }
 }
 
-/// Owner-facing notice for [`ResolverEvent::CookiesRejected`] where no localized UI exists.
 pub(crate) const REJECTED_COOKIES_NOTICE: &str =
     "YouTube cookies have expired; export fresh cookies from your browser";
 
-/// yt-dlp's warning when the YouTube session cookies it was given no longer authenticate.
 const REJECTED_COOKIES_WARNING: &str = "account cookies are no longer valid";
 
 type EventSink = Arc<dyn Fn(ResolverEvent) + Send + Sync>;
 
 pub struct ResolverHandle {
-    /// The bounded channel carries only semantic keys. The latest command for each key
-    /// lives in `queue`, so duplicate prefetches replace one pending value without
-    /// consuming another channel slot.
     tx: mpsc::Sender<VideoId>,
     queue: Arc<Mutex<ResolverQueueState>>,
     shutdown_tx: Option<watch::Sender<bool>>,
@@ -138,9 +117,7 @@ impl ResolverHandle {
         self.resolve_with_purpose(video_id, watch_url, ResolvePurpose::Prefetch)
     }
 
-    /// Force a self-heal resolve to start after any ordinary prefetch already in flight.
-    /// The tool updater may have replaced yt-dlp without changing the watch URL, so an
-    /// identical active prefetch cannot satisfy this request.
+    /// Forces a new resolve after any in-flight prefetch (yt-dlp may have been updated mid-flight).
     pub fn resolve_for_self_heal(&self, video_id: String, watch_url: String) -> DeliveryResult {
         self.resolve_with_purpose(video_id, watch_url, ResolvePurpose::SelfHeal)
     }
@@ -214,9 +191,7 @@ impl ResolverHandle {
         match self.tx.try_send(video_id.clone()) {
             Ok(()) => Ok(DeliveryReceipt::Enqueued),
             Err(mpsc::error::TrySendError::Full(_)) => {
-                // `pending` and the key channel grow in lockstep, so this should only be
-                // reachable if their contract is changed independently. Roll back rather
-                // than leave an entry that can never be observed by the actor.
+                // Roll back pending entry if channel capacity diverges from `pending.len()`.
                 queue.pending.remove(&video_id);
                 Err(DeliveryError::Busy)
             }
@@ -227,10 +202,7 @@ impl ResolverHandle {
         }
     }
 
-    /// Close admission, cancel every accepted resolve, and join the actor which owns them.
-    ///
-    /// The join handle remains in `self` while it is awaited, so cancelling this future does not
-    /// detach the actor; a later call can finish the join and `Drop` retains an abort fallback.
+    /// Keeps `actor_task` in `self` while awaiting so cancelling shutdown does not detach it.
     pub async fn shutdown(&mut self) -> bool {
         self.close_admission();
         if let Some(shutdown_tx) = &self.shutdown_tx {
@@ -277,9 +249,7 @@ struct ResolverQueueState {
     accepting: bool,
     pending: HashMap<VideoId, ResolveCmd>,
     in_flight: HashMap<VideoId, InFlightResolve>,
-    /// At most one changed payload per active semantic key. It does not receive a
-    /// channel token until the current resolve finishes, so the same key cannot run
-    /// concurrently with itself.
+    /// Deferred update for an in-flight key; enqueued only on completion to prevent overlap.
     rerun_after_flight: HashMap<VideoId, ResolveCmd>,
 }
 
@@ -342,8 +312,7 @@ struct InFlightGuard {
 }
 
 impl InFlightGuard {
-    /// Finish the active request before publishing its result. A retained rerun makes
-    /// this completion stale, so only the newer request is allowed to reach the owner.
+    /// Returns `false` if a queued rerun supersedes this completion.
     fn finish(&mut self) -> bool {
         self.finished = true;
         finish_resolve(&self.queue, &self.tx, &self.video_id)
@@ -374,9 +343,7 @@ fn finish_resolve(
     let permit = match tx.try_reserve() {
         Ok(permit) => permit,
         Err(mpsc::error::TrySendError::Full(_)) => {
-            // A deferred rerun counts against `capacity`, so every other pending key
-            // leaves one channel slot reserved for this transition. Preserve the value
-            // if that invariant is ever broken instead of silently losing it.
+            // Deferred reruns count against `capacity`, so a slot should be free; retain on violation.
             queue.rerun_after_flight.insert(video_id.clone(), cmd);
             tracing::error!(video_id = %video_id, "resolver rerun scheduling invariant violated");
             return false;
@@ -420,7 +387,6 @@ fn resolver_channel(policy: QueuePolicy) -> (ResolverHandle, ResolverInbox) {
     )
 }
 
-/// Spawn the resolver actor; results return as [`ResolverEvent`]s.
 pub fn spawn<F>(emit: F, cookies: Option<PathBuf>) -> ResolverHandle
 where
     F: Fn(ResolverEvent) + Send + Sync + 'static,
@@ -544,7 +510,6 @@ async fn run_resolver_actor<R, Fut, O>(
                 let cookies_rejection_reported = Arc::clone(&cookies_rejection_reported);
                 let cookies_checked_once = Arc::clone(&cookies_checked_once);
                 children.spawn(async move {
-                    // Keep the semantic key retryable even if the resolver or callback panics.
                     let mut in_flight = InFlightGuard {
                         video_id: video_id.clone(),
                         tx,
@@ -576,9 +541,7 @@ async fn run_resolver_actor<R, Fut, O>(
                                 stream_url: StreamUrl::from(stream_url),
                                 purpose,
                             });
-                            // Fast InnerTube prefetch skips yt-dlp; when cookies are configured,
-                            // run one non-blocking yt-dlp check after delivering the stream URL
-                            // so expired cookies still raise a single session notice.
+                            // InnerTube skips yt-dlp; run one post-prefetch yt-dlp check so expired cookies still warn.
                             if check_cookies_after_fast
                                 && !outcome.cookie_check_ran
                                 && purpose == ResolvePurpose::Prefetch
@@ -629,8 +592,6 @@ async fn run_resolver_actor<R, Fut, O>(
     }
 }
 
-/// Resolve a watch URL to a direct audio stream URL: fast InnerTube first (~120 ms), falling
-/// back to `yt-dlp -g` for gated/cookie/non-YouTube URLs.
 pub(crate) async fn resolve_url(
     watch_url: &str,
     cookies: Option<&std::path::Path>,
@@ -645,15 +606,11 @@ pub(crate) async fn resolve_url(
     resolve_url_via_ytdlp(watch_url, cookies).await
 }
 
-/// Resolve a watch URL directly through `yt-dlp -g` (used by self-heal retries and cookie
-/// validity checks, bypassing the InnerTube fast path).
 pub(crate) async fn resolve_url_via_ytdlp(
     watch_url: &str,
     cookies: Option<&std::path::Path>,
 ) -> ResolveOutcome {
-    // Looked up per invocation (not captured at actor spawn) so a managed yt-dlp
-    // installed mid-session — including by the playback self-heal — applies to the
-    // very next resolve.
+    // Look up per invocation so mid-session managed yt-dlp updates take effect immediately.
     resolve_url_with_program(&crate::tools::ytdlp_program(), watch_url, cookies).await
 }
 
@@ -730,8 +687,7 @@ async fn resolve_url_with_format(
     cmd.args(["-f", format_selector, "-g", "--no-playlist"])
         .arg(watch_url);
     crate::tools::append_ytdlp_cookie_args(&mut cmd, cookies);
-    // Match mpv's cookie-auth stream client so prefetched CDN URLs are not the
-    // TVHTML5 URLs that ffmpeg then rejects with HTTP 403.
+    // Match mpv's cookie-auth client so prefetched URLs are not TVHTML5 URLs that 403 in ffmpeg.
     if pin_stream_client {
         crate::tools::append_ytdlp_youtube_stream_extractor_args(&mut cmd);
     }
@@ -767,11 +723,6 @@ async fn resolve_url_with_format(
         .map(str::to_owned)
 }
 
-/// Guard the URL yt-dlp hands back before it is cached and passed to mpv `loadfile`.
-/// The API validator rejects non-HTTP(S), credentials, control characters, and local/private IPs.
-/// This keeps `file:`/`data:`/local-path/garbage — e.g. from an override binary or a broken
-/// yt-dlp — out of the player. Same-user trust is already low; this matches the resolver's
-/// existing defense-in-depth (bounded stdout, timeout).
 fn is_acceptable_stream_url(s: &str) -> bool {
     crate::api::validate_playable_url(crate::search_source::SearchSource::Youtube, s).is_ok()
 }
@@ -1052,7 +1003,6 @@ mod tests {
     #[tokio::test]
     async fn resolve_url_rejects_non_http_scheme() {
         let dir = temp_dir();
-        // A broken/hostile yt-dlp emitting a local path or file: URL must not reach mpv.
         let fake = write_executable(
             &dir,
             "yt-dlp",
@@ -1103,9 +1053,7 @@ mod tests {
     }
 
     fn temp_dir() -> PathBuf {
-        // A per-call sequence, not just a timestamp: these tests start simultaneously and
-        // macOS's clock granularity made same-nanos collisions real — two tests sharing a
-        // dir overwrite each other's fake `yt-dlp`.
+        // Sequence counter avoids same-nanos temp dir collisions on macOS under parallel tests.
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()

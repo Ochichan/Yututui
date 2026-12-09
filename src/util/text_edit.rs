@@ -1,33 +1,21 @@
-//! Shared grapheme-safe text editing for the TUI input buffers.
-
 use unicode_normalization::char::is_combining_mark;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A caret stored as a UTF-8 byte offset.
-///
-/// Reducers keep this alongside their `String`. Every operation normalizes a stale or invalid
-/// offset to the preceding extended-grapheme boundary before using it, so programmatic buffer
-/// replacement and Unicode input can never make slicing panic or split a visible character.
+/// UTF-8 byte offset normalized to a preceding extended-grapheme boundary on every read or edit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextCursor {
     byte: usize,
 }
 
 impl TextCursor {
-    /// A cursor at the end of an existing value (used when an editor opens in-place).
     pub fn at_end(text: &str) -> Self {
         Self { byte: text.len() }
     }
 
-    /// A cursor at an explicit byte offset. The offset is normalized when it is read or edited.
     pub fn from_byte_index(byte: usize) -> Self {
         Self { byte }
     }
 
-    /// The safe UTF-8 byte offset for `text`, clamped to the preceding grapheme boundary.
-    ///
-    /// This read-only form is also the rendering contract: callers never need mutable access to
-    /// repair a stale cursor before splitting the displayed string.
     pub fn byte_index(self, text: &str) -> usize {
         preceding_grapheme_boundary(text, self.byte)
     }
@@ -45,8 +33,6 @@ impl TextCursor {
         changed
     }
 
-    /// Moves by one extended grapheme cluster, not one `char` — arrow keys must never
-    /// land inside a Hangul jamo sequence or emoji ZWJ run.
     pub fn move_left(&mut self, text: &str) -> bool {
         let current = self.byte_index(text);
         let next = previous_grapheme_start(text, current);
@@ -61,7 +47,6 @@ impl TextCursor {
         next != current
     }
 
-    /// Move left over adjacent whitespace, then over the preceding word or symbol run.
     pub fn move_word_left(&mut self, text: &str) -> bool {
         let current = self.byte_index(text);
         let next = previous_word_start(text, current);
@@ -69,7 +54,6 @@ impl TextCursor {
         next != current
     }
 
-    /// Move to the start of the next word/symbol run, skipping whitespace between runs.
     pub fn move_word_right(&mut self, text: &str) -> bool {
         let current = self.byte_index(text);
         let next = next_word_start(text, current);
@@ -77,17 +61,14 @@ impl TextCursor {
         next != current
     }
 
-    /// Insert a scalar at the caret and leave the caret on a valid grapheme boundary after it.
     pub fn insert_char(&mut self, buffer: &mut String, ch: char) {
         let current = self.byte_index(buffer);
         buffer.insert(current, ch);
         let intended = current + ch.len_utf8();
-        // A joiner can merge the inserted scalar with the grapheme on its right. In that rare
-        // case the first safe boundary is after the newly formed grapheme, never inside it.
+        // A joiner can merge with the next grapheme; advance to the next grapheme boundary.
         self.byte = following_grapheme_boundary(buffer, intended);
     }
 
-    /// Delete the extended grapheme immediately before the caret.
     pub fn delete_previous_grapheme(&mut self, buffer: &mut String) -> bool {
         let current = self.byte_index(buffer);
         let start = previous_grapheme_start(buffer, current);
@@ -99,7 +80,6 @@ impl TextCursor {
         true
     }
 
-    /// Delete adjacent whitespace plus the preceding word or symbol run.
     pub fn delete_previous_word(&mut self, buffer: &mut String) -> bool {
         let current = self.byte_index(buffer);
         let start = previous_word_start(buffer, current);
@@ -231,7 +211,6 @@ fn next_word_start(text: &str, current: usize) -> usize {
     cursor
 }
 
-/// Compatibility wrapper for callers that do not store a cursor: delete from the buffer's end.
 pub fn delete_previous_word(buffer: &mut String) -> bool {
     TextCursor::at_end(buffer).delete_previous_word(buffer)
 }
@@ -253,11 +232,11 @@ mod tests {
         let value = "foo/bar  baz";
         let mut cursor = TextCursor::default();
         assert!(cursor.move_word_right(value));
-        assert_eq!(cursor.byte_index(value), 3); // slash run
+        assert_eq!(cursor.byte_index(value), 3);
         assert!(cursor.move_word_right(value));
-        assert_eq!(cursor.byte_index(value), 4); // bar run
+        assert_eq!(cursor.byte_index(value), 4);
         assert!(cursor.move_word_right(value));
-        assert_eq!(cursor.byte_index(value), 9); // baz, after spaces
+        assert_eq!(cursor.byte_index(value), 9);
         assert!(cursor.move_word_left(value));
         assert_eq!(cursor.byte_index(value), 4);
         assert!(cursor.move_word_left(value));

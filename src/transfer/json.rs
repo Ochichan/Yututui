@@ -1,7 +1,3 @@
-//! The lossless JSON playlist envelope (`yututui/playlist` v1): full `Song` fidelity,
-//! so a backup restores without any re-matching. Versioned so future shape changes stay
-//! detectable instead of silently misparsing.
-
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -18,7 +14,6 @@ pub struct PlaylistFile {
     pub format: String,
     pub version: u32,
     pub name: String,
-    /// Where it came from (`ytm:<id>` / `local:<key>` / `likes`), informational.
     #[serde(default)]
     pub source: String,
     pub exported_at_unix: i64,
@@ -37,13 +32,11 @@ impl PlaylistFile {
         }
     }
 
-    /// Restore inputs: every track with a YouTube identity takes the fast path.
     pub fn to_track_inputs(&self) -> Vec<TrackInput> {
         self.tracks.iter().map(TrackInput::from_song).collect()
     }
 }
 
-/// Plain `std::fs` — exports are user documents, not private state.
 pub fn write_playlist(path: &Path, file: &PlaylistFile) -> Result<()> {
     let json = serde_json::to_string_pretty(file)?;
     std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))

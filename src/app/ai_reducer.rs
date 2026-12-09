@@ -1,48 +1,30 @@
-//! DJ Gem assistant reducer methods.
-
 use super::*;
 
-/// A DJ Gem assistant intent — or one of its off-path results — applied by the reducer.
-/// Bucketed under [`Msg::Ai`] to keep the flat `Msg` lean. Constructed in `runtime.rs` from
-/// the leaf `AiEvent`; never imported by a leaf actor (see `scripts/check-architecture.sh`).
 pub enum AiMsg {
-    /// The assistant started/finished a turn (drives the thinking spinner).
     Thinking(bool),
-    /// Assistant chat text to append to the transcript.
     Chat(String),
-    /// An DJ Gem error to surface in the transcript (also clears the spinner).
     Error(String),
-    /// Replace the queue with these tracks and start playing (play_music/play_playlist).
     PlayTracks(Vec<Song>),
-    /// Append these tracks to the queue (add_to_queue/start_streaming).
     Enqueue(Vec<Song>),
-    /// Populate the pickable related-tracks list (get_suggestions).
     Suggestions(Vec<Song>),
-    /// Turn autoplay/streaming on or off (start_streaming/stop_streaming).
     SetAutoplay(bool),
-    /// Shape the active station from a free-text vibe (start_streaming with explore/avoid hints):
-    /// set the adventurousness and the artists to keep out. `explore` is the model's raw string
-    /// (tight/balanced/wide or a synonym), parsed leniently.
     SetStationProfile {
         query: String,
         explore: Option<String>,
         avoid_artists: Vec<String>,
     },
-    /// Create a local playlist with this name (create_playlist).
     CreatePlaylist(String),
-    /// Add these tracks to a local playlist by id or name (add_to_playlist).
-    AddToPlaylist { playlist: String, songs: Vec<Song> },
-    /// Play a local playlist by id or name (play_playlist).
+    AddToPlaylist {
+        playlist: String,
+        songs: Vec<Song>,
+    },
     PlayPlaylist(String),
-    /// Result of an off-path feedback summary (see [`Cmd::SummarizeFeedback`]): artists the
-    /// listener kept skipping vs. warmed to, folded into the active station's avoid list. Always
-    /// delivered (empty on failure) so the in-flight guard clears.
+    /// Always delivered (empty on failure) to clear the in-flight guard.
     StationPatch {
         down_artists: Vec<String>,
         boost_artists: Vec<String>,
     },
-    /// Result of a batch title/artist romanization request. Empty `entries` means Gemini failed or
-    /// produced nothing usable; `keys` still clears the reducer's in-flight guard for those tracks.
+    /// Always delivered (`entries` empty on failure) so `keys` clear the in-flight guard.
     RomanizedTitles {
         request_id: u64,
         keys: Vec<String>,
@@ -57,7 +39,6 @@ impl From<AiMsg> for Msg {
 }
 
 impl App {
-    /// Enter the DJ Gem assistant screen (input focused).
     pub(in crate::app) fn enter_ai(&mut self) {
         self.mode = Mode::Ai;
         self.ai.focus = AiFocus::Input;
@@ -71,8 +52,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Cycle the committed DJ Gem model from the chat screen. Unlike the Settings tab, this
-    /// is not draft state: the visible model, saved config, and live actor all update now.
     pub(in crate::app) fn cycle_ai_model_from_chat(&mut self) -> Vec<Cmd> {
         let next = self.ai.model.cycled(true);
         self.ai.model = next;
@@ -120,7 +99,6 @@ impl App {
                     }
                     return Vec::new();
                 }
-                // Ctrl+A selects the whole prompt (desktop-style); idempotent re-select.
                 if matches!(
                     self.keymap.action(KeyContext::AiInput, k.into()),
                     Some(Action::SelectAll)
@@ -129,8 +107,6 @@ impl App {
                     self.dirty = true;
                     return Vec::new();
                 }
-                // With the prompt selected, the next key consumes the selection: a character
-                // replaces it, Backspace clears it, anything else just deselects + falls through.
                 if std::mem::take(&mut self.ai.select_all) {
                     self.dirty = true;
                     let chord = Chord::from(k);
@@ -158,7 +134,6 @@ impl App {
                         return Vec::new();
                     }
                     Some(Action::Confirm) => return self.submit_ai_prompt(),
-                    // Drop into the suggestions list (if any) to pick a track.
                     Some(Action::MoveDown | Action::FocusNext)
                         if !self.ai.suggestions.is_empty() =>
                     {
@@ -203,15 +178,11 @@ impl App {
         }
     }
 
-    /// Submit the typed prompt to the assistant (or show onboarding if no key).
     pub(in crate::app) fn submit_ai_prompt(&mut self) -> Vec<Cmd> {
         let prompt = self.ai.input.trim().to_owned();
         if prompt.is_empty() {
             return Vec::new();
         }
-        // Cap the prompt well above any realistically-typed message so it never fires in normal
-        // use, but a pasted wall of text (or a script-driven prompt) can't bloat the request,
-        // the transcript, or the logs. History trimming already runs on the response side.
         const PROMPT_MAX: usize = 16 * 1024;
         let prompt = if prompt.len() > PROMPT_MAX {
             let end = prompt.floor_char_boundary(PROMPT_MAX);
@@ -227,13 +198,11 @@ impl App {
         if !self.ai.available {
             self.push_ai_message(
                 AiRole::Error,
-                // Saving a key in Settings now brings the assistant up live (no restart).
                 "No Gemini API key. Add one under Settings > DJ Gem or set GEMINI_API_KEY."
                     .to_owned(),
             );
             return Vec::new();
         }
-        // Ignore a new prompt while one is in flight (the spinner is showing).
         if self.ai.thinking {
             return Vec::new();
         }
@@ -245,7 +214,6 @@ impl App {
         }]
     }
 
-    /// Play the highlighted suggestion, queuing the whole list from that point.
     pub(in crate::app) fn play_ai_suggestion(&mut self) -> Vec<Cmd> {
         if self.ai.suggestions.is_empty() {
             return Vec::new();
@@ -269,7 +237,6 @@ impl App {
         )
     }
 
-    /// Append a line to the DJ Gem transcript, bounding its length.
     pub(in crate::app) fn push_ai_message(&mut self, role: AiRole, text: String) {
         self.ai.messages.push(AiMessage { role, text });
         if self.ai.messages.len() > AI_HISTORY_MAX {
@@ -280,7 +247,6 @@ impl App {
         self.bridges.ai_transcript_scroll.scroll_to_end();
     }
 
-    /// Snapshot the read-only state the DJ Gem actor needs to answer its read tools.
     pub(in crate::app) fn build_ai_context(&self) -> AiContext {
         let fmt = |s: &Song| format!("{} — {}", s.title, s.artist);
         let current_radio_station = self

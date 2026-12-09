@@ -280,7 +280,6 @@ fn daemon_event_policy_covers_representative_events() {
             key: EventKey::MediaArtVideo
         }
     );
-    // The daemon lyrics host already gates work on the current subscriber/track generation.
     assert_eq!(
         DaemonEvent::Lyrics(crate::lyrics::LyricsEvent::Result {
             video_id: "track".to_owned(),

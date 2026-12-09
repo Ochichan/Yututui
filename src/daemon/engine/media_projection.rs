@@ -4,24 +4,19 @@ use std::time::Instant;
 use super::DaemonEngine;
 
 impl DaemonEngine {
-    /// Whether the scrobble observer needs a periodic playback heartbeat.
     pub fn media_scrobble_heartbeat_active(&self) -> bool {
         self.queue.current().is_some() && !self.playback.paused && self.loaded_video_id.is_some()
     }
 
-    /// Latest normalized mpv clock without constructing the owned OS-media projection.
     pub fn media_position_update(&self) -> Option<(f64, Instant)> {
         Some((self.playback.time_pos()?, self.playback.time_pos_at()?))
     }
 
-    /// Monotonic discontinuity counter bumped on seeks (including SponsorBlock skips) and reloads.
     pub fn media_position_epoch(&self) -> u64 {
         self.playback.position_epoch()
     }
 
-    /// Allocation-free fingerprint of every daemon field projected by [`Self::media_snapshot`],
-    /// excluding ordinary position/time-anchor progress. The owner loop uses this to avoid
-    /// rebuilding a tree of owned strings and paths after unrelated remote/API events.
+    /// Allocation-free fingerprint of projected fields excluding ordinary position progress.
     pub fn media_fingerprint(&self) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let current = self.queue.current();

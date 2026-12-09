@@ -1,5 +1,3 @@
-//! Centered local audio-output picker rendered over Settings (and the responsive mini shell).
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;

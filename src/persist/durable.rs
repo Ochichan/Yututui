@@ -44,8 +44,7 @@ impl JournalOrderSource {
         }
         #[cfg(not(test))]
         {
-            // Defer disk-synced epoch reservation until the first durable write (or background
-            // startup warm-up) so process launch never blocks first_draw on 4 platter fsyncs.
+            // Defer synced epoch reservation until first write or warm-up to avoid fsyncs before first_draw.
             Self {
                 epoch: OnceLock::new(),
                 next_sequence: Mutex::new(0),

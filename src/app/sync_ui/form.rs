@@ -29,7 +29,7 @@ impl ConnectionField {
     }
 }
 
-/// Secret-bearing connection form. It is deliberately neither `Clone` nor `Debug`.
+/// Secret-bearing form; omit Clone and Debug.
 pub(crate) struct SyncConnectionForm {
     endpoint: String,
     username: String,
@@ -246,7 +246,7 @@ impl Drop for SyncConnectionForm {
     }
 }
 
-/// One-shot worker input. Debug/Clone/serde are intentionally absent.
+/// Move-only worker input; omit Debug, Clone, and serde.
 pub struct SyncConnectionInput {
     pub(crate) endpoint: String,
     pub(crate) custom_ca_path: Option<std::path::PathBuf>,
@@ -308,7 +308,6 @@ impl Drop for SyncConnectionInput {
     }
 }
 
-/// Move-only join input used only inside the blocking worker.
 pub(crate) struct SyncJoinRequest {
     pub(crate) endpoint: String,
     pub(crate) custom_ca_pem: Option<Vec<u8>>,
@@ -366,8 +365,6 @@ mod tests {
 
     #[test]
     fn dropped_form_zeroizes_secret_buffers() {
-        // The behavior is provided by zeroize's String implementation; this regression test also
-        // keeps the form non-Clone at the type boundary by exercising move-only conversion.
         let mut form = SyncConnectionForm::join();
         form.endpoint = "https://example.invalid/dav".to_owned();
         form.secret = "sentinel-secret".to_owned();

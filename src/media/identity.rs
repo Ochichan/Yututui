@@ -1,38 +1,12 @@
-//! Windows shell identity for the OS media session (the "Unknown app" fix).
-//!
-//! The Windows media flyout resolves an app's display name and icon from its
-//! AppUserModelID; an unpackaged exe with no registered AUMID shows as
-//! "Unknown app" with no logo (observed by mpv PR #14338 and souvlaki #67).
-//! Two halves, both cosmetic and both safe to skip:
-//!
-//! - Every `ytt` process stamps its AUMID at startup
-//!   ([`adopt_process_identity`]) — TUI and the daemon child alike, since the
-//!   SMTC session lives in whichever of them plays (never the tray process).
-//! - An opt-in, idempotent registration (`ytt register-media-identity`, run by
-//!   `install.ps1` and the Scoop `post_install`) writes
-//!   `HKCU\Software\Classes\AppUserModelId\<AUMID>` with `DisplayName` +
-//!   `IconUri` — the mpv `--register` precedent. A Start-Menu shortcut
-//!   carrying the AUMID property is the documented fallback if real-Windows QA
-//!   shows the registry route alone doesn't rename the flyout entry
-//!   (docs/windows-smtc-completion-plan.md §4). Registration is never run
-//!   implicitly at startup: daemon/SSH/CI invocations must not write registry
-//!   keys as a side effect.
-
-/// The `ytt` process AUMID. Deliberately distinct from the tray shell's
-/// `io.github.ochi.yututui.tray`: the tray never owns the media session, and
-/// sharing an id would only entangle taskbar grouping between the two exes.
+/// Distinct from `io.github.ochi.yututui.tray` so media ownership and taskbar grouping stay separate.
 pub const APP_USER_MODEL_ID: &str = "io.github.ochi.yututui";
 
 #[cfg(windows)]
 const DISPLAY_NAME: &str = "YuTuTui!";
-/// Icon file shipped at the archive root next to the exes (see build.yml
-/// packaging); the register command defaults to the copy beside the exe.
 #[cfg(windows)]
 const ICON_FILE: &str = "yututui.ico";
 
-/// Tag this process with the app's AUMID for shell surfaces (media flyout,
-/// taskbar grouping). Must run before any window or media session exists.
-/// Failure is harmless and this runs before logging is up — ignored.
+/// Must run before any window or SMTC session exists.
 #[cfg(windows)]
 pub fn adopt_process_identity() {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -45,7 +19,6 @@ pub fn adopt_process_identity() {
     }
 }
 
-/// `ytt register-media-identity [--icon <path>]` (hidden; not in `--help`).
 #[cfg(windows)]
 pub fn register_cli(args: &[String]) -> i32 {
     let mut icon: Option<std::path::PathBuf> = None;
@@ -83,8 +56,7 @@ pub fn register_cli(args: &[String]) -> i32 {
             eprintln!("icon not found: {}", path.display());
             return 2;
         }
-        // The registry wants an absolute path; `ytt register-media-identity
-        // --icon yututui.ico` from the archive dir should still stick after cd.
+        // Registry IconUri requires an absolute path.
         Some(path) => match std::path::absolute(&path) {
             Ok(absolute) => Some(absolute),
             Err(_) => Some(path),
@@ -102,9 +74,7 @@ pub fn register_cli(args: &[String]) -> i32 {
         None => println!("  icon: none ({ICON_FILE} not found next to ytt.exe)"),
     }
 
-    // The Start-Menu shortcut is what actually renames the media flyout entry —
-    // on-hardware QA proved the HKCU key alone still shows "Unknown app" (plan §4,
-    // results doc 2026-07-04). Keep both: the key covers toast identity.
+    // Start-Menu shortcut renames the SMTC flyout entry; HKCU key alone leaves "Unknown app".
     match write_start_menu_shortcut(icon.as_deref()) {
         Ok(path) => {
             println!("  shortcut: {} (AppUserModelID stamped)", path.display());
@@ -197,14 +167,7 @@ fn write_registration(icon: Option<&std::path::Path>) -> Result<(), String> {
     result
 }
 
-/// Write `%APPDATA%\Microsoft\Windows\Start Menu\Programs\YuTuTui!.lnk` targeting the
-/// adjacent tray launcher when packaged, with `System.AppUserModel.ID` stamped to
-/// [`APP_USER_MODEL_ID`]. The Windows
-/// AppResolver maps a media session's explicit AUMID to a display name/icon **only**
-/// through a Start-Menu shortcut carrying that property (the Chrome/Spotify route) —
-/// the HKCU `AppUserModelId` key alone leaves the flyout on "Unknown app" (proven
-/// on-hardware, Win11 26200). Idempotent: overwrites and re-stamps every run. The
-/// readback before returning guards against a silently-ignored property write.
+/// Windows AppResolver maps an explicit AUMID to name/icon only via a Start-Menu `.lnk` shortcut.
 #[cfg(windows)]
 fn write_start_menu_shortcut(icon: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
     use windows::Win32::Foundation::PROPERTYKEY;
@@ -217,7 +180,7 @@ fn write_start_menu_shortcut(icon: Option<&std::path::Path>) -> Result<std::path
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{GUID, Interface, PCWSTR};
 
-    // propkey.h System.AppUserModel.ID — {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5.
+    // propkey.h System.AppUserModel.ID
     const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
         pid: 5,
@@ -225,7 +188,6 @@ fn write_start_menu_shortcut(icon: Option<&std::path::Path>) -> Result<std::path
 
     let appdata = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
     let programs = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
-    // Must live in the Start Menu: the AppResolver only indexes Start-Menu shortcuts.
     let lnk = programs.join(format!("{DISPLAY_NAME}.lnk"));
     let exe = std::env::current_exe().map_err(|e| format!("could not resolve ytt.exe: {e}"))?;
     let tray = exe.with_file_name("yututray.exe");
@@ -290,7 +252,6 @@ fn write_start_menu_shortcut(icon: Option<&std::path::Path>) -> Result<std::path
         // returns; `true` permits overwrite and HRESULT is checked.
         unsafe { file.Save(PCWSTR(wide(&lnk.display().to_string()).as_ptr()), true) }?;
 
-        // Readback: the stamp must round-trip or the flyout will still say Unknown app.
         // SAFETY: reads the same string property from the live property store; the
         // returned PROPVARIANT owns its data through the windows crate wrapper.
         let back = unsafe { store.GetValue(&PKEY_APP_USER_MODEL_ID) }?;

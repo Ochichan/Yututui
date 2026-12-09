@@ -1,10 +1,3 @@
-//! Playback subsystem: an mpv child process driven over JSON IPC.
-//!
-//! [`spawn`] starts mpv, connects the IPC actor, and returns a cheap [`PlayerHandle`]
-//! (clone-free command sender) plus an [`Mpv`] lifetime guard. The guard MUST stay in
-//! scope for the whole session: dropping it kills mpv. See [`lifetime`] for the full
-//! no-orphan story.
-
 mod audio;
 pub mod backend;
 pub(crate) mod cache_budget;
@@ -39,30 +32,19 @@ use crate::util::process_guard::ChildTreeGuard;
 
 pub use audio::AudioDevice;
 
-/// Accuracy/latency contract for an absolute seek.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SeekPrecision {
-    /// User-facing scrub/jump intent; the wire stays exact until fast-seek evidence passes.
     InteractiveFast,
-    /// Restoration/recovery: preserve the requested position exactly.
     Exact,
 }
 
-/// One chapter boundary from mpv's `chapter-list` property. `end_secs` is the next chapter's
-/// start (or the track duration), derived by the consumer, so the list stays a flat boundary
-/// set. Chapters exist only on media that ships them (long-form mixes, podcasts); every other
-/// track yields an empty list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chapter {
     pub title: String,
     pub start_secs: f64,
 }
 
-/// The chapter list as it applies to the loaded track.
-///
-/// mpv reports `chapter-list` only when the value changes, so a track without chapters that
-/// follows one with chapters can leave the old list in place. `stored_for` is the track that
-/// was loaded when the list arrived; a list stored for another track reads as empty.
+/// mpv omits `chapter-list` on chapterless tracks; return empty when stored for another track.
 pub fn chapters_for_track<'a>(
     list: &'a [Chapter],
     stored_for: Option<&str>,
@@ -74,8 +56,7 @@ pub fn chapters_for_track<'a>(
     }
 }
 
-/// Build the mpv `ab-loop-a` / `ab-loop-b` property commands representing `state`.
-/// Clearing uses mpv's literal `"no"` value because mpv keeps A–B bounds across `loadfile`.
+/// Uses mpv's literal `"no"` to clear bounds because mpv preserves A-B loops across `loadfile`.
 pub fn ab_loop_commands(state: yututui_core::ab_loop::AbLoopState) -> Vec<PlayerCmd> {
     let (a, b) = state.mpv_bounds();
     let prop = |name: &str, bound: Option<f64>| PlayerCmd::SetProperty {
@@ -88,18 +69,12 @@ pub fn ab_loop_commands(state: yututui_core::ab_loop::AbLoopState) -> Vec<Player
     vec![prop("ab-loop-a", a), prop("ab-loop-b", b)]
 }
 
-/// Chapter-list policy ceilings shared by the parser and its consumers.
 pub mod chapter_policy {
-    /// Most chapters kept from a hostile/spammy list; a real track has a handful.
     pub const MAX_CHAPTERS: usize = 200;
-    /// Drop boundaries shorter than this so marker noise (intro/outro pairs) never fills the bar.
     pub const MIN_CHAPTER_SECS: f64 = 1.0;
 }
 
-/// Owner-known source semantics which mpv cannot reliably infer from duration/seekability.
-///
-/// This value travels with exactly one admitted load. In particular, a finite seekable radio or
-/// DVR stream is still `Live` and must never become eligible for the managed disk cache.
+/// Owner-known live/VOD flag since mpv cannot distinguish finite DVR/radio streams from VOD.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaSourceContext {
     OnDemand,
@@ -116,14 +91,11 @@ impl MediaSourceContext {
     }
 }
 
-/// One playback destination and its non-inferable source semantics.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PlaybackLoad {
     destination: crate::playback_target::PlaybackDestination,
     source_context: MediaSourceContext,
     handoff: crate::crossfade::TrackHandoff,
-    /// Set by `PlayerHandle::send` / `send_batch` at admission. Owner reducers leave this
-    /// unset; destination identity is the other fields.
     reserved_file_generation: Option<u64>,
 }
 
@@ -161,8 +133,6 @@ impl PlaybackLoad {
         self.reserved_file_generation
     }
 
-    /// Compatibility accessor for direct targets. Credentialed targets never expose an upstream
-    /// URL and return a stable marker instead.
     pub fn url(&self) -> &str {
         self.destination
             .direct_target()
@@ -218,53 +188,38 @@ impl PartialEq<&str> for PlaybackLoad {
     }
 }
 
-/// Commands the reducer sends to the player actor.
 #[derive(Clone)]
 pub enum PlayerCmd {
-    /// Resolve nothing — load this (already-playable) URL and start it.
     Load(PlaybackLoad),
-    /// Replace the current source and restore position/pause only after its `file-loaded` event.
     LoadWithResume(recovery::LoadWithResume),
-    /// Stop the current mpv file without advancing mpv's own playlist.
     Stop,
-    /// Toggle pause/resume.
     CyclePause,
-    /// Seek by a relative number of seconds (negative = backward).
     SeekRelative(f64),
-    /// Seek to an absolute position in seconds with an explicit latency/accuracy contract.
     SeekAbsolute {
         seconds: f64,
         precision: SeekPrecision,
     },
-    /// Update the live managed current-media cache policy.
     SetLongFormSeekOptimization(crate::config::LongFormSeekOptimization),
-    /// Set absolute volume, 0-100.
     SetVolume(i64),
-    /// Replace the whole `af` filter chain (the EQ + normalization graph). An empty
-    /// string clears all filters.
     SetAudioFilter(String),
-    /// Nudge one labeled filter live (e.g. `@eqN` gain) without rebuilding the chain.
     AfCommand {
         label: String,
         param: String,
         value: String,
     },
-    /// Set an arbitrary mpv property (e.g. `speed`).
-    SetProperty { name: String, value: Value },
-    /// Refresh the cross-platform output list exposed by mpv.
+    SetProperty {
+        name: String,
+        value: Value,
+    },
     RefreshAudioDevices,
-    /// Clear any forced output driver, then select a local output. `None` means mpv `auto`.
-    /// `correlation_id` is returned unchanged in [`PlayerEvent::AudioDeviceSelectionResult`].
     SelectAudioDevice {
         correlation_id: u64,
         device: Option<String>,
     },
-    /// Replay the selected output on a standby deck without creating an owner-facing result.
-    ReplayAudioDevice { device: Option<String> },
-    /// Set a property whose exact mpv reply is a resource-lifetime boundary. The recorder uses
-    /// this only for the final `stream-record` command which closes the previous source.
+    ReplayAudioDevice {
+        device: Option<String>,
+    },
     TrackedProperty(TrackedProperty),
-    /// Enable or disable local overlap. Conductor-local.
     SetOverlap(bool),
 }
 
@@ -376,43 +331,22 @@ impl PlayerCmd {
     }
 }
 
-/// Events emitted by the mpv IPC actor.
 pub enum PlayerEvent {
     TimePos(f64),
-    /// Track duration in seconds. `None` when mpv reports the property as unavailable
-    /// (live stream, teardown) *after* it had a value — the reducers must see the loss
-    /// so a stale length never outlives its file (same contract as [`Self::CacheTime`]).
     Duration(Option<f64>),
     Paused(bool),
-    /// mpv's owner-observed seekability for the current file. `None` is deliberately unknown,
-    /// never treated as permission to write a bookmark or restore progress.
     Seekable(Option<bool>),
-    /// Whether mpv has paused playback to wait for cache data.
     Buffering(bool),
     Volume(f64),
     Metadata(Value),
-    /// `demuxer-cache-time`: the timestamp of the newest demuxed data — for a live radio
-    /// stream, the live edge. `None` when mpv reports the property as unavailable (the
-    /// reducer must see the loss, unlike the always-numeric `time-pos`).
     CacheTime(Option<f64>),
-    /// mpv `audio-codec-name` (e.g. `mp3`, `aac`) — the radio recorder maps it to the
-    /// passthrough container extension. `None` when the property is unavailable.
     AudioCodec(Option<String>),
-    /// mpv `file-format` (container) — a fallback / HLS signal for the recorder's extension
-    /// choice. `None` when unavailable.
     FileFormat(Option<String>),
-    /// mpv `chapter-list` for the current file: title + start time per boundary, empty when
-    /// the media has none. Re-emitted per file, so the reducer replaces (never merges).
     Chapters(Vec<Chapter>),
-    /// Latest sanitized snapshot from mpv's cross-platform `audio-device-list` property.
     AudioDeviceList(Vec<AudioDevice>),
-    /// A manual device-list refresh failed without changing playback state.
     AudioDeviceRefreshFailed(String),
-    /// Selected mpv output ID. `None` represents mpv's automatic system-default routing.
     AudioDeviceChanged(Option<String>),
-    /// Active mpv audio-output driver (`coreaudio`, `wasapi`, `pipewire`, and so on).
     CurrentAudioOutput(Option<String>),
-    /// Terminal result for one [`PlayerCmd::SelectAudioDevice`] request.
     AudioDeviceSelectionResult {
         correlation_id: u64,
         device: Option<String>,
@@ -420,30 +354,19 @@ pub enum PlayerEvent {
     },
     Eof,
     Error(String),
-    /// The mpv IPC transport ended unexpectedly. The detail is sanitized at the actor
-    /// boundary and this terminal event is emitted at most once per actor lifetime.
     TransportClosed(String),
-    /// Managed packet-cache disable could not be proven. The owner must retire this mpv and
-    /// resume the same media once, at the captured position/pause state, forced to RAM-only.
+    /// Process-wide cache recycle trigger; delivered unscoped so newer Load/Stop cannot drop it.
     CacheEmergency {
-        /// Origin generation only; unlike `FileScoped`, cache safety terminals are process-wide
-        /// and must reach the owner even after a newer Load/Stop admission.
         file_generation: u64,
         position_secs: f64,
         paused: bool,
         reason: long_form_seek::CacheReason,
     },
-    /// Process-global cache reset failed while replacing media. This terminal is deliberately
-    /// unscoped: the owner must replay its already-admitted destination RAM-only, never attach
-    /// the previous file's captured position to the new item.
+    /// Process-wide cache reset failure during replacement; replay destination RAM-only without old position.
     CacheReplacementEmergency {
         reason: long_form_seek::CacheReason,
     },
-    /// The transport tried to overlap and this machine refused. Sticky: the owner stops planning
-    /// later overlaps.
     OverlapUnavailable(crate::crossfade::OverlapBlocker),
-    /// Per-file mpv state tagged at the ordered `start-file` boundary. Owners compare this
-    /// generation with the latest admitted Load/Stop before reducing the enclosed event.
     FileScoped {
         file_generation: u64,
         event: Box<PlayerEvent>,
@@ -459,8 +382,6 @@ impl PlayerEvent {
         }
     }
 
-    /// The admitted audio-file generation for events which belong to one loaded file.
-    /// Runtime owners reject delayed telemetry and terminal state after a newer Load/Stop.
     pub fn file_generation(&self) -> Option<u64> {
         match self {
             Self::FileScoped {
@@ -594,14 +515,11 @@ fn runtime_cache_failure(reason: long_form_seek::CacheReason) -> bool {
     )
 }
 
-/// A handle for sending [`PlayerCmd`]s to the player actor. Commands enter one ordered
-/// bounded lane; when that lane is full, a single drainer owns a bounded semantic backlog.
 pub struct PlayerHandle {
     tx: Sender<PlayerCmd>,
     pending: Arc<Mutex<PlayerPending>>,
     intentional_close: Arc<AtomicBool>,
     admitted_file_generation: Arc<AtomicU64>,
-    /// Generation of the latest admitted Load, or zero when the latest boundary is Stop/no-media.
     expected_media_generation: Arc<AtomicU64>,
     file_generation_tx: tokio::sync::watch::Sender<u64>,
     route_revocations: Arc<RouteRevocationRegistry>,
@@ -773,16 +691,9 @@ impl PlayerHandle {
         }
     }
 
-    /// Admit a command batch as one ordered unit.
-    ///
-    /// Batches containing more than one command always enter the semantic backlog while
-    /// holding its lock. This prevents a direct-channel prefix from becoming visible before
-    /// admission of the remainder is known to succeed. The staged backlog is committed only
-    /// when its final, semantically coalesced form fits within [`PLAYER_PENDING_MAX`].
+    /// Multi-command batches stage under the pending lock so partial prefixes never leak before capacity is verified.
     pub fn send_batch(&self, mut cmds: Vec<PlayerCmd>) -> DeliveryResult {
         match cmds.len() {
-            // An empty intent cannot produce player work and must never authorize a reducer
-            // commit or remote success response.
             0 => return Err(DeliveryError::Busy),
             1 => return self.send(cmds.pop().expect("batch length was checked")),
             _ => {}
@@ -868,9 +779,7 @@ impl PlayerHandle {
         self.admitted_file_generation.load(Ordering::Acquire)
     }
 
-    /// Cache-policy view for the latest admitted media. While the actor still owns an older
-    /// physical generation, project a fact-free probing state without mutating the raw runtime
-    /// diagnostics or associating the old media's disk activity with the new owner generation.
+    /// Projects `Probing`/`NoMedia` when an admitted generation is ahead of the actor's physical media.
     pub fn long_form_seek_status(&self) -> long_form_seek::CacheStatus {
         let mut status = self
             .long_form_seek_status
@@ -897,7 +806,6 @@ impl PlayerHandle {
         status
     }
 
-    /// Raw physical-player cache diagnostics, including cleanup work for an older generation.
     pub(crate) fn long_form_seek_runtime_status(&self) -> LongFormSeekRuntimeStatus {
         self.long_form_seek_status
             .lock()
@@ -944,8 +852,6 @@ impl PlayerHandle {
     fn publish_file_generation(&self, admission: Option<FileAdmission>) {
         if let Some(admission) = admission {
             self.file_generation_tx.send_replace(admission.generation);
-            // Successful admission is the public lifetime boundary. Revoke an active route
-            // immediately and reject a late validation from any earlier generation.
             self.route_revocations
                 .advance_generation(admission.generation);
         }
@@ -997,8 +903,7 @@ impl PlayerHandle {
 
 impl Drop for PlayerHandle {
     fn drop(&mut self) {
-        // A backlog drainer may still own an internal sender clone. Publish intent before
-        // either that clone or the mpv guard disappears so EOF cannot masquerade as a crash.
+        // Mark intentional close before drainer clones drop so EOF is not reported as a crash.
         self.intentional_close.store(true, Ordering::Release);
         self.pending
             .lock()
@@ -1081,16 +986,11 @@ async fn drain_player_queue(tx: Sender<PlayerCmd>, pending: Arc<Mutex<PlayerPend
     }
 }
 
-/// RAII guard owning the guardian which in turn owns mpv. Dropping it closes the owner lease,
-/// boundedly terminates/reaps the guardian boundary, and then removes the JSON IPC socket.
 pub struct Mpv {
-    /// Owns the guardian process group / outer Job Object. It is explicitly terminated before
-    /// `child` is reaped so the borrowed Windows process handle remains valid.
+    // Terminate child_tree before reaping child so the borrowed Windows process handle stays valid.
     child_tree: ChildTreeGuard,
     child: Option<std::process::Child>,
     guardian_lease: Option<guardian::GuardianLease>,
-    /// The IPC endpoint path. Read only to unlink the Unix socket on drop; Windows named
-    /// pipes self-clean, so the field is unused there.
     #[cfg_attr(windows, allow(dead_code))]
     ipc_path: String,
 }
@@ -1103,7 +1003,6 @@ impl Drop for Mpv {
                 let _ = guardian::shutdown_and_reap_guardian(child, &mut self.child_tree, lease);
             }
             (None, Some(mut child)) => {
-                // Defensive/test-only fallback for an unguarded child.
                 self.child_tree.terminate();
                 let _ = child.kill();
                 let _ = std::thread::Builder::new()
@@ -1114,8 +1013,6 @@ impl Drop for Mpv {
             }
             (_, None) => {}
         }
-        // Clean completion removes disk identity after non-reaping exit observation; hard fallback
-        // deliberately preserves it for the next-start exact-marker reaper.
         drop(lease);
         #[cfg(unix)]
         {
@@ -1136,9 +1033,6 @@ impl Mpv {
     }
 }
 
-/// Spawn guarded mpv and wire up the IPC actor. `emit` receives player events; `data_dir` marks a
-/// mutation-owning process which may use the managed cache; `cookies_file` (if any) is forwarded
-/// to mpv's yt-dlp for authenticated streams.
 pub async fn spawn<F>(
     emit: F,
     data_dir: Option<PathBuf>,
@@ -1162,11 +1056,6 @@ where
     .await
 }
 
-/// Spawn guarded mpv with a credential-owning loopback route provider.
-///
-/// Direct local/public media still passes through the unchanged public destination validator.
-/// The provider is consulted only after a typed credentialed load has been admitted by the
-/// player actor.
 pub async fn spawn_with_route_provider<F>(
     emit: F,
     data_dir: Option<PathBuf>,
@@ -1180,8 +1069,7 @@ where
     F: Fn(PlayerEvent) + Send + Sync + 'static,
 {
     let ipc_path = mpv::ipc_path()?;
-    // `data_dir` is supplied only to mutation-owning player processes. Derive cache ownership
-    // from that same lease so a secondary/read-only instance cannot create packet-cache state.
+    // Only mutation-owning processes pass data_dir; read-only instances must not write packet cache.
     let writable_cache_root = data_dir.as_ref().and_then(|_| crate::paths::cache_dir());
     let environment_args = std::env::var("YTM_MPV_EXTRA").ok();
     let _ = tokio::task::spawn_blocking(|| mpv::warm_startup_probes(false)).await;
@@ -1206,13 +1094,8 @@ where
     let long_form_seek_status = Arc::new(Mutex::new(SharedLongFormSeekStatus::for_owner_process(
         cache_runtime.status(),
     )));
-    // Guardian ownership is complete before any cancellable await. `into_parts` preserves the
-    // architecture gate's explicit ChildTreeGuard while the lease owns the actual mpv registry.
+    // Construct Mpv before the first cancellable await so abort or connect errors still reap the guardian.
     let (child_tree, child, guardian_lease, _mpv_pid) = guarded.into_parts();
-    // Establish complete ownership before the first cancellable await. IPC connection can fail
-    // or the startup task can be aborted while it is retrying; in both cases dropping this guard
-    // closes the heartbeat, terminates/reaps the guardian-owned media tree, disarms its fixed-slot
-    // registry entry, and removes the Unix socket.
     let mpv = Mpv {
         child_tree,
         child: Some(child),

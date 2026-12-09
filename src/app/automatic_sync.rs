@@ -1,5 +1,3 @@
-//! TUI owner-lane adapter for the shared automatic personal-sync scheduler.
-
 use super::*;
 use crate::sync::service::SyncServiceError;
 

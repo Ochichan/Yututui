@@ -1,10 +1,3 @@
-//! Daemon-side host for the lyrics actor.
-//!
-//! The TUI owner drives `crate::lyrics` from its own panel reducer; the daemon has no
-//! panel, so this host watches the current track on the owner lane and keeps the
-//! session `lyrics` topic current instead. Fetches are gated on a live subscriber —
-//! a headless daemon with no GUI attached never talks to lrclib.
-
 use crate::api::Song;
 use crate::lyrics::{LyricLine, LyricsHandle, LyricsRequest};
 use crate::remote::proto::LyricLineModel;
@@ -14,23 +7,16 @@ use super::events::{DaemonEvent, DaemonEventSender, record_daemon_event};
 
 pub(super) struct LyricsHost {
     handle: LyricsHandle,
-    /// The track whose lyrics were last requested/published (`None` = nothing playing
-    /// or no subscriber yet).
     current: Option<String>,
-    /// When the current track's fetch resolved to zero lines. The actor caches transient
-    /// failures under a ~2 min cooldown, so one bounded re-fetch after that window turns
-    /// a network blip at track start into late-arriving lyrics instead of a silent hole
-    /// (the TUI recovers by reopening the panel; the GUI has no such trigger).
+    /// Timestamp of an empty fetch result, used for one retry after the actor's negative-cache cooldown.
     empty_since: Option<std::time::Instant>,
     retried_empty: bool,
 }
 
-/// Past the lyrics actor's negative-cache TTL, so the retry is a real re-fetch.
+/// Exceeds the lyrics actor's ~2 min negative-cache TTL.
 const EMPTY_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(150);
 
 impl LyricsHost {
-    /// Spawn the (cached, latest-only) lyrics actor; results come back on the owner
-    /// lane as [`DaemonEvent::Lyrics`].
     pub(super) fn spawn(event_tx: DaemonEventSender) -> Self {
         let handle = crate::lyrics::spawn(move |event| {
             record_daemon_event(&event_tx, DaemonEvent::Lyrics(event));
@@ -43,17 +29,13 @@ impl LyricsHost {
         }
     }
 
-    /// Per-turn observer, called next to `Publisher::observe`: when a lyrics subscriber
-    /// exists and the current track changed, clear the topic immediately (so a client
-    /// never highlights the previous track's lines) and start the fetch.
+    /// Clear the topic immediately on track change so clients never highlight the previous track's lines.
     pub(super) fn observe(&mut self, publisher: &mut Publisher, current: Option<&Song>) {
         if !publisher.lyrics_subscribed() {
             return;
         }
         let current_id = current.map(|song| song.video_id.as_str());
         if self.current.as_deref() == current_id {
-            // Same track: one bounded retry when the first answer was empty (possibly a
-            // transient failure the actor negative-cached) and its cooldown has passed.
             if let (Some(song), Some(since), false) =
                 (current, self.empty_since, self.retried_empty)
                 && since.elapsed() >= EMPTY_RETRY_AFTER
@@ -68,14 +50,11 @@ impl LyricsHost {
         self.retried_empty = false;
         publisher.publish_lyrics(self.current.clone(), Vec::new());
         if let Some(song) = current {
-            // A delivery failure only means the actor is gone (process teardown); the
-            // cleared snapshot above is already the correct terminal state.
             let _ = self.handle.fetch(request_for_song(song));
         }
     }
 
-    /// A fetch resolved. Publish only when it still names the current track — a rapid
-    /// skip's stale result must never overwrite the newer clearing push.
+    /// Ignore results for tracks superseded by a newer load.
     pub(super) fn on_result(
         &mut self,
         publisher: &mut Publisher,
@@ -110,8 +89,6 @@ fn request_for_song(song: &Song) -> LyricsRequest {
     }
 }
 
-/// Seconds → whole milliseconds, non-negative. All lrclib lines are synced, so `ms` is
-/// always `Some` here; the wire keeps `Option` for unsynced sources.
 fn to_models(lines: &[LyricLine]) -> Vec<LyricLineModel> {
     lines
         .iter()

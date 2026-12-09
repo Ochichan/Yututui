@@ -24,8 +24,7 @@ pub(super) fn dir_is_writable(dir: &Path) -> bool {
         };
         anchor = parent;
     }
-    // An observational CLI must remain byte-for-byte read-only. Permission metadata is less
-    // authoritative than a probe, but it cannot bypass the process mutation guard.
+    // Read-only CLI cannot probe by creating a file; fall back to permission metadata.
     if crate::persist::persistence_access().is_read_only() {
         return anchor
             .metadata()

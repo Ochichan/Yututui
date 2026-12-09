@@ -1,7 +1,3 @@
-//! OS media-session integration for the headless engine: the command handler the
-//! platform media keys drive, its capability probes, and the snapshot projection.
-//! Mirrors [`crate::app`]'s `apply_media` half of the dual-owner contract.
-
 use std::time::Instant;
 
 use serde_json::Value;
@@ -14,7 +10,6 @@ use crate::player::PlayerCmd;
 use crate::signals;
 
 impl DaemonEngine {
-    /// Retire every daemon-owned media process before slower shutdown durability barriers.
     pub(crate) fn shutdown_media_owners(&mut self) {
         self.snapshot_listening_progress();
         self.player = None;
@@ -24,9 +19,6 @@ impl DaemonEngine {
         self.media_art = Some(ready);
     }
 
-    /// Apply one OS media-session command. Returns `(shutdown, effects)`; commands the
-    /// current state can't honor are ignored quietly (their buttons were reported
-    /// disabled). Mirrors [`crate::app`]'s `apply_media` for the headless engine.
     pub async fn handle_media(
         &mut self,
         cmd: crate::media::MediaCommand,
@@ -81,10 +73,9 @@ impl DaemonEngine {
                 }
             }
             MediaCommand::SeekTo(pos) => {
-                // `pos.is_finite()` rejects NaN/±inf (a NaN also fails `>= 0.0`, but inf would
-                // slip past it); mirrors the App reducer's non-finite guard for parity.
+                // `is_finite()` rejects ±inf, which would otherwise pass `>= 0.0`.
                 if self.media_can_seek() && pos.is_finite() && pos >= 0.0 {
-                    // Out-of-range SetPosition is ignored per the MPRIS spec.
+                    // MPRIS spec: ignore out-of-range SetPosition.
                     if let Some(d) = self.playback.duration
                         && pos > d + 0.5
                     {
@@ -102,9 +93,7 @@ impl DaemonEngine {
                 }
             }
             MediaCommand::SetRepeat(mode) => {
-                // Live-radio parity with the TUI: these UI slots are reinterpreted as live-sync
-                // controls, so OS widgets must not mutate shuffle/repeat while a station plays.
-                // Music-mode invariant: an OS widget can't enable repeat while streaming is on.
+                // Live radio repurposes shuffle/repeat; music mode forbids repeat while streaming is on.
                 if !self.current_is_radio_stream()
                     && let Ok(transition) =
                         self.apply_playback_mode(PlaybackModeAction::SetRepeat(mode))
@@ -115,7 +104,6 @@ impl DaemonEngine {
                 }
             }
             MediaCommand::SetVolume(v) => {
-                // Shared 0..1→percent map with the TUI; a non-finite write is ignored.
                 if let Some(volume) = crate::playback_policy::volume_percent_from_unit(v)
                     && volume != self.playback.volume
                 {
@@ -197,8 +185,6 @@ impl DaemonEngine {
             .is_some_and(|song| song.is_radio_station())
     }
 
-    /// Like/dislike from the OS surface: same favorite/dislike bookkeeping the TUI's
-    /// rating cycle performs, persisted immediately (the daemon has no Cmd loop).
     fn media_set_rating(&mut self, like: bool) {
         let Some(song) = self.queue.current().cloned() else {
             return;
@@ -214,13 +200,10 @@ impl DaemonEngine {
             self.save_library("daemon media rating library");
         }
         if change.library_changed {
-            // Favorites membership changed: a subscribed GUI's paged library view is stale.
             self.library_invalidations = self.library_invalidations.wrapping_add(1);
         }
     }
 
-    /// Build the OS media-session snapshot from engine state (the daemon analog of
-    /// the TUI's `App::media_snapshot`).
     pub fn media_snapshot(&self) -> crate::media::MediaSnapshot {
         use crate::media::{MediaCaps, MediaPlaybackStatus, MediaSnapshot, MediaTrack};
         let current = self.queue.current();

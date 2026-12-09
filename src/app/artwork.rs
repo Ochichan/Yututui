@@ -1,5 +1,3 @@
-//! Artwork/animation accessors.
-
 use super::*;
 
 const ART_REFRESH_OVERLAY_CLEAR_FRAMES: u8 = 3;
@@ -22,16 +20,13 @@ pub(in crate::app) const ART_OVERLAY_PLAYLIST_PICKER_BIT: u32 = 1 << 14;
 pub(in crate::app) const ART_OVERLAY_SEARCH_FILTER_BIT: u32 = 1 << 15;
 pub(in crate::app) const ART_OVERLAY_CONTEXT_MENU_BIT: u32 = 1 << 16;
 pub(in crate::app) const ART_OVERLAY_TOOL_SETUP_BIT: u32 = 1 << 17;
-// Bit 18 belongs to the search-source popup in `fx_popup_mask`; keep it free here so the two
-// masks can be ORed without making an onboarding transition indistinguishable from that popup.
+// Bit 18 is reserved for the search-source popup in `fx_popup_mask`.
 pub(in crate::app) const ART_OVERLAY_BEGINNER_BIT: u32 = 1 << 19;
 pub(in crate::app) const ART_OVERLAY_AUDIO_OUTPUT_BIT: u32 = 1 << 20;
 pub(in crate::app) const ART_OVERLAY_STATION_CARD_BIT: u32 = 1 << 21;
 pub(in crate::app) const ART_OVERLAY_LISTENING_BIT: u32 = 1 << 22;
 pub(in crate::app) const ART_OVERLAY_COMMAND_PALETTE_BIT: u32 = 1 << 23;
 
-// INVARIANT(ART-MASK-001): every art-covering surface owns a unique u32 bit; check the risk
-// map before replacing, sharing, or widening any allocation.
 #[cfg(test)]
 pub(in crate::app) const ART_OVERLAY_BITS: &[(&str, u32)] = &[
     ("eq", ART_OVERLAY_EQ_BIT),
@@ -68,8 +63,6 @@ impl App {
         self.art.resize_tx = Some(tx);
     }
 
-    /// Whether album art should drive the layout: the feature is on, a protocol was
-    /// detected, and a decoded image is ready for the current track.
     pub fn art_active(&self) -> bool {
         !self.radio_dedicated_mode
             && self.config.effective_album_art()
@@ -78,9 +71,6 @@ impl App {
             && !self.zoom_suppresses_native_art()
     }
 
-    /// Native art participates in zoom only when its placement protocol matches the terminal's
-    /// grid-scaling mechanism. Other pixel protocols remain hidden rather than drawing at stale
-    /// geometry. Halfblocks and retro ASCII art are text, so they keep rendering (and scale).
     fn zoom_suppresses_native_art(&self) -> bool {
         self.zoom.scale() > 1
             && self.native_image_protocol_selected()
@@ -105,10 +95,8 @@ impl App {
         )
     }
 
-    /// A direct Kitty placement can outlive the protocol object that created it. Keep this
-    /// deliberately conservative: even if config/mode state has just hidden the art or its encode
-    /// is in flight (so the thread protocol temporarily has no inner value), the outer protocol
-    /// plus the supported zoom/protocol pair means pixels may still exist in the terminal.
+    // Direct Kitty placements can outlive the protocol object, so check the outer protocol even
+    // while hidden or encoding.
     fn zoomed_kitty_direct_placement_may_be_visible(&self) -> bool {
         self.zoom.scale() > 1
             && self.zoom.mode() == crate::zoom::ZoomMode::Osc66
@@ -118,7 +106,6 @@ impl App {
             && self.art.protocol.borrow().is_some()
     }
 
-    /// Native-raster geometry corresponding to the backend's current virtual grid.
     pub(crate) fn art_render_scale(&self) -> ratatui_image::RenderScale {
         if self.zoom.scale() <= 1 || !self.native_image_protocol_selected() {
             return ratatui_image::RenderScale::Normal;
@@ -147,9 +134,6 @@ impl App {
         }
     }
 
-    /// Whether rendering will actually ship a native terminal image this frame. Retro mode
-    /// always draws text (ASCII art), so no native-image clear/resync work is ever needed
-    /// there, even when a native protocol was detected at startup.
     fn native_image_protocol_selected(&self) -> bool {
         !self.retro_mode()
             && self.art.picker.as_ref().is_some_and(|picker| {
@@ -157,8 +141,6 @@ impl App {
             })
     }
 
-    /// The held decoded art and its owning track id, for renderers that draw the image
-    /// themselves (retro ASCII art) instead of through the terminal-graphics protocol.
     pub fn art_source_image(&self) -> Option<(&str, &DynamicImage)> {
         match (self.art.video_id.as_deref(), self.art.source.as_ref()) {
             (Some(id), Some(img)) => Some((id, img.as_ref())),
@@ -174,28 +156,11 @@ impl App {
         ((previous | next) & ART_OVERLAY_ABOUT_BIT) != 0 && self.native_image_protocol_selected()
     }
 
-    /// Whether the per-frame animation clock should run right now. True when we're on the
-    /// player view (master switch + a visible continuous effect, a track loaded, not paused),
-    /// radio mode has its built-in radio art motion enabled, when the DJ Gem start-screen
-    /// mascot wants to groove (see [`Self::ai_mascot_active`]), while a one-shot feedback
-    /// effect is mid-flight (see [`Self::fx_active`]), or while an ambient UI effect has
-    /// something on screen to animate (see [`Self::ambient_animation_running`]).
-    /// The main loop arms its ~30 fps tick on this; when it is false the tick never fires, so the
-    /// app behaves byte-for-byte like today (the lightweight path).
-    ///
-    /// One additional gate suppresses the clock even when an effect is logically running:
-    /// **Focus** — while `pause_unfocused` is on and the terminal has lost focus (minimized or
-    /// behind another window), there's nothing to see, so we park the tick. Defaults make this
-    /// a no-op on terminals that don't report focus (`focused` stays `true`). Overlays do not
-    /// park the animation; they draw above the scene, matching the queue popup behavior.
     pub fn animation_active(&self) -> bool {
         let a = self.animations();
         let player_running = matches!(self.mode, Mode::Player)
             && !self.playback.paused
             && self.queue.current().is_some();
-        // The radio set piece sways on `master` alone (no per-effect flag), but only while
-        // it is actually on screen — the album-art toggle hides it (`render_radio_filler`).
-        // Atlas hides the set piece entirely, so its sway must not keep the clock awake.
         let radio_art_running = player_running
             && self.radio_dedicated_mode
             && self.config.effective_album_art()
@@ -208,15 +173,10 @@ impl App {
             || self.ai_mascot_active()
             || self.fx_active()
             || self.ambient_animation_running()
-            // A clipped selected row is marqueeing. Deliberately independent of both
-            // animation masters (reading a row shouldn't require eye-candy); set by the
-            // render pass, so it lags a frame at most.
             || self.bridges.marquee_ran.get();
         running && (!a.pause_unfocused || self.focused)
     }
 
-    /// Continuous effects that can currently paint the player. Event feedback wakes the clock
-    /// through `fx_active()` only; contextual UI effects use `ambient_animation_running()`.
     fn player_animation_config_active(&self, a: crate::config::AnimationsConfig) -> bool {
         a.master
             && (a.title
@@ -232,20 +192,10 @@ impl App {
                 || self.bridges.canvas_active.get())
     }
 
-    /// Whether an enabled one-shot feedback effect is still inside its window. While true the clock
-    /// keeps ticking even where it would otherwise sleep (paused playback, non-player views) so
-    /// the effect gets to finish; the deadline is comparison-based, so once passed the stale
-    /// start frames cost nothing. Armed only through [`Self::fx_arm`], which is gated per-flag,
-    /// so with every toggle off this is permanently false.
     pub fn fx_active(&self) -> bool {
         self.animations().master && self.anim.anim_frame < self.fx.until
     }
 
-    /// Whether a *continuous* UI effect currently has something on screen to animate outside
-    /// the player's own gate: a blinking caret in a visible text input, the breathing selection
-    /// bar of the focused list, animated activity dots, the About card's sparkles, or the
-    /// player's lyrics glow. Checked every run-loop iteration, so everything here is a plain
-    /// field read — no row formatting or allocation.
     fn ambient_animation_running(&self) -> bool {
         let a = self.animations();
         if !a.master {
@@ -257,16 +207,11 @@ impl App {
         if a.caret && self.text_input_caret_visible() {
             return true;
         }
-        // Breathing selection bars inside mode-independent popups (the add-to-playlist picker
-        // and the search-source dropdown float over whichever screen opened them).
         if a.selection && (self.playlist_picker.is_some() || self.dropdowns.search_source_open) {
             return true;
         }
         match self.mode {
             Mode::Player => {
-                // The element effects already run via the player gate while playing; the two
-                // ambient extras are contextual selections and activity indicators. They retain
-                // the player's pause/track gate while avoiding idle redraws.
                 let playing = !self.playback.paused && self.queue.current().is_some();
                 let downloading = self.queue.current().is_some_and(|song| {
                     matches!(
@@ -291,8 +236,6 @@ impl App {
                         && !self.search.results.is_empty())
             }
             Mode::Library => a.selection,
-            // The settings cursor is fg-only (no selection bar) — nothing there breathes, so
-            // the selection flag must not spin the clock; the caret case is handled above.
             Mode::Settings => false,
             Mode::Ai => {
                 (a.activity && self.ai.thinking)
@@ -311,28 +254,18 @@ impl App {
         }
     }
 
-    /// Whether some text input with a caret is on screen right now. Drives the caret-blink clock
-    /// and the render helper, so the two can't drift from the canonical editor inventory.
     pub fn text_input_caret_visible(&self) -> bool {
         self.in_text_entry()
     }
 
-    /// Logical animation tick rate. This remains the configured FPS so frame-based animation phases
-    /// keep their existing timing even when the renderer skips expensive intermediate frames.
     pub fn animation_tick_fps(&self) -> u16 {
         self.config.animations.effective_fps()
     }
 
-    /// Actual redraw cadence for the active animation mix. One-shot feedback effects and cheap
-    /// element effects keep the configured FPS; full-cell canvas effects cap repaint work;
-    /// ambient UI effects (caret blink, selection breathing, activity dots, About sparkles) are
-    /// slow breathers that look identical at ~12 fps; the AI mascot only needs to redraw when
-    /// its pose can change.
     pub fn animation_draw_fps(&self) -> u16 {
         let fps = self.animation_tick_fps();
         let a = self.animations();
         if self.fx_active() {
-            // One-shots are short and motion-dense; let them draw at the full tick rate.
             return fps;
         }
         let player_running = matches!(self.mode, Mode::Player)
@@ -341,8 +274,6 @@ impl App {
         if player_running && a.master && self.bridges.canvas_heavy_active.get() {
             return fps.min(20);
         }
-        // A coasting globe re-rasters every drawn frame; 20 fps keeps it fluid at a bounded cost
-        // whether or not a track is playing.
         if self.atlas_motion_active() {
             return fps.min(20);
         }
@@ -359,7 +290,6 @@ impl App {
             return fps.min(12);
         }
         if self.ai_mascot_active() {
-            // Every Momoring size shares one cadence, so the largest entry speaks for all.
             return fps.min(
                 crate::ui::mascot::generated::momoring::LADDER[0]
                     .1
@@ -368,8 +298,7 @@ impl App {
             );
         }
         if self.bridges.marquee_ran.get() {
-            // Only the marquee is awake (both masters may be off): it advances one column
-            // every 6 ticks, so redraw only on the steps instead of at the full tick rate.
+            // Marquee advances one column every 6 ticks.
             return (fps / 6).max(1);
         }
         fps
@@ -401,17 +330,12 @@ impl App {
         }
     }
 
-    /// Frames the animation clock needs to cover `ms` milliseconds at the configured tick rate
-    /// (never zero). One-shot effect windows are defined in wall-clock terms and converted
-    /// through this, so they feel the same length at 5 fps and at 60 fps.
     pub fn anim_ms_frames(&self, ms: u64) -> u64 {
         (u64::from(self.animation_tick_fps()) * ms)
             .div_ceil(1000)
             .max(1)
     }
 
-    /// Start a one-shot effect window `ms` long: returns the start frame for the effect's slot
-    /// and extends [`FxState::until`] so [`Self::fx_active`] keeps the clock awake to the end.
     fn fx_arm(&mut self, ms: u64) -> u64 {
         let start = self.anim.anim_frame;
         self.fx.until = self.fx.until.max(start + self.anim_ms_frames(ms) + 1);
@@ -419,27 +343,17 @@ impl App {
         start
     }
 
-    /// Overlay-open bitmask for popup fade-in detection: the art overlay mask's popup bits
-    /// (minus its bit 10, which is "not on the player screen", not a popup) plus the two
-    /// overlays that mask doesn't track. A bit turning on means "a popup just opened".
     fn fx_popup_mask(&self) -> u32 {
         (self.art_overlay_mask() & !ART_OVERLAY_NOT_PLAYER_BIT)
             | ((self.overlays.spotify_picker.is_some() as u32) << 17)
             | ((self.dropdowns.search_source_open as u32) << 18)
     }
 
-    /// Central one-shot trigger detection, called once per [`App::update`] turn after the
-    /// reducer ran. Diffs the interesting state against the anchors in [`FxState`] and arms
-    /// the matching effect windows. The anchors are refreshed unconditionally (so enabling a
-    /// flag later can't replay a stale backlog of changes); the *triggers* are gated per-flag
-    /// under `master`, so with everything off this never arms the clock.
     pub(in crate::app) fn detect_fx(&mut self, status_changed: bool, seeked: bool) {
         use crate::ui::anim::fx_window as w;
         let a = self.animations();
         let on = |flag: bool| a.master && flag;
 
-        // Track change → title intro. Also remembered so this turn's liked-flag flip (a
-        // *different* track being current) can't masquerade as a fresh like below.
         let current_id = self.queue.current().map(|s| s.video_id.as_str());
         let track_changed = current_id != self.fx.last_track_id.as_deref();
         if track_changed {
@@ -450,7 +364,6 @@ impl App {
             }
         }
 
-        // Neutral/dislike → liked (same track) → heart burst.
         let liked_now = self
             .queue
             .current()
@@ -462,7 +375,6 @@ impl App {
             }
         }
 
-        // Volume nudge (keys, mouse wheel, remote) → transient gauge.
         if self.playback.volume != self.fx.last_volume {
             self.fx.last_volume = self.playback.volume;
             if on(a.volume_flash) {
@@ -470,18 +382,11 @@ impl App {
             }
         }
 
-        // A seek command went out this turn → ripple at the seekbar head.
         if seeked && on(a.seek_flash) {
             self.fx.seek = Some(self.fx_arm(w::SEEK_MS));
         }
 
-        // Play/pause toggled on a current track → light wave across the transport controls.
-        // Track loading flips the paused flag as a side effect — same-turn (`track_changed`)
-        // and again asynchronously when playback commits — but both loader flips happen right
-        // after `time_pos` was cleared to `None` (`reset_progress` / `commit_playback_cleared`),
-        // while a user toggle always lands mid-track with a live position. Gating on
-        // `time_pos.is_some()` therefore keeps every track start quiet without suppressing
-        // real toggles.
+        // Loader flips paused while time_pos is None; gate on time_pos to fire only on user toggles.
         if self.playback.paused != self.fx.last_paused {
             self.fx.last_paused = self.playback.paused;
             if on(a.pause_flash)
@@ -493,20 +398,12 @@ impl App {
             }
         }
 
-        // A fresh status message → typewriter reveal, window scaled to the text length.
-        // The error-shake rides the same anchor/window (its renderer gates on the kind), so
-        // an error message arms it even when the typewriter itself is off.
         let shake = on(a.error_shake) && matches!(self.status.kind, crate::app::StatusKind::Error);
         if status_changed && !self.status.text.is_empty() && (on(a.toast) || shake) {
             let cols = unicode_width::UnicodeWidthStr::width(self.status.text.as_str());
             self.fx.toast = Some(self.fx_arm(w::toast_ms(cols)));
         }
 
-        // Screen switch → nav-tab pop + the new view's list cascade. Returning to the
-        // Player screen additionally replays the title letter-cascade as a light "welcome
-        // back" intro over the (re-centered) now-playing block — the existing one-shot
-        // window, no new fx state, and gated like every trigger so `off` mode stays
-        // byte-identical.
         if self.mode != self.fx.last_mode {
             self.fx.last_mode = self.mode;
             if on(a.tabs) {
@@ -524,7 +421,6 @@ impl App {
             }
         }
 
-        // Library tab / opened playlist / Settings tab changes → tab pop + list cascade.
         if self.library_ui.tab != self.fx.last_library_tab {
             self.fx.last_library_tab = self.library_ui.tab;
             if on(a.tabs) {
@@ -554,7 +450,6 @@ impl App {
             }
         }
 
-        // A search just finished → results cascade (covers every entry path to results).
         if self.search.searching != self.fx.last_searching {
             let finished = self.fx.last_searching && !self.search.searching;
             self.fx.last_searching = self.search.searching;
@@ -563,7 +458,6 @@ impl App {
             }
         }
 
-        // Any popup/dropdown newly opened → fade-in materialize.
         let popup_mask = self.fx_popup_mask();
         let newly_opened = popup_mask & !self.fx.last_popup_mask;
         self.fx.last_popup_mask = popup_mask;
@@ -574,9 +468,6 @@ impl App {
         self.detect_lyrics_fx_when(on(a.lyrics));
     }
 
-    /// Diff the synced-lyric row separately so the animation-clock fast path need not scan every
-    /// unrelated one-shot FX anchor. Reconciliation writes `active_index` immediately before
-    /// this call, keeping the rendered row and flash on the same animation turn.
     pub(in crate::app) fn detect_lyrics_fx(&mut self) {
         let a = self.animations();
         self.detect_lyrics_fx_when(a.master && a.lyrics);
@@ -596,20 +487,11 @@ impl App {
         }
     }
 
-    /// Whether the next draw benefits from DEC synchronized update. Plain forms and one-line
-    /// status redraws avoid the extra escape traffic; album art and canvas animation keep the
-    /// atomic swap that prevents tearing/ghosting on terminals that support it.
     pub fn synchronized_draw_active(&self) -> bool {
         self.art_active()
             || (matches!(self.mode, Mode::Player) && self.bridges.canvas_heavy_active.get())
     }
 
-    /// Whether the "Gemini-tan" mascot on the DJ Gem start screen should be dancing right now. True
-    /// only on the DJ Gem view *before any conversation has started*, while a track is actively
-    /// playing and the global animation master switch is on. Unlike the player path this gates on
-    /// `master` directly (not `active()`), so the mascot grooves even when every per-effect player
-    /// toggle is off — the dance is its own thing. When this is false the mascot renders a clean
-    /// resting pose and the tick stays asleep.
     pub fn ai_mascot_active(&self) -> bool {
         matches!(self.mode, Mode::Ai)
             && self.ai.messages.is_empty()
@@ -618,25 +500,15 @@ impl App {
             && self.animations().master
     }
 
-    /// The live animation config (per-effect toggles) with `master` resolved for the
-    /// current mode (music vs dedicated Radio); read by the player view each frame and by
-    /// the nav bar's ✨ toggle. Returned by value — persist `self.config`, never this copy,
-    /// or the Radio/music inherit link gets baked into the file.
+    /// Resolved copy for rendering; persist `self.config` instead to preserve Radio inheritance.
     pub fn animations(&self) -> crate::config::AnimationsConfig {
         self.config.animations.effective(self.radio_dedicated_mode)
     }
 
-    /// Current animation frame counter — advances ~30×/s while [`Self::animation_active`].
     pub fn anim_frame(&self) -> u64 {
         self.anim.anim_frame
     }
 
-    /// Flip the animation master switch *for the current mode* and persist it. Music and
-    /// dedicated Radio mode each keep their own switch (`master` / `radio_master`, where the
-    /// radio one inherits `master` until first toggled), so muting the eye-candy in one mode
-    /// doesn't dim the other. Shared by the `A` shortcut ([`Action::ToggleAnimations`]) and
-    /// the ✨ nav-bar button, so both paths behave identically (DRY). Shows a transient ✓/✗
-    /// toast (auto-expired centrally by [`App::update`]).
     pub(in crate::app) fn toggle_animations(&mut self) -> Vec<Cmd> {
         let on = !self.animations().master;
         if self.radio_dedicated_mode {
@@ -647,9 +519,7 @@ impl App {
         if !on {
             self.fx.cancel();
         }
-        // If the Settings screen is open, its draft is the source of truth on close
-        // (`SettingsDraft::apply_to` copies `draft.animations` wholesale), so mirror the flip there
-        // too — otherwise closing Settings would silently revert what the user just toggled.
+        // Mirror into the open Settings draft so closing Settings does not revert the toggle.
         let radio = self.radio_dedicated_mode;
         if let Some(s) = self.settings.as_mut() {
             if radio {
@@ -678,9 +548,6 @@ impl App {
         )))]
     }
 
-    /// A bitmask of visible surfaces that can cover album art. Keeping each popup/modal distinct
-    /// lets the render loop notice every transition that can desynchronize native terminal
-    /// graphics from ratatui's diff buffer.
     pub fn art_overlay_mask(&self) -> u32 {
         flag(self.dropdowns.eq_open, ART_OVERLAY_EQ_BIT)
             | flag(self.dropdowns.streaming_open, ART_OVERLAY_STREAMING_BIT)
@@ -703,9 +570,6 @@ impl App {
                 self.overlays.pending_settings_confirm.is_some(),
                 ART_OVERLAY_SETTINGS_CONFIRM_BIT,
             )
-            // Bit 9 is shared by Library/Local confirmation modals, including the explicit
-            // server-playlist preview. They are modal and use the same centered footprint, so
-            // one bit tracks them without claiming another scarce overlay bit.
             | flag(
                 self.library_ui.confirm_delete.is_some()
                     || self.library_ui.confirm_download.is_some()
@@ -718,7 +582,10 @@ impl App {
                     || self.local_mode.find.pending_bulk_confirm.is_some(),
                 ART_OVERLAY_LIBRARY_CONFIRM_BIT,
             )
-            | flag(!matches!(self.mode, Mode::Player), ART_OVERLAY_NOT_PLAYER_BIT)
+            | flag(
+                !matches!(self.mode, Mode::Player),
+                ART_OVERLAY_NOT_PLAYER_BIT,
+            )
             | flag(self.overlays.mouse_help_visible, ART_OVERLAY_MOUSE_HELP_BIT)
             | flag(
                 self.library_ui.create_input.is_some(),
@@ -757,11 +624,7 @@ impl App {
             )
     }
 
-    /// Track overlay/screen transitions that can cover native terminal graphics. Ratatui's normal
-    /// frame diff is sufficient for text cells, but protocols such as Sixel park image bytes in
-    /// one anchor cell and mark the rest skipped. A popup open/close can therefore leave terminal
-    /// graphics stale even though the next ratatui buffer is logically correct. One full clear on
-    /// the next frame re-syncs the terminal without paying that cost during steady-state playback.
+    /// Full-clear on overlay transitions because Sixel/Kitty anchor bytes bypass ratatui's diff.
     pub(in crate::app) fn sync_art_overlay_state(&mut self) {
         let next = self.art_overlay_mask();
         if self.art.overlay_mask == next {
@@ -779,13 +642,6 @@ impl App {
         }
     }
 
-    /// Track layout-geometry transitions that MOVE the art rect: the player-bar position
-    /// (top-anchored vs centered filler) and the lyrics panel (centered group re-flows).
-    /// Screen switches are already covered by [`ART_OVERLAY_NOT_PLAYER_BIT`]; resize and
-    /// zoom request their clears at the source (`Msg::Resize`, `zoom_step`) because the
-    /// centered y moves with the grid. Same rationale as [`Self::sync_art_overlay_state`]:
-    /// native protocols park image bytes in anchor cells ratatui's diff won't repaint, so
-    /// any relocation needs one full clear.
     pub(in crate::app) fn sync_art_geometry(&mut self) {
         let key = (
             self.player_bar_position(),
@@ -819,7 +675,6 @@ impl App {
         self.request_native_image_clear();
     }
 
-    /// Consume a full-redraw request set by native image / overlay synchronization.
     pub fn take_clear_before_draw(&mut self) -> bool {
         if std::mem::take(&mut self.art.force_clear_next_frame) {
             return true;
@@ -835,8 +690,6 @@ impl App {
         self.art.force_clear_next_frame || self.art.overlay_refresh_clear_frames > 0
     }
 
-    /// Turn a decoded image into a render-ready protocol (or clear when there's none / no
-    /// picker). Building the protocol is cheap; the encode happens lazily at render.
     pub(in crate::app) fn set_artwork(&mut self, video_id: String, image: Option<DynamicImage>) {
         match (image, self.art.picker.as_ref()) {
             (Some(img), Some(picker)) if self.art.resize_tx.is_some() => {
@@ -868,7 +721,6 @@ impl App {
         }
     }
 
-    /// Drop any held art (track change, or the feature turned off) — also frees its RAM.
     pub(in crate::app) fn clear_artwork(&mut self) {
         let had_native_art_under_overlay = self.native_art_active() && self.art.overlay_mask != 0;
         let had_zoomed_kitty_direct_placement = self.zoomed_kitty_direct_placement_may_be_visible();
@@ -881,15 +733,11 @@ impl App {
             self.reinforce_overlay_for_art_refresh();
         }
         if had_zoomed_kitty_direct_placement {
-            // A new cover gets a new Kitty image id, so dropping the Rust protocol cannot delete
-            // the old direct placement. One full clear removes it; this is event-driven only and
-            // never adds steady-frame clears.
+            // Dropping the protocol does not delete Kitty direct placements; clear once.
             self.request_native_image_clear();
         }
     }
 
-    /// The art's source, if album art is on and a protocol was detected. `None` keeps the
-    /// reducer from emitting a fetch (and the view from reserving space) when off.
     pub(in crate::app) fn artwork_source(&self, song: &Song) -> Option<ArtSource> {
         if self.radio_dedicated_mode
             || !self.config.effective_album_art()
@@ -917,9 +765,6 @@ impl App {
         })
     }
 
-    /// A centered sub-rect of `area` matching the art's aspect ratio, using the terminal's
-    /// font cell size so square covers render square and wide thumbnails render wide. Falls
-    /// back to the whole `area` when dimensions/font size are unknown.
     pub fn art_fit_rect(&self, area: Rect) -> Rect {
         let (iw, ih) = self.art.dims;
         let Some(font) = self.art.picker.as_ref().map(Picker::font_size) else {

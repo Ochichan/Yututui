@@ -1,11 +1,7 @@
-//! HTTP response helpers with explicit body-size limits.
-
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
-/// Build a bounded client that exposes redirects to the caller instead of following them.
-/// Callers must handle builder failure explicitly; falling back to `Client::new()` would silently
-/// discard both this redirect policy and the timeout.
+/// Do not fall back to `Client::new()` on error; that would silently drop the no-redirect policy and timeout.
 pub(crate) fn build_no_redirect_client(
     user_agent: &str,
     timeout: std::time::Duration,
@@ -17,7 +13,6 @@ pub(crate) fn build_no_redirect_client(
         .build()
 }
 
-/// Read a response body while enforcing `max_bytes`.
 pub async fn read_response_limited(
     mut resp: reqwest::Response,
     max_bytes: usize,
@@ -38,7 +33,6 @@ pub async fn read_response_limited(
     Ok(out)
 }
 
-/// Decode JSON after applying [`read_response_limited`].
 pub async fn json_limited<T: DeserializeOwned>(
     resp: reqwest::Response,
     max_bytes: usize,

@@ -369,10 +369,7 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
-    /// Characters that are unsafe in portable device names and their one-line projections.
-    ///
-    /// Keep this policy here so the ledger validator, setup form, and redacted Settings model
-    /// cannot disagree about invisible or bidirectional formatting characters.
+    /// Shared filter for control/invisible/bidi chars across ledger, setup, and Settings.
     pub(crate) fn is_forbidden_name_char(character: char) -> bool {
         forbidden_char(character)
     }
@@ -380,11 +377,8 @@ impl DeviceRecord {
 
 pub type DeviceRegistry = BTreeMap<DeviceId, DeviceRecord>;
 
-/// Vault-authenticated authorization for one engagement compaction transition.
-///
-/// The signature is created by the lowest device id active in the recorded membership epoch.
-/// Keeping the historical epoch and membership head with the portable checkpoint lets later
-/// vault checkpoints retain and verify the authorization even after membership changes.
+/// Signed by the lowest active device ID in the recorded epoch; keeping epoch and
+/// head allows verification after later membership changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionLeaderAuthorization {
     pub membership_epoch: u64,
@@ -398,19 +392,11 @@ pub struct CompactionLeaderAuthorization {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionCheckpoint {
     pub checkpoint_id: String,
-    /// Monotonic generation in the engagement-compaction lineage.
-    ///
-    /// This advances exactly once per compaction, allowing a portable replica to recognize a
-    /// valid newer checkpoint even when intermediate generations are no longer present.
     pub compaction_generation: u64,
     pub coverage: VersionVector,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_checkpoint_hash: Option<String>,
-    /// Raw engagement operations deliberately retained by this checkpoint.
-    ///
-    /// Coverage is a version vector, so it can cover both pruned events and newer events that
-    /// remain useful as the bounded recent-history window. Keeping their operation ids in the
-    /// checkpoint lets merge discard only the covered events that were actually compacted.
+    /// Retained recent-window op IDs covered by the version vector so merge drops only compacted ops.
     #[serde(default)]
     pub retained_engagement_operations: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -693,8 +679,7 @@ impl PersonalStateV2 {
         });
         self.operations
             .dedup_by(|left, right| left.operation_id == right.operation_id);
-        // Keep covered history that is no longer present as a raw operation (for example after
-        // compaction), while ensuring every retained operation and causal dependency is covered.
+        // Preserve version-vector coverage for compacted history while covering all retained ops.
         for operation in &self.operations {
             self.version_vector.merge(&operation.stamp.observed);
             self.version_vector.observe(&operation.stamp.dot);
@@ -888,8 +873,7 @@ pub(crate) fn refresh_device_registry(
     let derived = derive_device_registry(&state.operations)?;
     if state.device_registry != derived {
         state.device_registry = derived;
-        // A prepared ledger uses this as its durable-change marker. Membership-only operations do
-        // not alter the legacy runtime projection, so clearing it is what advances the revision.
+        // Clear cached projection fingerprint so membership-only ops still advance the ledger revision.
         state.projection_fingerprint = None;
     }
     Ok(())
@@ -903,9 +887,7 @@ fn merge_device_addition(
         (Some(left), Some(right)) if left != right => {
             return Err(PersonalStateError::ConflictingDeviceIdentity);
         }
-        // Attaching the device's public keys is a one-time enrollment transition. Keep the name
-        // from that authenticated record too, rather than retaining a lexical legacy placeholder
-        // that would disagree with the signed membership root.
+        // Adopt the signed membership name on one-time key enrollment so it matches the membership root.
         (None, Some(identity)) => {
             existing.name.clone_from(&candidate.name);
             existing.public_identity = Some(identity.clone());

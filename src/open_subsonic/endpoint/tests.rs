@@ -195,9 +195,6 @@ async fn scrobble_response_loss_and_server_errors_are_ambiguous() {
 
 #[tokio::test]
 async fn a_server_without_start_scan_reports_an_unsupported_feature() {
-    // Publication has already committed by the time a scan is requested, so every one of these has
-    // to be distinguishable from a real failure. 404 is the one that mattered: without `StartScan`
-    // in the whitelist it lands on `NotFound` and the caller reports a broken publish.
     for (status, reason) in [
         (404, "Not Found"),
         (405, "Method Not Allowed"),

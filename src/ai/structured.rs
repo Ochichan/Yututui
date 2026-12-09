@@ -1,5 +1,3 @@
-//! Pure builders and parsers for Gemini structured-output tasks.
-
 use std::time::Duration;
 
 use crate::romanize::{RomanizeItem, RomanizedResult};
@@ -7,13 +5,9 @@ use crate::romanize::{RomanizeItem, RomanizedResult};
 use super::client::{Content, GenerateContentRequest, GenerationConfig, Part, ThinkingConfig};
 use super::dto::AiPick;
 
-/// Reranker wall-clock budget: degrade to the local pick past this (Flash-Lite p99 can spike
-/// to several seconds, and we never want a slow rerank to stall the queue top-up).
 pub(super) const RERANK_TIMEOUT: Duration = Duration::from_secs(9);
-/// Pure selection task → low variance.
 pub(super) const RERANK_TEMPERATURE: f64 = 0.1;
-/// Thinking is off, but the enriched reply (ids + roles + per-pick reason codes) needs headroom;
-/// a tight cap truncates the JSON to `MAX_TOKENS` and loses the picks.
+/// Headroom for roles and per-pick reasons so Gemini does not truncate JSON with `MAX_TOKENS`.
 pub(super) const RERANK_MAX_TOKENS: u32 = 768;
 pub(super) const RERANK_SYSTEM_PROMPT: &str = "\
 You are StreamingNext, a JSON-only streaming reranker for a music player.
@@ -52,9 +46,7 @@ Output ONLY this JSON, nothing else:
 [\"tr\",\"u\"].
 - conf: your overall confidence in [0,1].";
 
-/// Feedback summary is off the hot path but still shouldn't hang; reuse the reranker's budget.
 pub(super) const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(9);
-/// Two short string arrays — a tight cap is plenty.
 pub(super) const FEEDBACK_MAX_TOKENS: u32 = 256;
 pub(super) const FEEDBACK_SYSTEM_PROMPT: &str = "\
 You are StationTuner, a JSON-only feedback summarizer for a music streaming station.
@@ -75,7 +67,6 @@ is weak, return empty arrays.
 
 Output ONLY this JSON: {\"down_artists\":[name,...],\"boost_artists\":[name,...]}";
 
-/// Title romanization should stay snappy; the local fallback is already visible.
 pub(super) const ROMANIZE_TIMEOUT: Duration = Duration::from_secs(9);
 pub(super) const ROMANIZE_MAX_TOKENS: u32 = 2048;
 pub(super) const ROMANIZE_SYSTEM_PROMPT: &str = "\
@@ -94,7 +85,6 @@ Task:
 Output ONLY this JSON:
 {\"items\":[{\"id\":\"0\",\"title_latin\":\"...\",\"artist_latin\":\"...\",\"confidence\":0.0}]}";
 
-/// Build a structured-output romanization request: JSON-only, thinking off, no tools.
 pub(super) fn build_romanize_request(items: &[RomanizeItem]) -> GenerateContentRequest {
     let input_items: Vec<serde_json::Value> = items
         .iter()
@@ -148,7 +138,6 @@ pub(super) fn build_romanize_request(items: &[RomanizeItem]) -> GenerateContentR
     }
 }
 
-/// Parse `{"items":[{"id":"0","title_latin":"...","artist_latin":"...","confidence":0.9}]}`.
 pub(super) fn parse_romanized_titles(
     text: &str,
     items: &[RomanizeItem],
@@ -189,8 +178,6 @@ pub(super) fn parse_romanized_titles(
     Some(out)
 }
 
-/// Build the structured-output feedback request: JSON-only, thinking off, no tools. Two short
-/// string arrays out — a tight token cap and low temperature keep it cheap and stable.
 pub(super) fn build_feedback_request(digest: &str) -> GenerateContentRequest {
     let schema = serde_json::json!({
         "type": "object",
@@ -219,9 +206,6 @@ pub(super) fn build_feedback_request(digest: &str) -> GenerateContentRequest {
     }
 }
 
-/// Parse the feedback reply `{"down_artists":[...],"boost_artists":[...]}` (tolerating a stray
-/// code fence). Either array may be missing/empty. Returns `None` only when the whole payload is
-/// unparseable; an empty-but-valid object yields two empty vecs (a valid no-op patch).
 pub(super) fn parse_feedback_patch(text: &str) -> Option<(Vec<String>, Vec<String>)> {
     let v: serde_json::Value = serde_json::from_str(strip_code_fence(text.trim())).ok()?;
     if !v.is_object() {
@@ -245,8 +229,6 @@ pub(super) fn parse_feedback_patch(text: &str) -> Option<(Vec<String>, Vec<Strin
     Some((names("down_artists"), names("boost_artists")))
 }
 
-/// Build the structured-output rerank request: JSON-only, thinking off, no tools. The strict
-/// schema + low temperature make this a near-deterministic selection over the shortlist.
 pub(super) fn build_rerank_request(prompt: &str) -> GenerateContentRequest {
     let schema = serde_json::json!({
         "type": "object",
@@ -282,11 +264,6 @@ pub(super) fn build_rerank_request(prompt: &str) -> GenerateContentRequest {
     }
 }
 
-/// Parse the enriched rerank reply
-/// `{"ids":[cid,...],"roles":[...],"reasons":[[code,...],...],"conf":n}` (tolerating a stray code
-/// fence). `ids` is required and non-empty; `roles`/`reasons`/`conf` are optional and zipped
-/// positionally onto the ids (so an ids-only reply still parses). Returns `None` on anything
-/// unusable so the caller falls back to the local pick.
 pub(super) fn parse_rerank_picks(text: &str) -> Option<(Vec<AiPick>, Option<f32>)> {
     let v: serde_json::Value = serde_json::from_str(strip_code_fence(text.trim())).ok()?;
     let ids: Vec<String> = v
@@ -328,8 +305,7 @@ pub(super) fn parse_rerank_picks(text: &str) -> Option<(Vec<AiPick>, Option<f32>
     Some((picks, conf))
 }
 
-/// Strip a leading/trailing ```` ```json ```` / ```` ``` ```` fence if the model wrapped its
-/// JSON despite the JSON mime type.
+/// Gemini occasionally wraps JSON in Markdown code fences despite `responseMimeType`.
 pub(super) fn strip_code_fence(s: &str) -> &str {
     let s = s
         .strip_prefix("```json")

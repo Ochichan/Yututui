@@ -1,5 +1,3 @@
-//! Runtime dispatch for explicit linked-server-playlist workflows.
-
 use crate::app::{
     Msg, ServerEvent, ServerLibraryEvent, ServerLibraryFailure, ServerPlaylistPreviewKind,
     ServerPlaylistRecoveryAction,

@@ -1,12 +1,3 @@
-//! Showpiece canvas effects — the deliberately heavy end of the ambient family: fireworks,
-//! Conway's Game of Life, the pipes screensaver and a plasma field.
-//!
-//! Same contract as every canvas effect: blank filler `zone` only, width-1 glyphs, phase from
-//! [`App::anim_frame`] (`f`) + [`hash32`]. Fireworks and plasma are pure functions of `f`;
-//! Life and Pipes keep evolving board state in a thread-local scratch (the same pattern as the
-//! parent module's `RainScratch`), reseeding deterministically on resize or when the show goes
-//! stale — pausing freezes them mid-scene and they resume cleanly.
-
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -34,8 +25,7 @@ impl FireworkParticle {
         let jitter = f64::from(hash32(particle * 31 + u64::from(seed)) % 100) / 700.0;
         let angle =
             (particle as f64 / FIREWORK_PARTICLE_COUNT as f64 + jitter) * std::f64::consts::TAU;
-        // Keep the original evaluation order instead of using `sin_cos`, whose last bits may
-        // differ on some targets.
+        // Keep separate cos/sin calls; `sin_cos` can differ by 1 ULP across targets.
         let angle_cos = angle.cos();
         let angle_sin = angle.sin();
         Self {
@@ -59,14 +49,10 @@ struct FireworkScratch {
 }
 
 thread_local! {
-    // Keep both particle descriptor arrays off every native thread's static TLS block. The box is
-    // created only on the render thread, and only after an eligible fireworks surface is active.
+    // Boxed lazily to keep both particle tables out of every thread's static TLS block.
     static FIREWORK_SCRATCH: RefCell<Option<Box<FireworkScratch>>> = const { RefCell::new(None) };
 }
 
-/// One launcher's state within its cycle, all derived from `f`: a rocket climbs from the
-/// bottom, then a radial burst blooms at the apex, droops under gravity and fades out.
-/// Two launchers run half a cycle out of phase so the sky is never empty for long.
 pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = i64::from(zone.width);
     let h = i64::from(zone.height);
@@ -79,7 +65,7 @@ pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
         let mut slot = slot.borrow_mut();
         let scratch = slot.get_or_insert_with(|| Box::new(FireworkScratch::default()));
         for launcher in 0..2u64 {
-            let lf = f + launcher * (period / 2); // half-cycle offset between the two
+            let lf = f + launcher * (period / 2);
             let cycle = lf / period;
             let t = (lf % period) as i64;
             let seed = hash32(cycle.wrapping_mul(97) + launcher * 41);
@@ -91,7 +77,6 @@ pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
                 .color(FIREWORK_PALETTE[(seed as usize / 7) % FIREWORK_PALETTE.len()]);
 
             if t < climb {
-                // Ascent: a bright head with a two-cell ember tail, wiggling one column.
                 let y = h - 1 - t;
                 let x = launch_x + ((t / 5) % 2) - ((t / 7) % 2);
                 for k in 0..3i64 {
@@ -120,7 +105,6 @@ pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
                 continue;
             }
 
-            // Burst: particles fly out radially, decelerating, drooping, and dying young→old.
             let bt = (t - climb) as f64 / (period as f64 - climb as f64);
             let spread = ease_out_cubic(bt);
             let radius = 2.0 + spread * (w.min(h * 2) as f64 * 0.28);
@@ -133,11 +117,10 @@ pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
                 }
             }
             for descriptor in &cache.particles {
-                // Sparks burn out one by one over the back half of the bloom.
                 if bt > 0.5 && descriptor.burn_roll < ((bt - 0.5) * 220.0) as u64 {
                     continue;
                 }
-                let droop = spread * spread * 2.5; // gravity pulls the whole shell down
+                let droop = spread * spread * 2.5;
                 let x = launch_x as f64 + descriptor.angle_cos * radius;
                 let y = apex_y as f64 + descriptor.angle_sin * radius * 0.45 + droop;
                 if x < 0.0 || x >= w as f64 || y < 0.0 || y >= h as f64 {
@@ -166,16 +149,13 @@ pub(super) fn fireworks(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
     });
 }
 
-/// Cell ages (0 = dead, else generations alive, saturating). Kept flat, row-major.
 #[derive(Default)]
 struct LifeScratch {
     width: u16,
     height: u16,
     age: Vec<u8>,
     next: Vec<u8>,
-    /// Frame the board last stepped on (steps happen every [`LIFE_STEP_FRAMES`]).
     last_step: u64,
-    /// Bumped every reseed so each new soup is distinct but reproducible.
     epoch: u64,
 }
 
@@ -183,13 +163,8 @@ thread_local! {
     static LIFE_SCRATCH: RefCell<LifeScratch> = RefCell::new(LifeScratch::default());
 }
 
-/// Frames between generations (~7 steps/sec at the default 30 fps — fast enough to read as
-/// alive, slow enough to follow a glider).
 const LIFE_STEP_FRAMES: u64 = 4;
 
-/// Conway's Game of Life on the filler zone: a hashed soup seeds the board, generations tick
-/// every few frames, and cells colour by age (newborn accent → elder ember). When the colony
-/// dies down or stabilises into stasis it quietly reseeds.
 pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = usize::from(zone.width);
     let h = usize::from(zone.height);
@@ -211,7 +186,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
         let cells = w * h;
         let geometry_changed = s.width != zone.width || s.height != zone.height;
         if geometry_changed || f < s.last_step {
-            // Resize — or a frame-counter context change (f went backwards) — restarts the show.
             s.width = zone.width;
             s.height = zone.height;
             if geometry_changed {
@@ -228,8 +202,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
             seed_life(&mut s.age, w, h, epoch);
         }
 
-        // Advance at most a few generations per render even after a long park, so a resume
-        // doesn't burn CPU fast-forwarding thousands of steps nobody saw.
         let mut steps = ((f - s.last_step) / LIFE_STEP_FRAMES).min(3);
         if steps > 0 {
             s.last_step = f;
@@ -264,12 +236,10 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                     }
                 };
 
-                // Toroidal edge x = 0.
                 let (v0, a0) = step_edge(0, w - 1, if w > 1 { 1 } else { 0 });
                 out_row[0] = v0;
                 alive += a0;
 
-                // Branch-free interior `1..w - 1`: slice windows remove wrap and bounds checks.
                 if w > 2 {
                     for (((p, c), b), out) in prev_row
                         .windows(3)
@@ -296,7 +266,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                     }
                 }
 
-                // Toroidal edge x = w - 1.
                 if w > 1 {
                     let (vl, al) = step_edge(w - 1, w - 2, 0);
                     out_row[w - 1] = vl;
@@ -304,7 +273,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                 }
             }
             std::mem::swap(age, next);
-            // A dead or near-dead board reseeds (fresh epoch → a different soup).
             if alive * 50 < cells {
                 s.epoch = s.epoch.wrapping_add(1);
                 let epoch = s.epoch;
@@ -325,7 +293,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
                     if a == 0 {
                         continue;
                     }
-                    // Age buckets: newborn / settled / ancient.
                     let (g, color) = match a {
                         1..=2 => (glyphs[0], age_colors[0]),
                         3..=8 => (glyphs[1], age_colors[1]),
@@ -339,7 +306,6 @@ pub(super) fn life(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
     });
 }
 
-/// Hash-seed a fresh soup: ~28% fill plus a couple of gliders so there is always traffic.
 fn seed_life(age: &mut [u8], w: usize, h: usize, epoch: u64) {
     for y in 0..h {
         for x in 0..w {
@@ -348,7 +314,6 @@ fn seed_life(age: &mut [u8], w: usize, h: usize, epoch: u64) {
             }
         }
     }
-    // Glider stamp (one per ~40 columns) pointed down-right.
     const GLIDER: [(usize, usize); 5] = [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)];
     for g in 0..(w / 40 + 1) {
         let ox = (hash32(epoch + g as u64 * 7) as usize) % w.saturating_sub(4).max(1);
@@ -359,13 +324,13 @@ fn seed_life(age: &mut [u8], w: usize, h: usize, epoch: u64) {
     }
 }
 
-/// Box-drawing glyph per cell, packed as `(palette_index << 4) | glyph_index`; 0 = empty.
+/// Packed cells: `(palette_index << 4) | (glyph_index + 1)`, `0` = empty.
 #[derive(Default)]
 struct PipesScratch {
     width: u16,
     height: u16,
     cells: Vec<u8>,
-    /// Live drawing heads: `(x, y, dir)` with dir 0=up 1=right 2=down 3=left.
+    /// `(x, y, dir)` with dir `0=up, 1=right, 2=down, 3=left`.
     heads: Vec<(u16, u16, u8)>,
     filled: usize,
     last_f: u64,
@@ -376,15 +341,10 @@ thread_local! {
     static PIPES_SCRATCH: RefCell<PipesScratch> = RefCell::new(PipesScratch::default());
 }
 
-/// glyph_index → glyph, [straight-vertical, straight-horizontal, and the four elbows].
 const PIPE_GLYPHS: [char; 6] = ['│', '─', '┌', '┐', '└', '┘'];
 const PIPE_GLYPHS_RETRO: [char; 6] = ['|', '-', '+', '+', '+', '+'];
 const PIPE_PALETTE: [R; 5] = [R::Accent, R::AccentAlt, R::Success, R::Warning, R::Error];
 
-/// The classic pipes screensaver: a few coloured pipes snake across the zone one cell per
-/// frame, elbowing at hashed corners; when the board is ~clogged everything clears and a new
-/// epoch starts. The laid pipe is repainted from scratch each frame (the back buffer holds
-/// nothing between frames), which is what earns pipes its "showpiece" price tag.
 pub(super) fn pipes(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = usize::from(zone.width);
     let h = usize::from(zone.height);
@@ -433,7 +393,6 @@ pub(super) fn pipes(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
             }
         }
 
-        // One cell of progress per pipe per frame (bounded even after a long park).
         let advances = (f.saturating_sub(s.last_f)).min(2);
         s.last_f = f;
         for advance in 0..advances {
@@ -446,9 +405,7 @@ pub(super) fn pipes(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
             } = &mut *s;
             for (pi, head) in heads.iter_mut().enumerate() {
                 let (x, y, dir) = *head;
-                // Turn at hashed corners (~1 in 5 cells), never a U-turn.
-                // `advance` is mixed in so a two-step catch-up after a park doesn't hand
-                // both steps the identical turn decision.
+                // Mix in `advance` so multi-step catch-up frames do not repeat the same turn.
                 let r = hash32(f.wrapping_mul(7) ^ advance ^ (*epoch << 8) ^ (pi as u64 * 131));
                 let new_dir = if r.is_multiple_of(5) {
                     if r.is_multiple_of(2) {
@@ -459,7 +416,6 @@ pub(super) fn pipes(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
                 } else {
                     dir
                 };
-                // Elbow glyph for a turn, straight glyph otherwise (indexes into PIPE_GLYPHS).
                 let glyph_idx = match (dir, new_dir) {
                     (d, n) if d == n => {
                         if d % 2 == 0 {
@@ -468,17 +424,16 @@ pub(super) fn pipes(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
                             1
                         }
                     }
-                    (0, 1) | (3, 2) => 2, // ┌
-                    (0, 3) | (1, 2) => 3, // ┐
-                    (2, 1) | (3, 0) => 4, // └
-                    _ => 5,               // ┘
+                    (0, 1) | (3, 2) => 2,
+                    (0, 3) | (1, 2) => 3,
+                    (2, 1) | (3, 0) => 4,
+                    _ => 5,
                 };
                 let idx = usize::from(y) * w + usize::from(x);
                 if board[idx] == 0 {
                     *filled += 1;
                 }
                 board[idx] = ((pi as u8 % PIPE_PALETTE.len() as u8) << 4) | (glyph_idx as u8 + 1);
-                // Step (with toroidal wrap so pipes re-enter instead of piling on walls).
                 let (nx, ny) = match new_dir {
                     0 => (x, y.checked_sub(1).unwrap_or(zone.height - 1)),
                     1 => (if x + 1 >= zone.width { 0 } else { x + 1 }, y),
@@ -523,12 +478,6 @@ thread_local! {
     static PLASMA_SCRATCH: RefCell<PlasmaScratch> = RefCell::new(PlasmaScratch::default());
 }
 
-/// A demoscene plasma field washing over the whole zone: three phase-shifted sine bands
-/// (one per axis plus a diagonal) sum into a scalar that picks both a density glyph and a
-/// colour along a Background→Accent→AccentAlt ramp. Every cell is touched every frame —
-/// deliberately the most expensive effect in the app, and last in the resource ordering.
-/// The three bands are 1-D, so each frame precomputes `w + h + (w+h)` sines instead of
-/// `3·w·h` (the per-cell work is two adds and two table lookups).
 pub(super) fn plasma(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = usize::from(zone.width);
     let h = usize::from(zone.height);
@@ -634,9 +583,6 @@ fn donut_trig_steps() -> &'static [(f64, f64)] {
     })
 }
 
-/// The classic spinning ASCII torus (Andy Sloane's donut), z-buffered into the centre of the zone.
-/// Two rotation angles advance with the frame counter. Luminance picks a glyph and a colour ramp
-/// from accent to alt-accent.
 pub(super) fn donut(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = i32::from(zone.width);
     let h = i32::from(zone.height);
@@ -672,7 +618,7 @@ pub(super) fn donut(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
         let half_h = f64::from(h) / 2.0;
 
         for &(st, ct) in steps {
-            let circle_x = 2.0 + ct; // R2 + R1*cos(theta), R1 = 1, R2 = 2
+            let circle_x = 2.0 + ct;
             let circle_y = st;
             let cy_ca_sb = circle_y * ca * sb;
             let cy_ca_cb = circle_y * ca * cb;

@@ -1,5 +1,3 @@
-//! Shared bounded writes for the audio and video mpv JSON IPC clients.
-
 use std::io;
 
 use interprocess::local_socket::tokio::Stream;

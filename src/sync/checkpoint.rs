@@ -31,8 +31,6 @@ pub struct CheckpointBatchAnchor {
     pub last_batch_hash: String,
 }
 
-/// A signed full-state checkpoint. Its membership chain makes the exact recipient epoch
-/// independently verifiable after every device has been lost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointPayload {
@@ -58,7 +56,6 @@ pub struct SignedCheckpoint {
     pub signature: String,
 }
 
-/// Locally durable rollback anchor for the last accepted checkpoint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointAnchor {
@@ -136,7 +133,6 @@ impl SignedCheckpoint {
         Ok(checkpoint)
     }
 
-    /// Verifies the membership chain, complete state, registry, epoch, and active signer.
     pub fn verify(
         &self,
         membership_anchor: &MembershipAnchor,
@@ -158,7 +154,6 @@ impl SignedCheckpoint {
         Ok(sha256_domain_hex(CHECKPOINT_HASH_DOMAIN, &[&bytes]))
     }
 
-    /// Starts the device's next immutable segment from this signed checkpoint coverage.
     pub fn next_batch_anchor(
         &self,
         membership_anchor: &MembershipAnchor,
@@ -186,7 +181,6 @@ impl SignedCheckpoint {
         )
     }
 
-    /// Encrypts only to devices active in the embedded epoch and the offline recovery key.
     pub fn encrypt(
         &self,
         membership_anchor: &MembershipAnchor,
@@ -195,7 +189,6 @@ impl SignedCheckpoint {
         encrypt_json_to_recipients(self, &verified.active_recipients()?)
     }
 
-    /// Authenticates the complete age stream before parsing and verifying its signed payload.
     pub fn decrypt_for_device(
         object: &EncryptedObject,
         device: &DeviceSecretMaterial,
@@ -226,7 +219,6 @@ impl SignedCheckpoint {
         Ok(checkpoint)
     }
 
-    /// Advances a retained checkpoint anchor after all cryptographic checks succeed.
     pub fn accept(
         &self,
         membership_anchor: &MembershipAnchor,
@@ -252,8 +244,7 @@ fn classify_anchor(
         if anchor.checkpoint_hash.is_some() {
             return Err(VaultError::InvalidEncryptedObject);
         }
-        // A new or fully recovered device may first see a later checkpoint. Its membership
-        // root/recovery anchor authenticates that first high-water mark.
+        // A new or recovered device accepts its first checkpoint via membership root/recovery anchor.
         return Ok(CheckpointAcceptance::Applied);
     }
 
@@ -353,8 +344,7 @@ fn validate_payload(
     {
         return Err(VaultError::RevokedOrUnknownDevice);
     }
-    // The cutoff is the exact durable high-water the revoker attested. Equality also covers
-    // operations represented by a compaction vector but no longer retained as raw entries.
+    // Cutoff equality covers compacted ops represented only in the version vector.
     if membership
         .revocation_cutoffs
         .iter()

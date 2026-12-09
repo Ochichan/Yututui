@@ -147,8 +147,7 @@ impl DeckSettings {
         if !forward(tx, PlayerCmd::SetVolume(self.volume)).await {
             return false;
         }
-        // Always sent: a deck that played to its end under `--keep-open` is left paused, and mpv
-        // keeps that across `loadfile`. Replay only precedes a load, so unknown means playing.
+        // Always send pause: --keep-open leaves an ended deck paused and mpv keeps it across loadfile.
         let pause = self.pause.clone().unwrap_or(Value::Bool(false));
         if !forward(
             tx,
@@ -486,8 +485,7 @@ impl Conductor {
         if !self.primary_available {
             return false;
         }
-        // The fade left the retiring primary at zero volume, and setting changes made while the
-        // extra led never reached it; mpv keeps both across `loadfile`.
+        // Fades leave the retiring primary at volume 0 and miss later settings; mpv keeps both across loadfile.
         if self.extra_is_lead && !self.settings.replay(&self.primary_tx).await {
             self.primary_available = false;
             return false;

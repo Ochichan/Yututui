@@ -1,9 +1,3 @@
-//! OpenSubsonic library state, reducer, and explicit playlist-preview flow.
-//!
-//! The local YuTuTui library remains authoritative and fully usable when this surface is
-//! unavailable. Server pages are bounded, generation-stamped snapshots. Playlist imports and
-//! links are separately generation-stamped, deletion-free previews which require confirmation.
-
 mod playlist_preview;
 pub use playlist_preview::{
     ServerPlaylistPreviewKind, ServerPlaylistPreviewModal, ServerPlaylistPreviewStage,
@@ -345,8 +339,7 @@ impl App {
         if self.local_dedicated_mode {
             return Vec::new();
         }
-        // The local filter editor is not rendered on the server surface. End its capture before
-        // switching so typed server shortcuts cannot silently mutate the hidden local query.
+        // Exit hidden local filter capture before switching so server shortcuts cannot mutate it.
         if source == LibrarySource::OpenSubsonic && self.library_ui.filter_editing {
             self.library_ui.filter_editing = false;
             self.dirty = true;
@@ -354,9 +347,7 @@ impl App {
         if self.server.library.source == source {
             return Vec::new();
         }
-        // Fence any page/detail completion owned by the source we are leaving. In particular,
-        // returning to the local library while a server request is in flight must not leave a
-        // stale `busy` latch that prevents a later fresh server request.
+        // Fence in-flight completions so leaving server view cannot leave a stale busy latch.
         self.server.library.next_generation();
         self.server.library.next_preview_generation();
         self.server.library.playlist_preview = None;
@@ -435,9 +426,7 @@ impl App {
         let generation = self.server.library.next_generation();
         self.server.library.busy = Some(ServerLibraryBusy::Page);
         self.server.library.failure = None;
-        // A page belongs to the generation and section that produced it. Drop it before
-        // dispatch so a failed section/page request cannot leave stale rows reachable through
-        // keyboard or mouse activation.
+        // Drop old page before dispatch so a failed fetch cannot leave stale rows activatable.
         self.server.library.page = None;
         self.server.library.detail = None;
         self.server.library.selected = 0;
@@ -651,16 +640,13 @@ impl App {
     }
 
     pub(in crate::app) fn on_key_server_library(&mut self, key: KeyEvent) -> Vec<Cmd> {
-        // Resolve the same semantic Library/Common actions as the local Library. Rating is a
-        // personal-state mutation; server catalog mutation (remove/filter/download) stays absent.
         let action = self.keymap.action(KeyContext::Library, Chord::from(key));
         if let Some(commands) = action.and_then(|action| self.handle_server_library_action(action))
         {
             return commands;
         }
 
-        // Server-only navigation stays fixed and intentionally uses otherwise-unclaimed default
-        // Library chords. Configured supported actions above win if a user assigns one of them.
+        // Fixed fallback bindings; user-bound Library actions above take precedence.
         match key.code {
             KeyCode::Left if key.modifiers.is_empty() => {
                 self.select_library_source(LibrarySource::Yututui)
@@ -733,9 +719,7 @@ impl App {
             },
             ServerLibraryEvent::DetailLoaded { result, .. } => match result {
                 Ok(detail) => {
-                    // Detail endpoints are already bounded to 20,000 rows by the catalog
-                    // decoder. Retain the complete occurrence-preserving result so rows after
-                    // the first page remain browsable and playable.
+                    // Detail endpoints are already capped at 20,000 rows by the catalog decoder.
                     self.server.library.detail = Some(detail);
                     self.server.library.failure = None;
                     self.server.library.selected = 0;

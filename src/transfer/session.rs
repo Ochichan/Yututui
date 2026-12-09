@@ -1,10 +1,3 @@
-//! Review-oriented import sessions built from transfer checkpoints.
-//!
-//! Checkpoints remain the idempotent execution log. This module writes a second,
-//! human/workflow-shaped JSON document that can drive match review, download
-//! follow-up, and Local Deck inbox organization without making UI code reverse-engineer
-//! checkpoint internals.
-
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -43,7 +36,7 @@ const IMPORT_SESSION_SUMMARY_MAX_BYTES: u64 = 256 * 1024;
 pub struct ImportSession {
     pub schema_version: u32,
     pub session_id: String,
-    /// Random incarnation id. Unlike `session_id`, this changes if a deleted record is recreated.
+    /// Random incarnation ID; changes if a deleted session_id is recreated.
     #[serde(default)]
     pub(crate) session_instance_id: String,
     pub job_id: String,
@@ -68,19 +61,13 @@ pub struct ImportSessionSummary {
     pub counts: ImportSessionCounts,
 }
 
-/// One persisted import-history record, including incomplete/orphaned records that no
-/// longer have a readable session document. Local Deck uses this lightweight index to keep
-/// every checkpoint/report/journal/summary cleanup target visible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportRecordEntry {
     pub session_id: String,
     pub updated_at: i64,
 }
 
-/// Exclusive per-job guard shared by every import-history writer and record deletion.
-///
-/// The lock file is deliberately permanent: unlinking a locked inode would let a new caller
-/// create and lock a different inode for the same job while the first guard is still alive.
+/// Lock file is never unlinked so concurrent callers cannot lock a replacement inode.
 pub(crate) struct ImportRecordGuard {
     _file: File,
 }
@@ -213,7 +200,6 @@ pub struct ImportSessionCounts {
 pub struct ImportSessionRow {
     pub row_id: String,
     pub source_order: u32,
-    /// Monotonic identity for the row's review-selected download target.
     #[serde(default = "default_row_revision")]
     pub(crate) revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,9 +345,7 @@ impl ImportSession {
         self.save_unlocked()
     }
 
-    /// Save while the caller already holds this session's [`ImportRecordGuard`].
-    /// Keeping this separate avoids platform-dependent recursive file-lock behavior in
-    /// long-running import/review operations.
+    /// Caller must hold ImportRecordGuard; avoids platform-dependent recursive lock behavior.
     pub(crate) fn save_unlocked(&self) -> std::io::Result<()> {
         let Some(path) = session_path(&self.session_id) else {
             return Ok(());
@@ -371,8 +355,7 @@ impl ImportSession {
             && let Err(error) =
                 safe_fs::write_private_atomic_json(&path, &ImportSessionSummaryFile::from(self))
         {
-            // The summary is a rebuildable discovery cache. The authoritative session has
-            // already committed, and list_all ignores a summary older than that session.
+            // Summary is a rebuildable cache; list_all ignores summaries older than the session.
             tracing::warn!(
                 %error,
                 session_id = %self.session_id,
@@ -420,9 +403,7 @@ impl ImportSession {
                             safe_fs::read_no_symlink_limited(&path, IMPORT_SESSION_MAX_BYTES)
                                 .ok()?;
                         let session: ImportSession = serde_json::from_slice(&bytes).ok()?;
-                        // Keep discovery read-only. Recreating a missing sidecar here can race
-                        // with `delete_record`: a reader that loaded the session just before
-                        // deletion could otherwise resurrect an orphan summary afterwards.
+                        // Stay read-only so discovery cannot race delete_record and resurrect an orphan summary.
                         Some(ImportSessionSummary::from(&session))
                     })
                     .or_else(|| read_session_summary(session_id))
@@ -432,8 +413,6 @@ impl ImportSession {
         out
     }
 
-    /// List every persisted import-history id, even when only an orphan checkpoint, report,
-    /// journal, or summary remains. Imported Local Deck tracks are merged by the UI separately.
     pub fn list_record_entries() -> Vec<ImportRecordEntry> {
         let Some(transfers) = transfers_dir() else {
             return Vec::new();
@@ -457,9 +436,7 @@ impl ImportSession {
         out
     }
 
-    /// Delete the persisted history for one import job without touching any imported audio,
-    /// Local Deck index row, download sidecar, or destination playlist. The session document is
-    /// removed last so an interrupted cleanup remains visible and can be retried.
+    /// Removes the session file last so an interrupted deletion stays visible and retryable.
     pub fn delete_record(session_id: &str) -> std::io::Result<usize> {
         let Some(paths) = import_record_paths(session_id) else {
             return Err(std::io::Error::new(
@@ -889,10 +866,8 @@ impl ImportRecordGuard {
 
 impl Drop for ImportRecordGuard {
     fn drop(&mut self) {
-        // Closing only this handle is insufficient when a concurrent process spawn or an
-        // explicit clone duplicated the locked file description: the duplicate can retain the
-        // advisory lock after the guard is gone. Unlock first so the guard's lexical lifetime,
-        // rather than the last duplicate handle's lifetime, remains the ownership boundary.
+        // Unlock explicitly before drop: a duplicated FD (fork/clone) would otherwise hold
+        // the advisory lock past this guard's lifetime.
         if let Err(error) = self._file.unlock() {
             tracing::warn!(%error, "failed to explicitly release import record lock");
         }

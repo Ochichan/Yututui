@@ -16,8 +16,7 @@ pub(super) fn terminal_output_operation() -> Option<crate::tui::OutputOperationS
     crate::tui::output_operation_snapshot()
 }
 
-// The active writer is process-global. Parallel TUI fixtures deliberately use that slot, so a
-// liveness unit test must not diagnose another fixture's deliberately short operation.
+// Active writer is process-global; avoid diagnosing another parallel test's fixture.
 #[cfg(test)]
 pub(super) fn terminal_output_operation() -> Option<crate::tui::OutputOperationSnapshot> {
     None
@@ -118,9 +117,7 @@ impl InputBackend for CrosstermInput {
                 error: io::Error::other("unknown cursor-position probe result"),
             },
             Err(LivenessOutputError::Gate(gate)) => {
-                // A legal frame/OSC operation can hold the owner permit for its whole shorter
-                // deadline. Defer CPR without manufacturing two terminal-loss observations; the
-                // independent gate deadline diagnoses a genuinely wedged owner precisely.
+                // Defer CPR while a legal frame/OSC write holds the permit; the gate deadline detects wedged owners.
                 tracing::debug!(
                     holder_role = ?gate.holder_role,
                     holder_generation = gate.holder_generation,

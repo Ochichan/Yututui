@@ -1,9 +1,3 @@
-//! Bounded WebDAV transport for encrypted personal-state objects.
-//!
-//! This layer owns HTTP protocol details only. It accepts and returns [`EncryptedObject`] values,
-//! follows at most three exact-origin redirects, and never includes endpoint or credential text in
-//! its errors. Merge policy, retries, scheduling, and primary-writer ownership live above it.
-
 mod capability;
 mod delete;
 mod retry_after;
@@ -56,7 +50,6 @@ const CONDITIONAL_PROBE_KEY: &str = "yututui/v2/capability/conditional-put-v1.ag
 const PROPFIND_BODY: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>"#;
 
-/// A redacted WebDAV failure safe for retained status and audit summaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebDavError {
     InvalidEndpoint,
@@ -145,7 +138,6 @@ impl fmt::Display for WebDavError {
 
 impl std::error::Error for WebDavError {}
 
-/// An RFC 7232 entity tag retained exactly as it appears on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EntityTag {
     wire: String,
@@ -217,7 +209,6 @@ impl PropfindDepth {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebDavResource {
-    /// `None` denotes the collection on which PROPFIND was issued.
     pub key: Option<ObjectKey>,
     pub etag: Option<EntityTag>,
     pub content_length: Option<u64>,
@@ -241,11 +232,6 @@ pub struct WebDavCapabilities {
     pub put: bool,
 }
 
-/// HTTP client rooted at one WebDAV collection.
-///
-/// Credentials are borrowed per operation instead of retained or made clonable. The internal
-/// reqwest client has redirect following disabled; each redirect is evaluated here before an
-/// authenticated request is replayed.
 pub struct WebDavClient {
     http: reqwest::Client,
     base: Url,
@@ -264,10 +250,8 @@ impl WebDavClient {
         let mut builder = reqwest::Client::builder()
             .user_agent("yututui-webdav/1")
             .timeout(REQUEST_TIMEOUT)
-            // This client owns a reusable WebDAV credential. Implicit environment or system
-            // proxies would let `http://127.0.0.1` escape the exact-loopback exception and expose
-            // Basic/Bearer authentication in cleartext, so every supported origin is contacted
-            // directly.
+            // Disable env/system proxies so http://127.0.0.1 cannot route through a proxy and
+            // leak Basic/Bearer credentials in cleartext.
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none());
         if let Some(pem) = custom_ca_pem {
@@ -573,8 +557,7 @@ impl WebDavClient {
         object: &EncryptedObject,
         credential: &VaultCredential,
     ) -> Result<(), WebDavError> {
-        // Both probe reads follow a write closely enough to observe a server that marks a fresh
-        // entity tag weak for one second (Apache mod_dav), so they use the tolerant readback.
+        // Use weak-ETag-tolerant readback because Apache mod_dav weakens ETags for 1s after PUT.
         let existing = self
             .get_readback(key, credential, CONDITIONAL_PROBE_PLAINTEXT_LIMIT, None)
             .await?;
@@ -584,7 +567,7 @@ impl WebDavClient {
                 .await?;
             match response.status() {
                 StatusCode::CREATED => {}
-                // Another client may have installed the same harmless marker after our GET.
+                // Another client may have created the marker after our GET.
                 StatusCode::PRECONDITION_FAILED => {}
                 _ => return Err(WebDavError::MethodUnsupported),
             }
@@ -614,9 +597,7 @@ impl WebDavClient {
             return Err(WebDavError::MethodUnsupported);
         }
 
-        // Always exercise a valid strong If-Match update. Merely observing an existing marker
-        // does not prove that the server implements the compare-and-swap primitive used by heads
-        // and manifests.
+        // Always run a strong If-Match PUT to verify server CAS support on heads and manifests.
         let (_, metadata) = self
             .get_readback(key, credential, CONDITIONAL_PROBE_PLAINTEXT_LIMIT, None)
             .await?
@@ -788,8 +769,7 @@ impl WebDavClient {
         } else {
             suffix
         };
-        // ObjectKey's alphabet never needs percent encoding. Reject alternate encodings instead
-        // of accepting two wire paths for one signed protocol key.
+        // ObjectKey never requires percent-encoding; reject '%' to prevent alternate wire paths.
         if suffix.is_empty() || suffix.contains('%') {
             return Err(WebDavError::InvalidResponse);
         }
@@ -845,12 +825,7 @@ impl WebDavClient {
     }
 }
 
-/// Blocking adapter used by the manual-sync worker and transport conformance tests.
-///
-/// It makes one explicit, zeroizing copy of the non-clonable credential without implementing
-/// `Debug` or `Clone`, and drives reqwest on a private current-thread runtime protected from
-/// concurrent `block_on` calls. Callers use it from a blocking worker, never from an async executor
-/// thread.
+/// Must run from a blocking worker, never an async executor thread (owns a current-thread runtime).
 pub struct BlockingWebDavTransport {
     client: WebDavClient,
     credential: VaultCredential,
@@ -881,12 +856,7 @@ impl BlockingWebDavTransport {
         })
     }
 
-    /// Perform the state-changing connection test used only before a profile is trusted.
-    ///
-    /// Besides OPTIONS and bounded PROPFIND, this proves both conditional-create and
-    /// conditional-update behavior against a dedicated encrypted marker. Normal synchronization
-    /// must not call this method because the valid If-Match proof intentionally rewrites that
-    /// marker.
+    /// Mutates the remote probe marker via If-Match; call only during setup/join, never normal sync.
     pub fn probe_capabilities(&self) -> Result<WebDavCapabilities, WebDavError> {
         let mut capabilities = self.block_on(self.client.options(&self.credential))?;
         if capabilities.supports_encrypted_sync() {
@@ -912,8 +882,6 @@ impl BlockingWebDavTransport {
                     .await?;
                 Ok(())
             })?;
-            // Every method the sync protocol needs was just exercised end to end. Report what the
-            // server did rather than what its `Allow` header claimed.
             capabilities.mkcol = true;
             capabilities.propfind = true;
             capabilities.get = true;
@@ -922,7 +890,6 @@ impl BlockingWebDavTransport {
         Ok(capabilities)
     }
 
-    /// Ensure one collection below the configured vault root exists.
     pub fn ensure_collection(&self, key: &ObjectKey) -> Result<CollectionWriteResult, WebDavError> {
         self.block_on(self.client.mkcol(key, &self.credential))
     }

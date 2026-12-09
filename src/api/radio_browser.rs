@@ -1,5 +1,3 @@
-//! Radio Browser station parsing and query descriptors.
-
 use serde_json::Value;
 
 use super::{PlayableRef, Song};
@@ -30,7 +28,6 @@ fn collapse_whitespace(raw: &str) -> String {
         .join(" ")
 }
 
-/// A station uuid that is safe to embed in a URL path and to key the catalog by.
 pub fn is_valid_uuid(uuid: &str) -> bool {
     !uuid.is_empty()
         && uuid.len() <= 64
@@ -39,15 +36,11 @@ pub fn is_valid_uuid(uuid: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// A uuid worth asking the directory about: real station ids are 36-char UUIDs, so a short
-/// token is never resolvable and would only waste a request.
+/// Rejects short non-UUID tokens that Radio Browser never resolves.
 pub fn is_directory_uuid(uuid: &str) -> bool {
     is_valid_uuid(uuid) && uuid.len() >= 20
 }
 
-/// Exactly two ASCII letters, upper-cased; anything else (three-letter codes, blanks,
-/// digits) is "unknown" — guessing a two-letter prefix would place stations on the wrong
-/// continent.
 pub fn normalize_country_code(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() == 2 && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -57,9 +50,6 @@ pub fn normalize_country_code(raw: &str) -> String {
     }
 }
 
-/// Community-supplied text reaches the panel and toasts directly, so it goes through the
-/// same forbidden-character scrub as every other provider's metadata before whitespace is
-/// collapsed and the length capped.
 fn text_value(e: &Value, key: &str, max_chars: usize, fallback: Option<&str>) -> Option<String> {
     match e.get(key).and_then(Value::as_str) {
         Some(raw) => {
@@ -140,8 +130,7 @@ impl RadioStation {
         let lon = f64_value(e, "geo_long")
             .filter(|lon| lon.is_finite() && (-180.0..=180.0).contains(lon))
             .map(|lon| lon as f32);
-        // Null Island is how the directory spells "unknown" for some rows; treat it as missing
-        // so the station gets a country estimate instead of a marker in the Gulf of Guinea.
+        // Radio Browser uses (0, 0) for unknown coordinates; treat Null Island as missing.
         let (lat, lon) = match (lat, lon) {
             (Some(lat), Some(lon)) if lat != 0.0 || lon != 0.0 => (Some(lat), Some(lon)),
             _ => (None, None),
@@ -172,7 +161,6 @@ impl RadioStation {
         })
     }
 
-    /// Whether a stored row still satisfies every rule `parse` enforces on network rows.
     pub fn is_valid(&self) -> bool {
         let coords_ok = match (self.lat, self.lon) {
             (Some(lat), Some(lon)) => {

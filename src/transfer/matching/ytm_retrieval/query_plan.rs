@@ -6,8 +6,6 @@ use super::super::{
     TrackInput, normalize, normalize_stripped, push_query_variant, release_year, strip_annotations,
 };
 
-/// Memo key: repeated instances of the same source recording resolve once per engine run,
-/// without aliasing different versions, releases, media intents, or source identities.
 pub fn memo_key(input: &TrackInput) -> String {
     memo_key_for_media(input, ImportMediaKind::Track)
 }
@@ -52,7 +50,6 @@ pub(super) fn media_scope(media_kind: ImportMediaKind) -> &'static str {
     }
 }
 
-/// Build the bounded YTM query plan for a source track.
 pub fn ytm_query_plan(input: &TrackInput) -> Vec<String> {
     let stripped_title = strip_annotations(&input.title);
     let stripped_title = stripped_title.trim();
@@ -183,7 +180,6 @@ pub fn ytm_catalog_query_plan(input: &TrackInput) -> Vec<String> {
     out
 }
 
-/// Video-first queries used by the explicit music-video import mode.
 pub fn ytm_music_video_query_plan(input: &TrackInput) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -223,7 +219,6 @@ pub fn ytm_music_video_query_plan(input: &TrackInput) -> Vec<String> {
     out
 }
 
-/// Build the three-query public YouTube rescue plan.
 pub fn ytm_fallback_query_plan(input: &TrackInput) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();

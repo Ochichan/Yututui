@@ -1,11 +1,6 @@
-//! Local Find pointer routing, kept out of the size-capped shared mouse reducer.
-
 use super::*;
 
 impl App {
-    /// Pointer identity for the exact Local Find row set currently on screen. This is stricter
-    /// than `local_find_action_generation`: entering a drill does not start a new query, but an
-    /// old scrollbar must still not scroll the drill (or vice versa).
     pub(crate) fn local_find_pointer_stamp(&self) -> LocalFindPointerStamp {
         let view = if let Some(drill) = &self.local_mode.find.drill {
             LocalFindPointerView::Drill(drill.source.clone())
@@ -43,7 +38,6 @@ impl App {
             && self.local_find_pointer_stamp() == *stamp
     }
 
-    /// `Some` means a Local Find modal owned and consumed this click.
     pub(in crate::app) fn local_find_mouse_modal(
         &mut self,
         col: u16,
@@ -161,8 +155,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Local Find popups are topmost pointer surfaces. Refine owns a wrapped help viewport; the
-    /// confirmation dialogs consume the wheel without moving the covered result list.
     pub(super) fn local_find_mouse_scroll_modal(&mut self, up: bool, rows: usize) -> bool {
         if self.local_mode.find.refine_popup.open {
             self.local_mode

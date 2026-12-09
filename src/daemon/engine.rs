@@ -63,8 +63,6 @@ use engine_session::{DaemonOutcome, DaemonSessionEvent, data_dir};
 pub(in crate::daemon) use persistence_gate::fail_store_saves_for_test;
 use transport::TransportRecoveryState;
 
-// Autoplay/streaming policy + volume bounds are single-sourced with the TUI App in
-// `crate::playback_policy`, so a threshold can't drift between the two playback owners.
 #[cfg(test)]
 use crate::playback_policy::AUTOPLAY_MAX_FAILURES;
 use crate::playback_policy::{
@@ -80,8 +78,6 @@ pub struct EngineOptions {
     pub resume: bool,
 }
 
-/// The persisted state the engine runs on. [`DaemonEngine::start`] fills it from disk;
-/// the parity harness fills it with defaults so engine construction stays hermetic.
 pub(crate) struct EngineState {
     pub config: Config,
     pub station: StationStore,
@@ -109,22 +105,15 @@ pub enum EngineEffect {
         mode: StreamingMode,
         config: StreamingConfig,
     },
-    /// Playback self-heal: run a yt-dlp update check off-loop (extraction-shaped
-    /// failure on `video_id`). The serve loop answers with
-    /// [`DaemonEngine::handle_heal_result`].
     YtdlpSelfHeal {
         video_id: String,
         tools: crate::config::ToolsConfig,
     },
-    /// Re-enter the daemon owner loop after a bounded transport-recovery backoff.
-    /// The generation makes an already-satisfied or superseded retry inert.
+    /// Backoff retry for transport recovery; `generation` ignores superseded retries.
     TransportRecoveryRetry {
         generation: u64,
         retry_after: Duration,
     },
-    /// Resolve a direct stream URL for a track whose watch-URL load failed with a bare
-    /// `loading failed`, or once per session to check the cookies. The serve loop answers with
-    /// [`DaemonEngine::handle_resolve_retry`].
     ResolveRetry {
         video_id: String,
         watch_url: String,
@@ -162,47 +151,36 @@ pub struct DaemonEngine {
     personal_state_paths: crate::personal_state::PersonalStatePaths,
     loaded_video_id: Option<String>,
     sponsorblock: sponsorblock::DaemonSkip,
-    /// mpv's latest `chapter-list`. Like the App, never cleared on load. Read it through
-    /// `loaded_chapters`, which hides a list left over from another track.
+    /// Latest mpv `chapter-list`, never cleared on load; read via `loaded_chapters` to hide stale entries.
     chapters: Vec<crate::player::Chapter>,
     chapters_track: Option<String>,
-    /// One lifecycle owns automatic-restart gating and any current-track replay payload.
     transport_recovery: TransportRecoveryState,
     transport_recovery_generation: u64,
     source_recovery: crate::player::recovery::RecoveryPlanner,
     source_logical_generation: u64,
     source_file_generation: u64,
-    /// Test-only deterministic player starts; production always calls `player::spawn`.
     #[cfg(test)]
     test_player_starts: VecDeque<PlayerRuntime>,
     streaming: bool,
-    /// Compatibility projection; only the streaming request helpers update this bit.
     streaming_pending: bool,
     streaming_request_seq: u64,
     pending_streaming_request: Option<PendingStreamingRequest>,
     last_extend: Option<Instant>,
     consecutive_streaming_failures: u8,
     last_error: Option<String>,
-    /// Set when any durable write fails during the current remote command. The
-    /// command's success-shaped response is replaced with `durability_unconfirmed` while
-    /// preserving any player-visible state that was already applied.
+    /// Set on durable write failure to rewrite the reply to `durability_unconfirmed`.
     remote_persistence_write_failed: bool,
-    /// Persistence-only diagnostic state. Healthy probes clear this without erasing an
-    /// unrelated player/transport `last_error`.
+    /// Persistence-only diagnostic; healthy probes clear this without clobbering transport `last_error`.
     remote_persistence_error: Option<String>,
     remote_persistence_command_active: bool,
     remote_persistence_read_only: bool,
-    /// Test-only standing choice; see `silence_remote_persistence_for_test`.
     #[cfg(test)]
     persistence_disabled_for_test: bool,
     consecutive_play_errors: u8,
-    /// yt-dlp self-heal bookkeeping (mirrors the TUI's `YtdlpHeal`): the in-flight
-    /// healed track, the per-track one-shot guard, and the update-check cooldown.
     heal_pending: Option<String>,
     heal_attempted: HashSet<String>,
     heal_last_check: Option<Instant>,
-    /// An update heal landed after a newer load or stop superseded it. The live mpv keeps its
-    /// spawn-time `ytdl_path`, so the next load respawns it to pick up the new binary.
+    /// Superseded update heal; forces mpv respawn on next load to pick up new `ytdl_path`.
     heal_repin_pending: bool,
     load_retry: LoadRetry,
     last_mode: LastMode,
@@ -211,11 +189,7 @@ pub struct DaemonEngine {
     inactive_local_queue: Option<Arc<QueueSnapshot>>,
     session_events: VecDeque<DaemonSessionEvent>,
     taste: crate::streaming::SessionTaste,
-    /// The media-session artwork cache's resolved file for a track, keyed by
-    /// `video_id`; surfaced in [`Self::media_snapshot`] while the keys match.
     media_art: Option<crate::media::artwork::MediaArtworkReady>,
-    /// Armed sleep timer; the shared core state machine keeps App and daemon fade/fire
-    /// semantics identical. Ticked by the owner loop's 1 Hz sleep pump.
     sleep_timer: Option<yututui_core::sleep_timer::SleepTimer>,
 }
 
@@ -228,14 +202,9 @@ struct PlayerRuntime {
 struct DaemonPlayback {
     paused: bool,
     volume: i64,
-    /// Playhead, interpolation anchor, and media-session discontinuity epoch (see
-    /// [`yututui_core::clock::PositionClock`]).
     clock: PositionClock,
     duration: Option<f64>,
-    /// Live playback speed (session-scoped, seeded from config; MPRIS `Rate` writes it).
     speed: f64,
-    /// Track-scoped A–B loop. Ordinary loads and stop clear it; transport recovery keeps it
-    /// and writes the same bounds to the replacement player.
     ab_loop: yututui_core::ab_loop::AbLoopState,
 }
 
@@ -298,24 +267,19 @@ impl DaemonEngine {
             signals,
         };
         crate::persist::ensure_startup_recovery_coherent().map_err(EngineError::from)?;
-        // Reap only after recovery stores establish one coherent startup frontier.
+        // Reap orphans only after recovery stores load cleanly.
         if let Some(dir) = data_dir() {
             player::lifetime::reap_orphans(&dir);
         }
         let mut engine = Self::with_state(state, Arc::new(emit));
         engine.install_personal_state(personal_state);
         engine.personal_state_device_id = personal_state_device_id;
-        // Optional server discovery must not hold local restore or player startup hostage.
         open_subsonic_runtime::initialize(&mut engine, Arc::new(bridge_emit), ready_emit);
-        // External tool discovery remains required for ordinary YouTube/local playback.
         crate::tools::init(&engine.config.tools).await;
         crate::innertube::prewarm();
-        // Keep the managed copy fresh; the daemon has no status-line emitter.
         engine.maintainer =
             crate::tools::ytdlp::spawn_maintainer(engine.config.tools.clone(), |_| {});
-        // Keep an idle daemon free of mpv child processes until playback is actually requested
-        // (enforced by the Windows daemon smoke and tray QA contract); `ensure_player` spawns mpv
-        // on the first load and reuses it across subsequent tracks.
+        // Keep idle daemon free of mpv processes; `ensure_player` spawns lazily on first load.
         if options.resume {
             engine.restore_session_cache(session_cache);
             if engine.queue.current().is_some() {
@@ -325,8 +289,6 @@ impl DaemonEngine {
         Ok(engine)
     }
 
-    /// Construct explicit state; [`start`] adds disk loads, while parity tests stay hermetic
-    ///.
     pub(crate) fn with_state(
         state: EngineState,
         player_emit: Arc<dyn Fn(PlayerEvent) + Send + Sync>,
@@ -369,8 +331,6 @@ impl DaemonEngine {
                 ab_loop: yututui_core::ab_loop::AbLoopState::Off,
             },
             crossfade: crossfade::DaemonCrossfade::new(config.effective_local_crossfade()),
-            // Music-mode invariant: never start with both autoplay and repeat on (drop
-            // streaming, keep the deliberate repeat) — matches the App's `apply_config`.
             streaming: crate::playback_policy::streaming_enabled_with_repeat(
                 config.effective_autoplay_streaming(),
                 config.effective_repeat(),
@@ -429,10 +389,6 @@ impl DaemonEngine {
         }
     }
 
-    /// Test-only queue seeding through the real snapshot-restore path (the same
-    /// mechanism `restore_last_session` uses), so parity tests never reach for mpv
-    /// or the on-disk session cache. The RNG seed keeps shuffle deterministic across
-    /// the two owners under the shared parity script.
     #[cfg(test)]
     pub(crate) fn restore_queue_snapshot(
         &mut self,
@@ -443,7 +399,6 @@ impl DaemonEngine {
         self.queue.seed_rng(rng_seed);
     }
 
-    /// Test-only mode seeding through the same persisted enum the daemon restores at startup.
     #[cfg(test)]
     pub(crate) fn restore_last_mode_for_test(&mut self, mode: LastMode) {
         if self.last_mode != mode {
@@ -496,7 +451,6 @@ impl DaemonEngine {
         self.config.effective_cookie()
     }
 
-    /// Stop the daemon-owned long-lived tasks before persistence/scrobble teardown.
     pub async fn shutdown_background(&mut self) {
         self.open_subsonic.shutdown().await;
         self.maintainer.shutdown().await;
@@ -527,8 +481,6 @@ impl DaemonEngine {
         }
         match event.into_unscoped() {
             PlayerEvent::TimePos(t) => {
-                // Normalize at the mpv trust boundary (parity with the TUI reducer): a
-                // NaN/inf/negative time-pos must not reach the position clock or media session.
                 let t = crate::playback_policy::norm_position(t);
                 self.playback
                     .clock
@@ -548,16 +500,14 @@ impl DaemonEngine {
                 effects
             }
             PlayerEvent::Duration(d) => {
-                // Mirror of the TUI reducer (app/mod.rs `PlayerMsg::Duration`): `None`
-                // clears the stored length instead of preserving a stale one.
+                // `None` clears the stored duration instead of keeping a stale value.
                 self.playback.duration = d.map(crate::playback_policy::norm_duration);
                 self.observe_listening_duration(self.playback.duration);
                 Vec::new()
             }
             PlayerEvent::Paused(paused) => {
                 if self.playback.paused != paused {
-                    // Rebase the position clock on pause/resume so a long pause never
-                    // reads as elapsed progress to the OS media session.
+                    // Rebase clock on pause/resume so pause time is not interpolated as elapsed progress.
                     self.playback.clock.rebase(Instant::now());
                 }
                 self.playback.paused = paused;
@@ -573,24 +523,19 @@ impl DaemonEngine {
                 Vec::new()
             }
             PlayerEvent::Volume(volume) => {
-                // Ignore a non-finite report rather than muting / storing a garbage level.
                 if let Some(volume) = crate::playback_policy::norm_volume_event(volume) {
                     self.playback.volume = volume;
                 }
                 Vec::new()
             }
             PlayerEvent::Metadata(_) => Vec::new(),
-            // The headless engine has no live-sync surface; timeshift state is the TUI
-            // reducer's concern (`PlayerMsg::CacheTime`).
             PlayerEvent::CacheTime(_) => Vec::new(),
-            // Recording is a TUI-only feature; the headless engine ignores container hints.
             PlayerEvent::AudioCodec(_) | PlayerEvent::FileFormat(_) => Vec::new(),
             PlayerEvent::Chapters(chapters) => {
                 self.chapters = chapters;
                 self.chapters_track = self.loaded_video_id.clone();
                 Vec::new()
             }
-            // Audio-output discovery and picker acknowledgements belong to the interactive TUI.
             PlayerEvent::AudioDeviceList(_)
             | PlayerEvent::AudioDeviceRefreshFailed(_)
             | PlayerEvent::AudioDeviceChanged(_)
@@ -622,10 +567,8 @@ impl DaemonEngine {
                 let generation = if replacement {
                     self.handle_cache_replacement_emergency(reason)
                 } else {
-                    // Cache actions outrank the actor command backlog, so this snapshot can be
-                    // older than a seek/pause the daemon has already admitted. For the same file
-                    // generation, preserve the authoritative owner projection and use the actor
-                    // position only before the owner has observed one.
+                    // Cache actions outrank queued actor commands, so this snapshot can predate an admitted seek/pause.
+                    // Keep the owner projection for the same generation and use the actor position only if none was observed.
                     self.handle_cache_emergency(
                         self.playback.time_pos().unwrap_or(position_secs),
                         self.playback.paused,
@@ -655,14 +598,10 @@ impl DaemonEngine {
 
     pub async fn handle_api_event(&mut self, event: ApiEvent) -> Vec<EngineEffect> {
         match event {
-            // Track resolution belongs to the TUI's "what's playing" overlay; the
-            // headless engine never issues one.
             ApiEvent::TrackResolved { .. } => Vec::new(),
             event @ (ApiEvent::StreamingResults { .. }
             | ApiEvent::StreamingPreflighted { .. }
             | ApiEvent::StreamingError { .. }) => self.handle_streaming_api_event(event).await,
-            // Playlist search/import is a TUI-only flow; the daemon never issues those
-            // commands, so their answers are inert here.
             ApiEvent::ModeResolved { .. }
             | ApiEvent::SearchResults { .. }
             | ApiEvent::SearchError { .. }
@@ -719,8 +658,6 @@ impl DaemonEngine {
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
             elapsed_ms: current.and(self.playback.time_pos()).map(|pos| {
-                // Interpolated to "now", mirroring the OS media-session clock, so the
-                // mini player's progress bar is fresh at every poll.
                 let mut pos = pos;
                 if !self.playback.paused
                     && let Some(at) = self.playback.time_pos_at()
@@ -739,8 +676,6 @@ impl DaemonEngine {
             queue_rev: Some(self.queue.rev()),
             track_id: current.map(|song| crate::api::sanitize_provider_id(&song.video_id)),
             position_epoch: self.playback.position_epoch(),
-            // Same current-track gate as the media snapshot below: stale art from the
-            // previous track never rides a status reply.
             artwork: current.and_then(|song| {
                 self.media_art
                     .as_ref()
@@ -762,7 +697,6 @@ impl DaemonEngine {
         }
     }
 
-    /// Whether the OS media session should be live (the same config toggle the TUI uses).
     pub fn media_controls_enabled(&self) -> bool {
         self.config.effective_media_controls()
     }
@@ -771,10 +705,6 @@ impl DaemonEngine {
         self.config.scrobble_settings()
     }
 
-    /// The v8 publisher's read view of this owner (the daemon analog of
-    /// `App::core_view`). Interpolates elapsed to "now" from the same
-    /// anchor the OS media session uses. EQ reflects config; the daemon has no ICY
-    /// now-playing surface yet.
     #[cfg(test)]
     pub(crate) fn signals(&self) -> &Signals {
         &self.signals
@@ -823,8 +753,6 @@ impl DaemonEngine {
                 .map(|player| player.handle.long_form_seek_status()),
             library: &self.library,
             signals: &self.signals,
-            // Same current-track gate as status()/media_snapshot: stale art from the
-            // previous track never rides a push.
             artwork: cur.and_then(|song| {
                 self.media_art
                     .as_ref()
@@ -1076,8 +1004,6 @@ impl DaemonEngine {
         RemoteResponse::status(self.status())
     }
 
-    /// Arm the sleep timer through the shared core state machine (the App's
-    /// [`crate::app::App::arm_sleep_timer`] uses the same policy, so fade/fire never drift).
     fn arm_sleep(&mut self, minutes: u32) -> RemoteResponse {
         let minutes = minutes.clamp(1, SLEEP_MAX_MINUTES);
         let fade_secs = self.config.sleep_timer.effective_fade_secs();
@@ -1085,7 +1011,6 @@ impl DaemonEngine {
         RemoteResponse::status(self.status())
     }
 
-    /// Cancel the timer; a fade in progress restores its pre-fade volume.
     fn cancel_sleep(&mut self) -> RemoteResponse {
         if let Some(timer) = self.sleep_timer
             && timer.fading
@@ -1099,14 +1024,10 @@ impl DaemonEngine {
         RemoteResponse::status(self.status())
     }
 
-    /// Whether the owner loop should arm the 1 Hz sleep pump.
     pub(crate) fn sleep_timer_active(&self) -> bool {
         self.sleep_timer.is_some()
     }
 
-    /// One owner-loop tick while a timer is armed: advance the fade or fire at the
-    /// deadline. Returns `true` when player-visible state changed (so the loop can
-    /// republish the watch feed).
     pub(crate) fn sleep_tick(&mut self) -> bool {
         let Some(mut timer) = self.sleep_timer else {
             return false;
@@ -1145,8 +1066,7 @@ impl DaemonEngine {
         if self.loaded_video_id.is_none() {
             return RemoteResponse::err("nothing_playing");
         }
-        // Optimistic position + epoch bump so the OS media session re-announces the
-        // discontinuity immediately; mpv confirms via its next time-pos report.
+        // Optimistic position + epoch bump so OS media updates immediately before mpv's next time-pos.
         let mut target = (self.playback.time_pos().unwrap_or(0.0) + seconds).max(0.0);
         if let Some(d) = self.playback.duration {
             target = target.min(d);
@@ -1174,7 +1094,6 @@ impl DaemonEngine {
         RemoteResponse::status(self.status())
     }
 
-    /// Record a position discontinuity at `pos` (seek applied / track restarted).
     fn note_seek(&mut self, pos: f64) {
         self.source_recovery.supersede_transport();
         self.playback
@@ -1182,8 +1101,6 @@ impl DaemonEngine {
             .jump(Discontinuity::Seek, Some(pos), Some(Instant::now()));
     }
 
-    /// Apply a repeat/autoplay request to the live modes and their config mirror through the
-    /// core rule. A rejection changes nothing. Callers own the response and persistence.
     pub(super) fn apply_playback_mode(
         &mut self,
         action: PlaybackModeAction,
@@ -1191,7 +1108,6 @@ impl DaemonEngine {
         let transition =
             PlaybackModeState::new(self.queue.repeat, self.streaming).transition(action)?;
         match action {
-            // Unconditional: turning streaming off also cancels a pending request.
             PlaybackModeAction::SetStreaming(_) => {
                 self.streaming = transition.state.autoplay_streaming;
                 self.config.autoplay_streaming = Some(self.streaming);
@@ -1330,9 +1246,7 @@ impl DaemonEngine {
                 self.stop_playback();
             }
         } else {
-            // mpv may retain an EOF'd media (and its unlinked disk-cache allocation) under
-            // keep-open. Use the same owner close boundary as an explicit queue-end Stop while
-            // leaving the queue cursor/metadata intact for the idle projection.
+            // Close mpv at queue end so `keep-open` does not hold an unlinked cache file.
             self.stop_playback();
         }
         effects.extend(self.maybe_autoplay_extend());
@@ -1347,11 +1261,7 @@ impl DaemonEngine {
             return vec![effect];
         }
         let failure_class = crate::tools::classify_playback_failure(&error);
-        // Self-heal (mirrors the TUI reducer): an extraction-shaped failure on a
-        // yt-dlp-resolved track is the stale-yt-dlp signature — update in the
-        // background and retry this track once. Unlike the TUI (whose session mpv
-        // keeps its spawn-time ytdl_path), the daemon can simply drop its player:
-        // the respawn re-pins ytdl_hook to the fresh binary.
+        // Extraction failure on yt-dlp track: update yt-dlp off-loop and respawn mpv for `ytdl_hook`.
         if failure_class == PlaybackFailureClass::Extraction
             && self.heal_pending.is_none()
             && let Some(song) = self.queue.current()
@@ -1362,8 +1272,6 @@ impl DaemonEngine {
                 .is_none_or(|at| at.elapsed() >= crate::tools::HEAL_COOLDOWN)
         {
             let video_id = song.video_id.clone();
-            // Bound the per-track guard set (see the App reducer): a long-lived daemon resets
-            // it after enough distinct healed tracks rather than growing for the process life.
             if self.heal_attempted.len() >= crate::playback_policy::HEAL_ATTEMPTED_MAX {
                 self.heal_attempted.clear();
             }
@@ -1399,16 +1307,13 @@ impl DaemonEngine {
         }
     }
 
-    /// Finish a self-heal round: a new binary landed -> respawn mpv (fresh ytdl_hook
-    /// pin) and retry the same track once; otherwise fall back to the plain skip
-    /// path (the per-track `heal_attempted` guard keeps it from looping).
     pub async fn handle_heal_result(
         &mut self,
         video_id: String,
         updated: bool,
     ) -> Vec<EngineEffect> {
         if self.heal_pending.as_deref() != Some(video_id.as_str()) {
-            self.heal_repin_pending |= updated; // stale: playback moved on
+            self.heal_repin_pending |= updated;
             return Vec::new();
         }
         self.heal_pending = None;
@@ -1418,7 +1323,7 @@ impl DaemonEngine {
             return Vec::new();
         }
         if updated {
-            self.player = None; // next ensure_player re-pins ytdl_hook
+            self.player = None;
             if let Err(e) = self.load_current().await {
                 self.last_error = Some(e.to_string());
                 self.stop_playback();
@@ -1461,9 +1366,7 @@ impl DaemonEngine {
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
     }
 
-    /// Every caller is about to load a track, so this is where a pending heal re-pin respawns
-    /// mpv. The old mpv goes first: the IPC socket path is per process, and dropping an `Mpv`
-    /// unlinks it.
+    /// Drop old `Mpv` first: both share the per-process IPC socket path.
     async fn ensure_player(&mut self) -> Result<(), EngineError> {
         if std::mem::take(&mut self.heal_repin_pending) {
             self.player = None;

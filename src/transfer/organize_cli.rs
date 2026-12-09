@@ -1,5 +1,3 @@
-//! `ytt transfer organize` dry-run surface for import-session move previews.
-
 use std::path::PathBuf;
 
 use super::cli::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};

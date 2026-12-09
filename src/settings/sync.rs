@@ -1,8 +1,4 @@
-//! Privacy-safe presentation state for the Sync settings tab.
-//!
-//! This module deliberately has no endpoint, credential, recovery identity, pairing secret, or
-//! filesystem-path field. Network workers keep those values in their short-lived request state
-//! and project only these typed summaries into the renderer.
+//! Redacted Sync tab presentation model; excludes endpoints, paths, credentials, and pairing secrets.
 
 use crate::personal_state::DeviceRecord;
 use crate::sync::{
@@ -10,7 +6,6 @@ use crate::sync::{
 };
 use crate::t;
 
-/// The Sync tab's current screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SyncDisplayPage {
     #[default]
@@ -99,7 +94,6 @@ impl SyncDisplayPage {
     }
 }
 
-/// Stable actions a Sync row can invoke. Secret-bearing form values live outside this model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncRowAction {
     Create,
@@ -240,7 +234,6 @@ impl SyncNotice {
     }
 }
 
-/// A single device projected for display. Values are normalized to bounded, single-line text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncDeviceRow {
     name: String,
@@ -272,7 +265,6 @@ impl SyncDeviceRow {
     }
 }
 
-/// A redacted activity row. Counts and typed outcomes are safe to retain in Settings state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncAuditRow {
     pub at_unix: i64,
@@ -303,7 +295,6 @@ pub struct SyncMergeSummary {
     pub duplicates_skipped: usize,
 }
 
-/// A presentation row. It contains no arbitrary endpoint, path, credential, or error string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncRow {
     Action(SyncRowAction),
@@ -313,7 +304,6 @@ pub enum SyncRow {
     Notice(SyncNotice),
 }
 
-/// Cloneable, redacted snapshot consumed by the Sync settings renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncSettingsModel {
     pub page: SyncDisplayPage,

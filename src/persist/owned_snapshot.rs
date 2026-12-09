@@ -1,9 +1,7 @@
 use super::*;
 
-/// Immutable snapshot taken at send time so the actor never reaches back into `App`.
 pub enum Snapshot {
     PersonalState(Box<crate::personal_state::PersonalStateCommit>),
-    /// A WebDAV result whose ledger and private checkpoint anchor commit together.
     PersonalSync(crate::sync::service::PersonalSyncPersistence),
     Library(Arc<crate::library::Library>),
     Signals(Arc<crate::signals::Signals>),
@@ -40,11 +38,7 @@ impl Snapshot {
     }
 }
 
-/// Private thread-shareable form of the public admission API.
-///
-/// `RomanizeCache` carries a render-only `RefCell` scratch buffer, so moving that public payload
-/// directly behind `Arc` would make every snapshot non-`Sync`. Admission moves only its serialized
-/// `entries` state into a DTO; every other variant is moved unchanged without cloning.
+/// Thread-shareable form of [`Snapshot`]: strips `RomanizeCache`'s non-`Sync` `RefCell` scratch buffer.
 pub(super) enum OwnedSnapshot {
     PersonalState(Box<crate::personal_state::PersonalStateCommit>),
     PersonalSync(crate::sync::service::PersonalSyncPersistence),

@@ -2,9 +2,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct TerminalRuntimePaths {
-    /// Read-only consumers (for example external-tool cookie lookup) may still inspect data.
     pub(super) data_dir: Option<PathBuf>,
-    /// Every field below is a mutation destination and is absent for observational instances.
+    /// Mutation destinations below are `None` for observational (`--new-instance`) processes.
     pub(super) writable_data_dir: Option<PathBuf>,
     pub(super) writable_cache_dir: Option<PathBuf>,
     pub(super) recorder_temp_dir: Option<PathBuf>,

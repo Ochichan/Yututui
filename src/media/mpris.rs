@@ -1,18 +1,3 @@
-//! Linux MPRIS adapter (`org.mpris.MediaPlayer2.ytmtui` on the session bus), per
-//! the media-controls spec §3, built on `mpris-server` (zbus).
-//!
-//! The D-Bus server runs on its own small-stack worker thread and current-thread
-//! runtime: the facade forwards diffed snapshots over a channel; the worker keeps
-//! the latest snapshot in shared state
-//! (so property *reads* — including the un-signalled, interpolated `Position` —
-//! answer instantly), applies retained logical events in publication order, and
-//! emits `Seeked` for retained position discontinuities (L-7). At the shared
-//! bounded-delivery limit, the newest complete state is coalesced into the FIFO
-//! tail. Inbound calls only forward a [`MediaCommand`] and return (C-1).
-//!
-//! No session bus (SSH/headless/container) is non-fatal: the facade logs one
-//! warning and the app runs without media controls (spec A-2).
-
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -32,12 +17,9 @@ use crate::config::{SPEED_MAX, SPEED_MIN};
 use crate::queue::Repeat;
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 
-/// MPRIS players register at launch: Linux widgets list every player, there is no
-/// single ownership slot to steal, and an eagerly listed (paused) player lets the
-/// desktop offer "resume last session" right from the widget.
+/// Register eagerly on D-Bus; Linux desktop widgets list all players without a single shared slot.
 pub const EAGER: bool = true;
 
-/// Bus-name suffix: `org.mpris.MediaPlayer2.ytmtui`.
 const BUS_SUFFIX: &str = "ytmtui";
 
 pub struct Backend {
@@ -51,9 +33,6 @@ impl Backend {
         let (updates, rx) = latest_media_channel_bounded();
         let wake = Arc::new(Notify::new());
         let worker_wake = Arc::clone(&wake);
-        // Keep zbus on a dedicated small-stack worker. Submission never waits:
-        // the shared delivery queue bounds total pending work and coalesces a
-        // saturated ordered tail to retain the newest complete external state.
         let worker = std::thread::Builder::new()
             .name("mpris-worker".to_owned())
             .stack_size(1024 * 1024)
@@ -95,8 +74,7 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // Wake the task after closing so it releases the bus name even when no
-        // media update is pending (no ghost player in desktop widgets).
+        // Wake worker after closing so it releases the D-Bus name immediately.
         self.updates.close();
         self.wake.notify_one();
     }
@@ -104,8 +82,7 @@ impl Drop for Backend {
 
 async fn run_server(rx: LatestMediaReceiver, wake: Arc<Notify>, sink: CommandSink) {
     let state = Arc::new(Mutex::new(MediaSnapshot::idle()));
-    // Bus-name collision (a second instance) retries with a PID-qualified suffix,
-    // as the MPRIS spec prescribes (spec L-2).
+    // Fall back to a PID-qualified MPRIS bus name on collision with another instance.
     let server = match Server::new(
         BUS_SUFFIX,
         Player {
@@ -150,8 +127,6 @@ async fn run_server(rx: LatestMediaReceiver, wake: Arc<Notify>, sink: CommandSin
         }
         wake.notified().await;
     }
-    // Facade dropped the sender (disable/quit): release the bus name explicitly so
-    // desktop widgets drop the entry immediately (L-3).
     let _ = server.release_bus_name().await;
 }
 
@@ -183,8 +158,6 @@ async fn apply_snapshot_event(
     let properties = changed_properties(&snapshot, changes);
     let seeked = changes.position;
 
-    // Install event A before emitting any facet of A. The receiver does not
-    // expose B until this call returns, preserving logical order.
     *state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot;
@@ -194,8 +167,6 @@ async fn apply_snapshot_event(
         tracing::debug!(error = %e, "MPRIS properties_changed failed");
     }
     if seeked {
-        // Match origin timing: interpolate after PropertiesChanged completes
-        // while state still contains this exact event.
         let position = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -235,7 +206,6 @@ fn changed_properties(snapshot: &MediaSnapshot, changes: MediaChanges) -> Vec<Pr
     properties
 }
 
-/// `Arc`-clone helper so each `Server::new` attempt gets its own `Player`.
 fn sink_holder(sink: &CommandSink) -> CommandSink {
     Arc::clone(sink)
 }
@@ -282,10 +252,7 @@ fn loop_status(repeat: Repeat) -> LoopStatus {
     }
 }
 
-/// The `mpris:trackid` object path for a queue track key (spec §6.1): YouTube ids
-/// use base64url (`A-Z a-z 0-9 _ -`) but D-Bus object paths only allow
-/// `[A-Za-z0-9_]`, so every byte outside `[A-Za-z0-9]` is escaped as `_` + 2 hex
-/// digits — reversible, so `SetPosition`'s stale-track guard can compare ids.
+/// Reversible D-Bus object path escape (`_` + 2 hex digits for non-alphanumeric bytes).
 pub(crate) fn track_id_path(key: &str) -> String {
     let mut escaped = String::with_capacity(key.len());
     for byte in key.bytes() {
@@ -302,7 +269,6 @@ pub(crate) fn track_id_path(key: &str) -> String {
     format!("/org/mpris/MediaPlayer2/ytmtui/track/{escaped}")
 }
 
-/// Reverse of [`track_id_path`], for tests and debugging.
 #[cfg(test)]
 pub(crate) fn track_key_from_path(path: &str) -> Option<String> {
     let escaped = path.strip_prefix("/org/mpris/MediaPlayer2/ytmtui/track/")?;
@@ -323,7 +289,6 @@ pub(crate) fn track_key_from_path(path: &str) -> Option<String> {
 }
 
 fn build_metadata(snapshot: &MediaSnapshot) -> Metadata {
-    // No track → empty map (spec L-4); never a fake NoTrack path for real tracks.
     let Some(track) = &snapshot.track else {
         return Metadata::new();
     };
@@ -332,19 +297,16 @@ fn build_metadata(snapshot: &MediaSnapshot) -> Metadata {
         builder = builder.trackid(trackid);
     }
     if !track.artist.is_empty() {
-        // xesam:artist is an array; the app's display artist stays one element
-        // (splitting on commas would mangle names that contain them).
+        // Keep display artist as one xesam:artist element so commas in names are not split.
         builder = builder.artist([track.artist.clone()]);
     }
     if let Some(album) = track.album.clone().filter(|a| !a.is_empty()) {
         builder = builder.album(album);
     }
-    // Live streams omit mpris:length entirely (spec table §2.6).
+    // Live streams omit mpris:length.
     if let Some(duration) = track.duration.filter(|_| !track.is_live) {
         builder = builder.length(Time::from_micros((duration * 1e6) as i64));
     }
-    // Prefer the cached file:// URI; fall back to the remote https URL until the
-    // cache lands (most modern MPRIS clients accept both).
     if let Some(path) = &track.art_file {
         builder = builder.art_url(format!("file://{}", path.display()));
     } else if let Some(url) = &track.art_remote_url {
@@ -358,7 +320,6 @@ fn build_metadata(snapshot: &MediaSnapshot) -> Metadata {
 
 impl mpris_server::RootInterface for Player {
     async fn raise(&self) -> fdo::Result<()> {
-        // CanRaise is false — a terminal app has no reliable way to raise itself.
         Ok(())
     }
 
@@ -437,8 +398,7 @@ impl mpris_server::PlayerInterface for Player {
     }
 
     async fn set_position(&self, track_id: TrackId, position: Time) -> fdo::Result<()> {
-        // Stale-call guard (spec §3.5): a SetPosition raced against a track change
-        // must be dropped, not applied to the new track.
+        // Drop stale SetPosition calls that raced a track change.
         let current = self.snapshot().track.map(|track| track_id_path(&track.key));
         if current.as_deref() == Some(track_id.as_str()) {
             return self.send_fdo(MediaCommand::SeekTo(position.as_micros() as f64 / 1e6));
@@ -471,8 +431,6 @@ impl mpris_server::PlayerInterface for Player {
     }
 
     async fn set_rate(&self, rate: PlaybackRate) -> zbus::Result<()> {
-        // 0.0 pauses per the MPRIS spec; the core clamps into [MinimumRate,
-        // MaximumRate] and ignores unusable values.
         self.send_zbus(MediaCommand::SetRate(rate))
     }
 
@@ -493,13 +451,11 @@ impl mpris_server::PlayerInterface for Player {
     }
 
     async fn set_volume(&self, volume: Volume) -> zbus::Result<()> {
-        // Negative writes clamp to 0.0 (spec requirement); the core clamps.
         self.send_zbus(MediaCommand::SetVolume(volume))
     }
 
     async fn position(&self) -> fdo::Result<Time> {
-        // Served from the interpolated position clock at read time; Position never
-        // appears in PropertiesChanged (L-8) — clients interpolate via Rate.
+        // MPRIS Position is never emitted in PropertiesChanged; clients interpolate via Rate.
         Ok(Time::from_micros(
             (self.snapshot().position_now() * 1e6) as i64,
         ))
@@ -534,7 +490,7 @@ impl mpris_server::PlayerInterface for Player {
     }
 
     async fn can_control(&self) -> fdo::Result<bool> {
-        // Constant true; CanControl has no change signal, so it must never move.
+        // MPRIS CanControl has no PropertiesChanged signal and must remain constant.
         Ok(true)
     }
 }
@@ -547,7 +503,6 @@ mod tests {
 
     #[test]
     fn track_id_escapes_per_spec() {
-        // Plain alphanumerics pass through; `-`(0x2D) and `_`(0x5F) escape.
         assert_eq!(
             track_id_path("dQw4w9WgXcQ"),
             "/org/mpris/MediaPlayer2/ytmtui/track/dQw4w9WgXcQ"
@@ -562,7 +517,6 @@ mod tests {
     fn track_id_round_trips() {
         for key in ["dQw4w9WgXcQ", "a-b_c", "local:/tmp/음악.m4a", ""] {
             let path = track_id_path(key);
-            // The escaped form is a valid D-Bus object path.
             assert!(TrackId::try_from(path.clone()).is_ok(), "{path}");
             if !key.is_empty() {
                 assert_eq!(track_key_from_path(&path).as_deref(), Some(key));

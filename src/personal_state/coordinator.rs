@@ -14,10 +14,7 @@ use super::{
 
 const MAX_EXTERNAL_OPERATION_BATCH: usize = 4_096;
 
-/// One operation in an external bridge batch.
-///
-/// The acknowledgement ID is portable bridge state. The ledger wraps it in a deterministic
-/// device-scoped envelope so two devices may observe and merge the same server change safely.
+/// Portable ack ID is wrapped in a device-scoped envelope so multiple devices merge safely.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalOperationInput {
@@ -26,7 +23,6 @@ pub struct ExternalOperationInput {
     pub recorded_at_unix: i64,
 }
 
-/// Convert mutations visible in the four runtime projections into causal v2 operations.
 pub(crate) fn reconcile_runtime(
     state: &PersonalStateV2,
     library: &crate::library::Library,
@@ -38,9 +34,6 @@ pub(crate) fn reconcile_runtime(
     reconcile_runtime_for_device(state, device, library, playlists, signals, station, false)
 }
 
-/// Reconcile runtime mutations using the device explicitly bound to this process.
-///
-/// Synced ledgers must never guess which active device owns a new causal dot.
 pub fn reconcile_runtime_as(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -60,7 +53,6 @@ pub fn reconcile_runtime_as(
     )
 }
 
-/// Append one local operation under an explicit device binding.
 pub fn append_operation_as(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -77,7 +69,6 @@ pub fn append_operation_as(
     )
 }
 
-/// Resolve the causal author used by a listening mutation.
 pub fn listening_device_id(
     state: &PersonalStateV2,
     local_device_id: Option<&DeviceId>,
@@ -91,7 +82,6 @@ pub fn listening_device_id(
     }
 }
 
-/// Append one listening-memory mutation, upgrading the ledger to schema 3 atomically.
 pub fn append_listening(
     state: &PersonalStateV2,
     local_device_id: Option<&DeviceId>,
@@ -110,7 +100,6 @@ pub fn append_listening(
     )
 }
 
-/// Re-author a detached local operation without claiming observation of newly downloaded dots.
 pub(crate) fn append_rebased_operation_as(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -166,12 +155,7 @@ pub(crate) fn append_rebased_operation_as(
     Ok(candidate)
 }
 
-/// Append one operation observed from an external bridge under the local device's causal dot.
-///
-/// `operation_id` is the bridge's portable acknowledgement key. The ledger envelope derives a
-/// deterministic device-scoped identifier from it, while a `RecordEngagement` keeps the portable
-/// key as its event ID. Replaying the same observation on one device is therefore a no-op, while
-/// two devices may independently observe and safely merge the same portable event.
+/// Derives a device-scoped envelope ID from operation_id while keeping operation_id as engagement dedupe key.
 pub fn append_external_operation_as(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -197,12 +181,7 @@ pub fn append_external_operation_as(
     )
 }
 
-/// Append one externally observed operation for an unsynced single-device ledger.
-///
-/// Before encrypted sync is configured, the deterministic migration device deliberately has no
-/// signing identity. That device may still own local-first server observations; once a real sync
-/// device is enrolled, callers must switch to [`append_external_operation_as`] so the author is
-/// explicit.
+/// Unsynced single-device ledgers only; enrolled devices must call append_external_operation_as.
 pub fn append_external_operation(
     state: &PersonalStateV2,
     operation_id: String,
@@ -229,12 +208,6 @@ pub fn append_external_operation(
     )
 }
 
-/// Append one external batch under an explicitly enrolled local device.
-///
-/// The candidate is built and validated in memory before it is returned, so callers can persist
-/// every playlist entry change in one Personal State transaction. Replaying a completely or
-/// partially present batch is an idempotent no-op; conflicting reuse of any acknowledgement ID
-/// rejects the whole candidate.
 pub fn append_external_operations_as(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -244,7 +217,6 @@ pub fn append_external_operations_as(
     append_external_operations_inner(state, local_device_id, origin, operations, true)
 }
 
-/// Append one external batch for the deterministic unsynced single-device ledger.
 pub fn append_external_operations(
     state: &PersonalStateV2,
     origin: OperationOrigin,
@@ -254,10 +226,6 @@ pub fn append_external_operations(
     append_external_operations_inner(state, &local_device_id, origin, operations, false)
 }
 
-/// Return the stable ledger envelope ID for one external acknowledgement on one local device.
-///
-/// The bridge acknowledgement remains portable across devices. Only the surrounding ledger
-/// operation is scoped so independently authored observations cannot collide during merge.
 pub fn external_operation_envelope_id(
     local_device_id: &DeviceId,
     acknowledgement_id: &str,
@@ -508,10 +476,8 @@ impl<'a> OperationAppender<'a> {
         operation: Operation,
         recorded_at_unix: i64,
     ) -> Result<Dot, PersonalStateError> {
-        // A different durable state must never reuse the terminal revision. The transaction
-        // coordinator advances this revision when it publishes the candidate; rejecting here
-        // keeps a MAX-valued imported ledger immutable instead of manufacturing same-revision
-        // content which a detached sync worker could mistake for its original snapshot.
+        // Reject terminal revision u64::MAX so a modified ledger never reuses the same
+        // revision and fools a detached sync worker into treating it as unchanged.
         let _ = self.state.next_revision()?;
         let sequence = self.next_sequence()?;
         let dot = Dot {
@@ -661,13 +627,8 @@ fn reconcile_ratings(
     Ok(())
 }
 
-/// Preserve portable metadata that the legacy signal store cannot represent.
-///
-/// A disliked track may no longer occur in favorites, history, or playlists. In that case the
-/// runtime-to-v2 adapter can recover its exact key from `Signals`, but only has empty fallback
-/// metadata. Reconciliation must not let that lossy projection erase metadata already carried by
-/// the winning v2 rating operation, since the artist is also the stable input to affinity
-/// projection.
+/// Retain metadata from the winning v2 rating op when legacy Signals only recovers
+/// an empty fallback for a disliked track (artist feeds affinity projection).
 fn enrich_portable_track(mut current: PortableTrack, existing: &PortableTrack) -> PortableTrack {
     debug_assert_eq!(current.key, existing.key);
     if current.title.is_empty() {

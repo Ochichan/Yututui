@@ -1,19 +1,3 @@
-//! App↔DaemonEngine parity: the convention→contract upgrade.
-//!
-//! One shared script of remote commands is applied to BOTH owner implementations; after
-//! every command the two owners must project **equal** `PlayerModel`/`QueueModel` wire
-//! models (and agree on the reply's `ok`/`reason`). This turns "the engine is kept in
-//! sync with the reducer by convention" into an executable contract.
-//!
-//! Harness scope and its deliberate normalization:
-//! - The long shared script covers settings/toggle/queue-membership behavior without a live
-//!   player. A focused fake-player matrix covers commands that load or seek a track.
-//! - `position_epoch` and `elapsed_ms` are normalized out of wire-model equality. Epoch cadence
-//!   is asserted separately, including exact zero- and one-bump contracts.
-//! - The baseline is aligned before the script runs (volume and paused-at-rest differ
-//!   by construction today: `App::new(volume)` vs config-seeded engine, `paused: false`
-//!   vs `true` with nothing loaded). The script then must keep them equal.
-
 mod ab_loop;
 mod chapters;
 mod crossfade;
@@ -45,18 +29,14 @@ use crate::station::StationStore;
 use super::engine::{DaemonEngine, EngineEffect, EngineState};
 use harness::*;
 
-/// The shared command script: settings, toggles, and queue membership — everything
-/// both owners serve today without a live player.
 fn b0_script() -> Vec<RemoteCommand> {
     vec![
         RemoteCommand::SetVolume { percent: 60 },
         RemoteCommand::VolumeUp,
         RemoteCommand::VolumeUp,
         RemoteCommand::VolumeDown,
-        RemoteCommand::SetVolume { percent: 100 }, // upper clamp behavior
+        RemoteCommand::SetVolume { percent: 100 },
         RemoteCommand::VolumeUp,
-        // Sleep timer: arm, cancel, ceiling clamp, preset arm, cancel again. Pure owner state —
-        // no queue/epoch interaction, which the sweep's epoch assertion pins for us.
         RemoteCommand::Sleep { minutes: Some(15) },
         RemoteCommand::Sleep { minutes: Some(0) },
         RemoteCommand::Sleep {
@@ -64,10 +44,7 @@ fn b0_script() -> Vec<RemoteCommand> {
         },
         RemoteCommand::Sleep { minutes: None },
         RemoteCommand::Sleep { minutes: Some(0) },
-        RemoteCommand::QueueRemove { position: 0 }, // before the cursor: no track load
-        // Order surgery on the shared Queue methods (v8 GUI wires): reorder around the
-        // cursor, out-of-range rejection, then trim everything upcoming — none of these
-        // may touch the current track or need a player.
+        RemoteCommand::QueueRemove { position: 0 },
         RemoteCommand::QueueMove {
             from: 2,
             to: 0,
@@ -82,7 +59,7 @@ fn b0_script() -> Vec<RemoteCommand> {
             from: 99,
             to: 0,
             expected_rev: None,
-        }, // queue_index on both owners
+        },
         RemoteCommand::ToggleShuffle,
         RemoteCommand::CycleRepeat,
         RemoteCommand::CycleRepeat,
@@ -102,13 +79,13 @@ fn b0_script() -> Vec<RemoteCommand> {
             change: RemoteSettingChange::AutoplayStreaming { value: true },
         },
         RemoteCommand::Streaming {
-            state: ToggleState::Toggle, // resolves to On, so it is rejected while repeat is on
+            state: ToggleState::Toggle,
         },
-        RemoteCommand::CycleRepeat, // One → Off: disabling repeat remains allowed
+        RemoteCommand::CycleRepeat,
         RemoteCommand::Streaming {
             state: ToggleState::On,
         },
-        RemoteCommand::CycleRepeat, // rejected while streaming is on
+        RemoteCommand::CycleRepeat,
         RemoteCommand::SetSetting {
             change: RemoteSettingChange::AutoplayStreaming { value: false },
         },
@@ -116,12 +93,10 @@ fn b0_script() -> Vec<RemoteCommand> {
             state: ToggleState::On,
         },
         RemoteCommand::Streaming {
-            state: ToggleState::Toggle, // On → Off: disabling streaming remains allowed
+            state: ToggleState::Toggle,
         },
-        RemoteCommand::ToggleShuffle, // back to natural order
-        RemoteCommand::CycleRepeat,   // Off → All remains allowed after streaming is off
-        // Last: membership trimming (leaves one track, so it must not weaken the
-        // shuffle steps above). Cursor track survives; the repeat is an ok no-op.
+        RemoteCommand::ToggleShuffle,
+        RemoteCommand::CycleRepeat,
         RemoteCommand::QueueClearUpcoming { expected_rev: None },
         RemoteCommand::QueueClearUpcoming { expected_rev: None },
     ]
@@ -192,8 +167,6 @@ fn command_classifier_pins_shared_and_owner_boundary_exceptions() {
         }),
         CommandParityClass::BothOwnerLoopIntercepted
     );
-    // The other two intercepted commands. Their behavioural parity lives in
-    // `parity_tests::personal_sync`; pinning the class here keeps the classifier honest.
     assert_eq!(
         command_parity_class(&RemoteCommand::SyncNow),
         CommandParityClass::BothOwnerLoopIntercepted
@@ -402,8 +375,7 @@ async fn open_subsonic_load_uses_the_same_typed_destination_and_epoch_in_both_ow
     assert_eq!(app_load.destination(), engine_load.destination());
     assert_eq!(app_load.source_context(), engine_load.source_context());
     assert_eq!(app_load.handoff(), engine_load.handoff());
-    // reserved_file_generation is a PlayerHandle ingress stamp. App parity captures the
-    // reducer command before send; the daemon lane receives the stamped command.
+    // `reserved_file_generation` is stamped at PlayerHandle ingress; App captures pre-send commands.
     assert_eq!(
         app_load.destination().credentialed_target(),
         Some(
@@ -549,8 +521,7 @@ async fn loaded_transport_loss_has_the_same_restore_trace_and_projection_in_both
     assert_eq!(app_load.destination(), engine_load.destination());
     assert_eq!(app_load.source_context(), engine_load.source_context());
     assert_eq!(app_load.handoff(), engine_load.handoff());
-    // reserved_file_generation is a PlayerHandle ingress stamp. App restore traces the
-    // reducer command; the daemon replacement player receives the stamped Load.
+    // `reserved_file_generation` is stamped at PlayerHandle ingress; App traces pre-send restore commands.
     assert!(matches!(
         recv_parity_player_command(&mut replacement_player).await,
         crate::player::PlayerCmd::CyclePause
@@ -672,10 +643,6 @@ fn assert_reply_before_player_event(
     }
 }
 
-/// Regression for the v8 owner-loop ordering contract: the command mutation and
-/// its response happen on the owner turn, and the post-turn publisher observes the new state only
-/// afterwards. Repeat enough times that the old oneshot wakeup race was easy to reproduce while
-/// keeping the assertion deterministic against each session's single outbound lane.
 #[tokio::test]
 async fn persistent_v8_mutation_reply_precedes_event_for_both_owners() {
     let (mut app, mut engine) = hermetic_pair();
@@ -702,8 +669,6 @@ async fn persistent_v8_mutation_reply_precedes_event_for_both_owners() {
         let volume = if turn % 2 == 0 { 23 } else { 77 };
         let frame_id = 100 + turn;
 
-        // Standalone TUI owner path: the runtime admits the typed player intent, whose commit
-        // completes the direct session reply before runner.rs observes the accepted state.
         let app_reply = test_command_reply(Arc::clone(&app_hub), app_session.clone(), frame_id);
         let effects = app.update(Msg::Remote(
             RemoteCommand::SetVolume { percent: volume },
@@ -713,8 +678,6 @@ async fn persistent_v8_mutation_reply_precedes_event_for_both_owners() {
         app_publisher.observe(&app.core_view());
         assert_reply_before_player_event("tui", frame_id, &mut app_rx);
 
-        // Daemon owner path: daemon/mod.rs sends the engine response synchronously before its
-        // common post-turn Publisher::observe call.
         let (response, shutdown, _effects) = engine
             .handle_remote(RemoteCommand::SetVolume { percent: volume })
             .await;
@@ -809,9 +772,7 @@ async fn revision_checked_queue_play_rejects_stale_without_owner_mutation() {
     );
     assert_parity("stale revision-checked play", &app, &engine);
 
-    // A fresh revision must pass the optimistic-concurrency gate and reach the shared queue
-    // index validation. Use an invalid position here so the hermetic parity harness does not
-    // spawn a real daemon mpv merely to prove the revision gate was accepted.
+    // Invalid position verifies the revision gate passed without spawning mpv.
     let app_rev = app.core_view().queue.rev();
     let engine_rev = engine.core_view().queue.rev();
     let invalid_position = app.core_view().queue.len();
@@ -847,7 +808,6 @@ async fn revision_checked_queue_play_rejects_stale_without_owner_mutation() {
 async fn revision_guarded_move_and_clear_reject_stale_and_accept_fresh_or_absent() {
     let (mut app, mut engine) = hermetic_pair();
 
-    // Stale guard: both owners reject before any mutation.
     let stale = RemoteCommand::QueueMove {
         from: 0,
         to: 1,
@@ -861,7 +821,6 @@ async fn revision_guarded_move_and_clear_reject_stale_and_accept_fresh_or_absent
     assert_eq!(app_resp.reason, engine_resp.reason);
     assert_parity("stale revision-checked move", &app, &engine);
 
-    // Fresh guard: accepted on both owners.
     let app_rev = app.core_view().queue.rev();
     let engine_rev = engine.core_view().queue.rev();
     let app_resp = app_apply(
@@ -884,7 +843,6 @@ async fn revision_guarded_move_and_clear_reject_stale_and_accept_fresh_or_absent
     assert_eq!(app_resp.reason, engine_resp.reason);
     assert_parity("fresh revision-checked move", &app, &engine);
 
-    // Absent guard (the keyboard path): stale check skipped, clear applies.
     let stale_clear = RemoteCommand::QueueClearUpcoming {
         expected_rev: Some(u64::MAX),
     };
@@ -905,8 +863,6 @@ async fn track_rating_cycle_and_recommendation_projection_stay_in_parity() {
     let (mut app, mut engine) = hermetic_pair();
     assert_parity("track rating baseline", &app, &engine);
 
-    // The OS media like/dislike commands ride `rating::toggle_*` on both owners:
-    // liked → disliked → neutral, with the projections compared at every step.
     for (step, command) in [
         ("liked", MediaCommand::Like),
         ("disliked", MediaCommand::Dislike),
@@ -945,7 +901,6 @@ async fn media_like_repairs_dislike_and_clears_like_in_parity() {
 
 #[tokio::test]
 async fn radio_station_rating_cycle_stays_in_parity() {
-    // The shared reducer keeps binary station favorites out of track-rating signals.
     let (mut app, mut engine) = hermetic_pair();
     let mut station = Song::remote("st1", "station-st1", "", "");
     station.playable = Some(crate::api::PlayableRef::RadioStream {
@@ -1004,7 +959,6 @@ async fn ai_autoplay_revalidation_rejects_and_recovers_in_lockstep() {
     assert!(app.dirty, "App rejection toast did not request redraw");
     assert_parity("AI autoplay repeat rejection", &app, &engine);
 
-    // A legacy invalid state can still recover by disabling streaming through the same action.
     let (mut app, _) = hermetic_pair();
     app.queue.repeat = Repeat::One;
     app.config.repeat = Repeat::One;
@@ -1031,8 +985,6 @@ async fn ai_autoplay_revalidation_rejects_and_recovers_in_lockstep() {
     assert_eq!(app.queue.repeat, Repeat::One);
     assert_parity("AI autoplay legacy disable", &app, &engine);
 
-    // Toggle resolves against the raw streaming flag in each owner, so from this state it
-    // must resolve to Off and be allowed.
     for command in [
         RemoteCommand::Streaming {
             state: ToggleState::Toggle,
@@ -1182,8 +1134,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     cache.local_queue = Some(local_queue.clone());
     cache.normal_queue = Some(normal_queue.clone());
 
-    // Model a fresh App/daemon process restoring a persisted Local session with the user's raw
-    // normal-mode autoplay preference still on. Neither owner may start its initial refill.
     let (mut app, mut engine) = hermetic_pair_from_config(config, local_queue.clone());
     app.restore_last_session_from_cache(&cache);
     app.queue.seed_rng(RNG_SEED);
@@ -1204,9 +1154,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     );
     assert_parity("restored Local session", &app, &engine);
 
-    // Removing the only upcoming row puts both queues at the lowest possible refill boundary.
-    // The ordinary maybe-top-up path still runs in both owners, but the effective Local policy
-    // must turn it into zero network effects.
     let command = RemoteCommand::QueueRemove { position: 1 };
     let (app_response, app_effects) = app_apply_with_cmds(&mut app, command.clone());
     let (engine_response, shutdown, engine_effects) = engine.handle_remote(command).await;
@@ -1221,8 +1168,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     assert!(engine_effects.is_empty(), "daemon emitted a Local top-up");
     assert_parity("Local low-queue top-up suppression", &app, &engine);
 
-    // The forced path is reached by a live streaming-mode edit. Persistence is expected on the
-    // App side; only StreamingFallback/EngineEffect would violate the Local boundary.
     let command = RemoteCommand::SetSetting {
         change: RemoteSettingChange::StreamingMode {
             value: crate::streaming::StreamingMode::Discovery,
@@ -1244,8 +1189,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     );
     assert_parity("Local forced top-up suppression", &app, &engine);
 
-    // Effective streaming is off, but the saved raw preference still owns the central
-    // streaming/repeat invariant. Both owners reject the conflict without rewriting either.
     let (app_response, app_effects) = app_apply_with_cmds(&mut app, RemoteCommand::CycleRepeat);
     let (engine_response, shutdown, engine_effects) =
         engine.handle_remote(RemoteCommand::CycleRepeat).await;
@@ -1264,8 +1207,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     assert_eq!(engine.core_view().config.autoplay_streaming, Some(true));
     assert_parity("Local repeat conflict rejection", &app, &engine);
 
-    // Drive the App through its real admission-atomic Local exit. The target mode commits before
-    // the restored normal track's refill check, so autoplay must become effective immediately.
     let request_exit = crossterm::event::KeyEvent {
         code: crossterm::event::KeyCode::Char('l'),
         modifiers: crossterm::event::KeyModifiers::ALT | crossterm::event::KeyModifiers::SHIFT,
@@ -1289,8 +1230,6 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
         )
     }));
 
-    // The daemon restores the same persisted normal queue/mode at its owner boundary. Its next
-    // initial refill must now agree with the App exit commit.
     engine.restore_queue_snapshot(normal_queue, RNG_SEED);
     engine.restore_last_mode_for_test(LastMode::Normal);
     let engine_exit_effects = engine.initial_effects();
@@ -1305,9 +1244,7 @@ async fn restored_local_mode_suppresses_topups_and_exit_restores_them_in_lockste
     assert!(engine.status().streaming);
     assert_eq!(app.config.autoplay_streaming, Some(true));
     assert_eq!(engine.core_view().config.autoplay_streaming, Some(true));
-    // The App's admitted mode switch actively resumes its restored queue, while this hermetic
-    // daemon restart projection deliberately has no player and remains paused. Align that known
-    // transport-only baseline after checking both owners' real exit effects above.
+    // Align transport-only paused baseline after checking both owners' exit effects.
     app.playback.paused = engine.status().paused;
     assert_parity("Local exit restores effective streaming", &app, &engine);
 }
@@ -1370,8 +1307,6 @@ async fn media_repeat_streaming_conflict_rejects_in_lockstep() {
     assert!(app.dirty, "the App rejection toast must redraw");
     assert_parity("media repeat streaming rejection", &app, &engine);
 
-    // Legacy sessions may restore both modes enabled; turning repeat off must recover
-    // the invariant in both owners without disabling streaming.
     let (mut app, _) = hermetic_pair();
     app.autoplay_streaming = true;
     app.config.autoplay_streaming = Some(true);
@@ -1413,8 +1348,6 @@ async fn media_shuffle_and_repeat_are_radio_noops_in_lockstep() {
 
 #[tokio::test]
 async fn status_snapshots_agree_too() {
-    // The v7 surface rides the same states — cheap to pin while we're here. Fields that
-    // encode owner identity are excluded.
     let (mut app, mut engine) = hermetic_pair();
 
     let app_resp = app_apply(&mut app, RemoteCommand::Status);
@@ -1432,10 +1365,6 @@ async fn status_snapshots_agree_too() {
     assert_eq!(app_snap.queue.len(), engine_snap.queue.len());
 }
 
-/// Autoplay's exclusion set is now one shared function (`streaming::exclude_ids`); both
-/// owners must project it identically for the same queue + library + streaming config. This
-/// locks each owner's wiring (passing its own config/queue/library) as a contract, on a
-/// player-path helper the shared command script never reaches.
 #[test]
 fn streaming_exclude_ids_matches_across_owners() {
     use crate::library::Library;
@@ -1443,7 +1372,6 @@ fn streaming_exclude_ids_matches_across_owners() {
 
     let snap = seed_snapshot();
     let library = Library {
-        // "a" is also in the seeded queue — it must appear once, from either source.
         favorites: vec![song("fav1"), song("fav2")],
         history: VecDeque::from(vec![song("h1"), song("a"), song("h2")]),
         ..Library::default()

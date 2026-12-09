@@ -1002,9 +1002,7 @@ fn enforce_projection_caps(legacy: &mut LegacyProjection) {
         legacy.signals.play_log.drain(..remove);
     }
     if legacy.signals.tracks.len() > SIGNAL_TRACKS_MAX {
-        // Eviction order: never-disliked tracks first, oldest play first among them. A dislike is
-        // a deliberate signal the station must keep honouring, so disliked entries outlive stale
-        // neutral plays.
+        // Evict neutral plays oldest-first before disliked tracks so station dislikes outlive stale plays.
         let mut eviction = legacy
             .signals
             .tracks
@@ -1027,9 +1025,8 @@ fn enforce_projection_caps(legacy: &mut LegacyProjection) {
 }
 
 fn projection_fingerprint(projection: &LegacyProjection) -> Result<String, PersonalStateError> {
-    // Fingerprint the exact sanitized shape that can round-trip through the four legacy runtime
-    // stores. The ledger intentionally retains more raw events and stable playlist IDs than those
-    // projections, so hashing the richer in-memory form would report a false mismatch on restart.
+    // Fingerprint the round-trippable legacy runtime shape rather than the richer v2
+    // ledger so restart verification does not false-mismatch.
     let (library, playlists, signals, station) = projection.clone().into_runtime();
     let runtime = LegacyProjection::from_runtime(&library, &playlists, &signals, &station);
     Ok(sha256_hex(&serde_json::to_vec(&runtime)?))

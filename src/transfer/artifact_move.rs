@@ -1,5 +1,3 @@
-//! Crash-recoverable ownership for moving one import audio file and its metadata sidecar.
-
 use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -186,7 +184,6 @@ pub(crate) fn commit(request: ArtifactMoveRequest) -> anyhow::Result<PathBuf> {
     commit_locked(request)
 }
 
-/// Commit while the caller owns the session's [`ImportRecordGuard`].
 pub(crate) fn commit_locked(request: ArtifactMoveRequest) -> anyhow::Result<PathBuf> {
     commit_locked_with_hook(request, None)
 }
@@ -235,8 +232,6 @@ fn commit_locked_with_hook(
     resume_transaction(&path, &mut txn, fault)
 }
 
-/// Reconcile one row before retrying a download. A durable completed row is also success even
-/// after its transaction was already removed and its UI notification was lost during shutdown.
 #[cfg(test)]
 pub(crate) fn reconcile_row(
     session_id: &str,
@@ -260,7 +255,6 @@ pub(crate) fn reconcile_row(
     Ok(committed)
 }
 
-/// Reconcile a retry for the exact durable admission which originally started it.
 pub(crate) fn reconcile_claim(claim: &ImportDownloadClaim) -> anyhow::Result<Option<PathBuf>> {
     validate_identity_components(&claim.session_id, &claim.row_id, claim.source_order)?;
     let _record_guard = acquire_record_guard(&claim.session_id)?;
@@ -296,7 +290,6 @@ pub(crate) fn has_pending_claim(claim: &ImportDownloadClaim) -> anyhow::Result<b
     Ok(txn.claim.as_ref() == Some(claim))
 }
 
-/// Reconcile every transaction for a session while its import-record lock is already held.
 pub(crate) fn reconcile_session_locked(session_id: &str) -> anyhow::Result<usize> {
     validate_component("session id", session_id)?;
     let paths = inventory_transactions()?;
@@ -306,10 +299,7 @@ pub(crate) fn reconcile_session_locked(session_id: &str) -> anyhow::Result<usize
 fn reconcile_session_paths_locked(session_id: &str, paths: Vec<PathBuf>) -> anyhow::Result<usize> {
     let mut recovered = 0;
     for path in paths {
-        // Inventory is only a snapshot. A commit for another session may remove its transaction
-        // before we inspect it, so serialize with that transaction first and then re-check the
-        // path. Treat absence under the owning lock as successful completion, not corruption of
-        // the session currently being reconciled.
+        // Lock and re-check path after inventory; another session's commit may remove it concurrently.
         let key = transaction_key_from_path(&path)?;
         let _txn_lock = acquire_txn_lock(key)?;
         match fs::symlink_metadata(&path) {
@@ -328,7 +318,6 @@ fn reconcile_session_paths_locked(session_id: &str, paths: Vec<PathBuf>) -> anyh
     Ok(recovered)
 }
 
-/// Startup recovery. Inventory limits are checked before any transaction is mutated.
 pub(crate) fn reconcile_all_pending() -> anyhow::Result<ArtifactMoveRecoveryReport> {
     let paths = inventory_transactions()?;
     let mut report = ArtifactMoveRecoveryReport::default();
@@ -386,9 +375,7 @@ pub(crate) fn reconcile_all_pending() -> anyhow::Result<ArtifactMoveRecoveryRepo
     Ok(report)
 }
 
-/// Stage filenames carry a prefix of the SHA-256 operation key: 16 hex chars (64 bits) keeps
-/// them short while leaving collisions among the few concurrent stages in one directory
-/// practically impossible; recovery re-derives the same prefix to recognise its own stages.
+/// 16 hex chars (64 bits) of the SHA-256 op key; recovery re-derives the same prefix.
 const STAGE_TAG_CHARS: usize = 16;
 
 fn prepare_transaction(request: ArtifactMoveRequest) -> anyhow::Result<ArtifactMoveTxn> {
@@ -565,10 +552,8 @@ fn prepare_transaction(request: ArtifactMoveRequest) -> anyhow::Result<ArtifactM
             sidecar_from.display()
         );
     }
-    // Linux can publish an anonymous O_TMPFILE created on the destination filesystem, so keep
-    // staging there. Besides avoiding a recoverable public stage, this also lets an inbox and
-    // library live on different mounts. Other Unix platforms need the app-owned source namespace
-    // for their named no-replace staging fallback.
+    // Linux uses anonymous O_TMPFILE on the destination mount; other Unix targets stage in
+    // the private source namespace for named no-replace fallback.
     let source_private_stage = cfg!(all(unix, not(target_os = "linux")))
         && matches!(request.kind, ArtifactMoveKind::Organize)
         && source_private_root.is_some()
@@ -846,9 +831,6 @@ fn reclaim_private_sources(
         None => None,
     };
 
-    // Both identities are preflighted before either name is removed. POSIX cleanup remains
-    // conditional on the private 0700 namespace's sole-writer lease; the safe_fs API refuses
-    // user-selected parents and performs one last exact-ID reopen immediately before unlink.
     if let Some(sidecar) = sidecar {
         sidecar
             .remove_from_private_parent()
@@ -1145,14 +1127,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// Decide who must be able to read what this move publishes.
-///
-/// An organise into the user's own library is the only case that leaves the app-owned inbox, so it
-/// is the only one that mirrors the destination root's group and other bits. An import download
-/// staying inside the inbox stays owner-only. Anything else asks for no explicit mode.
-/// Who reads the result is a property of the move, not of the platform, so this answers the same
-/// way everywhere. Only turning an audience into concrete bits is Unix-only, and `publish_modes`
-/// already asks for nothing on platforms without them.
+/// Only library organizes leave the private inbox and mirror destination root permissions.
 fn artifact_publish_audience(kind: ArtifactMoveKind, destination_root: &Path) -> PublishAudience {
     if matches!(kind, ArtifactMoveKind::Organize) && import_private_root(destination_root).is_none()
     {

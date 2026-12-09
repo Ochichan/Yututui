@@ -1,10 +1,3 @@
-//! Single-instance lock for the tray-companion *process itself*.
-//!
-//! Entirely separate from the core's `InstanceFile`/primary socket — the tray companion never
-//! binds the primary socket and never writes an `InstanceFile`. Windows uses a named mutex; unix
-//! uses `flock` on a lockfile in the runtime dir. A second launch signals the first (which shows
-//! + focuses the mini player) over a small per-user activate endpoint, then exits.
-
 use std::collections::VecDeque;
 use std::io;
 
@@ -29,10 +22,6 @@ const PENDING_ACTIVATION_CAPACITY: usize = 32;
 static ACTIVATION_LISTENER: std::sync::Mutex<Option<ActivationListener>> =
     std::sync::Mutex::new(None);
 
-/// What a secondary desktop invocation wants the already-running process to do.
-///
-/// This stays deliberately independent of CLI parsing so startup entries, native launchers,
-/// and future deep links can all share the same single-instance transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivationIntent {
     EnsureTray,
@@ -56,13 +45,8 @@ impl ActivationIntent {
     }
 }
 
-/// Bridges the short interval between binding the activation endpoint and creating the native
-/// event-loop proxy.
-///
-/// The endpoint must be live as soon as the primary owns the process lock, but both tao backends
-/// create their proxy only after startup repair. Requests accepted during that interval are
-/// acknowledged only when they fit in this bounded FIFO. Installing the proxy drains the FIFO
-/// while holding the same lock, so a later request cannot overtake an earlier queued request.
+/// Buffers activation requests between endpoint bind and tao proxy creation;
+/// `install` drains the FIFO under the same lock to preserve order.
 pub(crate) struct DeferredActivations<T> {
     state: std::sync::Arc<std::sync::Mutex<DeferredActivationState<T>>>,
 }
@@ -90,8 +74,6 @@ impl<T> DeferredActivations<T> {
         }
     }
 
-    /// Deliver immediately when the target exists, or enqueue before startup completes.
-    /// Returning `false` makes the listener send a truthful `rejected` acknowledgement.
     pub(crate) fn deliver_or_defer<F>(&self, intent: ActivationIntent, deliver: F) -> bool
     where
         F: FnOnce(&T, ActivationIntent) -> bool,
@@ -110,10 +92,6 @@ impl<T> DeferredActivations<T> {
         true
     }
 
-    /// Install the live delivery target and drain every pre-loop intent in FIFO order.
-    ///
-    /// The return value is the number of queued intents that could not be posted because the
-    /// target had already closed. At normal startup this is always zero.
     pub(crate) fn install<F>(&self, target: T, deliver: F) -> usize
     where
         F: Fn(&T, ActivationIntent) -> bool,
@@ -139,16 +117,11 @@ impl<T> DeferredActivations<T> {
     }
 }
 
-/// The result of trying to become the single GUI instance.
 pub enum Acquire {
-    /// We are the first instance; hold this guard for the whole process lifetime.
     Primary(InstanceGuard),
-    /// Another GUI instance already owns the lock.
     AlreadyRunning,
 }
 
-/// RAII guard that releases the lock on drop (unix: explicitly unlocks the flocked fd;
-/// Windows: closes the mutex handle).
 pub struct InstanceGuard {
     #[cfg(unix)]
     _lock: std::fs::File,
@@ -158,14 +131,13 @@ pub struct InstanceGuard {
 
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        // Stop accepting activations before releasing the process lock. Otherwise a new
-        // primary can acquire the lock while the old endpoint still acknowledges requests.
+        // Stop listener before releasing lock so a new primary cannot race the old endpoint.
         shutdown_activation_listener();
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
 
-            // Explicit unlock matters if this open-file description was duplicated or inherited.
+            // Explicit unlock is needed if the open file description was duplicated or inherited.
             // SAFETY: `_lock` owns a valid fd throughout Drop; close remains the fallback.
             let _ = unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN) };
         }
@@ -198,7 +170,6 @@ pub fn acquire() -> io::Result<Acquire> {
         .write(true)
         .truncate(false)
         .open(&path)?;
-    // Advisory, non-blocking exclusive lock on the open file description.
     // SAFETY: `file.as_raw_fd()` is valid for the lifetime of `file`; flock reports
     // contention or OS errors via its return value.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -206,7 +177,6 @@ pub fn acquire() -> io::Result<Acquire> {
         Ok(Acquire::Primary(InstanceGuard { _lock: file }))
     } else {
         let err = io::Error::last_os_error();
-        // flock sets EWOULDBLOCK when LOCK_NB would otherwise block (another holder).
         if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
             Ok(Acquire::AlreadyRunning)
         } else {
@@ -251,7 +221,6 @@ fn lock_path() -> io::Result<PathBuf> {
     )))
 }
 
-/// Per-user endpoint the second instance pings to activate the first.
 fn activate_endpoint() -> io::Result<String> {
     let tag = runtime::filesystem_user_tag();
     #[cfg(windows)]
@@ -274,9 +243,7 @@ fn activate_endpoint() -> io::Result<String> {
 fn windows_session_id() -> u32 {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
-    // `ProcessIdToSessionId` is exported by kernel32 on every supported Windows version.
-    // Declare the one stable ABI directly so session-scoping does not require changing the
-    // dependency feature set (desktop hardening must not perturb Cargo.lock/dependencies).
+    // Declare kernel32's ProcessIdToSessionId directly without expanding windows-sys features.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         #[link_name = "ProcessIdToSessionId"]
@@ -302,11 +269,6 @@ fn mutex_name() -> String {
     )
 }
 
-/// Result adapter for activation callbacks.
-///
-/// Existing callbacks returning `()` remain source-compatible and mean “accepted”. New callers
-/// should return the event-loop proxy's `Result<(), _>` (or a `bool`) so a closed native loop is
-/// reported to the secondary instead of receiving a false-positive acknowledgement.
 pub trait IntoActivationDelivery {
     fn delivered(self) -> bool;
 }
@@ -329,9 +291,6 @@ impl<E> IntoActivationDelivery for Result<(), E> {
     }
 }
 
-/// Owned activation listener. Dropping it requests shutdown, waits for the listener thread up to
-/// a fixed deadline, and joins it when it exits. The process-global compatibility entry point
-/// stores one of these until the [`InstanceGuard`] is dropped.
 pub struct ActivationListener {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     done: Option<std::sync::mpsc::Receiver<()>>,
@@ -359,8 +318,7 @@ impl ActivationListener {
             }
         } else {
             tracing::warn!(target: "ytt_desktop", "activation listener did not stop before deadline");
-            // Rust cannot safely force-stop an OS thread. Dropping the join handle detaches it;
-            // the closed shutdown channel still prevents another accepted activation afterward.
+            // Detach past deadline; closed shutdown channel blocks further activations.
             self.thread.take();
         }
     }
@@ -478,7 +436,6 @@ where
             #[cfg(unix)]
             let cleanup_endpoint = endpoint.clone();
             runtime.block_on(async move {
-                // Clear a stale unix socket file (no-op/harmless on Windows pipes).
                 #[cfg(unix)]
                 let _ = std::fs::remove_file(&endpoint);
                 let Ok(name) = endpoint.as_str().to_fs_name::<GenericFilePath>() else {
@@ -495,7 +452,6 @@ where
                         return;
                     }
                 };
-                // Do not return to native event-loop setup until the endpoint is accepting.
                 let _ = ready_tx.send(Ok(()));
                 let on_activate = std::sync::Arc::new(on_activate);
                 let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -568,7 +524,6 @@ where
     }
 }
 
-/// Spawn an owned listener for callers that want to control its lifetime directly.
 pub fn spawn_activation_listener_handle<F, R>(on_activate: F) -> io::Result<ActivationListener>
 where
     F: Fn(ActivationIntent) -> R + Send + Sync + 'static,
@@ -577,9 +532,6 @@ where
     spawn_activation_listener_at(activate_endpoint()?, on_activate)
 }
 
-/// First instance: accept activate signals on a dedicated thread, calling `on_activate`
-/// (which posts a show/focus request to the event loop) for each. The process-global owner keeps
-/// the listener alive and the [`InstanceGuard`] shuts it down before releasing the lock.
 pub fn spawn_activation_listener<F, R>(on_activate: F) -> io::Result<()>
 where
     F: Fn(ActivationIntent) -> R + Send + Sync + 'static,
@@ -598,7 +550,6 @@ where
     Ok(())
 }
 
-/// Stop and join the process-global activation listener, if one is running.
 pub fn shutdown_activation_listener() {
     let listener = ACTIVATION_LISTENER
         .lock()
@@ -607,7 +558,6 @@ pub fn shutdown_activation_listener() {
     drop(listener);
 }
 
-/// Second instance: deliver an intent and wait for the primary to acknowledge it.
 pub fn signal_activation(intent: ActivationIntent) -> io::Result<()> {
     let endpoint = activate_endpoint()?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -859,8 +809,6 @@ mod tests {
         let mut slow = Stream::connect(name.clone()).await.unwrap();
         slow.write_all(b"show_").await.unwrap();
         slow.flush().await.unwrap();
-        // Give the listener enough time to enter the first connection's frame read. The old
-        // serial listener then waited its full one-second timeout before accepting another peer.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let mut fast = Stream::connect(name).await.unwrap();
@@ -958,7 +906,6 @@ mod tests {
         let rc_a = unsafe { libc::flock(a.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         assert_eq!(rc_a, 0, "first holder should acquire");
 
-        // A distinct open file description on the same path must fail non-blocking.
         let b = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -973,7 +920,7 @@ mod tests {
             "second holder must be blocked while the first holds the lock"
         );
 
-        drop(a); // releasing lets the next holder in
+        drop(a);
         // SAFETY: after dropping `a`, `b` remains a valid fd and can acquire the lock.
         let rc_b2 = unsafe { libc::flock(b.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         assert_eq!(rc_b2, 0, "after release the lock is available");
@@ -990,8 +937,8 @@ mod tests {
             .truncate(false)
             .open(&path)
             .unwrap();
-        // SAFETY: `lock` owns a valid fd and flock reports errors through its return value.
         assert_eq!(
+            // SAFETY: `lock` owns a valid fd and flock reports errors through its return value.
             unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             0
         );
@@ -1004,15 +951,15 @@ mod tests {
             .truncate(false)
             .open(&path)
             .unwrap();
-        // SAFETY: `contender` owns a distinct valid fd and nonblocking contention is reported.
         assert_eq!(
+            // SAFETY: `contender` owns a distinct valid fd and nonblocking contention is reported.
             unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             -1
         );
 
         drop(guard);
-        // SAFETY: explicit LOCK_UN in `InstanceGuard::drop` released the shared description.
         assert_eq!(
+            // SAFETY: explicit LOCK_UN in `InstanceGuard::drop` released the shared description.
             unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             0
         );

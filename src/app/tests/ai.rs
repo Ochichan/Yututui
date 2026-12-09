@@ -6,7 +6,6 @@ fn g_enters_ai_from_player_and_library() {
     app.update(Msg::Key(key(KeyCode::Char('g'))));
     assert_eq!(app.mode, Mode::Ai);
     assert_eq!(app.ai.focus, AiFocus::Input);
-    // And from the library view.
     let mut app = app_playing(1, 0);
     app.update(Msg::Key(key(KeyCode::Char('l'))));
     app.update(Msg::Key(key(KeyCode::Char('g'))));
@@ -15,7 +14,7 @@ fn g_enters_ai_from_player_and_library() {
 
 #[test]
 fn ai_submit_without_key_shows_onboarding_error() {
-    let mut app = app_playing(1, 0); // ai_available defaults to false
+    let mut app = app_playing(1, 0);
     app.update(Msg::Key(key(KeyCode::Char('g'))));
     for c in "play jazz".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
@@ -23,7 +22,6 @@ fn ai_submit_without_key_shows_onboarding_error() {
     let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(ask_ai(&cmds).is_none(), "no AskAi without a key");
     assert!(!app.ai.thinking);
-    // Transcript holds the user prompt plus an error line.
     let error = app.ai.messages.last().unwrap();
     assert_eq!(error.role, AiRole::Error);
     assert_eq!(
@@ -50,7 +48,6 @@ fn ai_submit_with_key_emits_ask_and_sets_thinking() {
     assert_eq!(ask_ai(&cmds), Some("play lofi"));
     assert!(app.ai.thinking);
     assert!(app.ai.input.is_empty());
-    // A second submit while thinking is ignored (no duplicate request).
     for c in "more".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
     }
@@ -97,7 +94,7 @@ fn highlighted_ai_suggestion_replaces_from_the_selected_row_only_after_admission
 #[test]
 fn ai_enqueue_reports_count_and_extends() {
     let _guard = crate::i18n::lock_for_test();
-    let mut app = app_playing(2, 0); // queue has id0, id1
+    let mut app = app_playing(2, 0);
     app.update(AiMsg::Enqueue(songs(3)));
     assert_eq!(app.queue.len(), 5);
     assert!(app.status.text.contains("Queued"));
@@ -275,7 +272,7 @@ fn ai_streaming_circuit_breaker_disables_after_repeated_empties() {
     let mut app = app_playing(1, 0);
     app.autoplay_streaming = true;
     for _ in 0..AUTOPLAY_MAX_FAILURES {
-        app.extend_queue_from_streaming(Vec::new()); // an autoplay refill resolved nothing
+        app.extend_queue_from_streaming(Vec::new());
     }
     assert!(
         !app.autoplay_streaming,
@@ -286,19 +283,18 @@ fn ai_streaming_circuit_breaker_disables_after_repeated_empties() {
 
 #[test]
 fn ai_streaming_hands_a_local_shortlist_to_the_reranker() {
-    let mut app = app_playing(1, 0); // current id0 is already in history
+    let mut app = app_playing(1, 0);
     let current = app.queue.current().cloned().unwrap();
     app.library_mut()
         .record_play(&Song::remote("prev2", "previous two", "artist b", "0:10"));
     app.library_mut()
         .record_play(&Song::remote("prev1", "previous one", "artist a", "0:10"));
-    app.library_mut().record_play(&current); // current can be present in history; don't duplicate it.
+    app.library_mut().record_play(&current);
     app.ai.available = true;
     app.autoplay_streaming = true;
     app.streaming.pending = true;
     app.streaming.pending_pool_request_id = Some(1);
 
-    // The fetched pool flows through the local engine; a diverse shortlist goes to the DJ Gem.
     let cmds = app.update(StreamingMsg::Results {
         request_id: 1,
         seed_video_id: "id0".to_owned(),
@@ -324,15 +320,11 @@ fn ai_streaming_hands_a_local_shortlist_to_the_reranker() {
         cmds.iter()
             .any(|cmd| matches!(cmd, Cmd::AiRerank { request_id: 1, .. }))
     );
-    // Compact protocol header + candidate pack.
     assert!(prompt.contains("TASK|streaming_next"));
     assert!(prompt.contains("CANDS"));
-    // Recent session context (current + the two previous tracks).
     assert!(prompt.contains("- Current: t0 — a"));
     assert!(prompt.contains("- Previous 1: previous one — artist a"));
     assert!(prompt.contains("- Previous 2: previous two — artist b"));
-    // Candidates appear by title under opaque cids; the raw video ids stay hidden so the
-    // model can't read rank off them.
     assert!(prompt.contains("Track One"));
     assert!(prompt.contains("Track Two"));
     assert!(
@@ -357,10 +349,9 @@ fn ai_streaming_hands_a_local_shortlist_to_the_reranker() {
 #[test]
 fn ai_result_cache_replays_an_identical_refill_without_a_second_call() {
     let _guard = crate::i18n::lock_for_test();
-    let mut app = app_playing(1, 0); // current id0
+    let mut app = app_playing(1, 0);
     app.ai.available = true;
     app.autoplay_streaming = true;
-    // Force the call through the gate so this exercises the cache, not the smart gate.
     app.config.streaming.ai.ambiguity_gap = 1.0;
     app.streaming.pending = true;
     app.streaming.pending_pool_request_id = Some(1);
@@ -375,8 +366,6 @@ fn ai_result_cache_replays_an_identical_refill_without_a_second_call() {
         ),
     ];
 
-    // First refill misses the cache → a DJ Gem call goes out, the rerank is stashed, and (on the DJ Gem
-    // path) the queue is left untouched, so the next refill recomputes the *same* cache key.
     let cmds = app.update(StreamingMsg::Results {
         request_id: 1,
         seed_video_id: "id0".to_owned(),
@@ -389,10 +378,8 @@ fn ai_result_cache_replays_an_identical_refill_without_a_second_call() {
         .as_ref()
         .expect("rerank stashed");
     let key = pending.cache_key;
-    let cached_id = pending.cid_map[0].video_id.clone(); // a real shortlist track
+    let cached_id = pending.cid_map[0].video_id.clone();
 
-    // Seed the cache as if that rerank had resolved to `cached_id`, then clear the in-flight flags
-    // (queue/history untouched → the next identical refill keys to the same entry).
     app.ai_cache_store(
         key,
         vec![why_gem::WhyGemPick::new(
@@ -406,7 +393,6 @@ fn ai_result_cache_replays_an_identical_refill_without_a_second_call() {
     app.streaming.pending_pool_request_id = None;
     app.streaming.last_extend = None;
 
-    // Second identical refill hits the cache → no call; the cached ordering is enqueued directly.
     app.streaming.pending = true;
     app.streaming.pending_pool_request_id = Some(2);
     let cmds = app.update(StreamingMsg::Results {
@@ -439,7 +425,7 @@ fn ai_result_cache_replays_an_identical_refill_without_a_second_call() {
 #[test]
 fn ai_set_station_profile_applies_mode_and_avoids_artists() {
     let _guard = crate::i18n::lock_for_test();
-    let mut app = app_playing(1, 0); // current id0
+    let mut app = app_playing(1, 0);
 
     let cmds = app.update(AiMsg::SetStationProfile {
         query: "rainy day".to_owned(),
@@ -447,7 +433,6 @@ fn ai_set_station_profile_applies_mode_and_avoids_artists() {
         avoid_artists: vec!["Nickelback".to_owned()],
     });
 
-    // The explore level drives the live engine mode, and the profile is stashed for persistence.
     assert_eq!(
         app.config.streaming.mode,
         crate::streaming::StreamingMode::Focused
@@ -456,7 +441,6 @@ fn ai_set_station_profile_applies_mode_and_avoids_artists() {
         app.station.active.as_ref().expect("station stashed").query,
         "rainy day"
     );
-    // Both the station and the (now-mode-changed) config are persisted.
     assert!(
         cmds.iter()
             .any(|c| matches!(c, Cmd::Persist(PersistCmd::StationProfile)))
@@ -466,7 +450,6 @@ fn ai_set_station_profile_applies_mode_and_avoids_artists() {
             .any(|c| matches!(c, Cmd::Persist(PersistCmd::Config(_))))
     );
 
-    // The avoided artist flows into the station state every refill reads.
     let st = app.build_station_state("id0");
     let want = crate::signals::normalize_artist("Nickelback");
     assert!(
@@ -491,12 +474,10 @@ fn station_patch_folds_feedback_into_avoid_list_and_clears_inflight() {
         boost_artists: vec![],
     });
 
-    // The in-flight guard always clears so the next streak can fire again.
     assert!(
         !app.streaming.feedback_in_flight,
         "in-flight guard cleared on patch"
     );
-    // The down-voted artist is now avoided in every refill, and the change is persisted.
     let want = crate::signals::normalize_artist("Nickelback");
     assert!(
         app.station
@@ -522,19 +503,16 @@ fn feedback_summary_fires_once_per_skip_streak_when_gated_open() {
         Some("balanced"),
         &[],
     ));
-    // A trailing skip streak at the trigger threshold (FEEDBACK_STREAK = 3).
     for _ in 0..3 {
         app.record_session_event("some artist", Outcome::QuickSkip, 0.05);
     }
 
-    // First call past the gate: dispatches a summary and arms the in-flight guard.
     let cmd = app.maybe_summarize_feedback();
     assert!(
         matches!(cmd, Some(Cmd::SummarizeFeedback { .. })),
         "streak + active station → summary"
     );
     assert!(app.streaming.feedback_in_flight);
-    // A second call while one is in flight is a no-op (single-flight).
     assert!(
         app.maybe_summarize_feedback().is_none(),
         "in-flight guard suppresses duplicates"
@@ -560,7 +538,6 @@ fn streaming_ai_picks_require_the_exact_same_seed_generation() {
         cache_key: 0,
     });
 
-    // An older result for the same seed must not consume the newer in-flight rerank.
     app.update(StreamingMsg::AiPicks {
         request_id: 1,
         seed_video_id: "current-seed".to_owned(),
@@ -643,7 +620,7 @@ fn metadata_preflight_requires_the_exact_same_seed_generation() {
 #[test]
 fn why_gem_records_final_rerank_per_track_and_targets_the_queue_selection() {
     let _guard = crate::i18n::lock_for_test();
-    let mut app = app_playing(2, 0); // queue id0 (current), id1
+    let mut app = app_playing(2, 0);
     app.ai.available = true;
     app.autoplay_streaming = true;
     app.ai.thinking = true;
@@ -700,7 +677,6 @@ fn why_gem_records_final_rerank_per_track_and_targets_the_queue_selection() {
     let second = app.why_gem_for("s2").expect("final second pick recorded");
     assert_eq!(second.slot, "core");
 
-    // With Queue open, `w` targets its selected row rather than the current track.
     app.open_queue_popup();
     app.queue_popup.cursor = app
         .queue

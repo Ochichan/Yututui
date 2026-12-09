@@ -1,5 +1,3 @@
-//! Disk-backed probe cache for `yt-dlp --version` and `--js-runtimes` support.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -12,8 +10,6 @@ fn try_lock_state() -> Option<UpdateLock> {
     UpdateLock::try_acquire(&dir)
 }
 
-/// Upper bound on probe-cache entries (override + managed + system is 3; a few
-/// spares for paths that moved).
 const PROBE_CACHE_MAX: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,8 +22,6 @@ pub struct ProbeEntry {
     pub supports_js_runtimes: Option<bool>,
 }
 
-/// Probe `<path> --version` and `--help` (for `--js-runtimes`) in parallel on cache miss,
-/// reusing the `(path, mtime, len)` cache in `ytdlp.json` with a single atomic write.
 pub(crate) async fn cached_probe_full(path: &Path) -> Option<(String, Option<bool>)> {
     let path_str = path.to_string_lossy().into_owned();
     let stamp = file_stamp(path);
@@ -96,8 +90,6 @@ fn store_probe_entry(
     save_state(&state);
 }
 
-/// Synchronously read a cached `(version, supports_js_runtimes)` probe entry from `ytdlp.json`
-/// without spawning any subprocesses. Returns `None` on cache miss or binary metadata mismatch.
 pub(crate) fn lookup_cached_probe(path: &Path) -> Option<(String, Option<bool>)> {
     let (mtime, len) = file_stamp(path)?;
     let path_str = path.to_string_lossy();
@@ -109,14 +101,11 @@ pub(crate) fn lookup_cached_probe(path: &Path) -> Option<(String, Option<bool>)>
         .map(|hit| (hit.version.clone(), hit.supports_js_runtimes))
 }
 
-/// Probe `<path> --version`, reusing the `(path, mtime, len)` cache in `ytdlp.json`.
 pub(crate) async fn cached_probe(path: &Path) -> Option<String> {
     cached_probe_full(path).await.map(|(version, _)| version)
 }
 
-/// Probe `<path> --help` for `--js-runtimes`, reusing the `(path, mtime, len)` probe cache so
-/// warm startups spawn zero yt-dlp subprocesses. Failed/timed-out probes are treated as
-/// unsupported for this run without persisting a negative cache entry.
+/// Failed/timed-out probes return `false` without persisting a negative cache entry.
 pub(crate) async fn cached_js_runtimes_support(path: &Path) -> bool {
     let path_str = path.to_string_lossy().into_owned();
     let stamp = file_stamp(path);

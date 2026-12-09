@@ -1,8 +1,4 @@
-//! Status-line segment assembly: builds the transport status line as `(target, text)`
-//! parts, one helper per control cluster (queue position, rating, shuffle/repeat or the
-//! live-radio transport, EQ, streaming mode, download tag). Split from `control_box.rs`
-//! so each control's beginner/compact labelling reads on its own; the push order is the
-//! render order and must not change — every later segment's hit rect depends on it.
+//! Status-line segment assembly; push order defines render order and downstream hit rects.
 
 use std::fmt::Write as _;
 use std::ops::Deref;
@@ -30,8 +26,6 @@ use crate::ui::text::{
     StackStr, paragraph_line_offset, paragraph_truncated_width, write_paragraph_text,
 };
 
-/// Status-line text segment that keeps short dynamic labels (`1/12`, `s:🔀`, `EQ:Flat`, etc.)
-/// inline on the stack with zero heap allocation per frame.
 pub(in crate::ui) enum PartText {
     Borrowed(&'static str),
     Inline(StackStr<32>),
@@ -80,7 +74,6 @@ impl std::fmt::Debug for PartText {
     }
 }
 
-/// Direct centered render of the non-animated, non-marquee title row (zero `format!` / `Paragraph`).
 pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -147,8 +140,7 @@ pub(super) fn render_plain_title_row(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// Bit-identical zero-allocation replacement for `ratatui::widgets::Gauge` on the seekbar row.
-/// Avoids ratatui's unconditional `format!("{}%", ...)` default-label allocation on every draw.
+/// Allocation-free replacement for `ratatui::widgets::Gauge` (avoids per-frame default-label formatting).
 pub(super) fn render_seekbar_gauge(
     buf: &mut Buffer,
     area: Rect,
@@ -248,7 +240,6 @@ pub(super) fn status_line_parts_with_labels_reusing(
     parts
 }
 
-/// Per-track provenance for the current queue item.
 fn push_why_gem(
     parts: &mut StatusLineParts,
     app: &App,
@@ -839,8 +830,6 @@ fn push_ab_loop_tag(parts: &mut StatusLineParts, app: &App, gap: &'static str, m
     parts.push((None, PartText::Owned(format!("{gap}{label}"))));
 }
 
-/// Seekbar timestamp label, enriched during an active mouse scrub with a signed seek delta
-/// (`+0:15` / `-0:22`) and the destination chapter name whenever they fit inside `width`.
 pub(super) fn seekbar_label(app: &App, preview: Option<f64>, width: u16) -> String {
     let Some(target) = preview else {
         return crate::util::format::seekbar_label(app.playback.time_pos(), app.playback.duration);
@@ -876,8 +865,6 @@ pub(super) fn seekbar_label(app: &App, preview: Option<f64>, width: u16) -> Stri
     label
 }
 
-/// Subtle warning-tinted SponsorBlock non-music spans drawn onto blank seekbar cells so
-/// skipped segments are visible at a glance without obscuring the timestamp or chapter ticks.
 pub(super) fn render_sponsorblock_ticks(
     frame: &mut ratatui::Frame,
     app: &App,
@@ -929,7 +916,6 @@ pub(super) fn render_sponsorblock_ticks(
     }
 }
 
-/// Accent-colored A–B loop markers drawn on the seekbar without obscuring the centered label.
 pub(super) fn render_ab_loop_markers(
     frame: &mut ratatui::Frame,
     app: &App,
@@ -1004,9 +990,6 @@ pub(super) fn render_ab_loop_markers(
     }
 }
 
-/// Chapter-boundary ticks drawn on top of the seekbar gauge so long-form tracks read
-/// at a glance. Informational only: drawn directly on the buffer, never part of the
-/// clickable gauge. Lives here so the pinned control_box.rs stays under its size cap.
 pub(super) fn render_chapter_ticks(
     frame: &mut ratatui::Frame,
     app: &App,
@@ -1025,7 +1008,6 @@ pub(super) fn render_chapter_ticks(
         .add_modifier(ratatui::style::Modifier::BOLD);
     for chapter in app.loaded_chapters() {
         let chapter_ratio = (chapter.start_secs / duration).clamp(0.0, 1.0);
-        // The first/last boundaries sit under the gauge ends — no tick needed there.
         if chapter_ratio <= 0.0 || chapter_ratio >= 1.0 {
             continue;
         }
@@ -1095,8 +1077,6 @@ pub(super) fn fitted_status_line_parts_reusing(
     }
 }
 
-/// The WhyGem chip is supplementary. On the final responsive tier it yields its own label and
-/// preceding gap before established transport controls are allowed to run off-screen.
 fn without_optional_why_gem(mut parts: StatusLineParts) -> StatusLineParts {
     if let Some(index) = parts
         .iter()

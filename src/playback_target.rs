@@ -1,5 +1,3 @@
-//! Transport-neutral validation for playback targets before they cross into a player backend.
-
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Component, Path, PathBuf};
@@ -19,11 +17,7 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_REDIRECTS: usize = 5;
 
-/// A playable destination whose credentials remain owned by an in-process provider.
-///
-/// The player transport deliberately sees only portable identifiers. It cannot construct an
-/// upstream URL or read credentials; a configured [`PlaybackRouteProvider`] must exchange this
-/// reference for one sealed loopback route after the load has passed player admission.
+/// Opaque provider reference; exchanged for a sealed loopback route only after player admission.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub enum CredentialedPlaybackRef {
     OpenSubsonic {
@@ -41,7 +35,6 @@ impl std::fmt::Debug for CredentialedPlaybackRef {
     }
 }
 
-/// A direct local/public target or a credential-owning provider reference.
 #[derive(Clone, Eq, PartialEq)]
 pub enum PlaybackDestination {
     Direct(String),
@@ -73,12 +66,8 @@ impl PlaybackDestination {
         }
     }
 
-    /// The filesystem path mpv would open directly, if this is one.
-    ///
-    /// Typed [`Self::LocalFile`] targets always pass through without URL parsing so relative
-    /// filenames containing colons (e.g. `Album: Live.mp3`) are never mistaken for URL schemes.
-    /// `Credentialed` targets and parseable direct URLs return `None`. A Windows `C:` path is a
-    /// drive, not a `Url` scheme.
+    /// Typed `LocalFile` bypasses URL parsing so relative names with colons are not treated as
+    /// schemes; Windows drive paths (`C:`) are treated as paths rather than URL schemes.
     pub fn local_file_path(&self) -> Option<&str> {
         match self {
             Self::LocalFile(path) => path.to_str().map(str::trim).filter(|s| !s.is_empty()),
@@ -98,11 +87,8 @@ impl PlaybackDestination {
     }
 }
 
-/// Normalize a typed local filesystem path before sending it to mpv `loadfile`.
-///
-/// Relative paths whose first component is a bare filename/directory (such as `Album: Live.mp3`
-/// or `-track.mp3`) are prefixed with `./` so mpv never misinterprets a colon as a protocol
-/// handler or a leading dash as an option.
+/// Prefixes bare relative paths with `./` so mpv does not treat colons as protocol schemes
+/// or leading dashes as options.
 pub fn normalize_local_path_for_mpv(path: &Path) -> Result<String, PlayableUrlError> {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() {
@@ -142,7 +128,6 @@ impl std::fmt::Debug for PlaybackDestination {
     }
 }
 
-/// Stable, URL-free reason returned by a route provider.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlaybackRouteError {
     reason: &'static str,
@@ -166,12 +151,10 @@ impl std::fmt::Display for PlaybackRouteError {
 
 impl std::error::Error for PlaybackRouteError {}
 
-/// Immediate, idempotent revocation boundary for one local playback episode.
 pub trait PlaybackRouteRevocation: Send + Sync {
     fn revoke(&self);
 }
 
-/// RAII ownership of one provider route. Dropping any pending or active load closes the route.
 pub struct PlaybackRouteLease {
     revocation: Arc<dyn PlaybackRouteRevocation>,
 }
@@ -221,7 +204,6 @@ impl std::fmt::Debug for PlaybackRouteRevocationHandle {
     }
 }
 
-/// A provider-minted route accepted only through this opaque constructor.
 pub struct RoutedPlayback {
     port: u16,
     token: String,
@@ -262,7 +244,6 @@ impl std::fmt::Debug for RoutedPlayback {
     }
 }
 
-/// URL accepted only after a route provider supplied validated loopback coordinates.
 pub(crate) struct SealedLoopbackUrl(String);
 
 impl SealedLoopbackUrl {
@@ -317,11 +298,7 @@ impl std::fmt::Debug for PlaybackRouteProviderHandle {
     }
 }
 
-/// Stable player-facing provider whose credential-owning backend can be replaced by its owner.
-///
-/// The player keeps this forwarding handle across server setup, removal, and transport restarts.
-/// A route request snapshots exactly one provider; replacing the slot cannot splice credentials
-/// or URLs between two profiles. The retired runtime separately revokes every route it minted.
+/// Swappable forwarding slot; each request snapshots one provider so swaps never splice profiles.
 #[derive(Clone)]
 pub(crate) struct PlaybackRouteProviderSlot {
     provider: Arc<RwLock<PlaybackRouteProviderHandle>>,
@@ -387,8 +364,6 @@ impl PlaybackRouteProvider for DisabledPlaybackRouteProvider {
 
 pub type DirectStreamFuture = Pin<Box<dyn Future<Output = Option<String>> + Send + 'static>>;
 
-/// Neutral transport hook that resolves a public watch URL to a direct CDN stream URL before
-/// handing it to mpv, avoiding mpv's slow `ytdl_hook` subprocess on the common path.
 pub trait DirectStreamResolver: Send + Sync {
     fn can_resolve_watch_url(&self, watch_url: &str) -> bool;
     fn peek_cached_watch_url(&self, watch_url: &str) -> Option<String>;
@@ -517,8 +492,7 @@ impl std::fmt::Display for PlayableUrlError {
 impl std::error::Error for PlayableUrlError {}
 
 impl PlayableUrlError {
-    /// Media-agnostic reason for logs/events at the player handoff boundary. Detailed variants
-    /// may contain a host or parser text and must never expose a signed source URL.
+    /// Media-agnostic failure code; detailed error variants may contain host or URL text.
     pub(crate) const fn handoff_reason(&self) -> &'static str {
         match self {
             Self::Empty => "empty",
@@ -579,10 +553,7 @@ pub fn validate_playable_url(_source: SearchSource, raw: &str) -> Result<String,
     Ok(url.to_string())
 }
 
-/// Validate an arbitrary playable URL immediately before handing it to an external network
-/// client. Generated YouTube/googlevideo URLs stay on the cheaper string policy; arbitrary
-/// provider, radio, and pre-resolved CDN URLs must resolve only to public destinations and may
-/// not redirect into private/local networks.
+/// Non-YouTube HTTP(S) URLs must resolve to public IPs and must not redirect to private networks.
 pub async fn validate_playable_url_destination(
     source: SearchSource,
     raw: &str,
@@ -596,11 +567,6 @@ pub async fn validate_playable_url_destination(
     follow_redirects(url).await.map(|url| url.to_string())
 }
 
-/// Synchronous fast path for [`validate_playback_target_for_handoff`].
-///
-/// Returns `Some(...)` whenever the target needs no network DNS or redirect probing (local
-/// filesystem paths, app-generated YouTube/googlevideo URLs, and immediately-rejected schemes).
-/// Returns `None` only for untrusted HTTP(S) URLs that require async destination validation.
 pub fn try_validate_playback_target_sync(raw: &str) -> Option<Result<String, PlayableUrlError>> {
     let trimmed = raw.trim();
     let Ok(url) = Url::parse(trimmed) else {
@@ -624,8 +590,6 @@ pub fn try_validate_playback_target_sync(raw: &str) -> Option<Result<String, Pla
     }
 }
 
-/// Player boundary guard. Local filesystem paths are allowed through; remote HTTP(S) targets get
-/// destination validation unless they are app-generated YouTube/googlevideo URLs.
 pub async fn validate_playback_target_for_handoff(raw: &str) -> Result<String, PlayableUrlError> {
     if let Some(result) = try_validate_playback_target_sync(raw) {
         return result;
@@ -688,8 +652,7 @@ async fn range_probe(
         .header(RANGE, "bytes=0-0")
         .send()
         .await
-        // reqwest's Display text can contain the full request URL, including signed query
-        // parameters. Keep handoff failures useful but media-agnostic at this actor boundary.
+        // Do not surface `reqwest::Error::Display`, which can leak signed URL query parameters.
         .map_err(|_| PlayableUrlError::ProbeFailed("HTTP request failed".to_owned()))
 }
 

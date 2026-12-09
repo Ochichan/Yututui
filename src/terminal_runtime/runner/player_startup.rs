@@ -48,9 +48,7 @@ impl PlayerStartup {
         }
     }
 
-    /// Close the result slot first, then abort and reap the producer. A startup which has already
-    /// created mpv cannot leave its `(handle, guard)` buffered in an unpolled oneshot during the
-    /// slower actor and persistence shutdown which follows owner-loop exit.
+    /// Close slot before aborting so an already-created mpv is not stranded in an unpolled oneshot.
     pub(super) async fn cancel_and_join(&mut self) {
         if let Some(mut ready_rx) = self.ready_rx.take() {
             ready_rx.close();
@@ -86,8 +84,6 @@ where
     let task = tokio::spawn(async move {
         let result = future.await;
         if ready_tx.send(result).is_err() {
-            // Closing/replacing the result slot is the cancellation boundary for obsolete work.
-            // Dropping the rejected value also retires its handle/guard in the safe order.
             tracing::debug!("player startup completed after its readiness slot was closed");
         }
     });

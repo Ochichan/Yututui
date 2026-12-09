@@ -49,7 +49,6 @@ pub(super) fn finish_draw_cycle(app: &mut App) {
     app.dirty = app.clear_before_draw_pending();
 }
 
-/// Keep IME freshness fail-closed until a successful draw and finish step reach the terminal.
 pub(super) fn draw_full_app_frame(
     terminal: &mut tui::AppTerminal,
     app: &mut App,

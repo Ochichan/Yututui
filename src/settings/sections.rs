@@ -1,6 +1,4 @@
-//! Section headers for each settings tab, as `(title, field_count)` in field order. The counts
-//! must partition [`super::SettingsTab::fields`]; `SettingsState::sections` adjusts them for
-//! fields hidden by mode.
+//! Tab section `(title, field_count)` partitions matching `SettingsTab::fields` order.
 
 use super::AtlasField;
 use crate::eq;
@@ -8,8 +6,7 @@ use crate::t;
 use crate::theme::ThemeRole;
 
 pub(super) fn general_sections() -> Vec<(&'static str, usize)> {
-    // Boundaries follow the existing field order, so row indices (and every test or coach
-    // step that looks a General field up by position) are unchanged.
+    // Preserve field order; tests and onboarding steps index General fields by position.
     vec![
         (t!("Basics", "기본", "基本"), 2),
         (t!("Search sources", "검색 소스", "検索ソース"), 10),
@@ -42,8 +39,7 @@ pub(super) fn playback_sections() -> Vec<(&'static str, usize)> {
 }
 
 pub(super) fn graphics_sections() -> Vec<(&'static str, usize)> {
-    // Animation sections and the fields within each are ordered by average resource
-    // usage under typical use, lightest first (the user-facing sorting contract).
+    // Ordered by average render cost, lightest first.
     vec![
         (t!("Theme", "테마", "テーマ"), 3),
         (t!("Colors", "색상", "カラー"), ThemeRole::ALL.len()),
@@ -86,8 +82,6 @@ pub(super) fn accounts_sections() -> Vec<(&'static str, usize)> {
 }
 
 pub(super) fn ai_sections() -> Vec<(&'static str, usize)> {
-    // Separate the chat/assistant config from the autoplay + curation trio so the
-    // "Autoplay / Curating mode / Curating style" group reads as one intuitive unit.
     vec![
         (t!("Assistant", "어시스턴트", "アシスタント"), 6),
         (

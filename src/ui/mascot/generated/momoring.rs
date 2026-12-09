@@ -1,12 +1,4 @@
-// Momoring (Devrelay pet `magical-nekomimi`, "working" strip) as a DJ Gem mascot, converted
-// by YutuAssetForge (braille_detail glyph profile; no retro fallback — retro.rs already
-// halftones braille by dot count) from
-// pixelforge runs/20260904-devrelay-pets-v1/processed/magical-nekomimi/working/*.png.
-// Regenerate: `PYTHONPATH=. .venv/bin/python outputs/momoring/build.py` in assetgen, then
-// copy outputs/momoring/momoring.rs here and run `cargo fmt`. Each size ships an idle (frame 0 only) and a
-// working (all frames) asset sharing one frame table; `LADDER` lists sizes largest first
-// so the caller can pick the biggest that fits. Frames must stay single-width glyphs at
-// exactly the declared size — see the tests in ui/mascot/mod.rs.
+// Generated braille mascot; frames must remain single-width glyphs at declared sizes.
 use crate::ui::mascot::asset::{MascotAsset, MascotFrame, MascotStyle};
 
 /// (idle, working) per canvas size, largest first.

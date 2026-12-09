@@ -1,10 +1,3 @@
-//! Translate raw crossterm terminal events into application [`Msg`]s.
-//!
-//! Key *release* events (which Windows and the enhanced keyboard protocol deliver in
-//! addition to presses) are filtered out here. Key *repeat* events — held keys on
-//! enhanced terminals — are dropped too, except for navigation keys and the currently
-//! configured Player lyric-delay chords.
-
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -17,12 +10,9 @@ use crate::{
     keymap::{Action, Chord, KeyContext, KeyMap},
 };
 
-/// Two same-button presses within this window at the same cell count as a double-click.
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 
-/// Modifiers that turn a left click into a multi-select toggle: Ctrl on Windows/Linux,
-/// Cmd on macOS. Terminals disagree on whether Cmd arrives as SUPER or META, and
-/// accepting Ctrl everywhere costs nothing, so all three count on every platform.
+/// Terminals report macOS Cmd as SUPER or META; accept Ctrl, SUPER, and META everywhere.
 const MULTI_SELECT_MODIFIERS: KeyModifiers = KeyModifiers::CONTROL
     .union(KeyModifiers::SUPER)
     .union(KeyModifiers::META);
@@ -30,12 +20,9 @@ const MULTI_SELECT_MODIFIERS: KeyModifiers = KeyModifiers::CONTROL
 #[derive(Debug)]
 pub struct Translator {
     held_modifiers: KeyModifiers,
-    /// The most recent left-button press (time + cell), for double-click detection.
     last_left_down: Option<(Instant, u16, u16)>,
-    /// The most recent right-button press (time + cell), for double-click detection.
     last_right_down: Option<(Instant, u16, u16)>,
-    /// Whether a left-button press has not yet been released. Some terminals report motion
-    /// during a press as `Moved` rather than `Drag`, so keep enough state to preserve dragging.
+    /// Tracks pressed state for terminals that report drag motion as `Moved`.
     left_down: bool,
 }
 
@@ -51,19 +38,12 @@ impl Default for Translator {
 }
 
 impl Translator {
-    /// `col_scale`/`row_scale` are the per-axis text-zoom factors currently applied by the
-    /// terminal backend (from [`crate::zoom::ZoomHandle::mouse_scale`]): mouse events arrive
-    /// in physical cells, but the app lays out (and hit-tests) on the zoom backend's virtual
-    /// grid, so every mouse coordinate is divided here — before double-click detection, which
-    /// must compare virtual cells too. The two axes can differ: DECDHL doubles the row while
-    /// keeping the column logical, so a single scalar would land clicks half a screen left.
+    /// Divides physical mouse cells by per-axis zoom factors before hit-testing and double-click
+    /// detection; DECDHL doubles only rows while columns remain logical.
     pub fn translate(&mut self, ev: Event, col_scale: u8, row_scale: u8) -> Option<Msg> {
         self.translate_with_repeat(ev, col_scale, row_scale, |_| false)
     }
 
-    /// Translate events while also forwarding Repeat events for the effective Player lyric
-    /// delay bindings. The caller supplies the current committed keymap so remaps take effect
-    /// immediately; reducer routing still decides whether lyrics controls are currently live.
     pub fn translate_with_keymap(
         &mut self,
         ev: Event,
@@ -98,10 +78,6 @@ impl Translator {
                     return None;
                 }
                 k.modifiers |= self.held_modifiers;
-                // Held keys stream as `Repeat` on enhanced terminals (plain terminals
-                // re-send `Press`). Navigation keys always repeat; a configured Player lyric
-                // delay chord may opt in after held modifiers have been merged. Everything
-                // else stays one-shot so text entry and commands are never auto-spammed.
                 if k.kind == KeyEventKind::Repeat
                     && !is_autorepeat_nav_key(k.code)
                     && !allow_repeat(&k)
@@ -110,13 +86,8 @@ impl Translator {
                 }
                 Some(Msg::Key(k))
             }
-            // A left-button press may hit a UI button or the player's seekbar. A second
-            // press at the same cell within the double-click window plays a song row /
-            // queue entry instead of merely selecting it. With the multi-select modifier
-            // held (Ctrl, or Cmd on macOS — some terminals encode it in the mouse report,
-            // others only as modifier key events, so honour both like Ctrl+wheel) the press
-            // is always a single toggle click: it must never chain into a double-click,
-            // so the timing state is reset instead of recorded.
+            // Merge held modifiers (not all terminals encode Ctrl/Cmd in SGR mouse reports)
+            // and clear double-click timing so toggle clicks never chain into a double-click.
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                 self.left_down = true;
                 if (m.modifiers | self.held_modifiers).intersects(MULTI_SELECT_MODIFIERS) {
@@ -130,13 +101,9 @@ impl Translator {
                     Some(self.classify_left_down(m.column / cs, m.row / rs))
                 }
             }
-            // A right-button press is interpreted by the active surface. As with left clicks,
-            // classify a second press at the same virtual cell separately so bindings can
-            // distinguish single and double clicks.
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Right) => {
                 Some(self.classify_right_down(m.column / cs, m.row / rs))
             }
-            // Dragging with the left button held extends the queue window's selection.
             Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
                 Some(Msg::MouseDrag {
                     col: m.column / cs,
@@ -156,11 +123,7 @@ impl Translator {
                 self.left_down = false;
                 Some(Msg::MouseLeftUp)
             }
-            // Wheel scroll moves the active list's viewport, or nudges volume over the
-            // player volume cluster. Preserve the pointer cell so the reducer can decide.
-            // Ctrl+wheel is the text-zoom gesture: some terminals encode the modifier in
-            // the mouse report, others (with the enhanced keyboard protocol) only in
-            // modifier key events — honour both.
+            // Honour Ctrl from both SGR mouse reports and enhanced-keyboard modifier events.
             Event::Mouse(m) if m.kind == MouseEventKind::ScrollUp => Some(Msg::MouseScroll {
                 up: true,
                 col: m.column / cs,
@@ -174,24 +137,16 @@ impl Translator {
                 ctrl: (m.modifiers | self.held_modifiers).contains(KeyModifiers::CONTROL),
             }),
             Event::Resize(width, height) => {
-                // Mouse columns stay logical under DECDHL, but the ratatui backend still reports
-                // a uniformly coarsened grid. The larger axis divisor is the backend's cell
-                // scale in every supported zoom mode.
+                // Under DECDHL mouse columns stay logical, but the layout grid scales by max axis.
                 let layout_scale = cs.max(rs);
                 Some(Msg::TerminalResize {
                     width: width / layout_scale,
                     height: height / layout_scale,
                 })
             }
-            // Terminal focus in/out (DECSET ?1004, enabled in `tui::init`). Lets the reducer
-            // park animations while the window is hidden/behind another. A spurious startup
-            // `FocusGained` (some multiplexers emit one) is harmless — `focused` is already true.
             Event::FocusGained => Some(Msg::Focus(true)),
             Event::FocusLost => {
-                // Losing focus can swallow the key/button *release* that would clear these
-                // latches, leaving a held modifier or an in-progress drag "stuck" — the next
-                // keypress would then be misread as a command chord. Reset on blur (the
-                // universal desktop convention of dropping held-key/drag state on focus loss).
+                // Focus loss can drop pending release events; clear held latches to prevent stuck chords.
                 self.held_modifiers = KeyModifiers::NONE;
                 self.left_down = false;
                 self.last_left_down = None;
@@ -202,17 +157,14 @@ impl Translator {
         }
     }
 
-    /// Classify a left-button press as a single or double click, updating the timing state.
     fn classify_left_down(&mut self, col: u16, row: u16) -> Msg {
         self.classify_left_down_at(Instant::now(), col, row)
     }
 
-    /// Timing core, split out so tests can supply a deterministic clock.
     fn classify_left_down_at(&mut self, now: Instant, col: u16, row: u16) -> Msg {
         let is_double = self.last_left_down.is_some_and(|(t, c, r)| {
             c == col && r == row && now.duration_since(t) <= DOUBLE_CLICK_WINDOW
         });
-        // Reset after a double so a third quick press starts a fresh single click.
         self.last_left_down = if is_double {
             None
         } else {
@@ -229,17 +181,14 @@ impl Translator {
         }
     }
 
-    /// Classify a right-button press as a single or double click, updating the timing state.
     fn classify_right_down(&mut self, col: u16, row: u16) -> Msg {
         self.classify_right_down_at(Instant::now(), col, row)
     }
 
-    /// Timing core, split out so tests can supply a deterministic clock.
     fn classify_right_down_at(&mut self, now: Instant, col: u16, row: u16) -> Msg {
         let is_double = self.last_right_down.is_some_and(|(t, c, r)| {
             c == col && r == row && now.duration_since(t) <= DOUBLE_CLICK_WINDOW
         });
-        // Reset after a double so a third quick press starts a fresh single click.
         self.last_right_down = if is_double {
             None
         } else {
@@ -260,9 +209,6 @@ impl Translator {
     }
 }
 
-/// Keys whose held-repeat we forward: arrows, Page, Home, End. Everywhere they resolve to
-/// repeatable semantics (list nav, seek, volume, settings value change), so auto-repeating
-/// them is always safe — unlike typed characters or one-shot commands.
 pub(crate) fn is_autorepeat_nav_key(code: KeyCode) -> bool {
     matches!(
         code,
@@ -285,8 +231,7 @@ fn modifier_key(code: KeyCode) -> Option<KeyModifiers> {
         ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift => KeyModifiers::SHIFT,
         ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl => KeyModifiers::CONTROL,
         ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt => KeyModifiers::ALT,
-        // Cmd on macOS (enhanced-keyboard terminals report it only as key events, never in
-        // the SGR mouse report) — tracked so Cmd+click can resolve as a multi-select toggle.
+        // macOS terminals report Cmd via enhanced key events, not SGR mouse reports.
         ModifierKeyCode::LeftSuper | ModifierKeyCode::RightSuper => KeyModifiers::SUPER,
         ModifierKeyCode::LeftMeta | ModifierKeyCode::RightMeta => KeyModifiers::META,
         _ => return None,
@@ -381,12 +326,10 @@ mod tests {
                 multi: false
             }
         ));
-        // Within the window, same cell -> double click.
         assert!(matches!(
             t.classify_left_down_at(t0 + Duration::from_millis(200), 10, 5),
             Msg::MouseDoubleClick { col: 10, row: 5 }
         ));
-        // A third quick press is a fresh single click (state reset after the double).
         assert!(matches!(
             t.classify_left_down_at(t0 + Duration::from_millis(300), 10, 5),
             Msg::MouseClick { .. }
@@ -481,7 +424,6 @@ mod tests {
     #[test]
     fn ctrl_wheel_is_flagged_for_text_zoom() {
         let mut t = Translator::default();
-        // Modifier encoded in the SGR mouse report itself.
         let ev = Event::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: 4,
@@ -493,7 +435,6 @@ mod tests {
             Some(Msg::MouseScroll { ctrl: true, .. })
         ));
 
-        // Modifier known only from a held-Ctrl key event (enhanced keyboard protocol).
         assert!(
             t.translate(
                 key(
@@ -520,8 +461,6 @@ mod tests {
 
     #[test]
     fn held_cmd_key_flags_the_next_click_as_a_toggle() {
-        // Cmd known only from a held-Super key event (enhanced keyboard protocol) —
-        // macOS terminals never encode Cmd in the SGR mouse report.
         let mut t = Translator::default();
         assert!(
             t.translate(
@@ -549,7 +488,6 @@ mod tests {
                 multi: true
             })
         ));
-        // Releasing Cmd restores plain clicks.
         assert!(
             t.translate(
                 key(
@@ -583,7 +521,6 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             })
         };
-        // These adjacent physical cells collapse onto the same virtual cell at 2x zoom.
         assert!(matches!(
             t.translate(down(9, 5), 2, 2),
             Some(Msg::MouseRightClick { col: 4, row: 2 })

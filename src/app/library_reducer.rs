@@ -1,5 +1,3 @@
-//! Library data/delete reducer methods.
-
 use super::*;
 
 impl App {
@@ -39,9 +37,6 @@ impl App {
         crate::library::FavoriteLookup::new(&self.library, Some(ids))
     }
 
-    /// Number of rows currently shown in the active library tab — after the in-library
-    /// filter, so selection/navigation bounds track what's actually on screen. At the
-    /// Playlists root the rows are playlists, not songs.
     pub(in crate::app) fn library_len(&self) -> usize {
         if self.playlists_root() {
             return self.filtered_playlists().len();
@@ -49,11 +44,6 @@ impl App {
         self.library_rows_len()
     }
 
-    /// Row count for the active tab *without* materializing the `Vec<&Song>` that
-    /// [`Self::library_rows`] allocates — rows are 1:1 with the cached slots (each slot
-    /// resolves to exactly one row; see [`Self::rows_from_slots`]). Called on every library
-    /// nav key and wheel-scroll, so this must stay O(1) on a cache hit rather than rebuilding
-    /// and throwing away a full row vector just to read its length.
     pub(crate) fn library_rows_len(&self) -> usize {
         let tab = self.effective_library_tab();
         if matches!(tab, LibraryTab::Playlists) {
@@ -83,21 +73,12 @@ impl App {
             return cache.slots.len();
         }
         let key = self.library_rows_key(tab);
-        // Cache miss: build + store the slots exactly as `library_rows` would (so a following
-        // `library_rows` call in the same frame hits the cache), and return the slot count.
         let slots = self.build_library_slots(tab);
         let n = slots.len();
         *self.library_rows_cache.borrow_mut() = Some(LibraryRowsCache::new(key, slots));
         n
     }
 
-    /// Resolve one visible window of already-filtered library rows for rendering.
-    ///
-    /// Non-playlist tabs slice the cached `RowSlot` vector. An opened playlist scans its
-    /// source at most once through the requested window instead of restarting a filtered
-    /// `.nth(index)` search for every visible row. `Option` preserves the old behavior for a
-    /// hypothetically stale cached slot: that logical row remains blank rather than shifting
-    /// every following row and its mouse target upward.
     pub(crate) fn library_render_window(&self, start: usize, visible: usize) -> Vec<Option<&Song>> {
         if visible == 0 {
             return Vec::new();
@@ -137,8 +118,6 @@ impl App {
                 .collect();
         }
 
-        // Populate or refresh the slot cache on a miss. `library_rows_len` does not allocate
-        // the resolved row vector and leaves the cache ready for the window lookup below.
         self.library_rows_len();
         let cache = self.library_rows_cache.borrow();
         let Some(cache) = cache.as_ref() else {
@@ -178,8 +157,6 @@ impl App {
 
     pub fn library_rows(&self) -> Vec<&Song> {
         let tab = self.effective_library_tab();
-        // Row operations need borrowed songs rather than render indices, so playlist
-        // drill-down keeps this exact projection while len/window rendering use the index cache.
         if matches!(tab, LibraryTab::Playlists) {
             let rows = self.open_playlist_rows();
             return self.apply_library_filter(rows);
@@ -196,10 +173,7 @@ impl App {
         rows
     }
 
-    /// Stable (pre-truncation) text for the library row at `index`. `song` MUST be the
-    /// song that row currently resolves to — the pair is not cross-checked, and a
-    /// mismatched caller would silently render (and cache) the wrong row's text. The
-    /// only caller derives both from the same `library_render_window` window.
+    /// Caller must pass the `Song` resolved for `index`; the pair is not cross-checked.
     pub(crate) fn library_row_text_at(&self, index: usize, song: &Song) -> Arc<str> {
         let playlist = matches!(self.effective_library_tab(), LibraryTab::Playlists);
         let cached = if playlist {
@@ -216,8 +190,6 @@ impl App {
         if let Some(text) = cached {
             return text;
         }
-        // The duration has its own right-aligned column (see `ui::track_row`), so the cached
-        // text is only the title/artist body the cursor row marquees.
         let title = self.display_title(song);
         let artist = self.display_artist(song);
         let text: Arc<str> = Arc::from(crate::ui::track_row::body_text(&title, &artist));
@@ -274,10 +246,6 @@ impl App {
         });
     }
 
-    /// Narrow `rows` to the active in-library filter — a case-insensitive substring match on
-    /// the title or artist. Returns `rows` unchanged when no filter is set. The single choke
-    /// point so the displayed list, selection bounds, and every row operation (play /
-    /// favorite / download / delete) all see the same filtered set.
     fn apply_library_filter<'a>(&self, rows: Vec<&'a Song>) -> Vec<&'a Song> {
         let needle = self.library_ui.filter_query.trim().to_lowercase();
         if needle.is_empty() {
@@ -288,8 +256,7 @@ impl App {
             .collect()
     }
 
-    /// Shared by the Library filter and the Search results-filter popup so both narrow
-    /// with identical semantics (`needle` is expected pre-trimmed and lowercased).
+    /// Expects `needle` pre-trimmed and lowercased.
     pub(in crate::app) fn song_matches_filter(&self, s: &Song, needle: &str) -> bool {
         s.title.to_lowercase().contains(needle)
             || s.artist.to_lowercase().contains(needle)
@@ -297,8 +264,6 @@ impl App {
             || self.display_artist(s).to_lowercase().contains(needle)
     }
 
-    /// Song rows of the opened playlist; the Playlists root level lists the playlists
-    /// themselves (see `filtered_playlists`).
     fn open_playlist_rows(&self) -> Vec<&Song> {
         self.library_ui
             .open_playlist
@@ -338,8 +303,6 @@ impl App {
         }
     }
 
-    /// Resolve cached slots back to rows. `.get` + debug_assert so a hypothetically
-    /// missed invalidation degrades to a dropped row in release, never a render panic.
     fn rows_from_slots(&self, slots: &[RowSlot]) -> Vec<&Song> {
         slots
             .iter()
@@ -359,8 +322,6 @@ impl App {
         song
     }
 
-    /// The uncached row computation: per-tab source selection (+ the All-tab dedup),
-    /// then the in-library filter, producing stable (collection, index) slots.
     fn build_library_slots(&self, tab: LibraryTab) -> Vec<RowSlot> {
         let mut slots: Vec<RowSlot> = match tab {
             LibraryTab::All => {
@@ -390,11 +351,7 @@ impl App {
                     .chain(down)
                     .filter(|(_, song)| !song.is_radio_station())
                 {
-                    // Collapse a track that lives in several collections to one row. The exact id
-                    // catches a favorite that's also in history; the normalized title additionally
-                    // catches a downloaded file (saved as `<title>.m4a`, so its title matches the
-                    // catalog title) that duplicates a remote favorite/history entry. First in the
-                    // chain wins, so the richer catalog entry is preferred over the local file.
+                    // Dedup by id and normalized title; chain order prefers catalog entries over local files.
                     let title_key = song.title.trim().to_lowercase();
                     let fresh_id = seen_ids.insert(song.video_id.as_str());
                     let fresh_title = seen_titles.insert(title_key);
@@ -445,7 +402,6 @@ impl App {
             LibraryTab::Downloads => (0..self.library_ui.downloaded.len())
                 .map(|i| RowSlot::Down(i as u32))
                 .collect(),
-            // Handled (uncached) in `library_rows` before we get here.
             LibraryTab::Playlists => Vec::new(),
         };
         let needle = self.library_ui.filter_query.trim().to_lowercase();
@@ -517,16 +473,12 @@ impl App {
         self.library_rows().into_iter().cloned().collect()
     }
 
-    /// The track under the library cursor, if any. Clones only the one addressed row,
-    /// not the whole tab.
     pub(in crate::app) fn selected_library_song(&self) -> Option<Song> {
         self.library_rows()
             .get(self.library_ui.selected)
             .map(|song| (*song).clone())
     }
 
-    /// Row indices of the effective library selection: the Ctrl/Cmd-picked rows when any
-    /// exist, else the inclusive drag/selection range between the anchor and the cursor.
     pub(in crate::app) fn library_selection_indices(&self) -> Vec<usize> {
         effective_selection_indices(
             &self.library_ui.picked,
@@ -536,8 +488,6 @@ impl App {
         )
     }
 
-    /// Tracks in the current library selection (picked rows or the drag range), in
-    /// visible row order.
     pub(in crate::app) fn selected_library_songs(&self) -> Vec<Song> {
         let rows = self.library_rows();
         self.library_selection_indices()
@@ -546,7 +496,6 @@ impl App {
             .collect()
     }
 
-    /// Queue the current library tab (starting at the cursor) and start playing.
     pub(in crate::app) fn play_from_library(&mut self) -> Vec<Cmd> {
         let songs = self.library_songs();
         if songs.is_empty() {
@@ -564,40 +513,24 @@ impl App {
         )
     }
 
-    /// Delete the library list's current selection — the Ctrl/Cmd-picked rows, or the
-    /// inclusive range between the drag anchor and the cursor — using the active tab's
-    /// delete semantics.
     pub(in crate::app) fn library_delete_selection(&mut self) -> Vec<Cmd> {
         let rows = self.library_selection_indices();
         self.library_delete_indices(&rows)
     }
 
-    /// Delete library rows `lo..=hi` (positions in the current tab); see
-    /// [`Self::library_delete_indices`].
     pub(in crate::app) fn library_delete_rows(&mut self, lo: usize, hi: usize) -> Vec<Cmd> {
         let rows: Vec<usize> = (lo..=hi).collect();
         self.library_delete_indices(&rows)
     }
 
-    /// Delete the library rows at `indices` (ascending positions in the current tab) with
-    /// per-tab meaning: Favorites un-favorites, History forgets, Radio Favorites un-favorites
-    /// radio stations, Radio forgets recently played stations, Downloads asks before deleting
-    /// the files on disk, and All is an aggregate view so it's read-only. Clamps the
-    /// selection afterward.
     fn library_delete_indices(&mut self, indices: &[usize]) -> Vec<Cmd> {
-        // The Playlists root lists playlists, not songs — the song-target resolution below
-        // would bail on its empty song list, so route to the delete-confirm modal first.
-        // Deleting is deliberately single-row (the first index): dropping several whole
-        // playlists in one keypress is too destructive for a range gesture.
         if self.playlists_root() {
             if let Some(&first) = indices.first() {
                 self.request_playlist_delete(first);
             }
             return Vec::new();
         }
-        // Resolve the displayed (possibly filtered) rows to concrete songs first, then delete
-        // by identity. Under an active filter the row positions no longer map to the raw
-        // collection indices, so an index-based removal would hit the wrong tracks.
+        // Resolve filtered row positions to Songs first because indices do not map to raw store positions.
         let songs = self.library_songs();
         let targets: Vec<Song> = indices
             .iter()
@@ -608,8 +541,6 @@ impl App {
         }
         let targets = &targets[..];
         match self.library_ui.tab {
-            // Aggregate view — a row may live in several tabs, so deleting from here is
-            // ambiguous. Manage tracks from their own tab instead.
             LibraryTab::All => Vec::new(),
             LibraryTab::Favorites => {
                 let commands = self.neutralize_song_ratings(targets);
@@ -662,7 +593,6 @@ impl App {
                 }
             }
             LibraryTab::Downloads => {
-                // Deleting real files is irreversible — gather the paths and ask first.
                 let paths: Vec<PathBuf> = targets
                     .iter()
                     .filter_map(|song| song.local_path.clone())
@@ -673,8 +603,6 @@ impl App {
                 }
                 Vec::new()
             }
-            // Drill-down rows of an opened playlist: remove the selected tracks from it
-            // (the playlist itself stays; root-level deletion is handled above).
             LibraryTab::Playlists => {
                 let Some(key) = self.library_ui.open_playlist.clone() else {
                     return Vec::new();
@@ -694,8 +622,7 @@ impl App {
         }
     }
 
-    /// Submit a confirmed deletion as an owned runtime effect. The reducer must never unlink a
-    /// file before the process read-only/recovery gate has admitted the mutation.
+    /// Route file deletion through runtime admission rather than unlinking inside the reducer.
     pub(in crate::app) fn confirm_delete_files_apply(&mut self) -> Vec<Cmd> {
         let Some(paths) = self.library_ui.confirm_delete.take() else {
             return Vec::new();
@@ -717,7 +644,6 @@ impl App {
                 .as_ref()
                 .is_none_or(|p| !deleted.contains(p))
         });
-        // Forget the deleted files in the persisted manifest too, so they don't linger.
         self.download_store.remove_paths(&deleted);
         self.clamp_library_selection();
         self.dirty = true;
@@ -739,9 +665,6 @@ impl App {
         commands
     }
 
-    /// Clamp the library cursor and the drag anchor into the current tab's row count, and
-    /// drop any Ctrl/Cmd-picked rows — the list just mutated, so their indices no longer
-    /// name the rows the user picked.
     pub(in crate::app) fn clamp_library_selection(&mut self) {
         let last = self.library_len().saturating_sub(1);
         self.library_ui.selected = self.library_ui.selected.min(last);
@@ -750,8 +673,6 @@ impl App {
     }
 }
 
-/// A visible library row, addressed as (source collection, index) — small, `Copy`, and
-/// resolvable back to `&Song` in O(1). Cached across frames in `App::library_rows_cache`.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) enum RowSlot {
     Fav(u32),
@@ -761,8 +682,7 @@ pub(in crate::app) enum RowSlot {
     Down(u32),
 }
 
-/// Everything the row computation reads. Revs cover in-place mutation through the store
-/// methods; the lengths are belt-and-suspenders for direct collection pushes (tests).
+// Lengths guard direct fixture pushes that bypass store rev counters.
 #[derive(PartialEq, Eq)]
 pub(in crate::app) struct RowsKey {
     library_rev: u64,
@@ -829,8 +749,6 @@ pub(in crate::app) struct PlaylistRowsCache {
     row_text: RefCell<HashMap<usize, Arc<str>>>,
 }
 
-/// (library_rev, downloaded_rev, favorites len, history len, downloaded len) — the All-tab
-/// count reads nothing else.
 pub(in crate::app) type AllCountKey = (u64, u64, usize, usize, usize);
 
 #[cfg(test)]

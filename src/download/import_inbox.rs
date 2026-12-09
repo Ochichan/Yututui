@@ -1,27 +1,11 @@
-//! Private import inbox under the download root:
-//! `<root>/.yututui-inbox/<session>/{incoming,complete,failed}`.
-//!
-//! The download root is user-writable and may be shared with other tools, so nothing here
-//! trusts a path it did not just verify: every directory component is re-checked as a real
-//! (non-link, non-reparse) directory that still resolves under the root, and files are opened
-//! without following symlinks. The checks are repeated at each boundary (prepare, validate,
-//! reclaim) rather than cached, because the tree can change between calls.
-//!
-//! Admission is bounded before a new import starts so a stalled or hostile inbox cannot grow
-//! without limit: retained artifacts are capped by count and bytes, and the inventory walk
-//! itself is capped by entries and depth so a deep or wide tree fails closed instead of hanging.
-
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
 const INBOX_DIR_NAME: &str = ".yututui-inbox";
-/// Raw downloads retained after commit for explicit recovery. Past either cap, new imports are
-/// refused until the user reviews the retained work.
 const RETAINED_FILE_CAP: usize = 512;
 const RETAINED_SOURCE_BYTES_CAP: u64 = 8 * 1024 * 1024 * 1024;
-/// Bounds on the inventory walk itself, so admission stays cheap even for a tampered tree.
 const RETAINED_SCAN_ENTRY_CAP: usize = 2_048;
 const RETAINED_SCAN_DEPTH_CAP: usize = 3;
 
@@ -174,10 +158,7 @@ pub(super) fn prepare_import_inbox_dirs(root: &Path, session_id: &str) -> Result
     Ok(dirs)
 }
 
-/// Keep an empty `.ignore` marker in the private root as an ownership canary: it is created
-/// mode 0600 by this user and re-validated (empty, regular, owner-only on Unix) on every
-/// prepare, so a private root created or tampered with by someone else fails inbox
-/// preparation instead of being reused.
+/// Empty mode-0600 `.ignore` ownership canary re-validated on every prepare.
 fn ensure_private_ignore_file(private_base: &Path) -> Result<()> {
     let pinned =
         crate::util::safe_fs::PinnedDir::open_private_existing(private_base, Path::new(""))

@@ -1,5 +1,3 @@
-//! Responsive Settings color-picker modal.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};

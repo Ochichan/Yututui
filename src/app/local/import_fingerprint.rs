@@ -1,5 +1,3 @@
-//! Metadata-only invalidation for persisted Local Deck import projections.
-
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
@@ -64,8 +62,7 @@ struct CachedImportDirectory {
     next_read_dir_error: Option<std::io::ErrorKind>,
 }
 
-/// One LocalMode-owned cache. Directory membership is retained only while it is reliable and
-/// bounded; overflow/error states deliberately rescan on every lookup rather than missing writes.
+/// Overflow or error states force a rescan on lookup rather than risking missed writes.
 #[derive(Default)]
 pub(in crate::app) struct LocalImportFilesFingerprintCache {
     transfers: CachedImportDirectory,
@@ -303,9 +300,8 @@ fn fingerprint_import_directory(
         }
     };
     #[cfg(not(windows))]
-    // Portable directory metadata does not expose a trustworthy membership generation.
-    // In particular, callers can rewrite a same-sized artifact and restore its mtime, and
-    // filesystem-specific change fields are not available on every non-Windows target.
+    // Portable directory metadata lacks a reliable membership generation; callers can rewrite
+    // same-sized artifacts with restored mtimes, and change fields vary across platforms.
     let membership_changed = metadata_changed;
 
     let mut fingerprint = if force_scan
@@ -330,8 +326,7 @@ fn fingerprint_import_directory(
             probe,
         )
     };
-    // Directory timestamps, including Windows ChangeTime, can repeat within one clock tick.
-    // Keep them as rescan hints, but never authorize row-cache reuse for an existing directory.
+    // Directory timestamps (including Windows ChangeTime) can collide within one clock tick.
     fingerprint.reliable = false;
     fingerprint
 }

@@ -8,10 +8,6 @@ use super::super::{
 };
 use super::{DeviceSummary, SyncServiceError};
 
-/// Sanitized setup/device-connection phase used by interactive clients.
-///
-/// This projection deliberately excludes endpoints, paths, pairing codes, credentials, and key
-/// material. It is safe to retain in a TUI model or expose through an additive status snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncLifecycleState {
@@ -152,15 +148,11 @@ pub fn read_overview(
     in_progress: bool,
     now_unix: i64,
 ) -> Result<SyncOverview, SyncServiceError> {
-    // Read the durable lifecycle first. Incomplete local artifacts intentionally fail
-    // `read_status`, but the interactive surface still needs a bounded, actionable projection
-    // from which the user can recover. A revoked device likewise keeps the health written while
-    // it was active; loading that non-Off health as "not configured" would reject the otherwise
-    // valid revoked lifecycle.
+    // Read durable lifecycle before health so incomplete artifacts stay recoverable and
+    // a revoked device's prior non-Off health is not misclassified as unconfigured.
     let lifecycle = read_lifecycle(paths)?;
     let status = match lifecycle {
-        // Cleanup is an authoritative local-storage problem, not a live network operation. Do
-        // not let an obsolete in-progress flag hide its one human-readable recovery action.
+        // NeedsCleanup is authoritative; do not let a stale in-progress flag hide it.
         SyncLifecycleState::NeedsCleanup => needs_cleanup_status(),
         SyncLifecycleState::Revoked => SyncStatusReport::default(),
         _ => {
@@ -199,10 +191,6 @@ fn needs_cleanup_status() -> SyncStatusReport {
     }
 }
 
-/// Build the privacy-safe status projection embedded in owner status snapshots.
-///
-/// Errors become one of the same five public states; endpoint, path, credential, and upstream
-/// error details never enter the local IPC protocol.
 pub fn read_current_status(in_progress: bool) -> SyncStatusReport {
     match SyncPaths::current() {
         Ok(paths) => read_current_status_at(&paths, in_progress),
@@ -210,11 +198,6 @@ pub fn read_current_status(in_progress: bool) -> SyncStatusReport {
     }
 }
 
-/// Build the owner status projection from an explicitly bound data root.
-///
-/// Daemon owners use this entry point so a status read observes the same store set as their
-/// personal-state coordinator instead of whichever process-global data directory is visible at
-/// the instant the snapshot is built.
 pub fn read_current_status_at(paths: &SyncPaths, in_progress: bool) -> SyncStatusReport {
     let mut report = match read_status(paths) {
         Ok(report) => report,
@@ -248,10 +231,7 @@ fn report_from_health(
     device_id: Option<String>,
     health: SyncHealth,
 ) -> SyncStatusReport {
-    // `Syncing` is a live-owner fact, not a durable terminal state. Seeing it on disk means the
-    // process which began the attempt may have disappeared before recording success or failure.
-    // Only the owner's in-memory `in_progress` flag may overlay it below; being a read-only
-    // secondary is not evidence that the writer is still running.
+    // Disk Syncing may come from a crashed writer; only the live owner's in_progress flag reports Syncing.
     let (state, failure) = if health.state == SyncHealthState::Syncing {
         (
             SyncHealthState::NeedsAttention,
@@ -308,11 +288,6 @@ pub fn load_local_snapshot() -> Result<LocalSyncSnapshot, SyncServiceError> {
     })
 }
 
-/// Read only the currently installed personal-state ledger without repairing transaction
-/// artifacts or reconciling runtime projections.
-///
-/// Observational CLI commands can run beside the primary writer. An in-flight transaction is
-/// therefore reported as temporarily unavailable instead of being completed or discarded here.
 pub fn load_personal_state_read_only(
     paths: &PersonalStatePaths,
 ) -> Result<Option<PersonalStateV2>, SyncServiceError> {
@@ -502,7 +477,6 @@ mod tests {
         let initial = store.load(true).unwrap();
         store.save(&initial, initial.syncing(42)).unwrap();
 
-        // Reload from disk to model a fresh process after the writer disappeared.
         let reloaded = SyncHealthStore::new(paths.health())
             .unwrap()
             .load(true)

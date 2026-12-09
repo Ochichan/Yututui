@@ -753,8 +753,6 @@ async fn tested_setup_commits_all_stores_and_remove_is_local_only() {
         reqwest::StatusCode::NOT_FOUND
     );
 
-    // The next owner load rolls the committed candidate forward, but never revives the old
-    // handle or route.
     let recovered_store = load_store_set(&paths).unwrap().unwrap();
     assert!(
         recovered_store

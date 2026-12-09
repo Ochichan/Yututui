@@ -1,5 +1,3 @@
-//! Spawn-time capability, override, and private-root handling for long-form packet caching.
-
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -99,13 +97,11 @@ impl CacheSpawnSupport {
     }
 }
 
-/// Detect whether user-controlled raw argv owns a managed cache setting.
 pub fn detect_cache_override(
     config_args: &[String],
     environment_args: Option<&str>,
 ) -> Option<CacheOverride> {
-    // Environment argv is appended last, so identify it as the controlling source when both
-    // layers mention lifecycle options.
+    // Environment args are appended after config args, so check environment first.
     let environment = split_shell_like(environment_args.unwrap_or_default());
     inspect_args(
         environment.iter().map(String::as_str),
@@ -121,10 +117,6 @@ pub fn detect_cache_override(
     })
 }
 
-/// Probe option names without parsing mpv's version and prepare an owner-private cache root.
-///
-/// `probe` must use the selected mpv executable identity as part of its cache key. Unknown flags
-/// are never forwarded to the real player process.
 pub fn prepare_cache_support(
     audio: &MpvAudioRuntimeConfig,
     writable_cache_root: Option<&Path>,
@@ -165,13 +157,7 @@ pub fn prepare_cache_support(
     }
 }
 
-/// Provision the owner-private cache namespace without accepting a symlink/reparse component.
-///
-/// `ensure_private_dir` protects its final leaf. The packet-cache path additionally treats every
-/// existing ancestor as part of the lifecycle boundary because mpv later opens the directory by
-/// pathname. Checking before and after each creation prevents an already-unsafe tree from being
-/// accepted and detects a replacement race before the path is handed to mpv. Once `root` exists,
-/// its private permissions make its child namespace owner-only.
+/// Rejects symlink/reparse ancestors before and after creation since mpv opens the path by name.
 fn prepare_private_cache_dir(root: &Path, cache_dir: &Path) -> io::Result<()> {
     validate_real_directory_components(root)?;
     crate::util::safe_fs::ensure_private_dir(root)?;
@@ -194,8 +180,7 @@ fn validate_real_directory_components(path: &Path) -> io::Result<()> {
         match component {
             Component::Prefix(prefix) => {
                 current.push(prefix.as_os_str());
-                // On Windows a canonical verbatim prefix (`\\?\C:`) reports itself as rooted,
-                // but it is not an openable path until the following RootDir is appended.
+                // Windows verbatim prefix (`\\?\C:`) is not openable until RootDir is appended.
                 continue;
             }
             Component::RootDir | Component::Normal(_) => {
@@ -208,7 +193,6 @@ fn validate_real_directory_components(path: &Path) -> io::Result<()> {
                 ));
             }
         }
-        // Relative paths were rejected above; this guard only covers platform component quirks.
         if !current.has_root() {
             continue;
         }
@@ -227,7 +211,6 @@ fn validate_real_directory_components(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Read-only capability/root inspection for doctor. No directory or probe file is created.
 pub fn inspect_cache_support(
     config_args: &[String],
     writable_cache_root: Option<&Path>,
@@ -400,7 +383,6 @@ fn is_false(value: Option<&str>) -> bool {
     matches!(value, Some("no" | "false" | "0"))
 }
 
-/// Quote-aware argv splitting for the environment escape hatch. No expansion is performed.
 fn split_shell_like(value: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();

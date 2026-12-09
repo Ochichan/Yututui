@@ -1,8 +1,3 @@
-//! Primary-owner orchestration for manual encrypted personal-state sync.
-//!
-//! Network workers only produce [`PreparedManualSync`] values. Installing one still goes through
-//! the personal-state transaction coordinator and rechecks the exact local revision first.
-
 mod devices;
 mod manual;
 mod pairing;
@@ -53,12 +48,6 @@ pub enum SyncAttemptKind {
     Automatic,
 }
 
-/// Prepare one primary-owner sync attempt while retaining redacted attempt/failure state.
-///
-/// The TUI and daemon both use this entry point so a network failure is observable through the
-/// same health and audit stores regardless of which owner is running. Those stores are
-/// operational hints: a failure to update them must never replace the authoritative network
-/// result.
 pub fn prepare_owner_sync(
     state: &PersonalStateV2,
     revoke_target: Option<&DeviceId>,
@@ -101,11 +90,7 @@ fn track_owner_preparation<T>(
     result
 }
 
-/// Open a profile which was capability-tested before it became durable.
-///
-/// This constructor performs no network I/O. Setup and a fresh pairing join use
-/// [`setup::checked_webdav_transport`] instead; normal sync, revocation, and resumed/host pairing
-/// must use this path so a no-op operation cannot rewrite the capability marker.
+/// Opens a tested profile without network I/O so normal sync/revoke never rewrites the probe marker.
 pub(super) fn open_saved_webdav_transport(
     profile: &WebDavProfile,
     credential: &VaultCredential,
@@ -118,7 +103,6 @@ pub(super) fn open_saved_webdav_transport(
     .map_err(map_webdav_error)
 }
 
-/// A redacted orchestration error safe for CLI output, retained outcomes, and audit state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncServiceError {
     NotConfigured,

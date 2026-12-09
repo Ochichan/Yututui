@@ -1,5 +1,3 @@
-//! Queue-admission projections for per-track recommendation provenance.
-
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -9,9 +7,6 @@ pub(in crate::app) struct RecommendationQueuedCommit {
 }
 
 impl App {
-    /// Load a caller-prepared queue mutation as one admission transaction. Play-now and idle
-    /// enqueue use this after inspecting their typed capacity outcome; screen selection,
-    /// provenance, and caller-owned romanization remain deferred with the queue and player load.
     pub(in crate::app) fn load_prepared_queue_mutation(
         &mut self,
         mutation: QueueMutationPlan,
@@ -35,8 +30,6 @@ impl App {
         )
     }
 
-    /// Admission-atomic idle enqueue for autoplay and DJ Gem. A rejected player intent changes
-    /// neither queue/provenance nor the success toast and streaming circuit-breaker projection.
     pub(in crate::app) fn load_prepared_recommendation_queue_mutation(
         &mut self,
         mutation: QueueMutationPlan,

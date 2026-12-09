@@ -143,7 +143,6 @@ impl OutstandingDownloads {
         DownloadRegistration::Registered(admission_id)
     }
 
-    /// Register before queue admission so even an immediately completed actor command is owned.
     #[cfg(test)]
     pub(super) fn register(&self, owner: DownloadOwner) -> Option<DownloadAdmissionId> {
         let mut state = self.lock();

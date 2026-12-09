@@ -278,8 +278,7 @@ fn windows_job_parent_helper() {
     if std::env::var_os("YTT_JOB_TEST_STARTED").is_none() {
         return;
     }
-    // Give the owner enough time to assign this process before it creates descendants. Windows
-    // then automatically places the grandchild in the same job.
+    // Wait for the parent to assign this process to the Job Object before spawning the grandchild.
     std::thread::sleep(Duration::from_millis(250));
     let mut grandchild = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", GRANDCHILD_TEST, "--test-threads=1"])
@@ -637,9 +636,6 @@ async fn same_video_imports_complete_independently_for_two_sessions() {
             _ => None,
         })
         .collect();
-    // The terminal outbox deliberately drains a simultaneous pending batch by admission id, so
-    // delivery order is not a process-completion contract. Independence means that each stable
-    // import owner receives exactly one completion with its own identity.
     contexts.sort_unstable();
     assert_eq!(
         contexts,
@@ -915,9 +911,6 @@ async fn run_download_reports_stderr_line_on_ytdlp_failure() {
     let bin_dir = root.join("bin");
     let download_dir = root.join("music");
     fs::create_dir_all(&bin_dir).unwrap();
-    // A long warning precedes the decisive ERROR line, as a stale yt-dlp does; the
-    // reported detail must keep the LAST line even when earlier lines exceed the
-    // 200-char excerpt cap on their own.
     let long_warning = format!("WARNING: {}", "w".repeat(250));
     let fake = write_executable(
         &bin_dir,
@@ -1148,8 +1141,6 @@ fn write_test_wav(path: &Path) {
 
 #[cfg(unix)]
 async fn wait_for_pid_file(path: &Path) -> libc::pid_t {
-    // Process-spawn tests run alongside CPU-heavy unit tests in CI. Keep the poll responsive but
-    // allow scheduling contention without observing the shell's truncate-before-write window.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(pid) = fs::read_to_string(path)

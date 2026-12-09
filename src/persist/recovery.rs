@@ -11,11 +11,7 @@ use super::{
 const COHERENT_LOAD_LOCK_TOTAL_BUDGET: Duration = Duration::from_secs(15);
 const COHERENT_LOAD_LOCK_ATTEMPT_BUDGET: Duration = Duration::from_secs(5);
 
-/// Coherent ownership for one config load, acquired before the base file is inspected.
-///
-/// Config recovery can back up an invalid base, import a legacy file, migrate raw JSON, and write
-/// the resulting snapshot. Keeping this guard alive across that entire sequence prevents a base
-/// value read before a concurrent writer's commit from being installed after that newer commit.
+/// Holds the config intent lock across read, backup/migration, and install to prevent stale overwrites.
 pub(crate) struct ConfigRecoveryGuard {
     state: ConfigRecoveryGuardState,
 }
@@ -40,8 +36,6 @@ enum ConfigRecoveryReceipt {
     },
 }
 
-/// Raw config plus the exact journal candidate that produced it, while coherent ownership is
-/// still held. Installation consumes the transaction so settlement cannot be performed twice.
 pub(crate) struct ConfigRecoveryTransaction {
     state: ConfigRecoveryTransactionState,
 }
@@ -243,13 +237,7 @@ pub fn ensure_startup_recovery_coherent() -> Result<(), StartupRecoveryError> {
     }
 }
 
-/// Refuse every persistence mutation after coherent recovery ownership was lost.
-///
-/// Some callers (daemon and maintenance CLI paths) do not have the TUI startup preflight, and a
-/// runtime store reload can fail after actors are already running. Keeping this guard process-wide
-/// ensures those paths can continue read-only without ever overwriting the writer whose lock timed
-/// out. The typed startup error remains available through [`ensure_startup_recovery_coherent`];
-/// write APIs surface the same failure through their existing `io::Result` contracts.
+/// Process-wide write gate: refuses mutations after losing writer lease or coherent recovery ownership.
 pub(crate) fn ensure_persistence_writes_allowed() -> std::io::Result<()> {
     super::writer_lease_allows_mutation()?;
     ensure_startup_recovery_coherent().map_err(|error| {
@@ -265,9 +253,7 @@ pub(crate) fn write_store_json<T: Serialize>(path: &Path, value: &T) -> std::io:
     crate::util::safe_fs::write_private_atomic_json(path, value)
 }
 
-/// Serialize a direct config save with the same intent lock used by journaled actor writes and
-/// config recovery. Actor-owned snapshots call [`write_store_json`] only after their outer
-/// journal transaction has already acquired this lock.
+/// Direct config save serialized by the same intent lock as journaled actor writes.
 pub(crate) fn write_config_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     ensure_persistence_writes_allowed()?;
     let _lock = super::acquire_intent_lock(path)?;
@@ -281,15 +267,12 @@ pub(crate) fn remove_store_file(path: &Path) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    // A committed delete journal record is a durability claim. Sync the parent after unlink (and
-    // after an already-absent retry) before the caller is allowed to advance that commit frontier.
+    // Sync parent after unlink (including already-absent retries) before advancing the delete frontier.
     crate::util::safe_fs::remove_private_file_durable(path)?;
     Ok(existed)
 }
 
-/// Inspect one store's recovery frontier without invoking its ordinary base loader or migration
-/// finalizer. Startup calls this for *every* store before any loader is allowed to back up,
-/// repair, migrate, or save bytes.
+/// Inspects one store's journal frontier without invoking base loaders or migrations.
 pub(crate) fn preflight_journal_recovery<T>(
     kind: StoreKind,
     path: &Path,
@@ -300,8 +283,7 @@ where
 {
     ensure_startup_recovery_coherent()?;
     if super::persistence_access().is_read_only() {
-        // Deliberate secondary/reader processes never replay or repair recovery artifacts. Their
-        // later loaders use the strict byte-for-byte read-only path as well.
+        // Read-only processes never replay or repair recovery artifacts.
         return Ok(());
     }
     let _lock = acquire_coherent_load_lock(kind, path).map_err(|error| {
@@ -336,9 +318,7 @@ pub(crate) fn latch_startup_recovery_error_for_test(store: StoreKind) {
     });
 }
 
-/// Load the base store and its recovery journal while holding the same advisory lock used by
-/// writers. A committed/no-candidate frontier is therefore paired with the post-commit store,
-/// never with a base value read before the writer acquired the lock.
+/// Holds the writer intent lock while loading base + journal so a committed frontier pairs with post-commit bytes.
 pub(crate) fn load_with_journal_recovery<T, F>(
     kind: StoreKind,
     path: &Path,
@@ -352,8 +332,6 @@ where
     load_with_journal_recovery_then(kind, path, max_bytes, load_current, |_| {})
 }
 
-/// Config migration uses the finalizer to persist a recovered default before releasing the
-/// journal lock. Other stores should use [`load_with_journal_recovery`].
 pub(crate) fn load_with_journal_recovery_then<T, F, G>(
     kind: StoreKind,
     path: &Path,
@@ -391,9 +369,7 @@ where
             %reason,
             "loading store through the strict read-only persistence path"
         );
-        // Writer-lease losers may run only as explicit secondary read-only instances. Do not call
-        // ordinary loaders: they can back up corrupt files, import legacy config, repair counts,
-        // or run a migration finalizer before the first frame explains the read-only mode.
+        // Read-only secondaries must bypass ordinary loaders that back up, migrate, or repair files.
         return load_read_only(path, max_bytes);
     }
     if let Err(error) = ensure_startup_recovery_coherent() {
@@ -417,9 +393,7 @@ where
                         error = %startup_error,
                         "loading store read-only after unverifiable persistence recovery"
                     );
-                    // The normal loader can move corrupt state aside and the finalizer can save
-                    // migrations. An authoritative intent that cannot be verified must latch the
-                    // process read-only before either closure gets a chance to mutate the base.
+                    // Latch read-only before load_current/finish can mutate the base file.
                     return load_read_only(path, max_bytes);
                 }
             };
@@ -433,11 +407,6 @@ where
                 error = %error,
                 "loading store read-only after persistence intent-lock failure"
             );
-            // Neither supplied closure is safe without ownership: normal base loaders may move
-            // corrupt files aside, while `finish` may persist migrated/default state. Use a
-            // strictly read-only decoder so failed lock setup cannot trigger an uncoordinated
-            // mutation. Lock contention itself is retried through the finite coherent-load
-            // deadline above; after that, read-only fallback is the explicit recoverable outcome.
             load_read_only(path, max_bytes)
         }
     }
@@ -523,9 +492,6 @@ where
         .unwrap_or_default()
 }
 
-/// Replay a pending snapshot while holding the same coherent advisory lock used by PR40's
-/// startup loaders. `serde_json::Value` callers retain unknown config keys and can migrate the
-/// raw object before typed recovery; the status remains false on any lock/artifact failure.
 #[cfg(test)]
 pub(crate) fn replay_journaled_snapshot_with_status<T>(
     kind: StoreKind,
@@ -559,11 +525,6 @@ where
     }
 }
 
-/// Begin a config load before inspecting its base file.
-///
-/// Reader processes and processes that already lost coherent recovery ownership retain the
-/// existing strict read-only behavior and therefore carry no lock. A fresh lock failure is
-/// latched before the caller can run a mutating backup or migration path.
 pub(crate) fn begin_config_recovery(path: &Path) -> ConfigRecoveryGuard {
     if super::persistence_access().is_read_only() || ensure_startup_recovery_coherent().is_err() {
         return ConfigRecoveryGuard {
@@ -598,15 +559,11 @@ impl ConfigRecoveryGuard {
         }
     }
 
-    /// Read the config base through the guard so production callers cannot inspect a stale base
-    /// before coherent ownership has been resolved.
     pub(crate) fn read_base(&self, max_bytes: u64) -> std::io::Result<Vec<u8>> {
         crate::util::safe_fs::read_no_symlink_limited(self.path(), max_bytes)
     }
 
-    /// Replay a pending raw config object without releasing coherent ownership. Invalid
-    /// scalar/array roots remain pending for a future compatible reader and never replace the
-    /// valid base object supplied by the caller.
+    /// Non-object pending config roots stay pending and never replace the caller's base object.
     pub(crate) fn replay(
         self,
         current: serde_json::Value,
@@ -690,9 +647,7 @@ impl ConfigRecoveryTransaction {
         }
     }
 
-    /// Atomically install the raw config and settle only the exact candidate that was replayed.
-    /// Any write or settlement error drops coherent ownership without advancing the journal, so
-    /// a later load can retry from the same durable receipt.
+    /// Installs raw config and settles only the replayed candidate; errors leave the journal unadvanced for retry.
     pub(crate) fn install_and_settle(self) -> (serde_json::Value, std::io::Result<()>) {
         self.install_and_settle_using(|path, value| {
             crate::util::safe_fs::write_private_atomic_json(path, value)
@@ -824,12 +779,9 @@ fn clear_legacy_config_recovery_locked_with(
 ) -> std::io::Result<()> {
     let journal_path = super::intent_journal_path(path)
         .ok_or_else(|| std::io::Error::other("invalid config recovery journal path"))?;
-    // The sidecar is the only replay payload for a generation-less record. Remove and sync the
-    // journal name first; on any unlink/sync failure the sidecar must remain available for retry.
+    // Remove and sync the journal before deleting its sidecar so retry stays possible on failure.
     remove_journal(&journal_path)?;
-    // Unix establishes a durable name-removal boundary with the parent-directory sync above.
-    // Windows has no documented directory-fsync API for an unlink, so retain the one bounded
-    // legacy sidecar there; the next confirmed ordered journal write will reclaim it safely.
+    // Windows lacks directory fsync on unlink; retain the legacy sidecar until the next ordered commit reclaims it.
     #[cfg(unix)]
     super::cleanup_orphan_sidecars_locked(path, None);
     Ok(())
@@ -1059,8 +1011,6 @@ mod tests {
             "read-only timeout handling must not mutate the store"
         );
 
-        // Simulate the old lock owner committing after our deadline. Non-TUI callers can miss the
-        // startup preflight, so the process-wide write gate itself must preserve this completion.
         std::fs::write(
             &path,
             serde_json::to_vec(&Tiny { value: 9 }).unwrap().as_slice(),

@@ -1,15 +1,6 @@
-//! Persisted mouse gesture bindings.
-//!
-//! Mouse bindings intentionally form a smaller command surface than keyboard bindings:
-//! destructive and modal actions stay behind the context menu, while the two right-button
-//! gestures may open that menu, activate a row, enqueue it, or do nothing. Config stores only
-//! deviations from the built-in defaults, matching [`crate::keymap`]'s forward-compatible
-//! persistence model.
-
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// TUI surface whose rows receive a mouse gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MouseContext {
     Search,
@@ -21,7 +12,6 @@ pub enum MouseContext {
 impl MouseContext {
     pub const ALL: [Self; 4] = [Self::Search, Self::Library, Self::Queue, Self::Local];
 
-    /// Stable identifier used in `config.json` keys.
     pub const fn id(self) -> &'static str {
         match self {
             Self::Search => "search",
@@ -41,7 +31,6 @@ impl MouseContext {
         }
     }
 
-    /// Human-readable group label for the future Settings editor.
     pub fn title(self) -> &'static str {
         match self {
             Self::Search => crate::t!("Search", "검색", "検索"),
@@ -52,7 +41,6 @@ impl MouseContext {
     }
 }
 
-/// Right-button gesture that can be assigned independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MouseGesture {
     RightClick,
@@ -94,7 +82,6 @@ impl MouseGesture {
     }
 }
 
-/// Safe command exposed to mouse gesture configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MouseAction {
     ContextMenu,
@@ -163,7 +150,6 @@ const RIGHT_DOUBLE_CLICK_ACTIONS: &[MouseAction] = &[
 const QUEUE_RIGHT_DOUBLE_CLICK_ACTIONS: &[MouseAction] =
     &[MouseAction::Activate, MouseAction::Disabled];
 
-/// Actions valid for a context/gesture pair, in Settings picker order.
 pub const fn allowed_actions(
     context: MouseContext,
     gesture: MouseGesture,
@@ -218,7 +204,6 @@ impl fmt::Display for MouseBindingError {
 
 impl std::error::Error for MouseBindingError {}
 
-/// Fully resolved mouse bindings. Every context/gesture pair always has an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseMap {
     bindings: BTreeMap<(MouseContext, MouseGesture), MouseAction>,
@@ -237,8 +222,6 @@ impl Default for MouseMap {
 }
 
 impl MouseMap {
-    /// Layer persisted `"<context>.<gesture>" -> "<action>"` overrides over defaults.
-    /// Unknown, malformed, disallowed, and internally conflicting entries are ignored.
     pub fn from_overrides(overrides: &BTreeMap<String, String>) -> Self {
         let mut map = Self::default();
         for (key, value) in overrides {
@@ -269,7 +252,6 @@ impl MouseMap {
         Self::from_overrides(&config.mouse_bindings)
     }
 
-    /// Resolve a gesture. All combinations are populated, so this never returns `None`.
     pub fn action(&self, context: MouseContext, gesture: MouseGesture) -> MouseAction {
         self.bindings
             .get(&(context, gesture))
@@ -277,9 +259,6 @@ impl MouseMap {
             .unwrap_or_else(|| gesture.default_action())
     }
 
-    /// Assign one gesture. Direct single-click actions disable double-click for that context;
-    /// a non-disabled double-click cannot subsequently be installed until single-click is made
-    /// non-direct again.
     pub fn set(
         &mut self,
         context: MouseContext,
@@ -316,8 +295,6 @@ impl MouseMap {
         Ok(())
     }
 
-    /// Restore one gesture to its built-in value, subject to the same safety invariant as
-    /// [`Self::set`].
     pub fn reset_binding(
         &mut self,
         context: MouseContext,
@@ -326,12 +303,10 @@ impl MouseMap {
         self.set(context, gesture, gesture.default_action())
     }
 
-    /// Restore every mouse binding to its built-in value.
     pub fn reset_all(&mut self) {
         *self = Self::default();
     }
 
-    /// Only deviations from defaults, suitable for [`crate::config::Config::mouse_bindings`].
     pub fn to_overrides(&self) -> BTreeMap<String, String> {
         let mut overrides = BTreeMap::new();
         for context in MouseContext::ALL {

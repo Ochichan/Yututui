@@ -461,9 +461,7 @@ fn successful_webdav_work(event: &SyncUiEvent) -> bool {
         SyncUiEvent::HostPolled { result, .. } => result.is_ok(),
         SyncUiEvent::HostApprovalPrepared { result, .. } => result.is_ok(),
         SyncUiEvent::JoinStarted { result, .. } => result.is_ok(),
-        // A pending join can return `Ok(None)` only after successfully reading the WebDAV
-        // request/approval objects. `Ok(Some(_))` may instead be rebuilt from a cached local
-        // checkpoint, so it is deliberately not connectivity evidence.
+        // Only Ok(None) proves WebDAV reachability; Ok(Some(_)) can come from a local cached checkpoint.
         SyncUiEvent::JoinPolled { result, .. } => matches!(result.as_ref(), Ok(None)),
         SyncUiEvent::Refreshed { .. }
         | SyncUiEvent::RecoveryExported { .. }

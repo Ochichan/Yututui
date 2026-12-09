@@ -1,8 +1,3 @@
-//! Bounded owner-lane capture for live personal-data exports.
-//!
-//! The runtime worker owns source clones so projection and IO stay off the owner loop. Validate
-//! their dynamic heap first: persisted collection counts alone do not bound nested string vectors.
-
 use std::io::{self, Write};
 
 use serde::Serialize;
@@ -62,8 +57,7 @@ pub(crate) fn checked_playlist_track_count(
     }
 }
 
-/// Validate every store cloned by a live owner. Daemon callers pass no playlists because their
-/// worker loads that immutable store directly; TUI callers include the in-memory playlist view.
+/// Daemon callers pass `None` for playlists (loaded directly by worker); TUI passes live playlists.
 pub(crate) fn validate_source_clone(
     config: &Config,
     library: &Library,

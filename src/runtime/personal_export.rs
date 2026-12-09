@@ -1,5 +1,3 @@
-//! Blocking portable-export worker for the standalone TUI runtime.
-
 use std::path::PathBuf;
 
 use super::{RuntimeEvent, RuntimeSender, emit};
@@ -22,8 +20,7 @@ pub(super) fn spawn(
                     &sources.signals,
                     &sources.station,
                 );
-                // The portable projection is fully owned; release the live clone before
-                // pretty-printing so peak memory does not include both representations.
+                // Release source clone before formatting JSON to bound peak memory.
                 drop(sources);
                 crate::data_export::export_snapshot(&directory, &snapshot)
             } else {

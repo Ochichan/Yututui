@@ -1,9 +1,3 @@
-//! OS-neutral desktop shell state and policy.
-//!
-//! Platform adapters own only native event loops/windows.  This module owns the state that must
-//! behave identically on Windows and macOS: v8 snapshot ordering, activation effects, window-role
-//! policy, frontend readiness, and delayed transient-panel dismissal.
-
 use std::time::{Duration, Instant};
 
 use crate::remote::proto::{
@@ -27,7 +21,6 @@ pub enum WindowRole {
     MiniPinned,
 }
 
-/// Native policy derived from role, never from visual skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowPolicy {
     pub role: WindowRole,
@@ -98,7 +91,6 @@ pub struct DesktopSnapshot {
     pub queue: Option<QueueModel>,
     pub settings: Option<SettingsModelV8>,
     pub capabilities: Vec<String>,
-    /// Last accepted v8 session sequence. Zero means no snapshot has arrived in this session.
     pub sequence: u64,
 }
 
@@ -167,8 +159,6 @@ pub struct FrontendReplay {
     pub snapshot: DesktopSnapshot,
 }
 
-/// One deterministic reducer decision. Native adapters execute `effects` in order and use
-/// `replay` only after the matching page generation has completed its ready handshake.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use]
 pub struct DesktopTransition {
@@ -185,8 +175,6 @@ impl DesktopTransition {
     }
 }
 
-/// Generation-based delayed dismiss. Callers supply `now`, so tests exercise it with a fake
-/// clock and production event loops do not need a timer thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FocusDismiss {
     generation: u64,
@@ -239,8 +227,7 @@ impl DesktopApp {
 
     pub fn set_connection(&mut self, connection: &ConnState) {
         let next = DesktopConnection::from(connection);
-        // A Connecting transition starts a new session generation. Never retain models whose
-        // sequence belongs to the previous owner/session.
+        // Reset session-scoped models on reconnect so prior-session sequences are dropped.
         if matches!(next, DesktopConnection::Connecting) {
             self.snapshot.player = None;
             self.snapshot.queue = None;
@@ -254,7 +241,6 @@ impl DesktopApp {
         self.snapshot.connection = next;
     }
 
-    /// Apply a typed v8 push. Stale/duplicate sequences and topic/event mismatches are discarded.
     pub fn apply_push(&mut self, sequence: u64, topic: Topic, event: PushEvent) -> bool {
         if sequence <= self.snapshot.sequence {
             return false;
@@ -293,7 +279,6 @@ impl DesktopApp {
         applied
     }
 
-    /// Restore host-owned persisted policy before any native mini window exists.
     pub fn restore_mini_pinned(&mut self, pinned: bool) {
         self.mini_pinned = pinned;
         if pinned {
@@ -309,7 +294,6 @@ impl DesktopApp {
         self.handle_event_at(event, Instant::now())
     }
 
-    /// Deterministic reducer entry point used by event loops and fake-clock parity tests.
     pub fn handle_event_at(&mut self, event: DesktopEvent, now: Instant) -> DesktopTransition {
         let mut transition = DesktopTransition::none();
         match event {
@@ -438,8 +422,6 @@ impl DesktopApp {
         self.dismiss.deadline()
     }
 
-    /// Compatibility projection for the native menu and existing panel while both migrate to
-    /// the typed DesktopSnapshot. Returns `None` until the first player snapshot arrives.
     pub fn status_projection(&self) -> Option<StatusSnapshot> {
         let player = self.snapshot.player.as_ref()?;
         let queue = self.snapshot.queue.as_ref();
@@ -500,8 +482,6 @@ impl DesktopApp {
             track_id: track.map(|track| track.video_id.clone()),
             position_epoch: player.position_epoch,
             artwork: track.and_then(|track| track.artwork.clone()),
-            // This compatibility projection is reconstructed from player/settings session topics,
-            // which do not carry the one-shot owner's optional personal-sync snapshot.
             personal_sync: None,
             sleep_remaining_secs: None,
             banned_tracks: 0,

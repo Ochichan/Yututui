@@ -10,11 +10,7 @@ use crate::util::safe_fs;
 pub(crate) const ARTIFACT_AUDIO_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const ARTIFACT_SIDECAR_MAX_BYTES: u64 = 64 * 1024;
 
-/// Durable admission token for one exact import-row selection.
-///
-/// The session instance and row revision make a reused job/row id distinguishable from its
-/// predecessor, while `claim_id` distinguishes retries of the same selected video.  Every
-/// asynchronous terminal path must present this complete token before it may mutate the row.
+/// Scopes row mutations to one session incarnation, row revision, and download retry claim.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct ImportDownloadClaim {
     pub(crate) session_id: String,
@@ -57,8 +53,6 @@ pub(crate) struct ArtifactReceipt {
     pub(crate) sidecar_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sidecar: Option<ArtifactFileIdentity>,
-    /// The exact download admission which produced this artifact. Organize operations and
-    /// receipts promoted from legacy records do not have an admission claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) claim: Option<ImportDownloadClaim>,
 }

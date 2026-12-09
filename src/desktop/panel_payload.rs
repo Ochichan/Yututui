@@ -1,5 +1,3 @@
-//! Authoritative mini-player snapshot projection and localization.
-
 use serde::Serialize;
 
 use crate::i18n::Language;
@@ -28,8 +26,6 @@ pub struct PanelPayload {
     pub(super) duration_ms: Option<u64>,
     pub(super) is_live: bool,
     pub(super) queue_rev: Option<u64>,
-    /// Stable-enough v7 fallback identity used to abandon a local seek preview
-    /// when a track changes before the next status sample arrives.
     pub(super) track_identity: String,
     pub(super) can_seek: bool,
     pub(super) queue: Vec<PanelQueueItemPayload>,
@@ -133,9 +129,7 @@ pub(super) fn payload_for_update_with_language(
         can_playback,
         can_volume: menu_model::action_enabled(&update.state, MenuAction::VolumeUp)
             || menu_model::action_enabled(&update.state, MenuAction::VolumeDown),
-        // Queue mutation is only safe when the core supplied the revision token used by the
-        // v8 checked commands.  A legacy v7 snapshot has no revision, so keep playback visible
-        // but do not offer a racy play/remove action that could target a different row.
+        // Require queue_rev so queue mutations only run against v8 revision-checked commands.
         can_manage_queue: status
             .is_some_and(|status| !status.queue.is_empty() && status.queue_rev.is_some()),
         can_toggle_streaming: menu_model::action_enabled(
@@ -143,10 +137,7 @@ pub(super) fn payload_for_update_with_language(
             MenuAction::ToggleStreaming,
         ),
         can_start_daemon: menu_model::action_enabled(&update.state, MenuAction::StartDaemon),
-        // Trust the menu model: disconnected Resume is gated by the locally verified session
-        // capability, while an idle daemon can ask its live owner to restore the cache. Adding a
-        // blanket `|| idle` here would light the button up for an idle *standalone TUI*, where
-        // resume is always rejected (StandaloneOwner).
+        // Restrict idle resume to daemon owners; standalone TUI always rejects resume.
         can_resume_daemon: menu_model::action_enabled(&update.state, MenuAction::ResumeDaemon)
             || (idle && status.is_some_and(|status| status.owner_mode == InstanceMode::Daemon)),
         can_stop_daemon: menu_model::action_enabled(&update.state, MenuAction::StopDaemon),
@@ -160,8 +151,7 @@ pub(crate) fn track_identity(state: &TrayState) -> String {
     if let Some(track_id) = status.track_id.as_deref() {
         return format!("v8\u{1f}{track_id}\u{1f}{}", status.position_epoch);
     }
-    // Prefer the queue row over the display title: live streams may update their
-    // ICY now-playing text without changing the underlying station/track.
+    // Prefer the queue row over display title because live streams mutate ICY now-playing text.
     let current = status.queue.iter().find(|item| item.current);
     let title = current
         .map(|item| item.title.as_str())

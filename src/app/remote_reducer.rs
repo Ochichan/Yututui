@@ -1,11 +1,3 @@
-//! Remote-control command application.
-//!
-//! Maps a [`RemoteCommand`] onto the **same** reducer paths a keypress uses
-//! ([`App::on_player_action`], [`App::maybe_autoplay_extend`], [`App::quit_app`]), so
-//! `ytt -r <cmd>` is mode-independent: `ytt -r next` skips a track even while the TUI is in
-//! Search text entry or Settings. Each command also produces a [`RemoteResponse`] computed
-//! from the resulting state, which the control socket writes back to the client.
-
 use super::*;
 use crate::remote::proto::{
     ArtworkRef, BanTarget, InstanceMode, QueueItemSnapshot, RemoteCommand, RemoteResponse,
@@ -47,8 +39,6 @@ impl App {
         }
     }
 
-    /// Apply one remote command and return `(response, side-effect commands)`. The commands
-    /// flow through the normal run-loop dispatch exactly as a keypress's would.
     #[cfg(test)]
     pub(in crate::app) fn apply_remote(
         &mut self,
@@ -91,8 +81,7 @@ impl App {
             RemoteCommand::Play { .. } | RemoteCommand::Enqueue { .. } => {
                 (RemoteResponse::err("daemon_required"), Vec::new())
             }
-            // Intercepted by the top-level reducer before this playback/settings dispatcher so
-            // the reply can stay open until the blocking writer finishes.
+            // Handled in the top-level reducer so the reply stays open until the blocking writer completes.
             RemoteCommand::ExportPersonalData { .. } => {
                 (RemoteResponse::err("invalid_export_dispatch"), Vec::new())
             }
@@ -155,21 +144,16 @@ impl App {
                 if self.queue.current().is_none() {
                     return (RemoteResponse::err("queue_empty"), Vec::new());
                 }
-                // Clamp a remote seek: unlike the MPRIS OS surface (which ignores out-of-range
-                // per spec), the remote API clamps, so an over-long `ms` lands at the end
-                // instead of being dropped. The shared clamp also caps at MAX_SEEK_SECONDS so
-                // an absurd value can't reach mpv when the duration is unknown (live/unprobed).
+                // Remote API clamps out-of-range seeks (unlike MPRIS, which ignores them) and caps unknown-duration seeks.
                 let secs = crate::playback_policy::clamp_seek_target(
                     ms as f64 / 1000.0,
                     self.playback.duration,
                 );
-                // Then through the same guarded path an OS scrubber drag takes, so the epoch
-                // bump and radio guard live in one place.
                 let cmds = self.apply_media(crate::media::MediaCommand::SeekTo(secs));
                 (ok_status(self), cmds)
             }
             RemoteCommand::Chapter { direction } => {
-                // The daemon's `loaded_video_id` guard, so both owners refuse the same states.
+                // Matches daemon loaded_video_id guard for parity.
                 if self.queue.current().is_none() || self.prefetch.loaded_video_id.is_none() {
                     return (RemoteResponse::err("nothing_playing"), Vec::new());
                 }
@@ -222,9 +206,7 @@ impl App {
             | RemoteCommand::QueueRemoveIfRevision { position, .. } => {
                 self.remote_queue_remove(position)
             }
-            // Order surgery on the shared Queue methods: never touches the current
-            // track or playback (no player commands, no position_epoch) — the daemon
-            // arm is line-for-line the same semantics for the parity harness.
+            // Queue reorder only (no player commands or epoch bump); mirrors daemon arm for parity.
             RemoteCommand::QueueMove { from, to, .. } => {
                 if self.queue.move_item(from, to).is_none() {
                     (RemoteResponse::err("queue_index"), Vec::new())
@@ -261,8 +243,6 @@ impl App {
         if position >= self.queue.len() {
             return (RemoteResponse::err("queue_index"), Vec::new());
         }
-        // The shared transition commits the cursor, popup state, load bookkeeping, and
-        // low-queue streaming top-up only after the player accepts the batch.
         let cmds = self.queue_popup_play(position);
         let resp = if build_status {
             RemoteResponse::status(self.status_snapshot())
@@ -297,8 +277,7 @@ impl App {
             return (RemoteResponse::err("queue_index"), Vec::new());
         }
         let mut cmds = self.remove_queue_range(position, position);
-        // Current-inclusive removals already run the refill check from their accepted Track
-        // commit. A non-current removal commits synchronously and owns its refill here.
+        // Current-inclusive removals refill on Track commit; non-current removals refill synchronously here.
         let waits_for_player = cmds
             .iter()
             .any(|cmd| matches!(cmd, Cmd::PlayerControl(PlayerControl::Intent(_))));
@@ -328,8 +307,6 @@ impl App {
         (RemoteResponse::status(self.status_snapshot()), cmds)
     }
 
-    /// Set/toggle autoplay streaming, mirroring the `ToggleStreaming` key handler (status toast +
-    /// an immediate top-up when enabling, so a low queue doesn't gap before the next track).
     fn remote_set_streaming(&mut self, state: ToggleState) -> (RemoteResponse, Vec<Cmd>) {
         if self.local_dedicated_mode {
             self.status.text = t!(
@@ -501,8 +478,6 @@ impl App {
         }
     }
 
-    /// A transport response derived from what the player actually accepted, not merely the
-    /// queue cursor (which intentionally remains on the last item after repeat-off ends).
     fn transport_resp(&self) -> RemoteResponse {
         if self.prefetch.loaded_video_id.is_some() && self.queue.current().is_some() {
             RemoteResponse::ok(self.now_playing_line())
@@ -568,8 +543,6 @@ impl App {
             shuffle: self.queue.shuffle,
             repeat: self.queue.repeat,
             elapsed_ms: cur.and(self.playback.time_pos()).map(|pos| {
-                // Interpolate to "now" like the OS media session does, so the mini
-                // player's progress bar starts from a fresh value between polls.
                 let mut pos = pos;
                 if !self.playback.paused
                     && let Some(at) = self.playback.time_pos_at()
@@ -588,8 +561,6 @@ impl App {
             queue_rev: Some(self.queue.rev()),
             track_id: cur.map(|song| crate::api::sanitize_provider_id(&song.video_id)),
             position_epoch: self.playback.position_epoch(),
-            // The armed sleep timer's remaining whole seconds, so `ytt -r status --json`
-            // and the daemon's watch feed can show the same countdown as the docked box.
             sleep_remaining_secs: self
                 .sleep
                 .timer
@@ -598,8 +569,6 @@ impl App {
             banned_artists: self.streaming.taste.banned_artist_count(),
             seed_terms: self.streaming.taste.seed_term_count(),
             ab_loop: crate::remote::proto::AbLoopModel::from_state(self.playback.ab_loop),
-            // Same current-track gate as the OS media snapshot (media_reducer): stale
-            // art from the previous track never rides a status reply.
             artwork: cur.and_then(|song| {
                 self.media_art
                     .as_ref()
@@ -616,9 +585,6 @@ impl App {
         }
     }
 
-    /// The v8 publisher's read view of this owner. Same interpolation
-    /// math as [`status_snapshot`](Self::status_snapshot) / the OS media session, so a
-    /// pushed snapshot's position is fresh at emit time.
     pub fn core_view(&self) -> crate::remote::publish::CoreView<'_> {
         let cur = self.queue.current();
         crate::remote::publish::CoreView {
@@ -663,7 +629,6 @@ impl App {
             long_form_seek_status: None,
             library: &self.library,
             signals: &self.signals,
-            // Same current-track gate as status_snapshot above.
             artwork: cur.and_then(|song| {
                 self.media_art
                     .as_ref()
@@ -885,8 +850,6 @@ mod tests {
         assert_eq!(snapshot.duration_ms, Some(180_000));
         assert!(snapshot.elapsed_ms.is_some_and(|elapsed| elapsed >= 90_000));
 
-        // A seek past the end clamps to the track duration (remote clamps, unlike MPRIS which
-        // ignores out-of-range) rather than being dropped.
         let (_pre_admission_resp, cmds) = app.apply_remote(RemoteCommand::SeekTo { ms: 999_000 });
         assert!(cmds.iter().any(|cmd| matches!(
             cmd.player_command(),
@@ -910,7 +873,6 @@ mod tests {
     #[test]
     fn status_artwork_only_matches_current_track() {
         let mut app = two_track_app();
-        // Art for a *different* track is not surfaced (mirrors the media snapshot gate).
         app.media_art = Some(crate::media::artwork::MediaArtworkReady {
             key: "id1".to_owned(),
             path: std::path::PathBuf::from("/tmp/id1.jpg"),

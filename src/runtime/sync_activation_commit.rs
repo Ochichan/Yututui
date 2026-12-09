@@ -1,5 +1,3 @@
-//! Exact persistence confirmation for setup and pairing activation.
-
 use std::time::Duration;
 
 use super::task_set::RuntimeTaskEmitter;

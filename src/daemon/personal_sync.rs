@@ -1,5 +1,3 @@
-//! Detached WebDAV preparation with primary-owner installation and bounded stale retry.
-
 use std::time::Instant;
 
 use super::DaemonEventSender;
@@ -40,11 +38,6 @@ pub(super) struct Finished {
 }
 
 impl PersonalSync {
-    /// Builds an owner host that already holds one in-flight manual request.
-    ///
-    /// `Pending` is private to this module, so the App↔daemon parity suite cannot reach the
-    /// busy state through ordinary construction. It needs that state to assert both owners
-    /// reject a second concurrent request the same way.
     #[cfg(test)]
     pub(super) fn with_pending_for_test(
         scheduler: crate::sync::AutomaticSyncScheduler,

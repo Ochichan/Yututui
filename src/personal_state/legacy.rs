@@ -194,7 +194,6 @@ pub struct LegacyStation {
     pub avoid_artist_keys: Vec<String>,
 }
 
-/// Build the one-time v2 baseline from the four existing runtime projections.
 pub fn legacy_state(
     library: &crate::library::Library,
     playlists: &crate::playlists::Playlists,
@@ -538,7 +537,7 @@ pub(crate) fn rating_from_legacy(
         ratings.insert(track.key.clone(), (track.clone(), Rating::Liked));
     }
     for signal in signals.tracks.values().filter(|signal| signal.disliked) {
-        // A contradictory legacy state resolves to Disliked.
+        // Contradictory legacy state resolves to Disliked.
         ratings.insert(
             signal.track.key.clone(),
             (signal.track.clone(), Rating::Disliked),

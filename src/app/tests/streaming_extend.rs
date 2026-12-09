@@ -44,7 +44,6 @@ fn idle_streaming_success_waits_for_player_admission() {
 #[test]
 fn advance_over_all_unplayable_queue_terminates_under_repeat_all() {
     let mut app = App::new(100);
-    // Nothing but non-video YouTube refs (channel / playlist ids) — every entry is unplayable.
     app.queue.set(
         vec![
             Song::remote("UCfLdIEPs1tYj4ieEdJnyNyw", "A", "A", ""),
@@ -53,8 +52,6 @@ fn advance_over_all_unplayable_queue_terminates_under_repeat_all() {
         ],
         0,
     );
-    // Repeat-all makes `peek_next()` always `Some` — the old recursion wrapped forever and
-    // overflowed the stack. The bounded loop must return without loading anything playable.
     app.queue.repeat = crate::queue::Repeat::All;
     let cmds = app.advance(true);
     assert_no_load(&cmds);

@@ -1,8 +1,4 @@
-//! Out-of-band playback controller for the TUI performance harness.
-//!
-//! User actions go through the existing authenticated remote protocol. A second,
-//! read-only mpv IPC connection observes `playback-restart`, `paused-for-cache`, and
-//! `time-pos` so latency and buffering are measured without injecting terminal keys.
+//! Out-of-band perf controller: drives actions via remote IPC and observes mpv IPC telemetry.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -573,7 +569,6 @@ async fn run(args: Args) -> Result<(), String> {
         }
     }
 
-    // Seek through the app's public control lane so position_epoch and all owner invariants run.
     let seek_action_count = if args.actions.is_empty() {
         args.seeks.len()
     } else {
@@ -694,9 +689,7 @@ async fn run(args: Args) -> Result<(), String> {
         )?;
         sleep(hold).await;
 
-        // mpv 0.40 does not emit playback-restart for a plain unpause. Drain every event already
-        // observed while paused, then require decoder time to move beyond the paused boundary.
-        // The small threshold rejects sub-millisecond property jitter around that boundary.
+        // mpv 0.40 emits no playback-restart on unpause; wait for time-pos to advance past jitter.
         drain_pending_mpv(&mut rx, &mut telemetry, &mut out)?;
         let paused_time_pos_s = telemetry
             .last_time_pos_s
@@ -727,9 +720,7 @@ async fn run(args: Args) -> Result<(), String> {
         )?;
     }
 
-    // mpv cache properties prove when disk caching changed. The daemon's settings projection
-    // independently proves why its managed controller made that decision. Capture it while the
-    // owner is still alive; the sampler intentionally closes the owner after the observation.
+    // Capture settings projection before the sampler terminates the owner.
     let long_form_seek_status = capture_long_form_seek_status(&instance, args.wait).await?;
     write_ndjson(
         &mut out,
@@ -741,9 +732,7 @@ async fn run(args: Args) -> Result<(), String> {
         }),
     )?;
 
-    // Operations deliberately occupy only deterministic points in the observation window.
-    // Continue draining until the full warmup+sample duration has elapsed so a late cache stall
-    // cannot disappear from the no-added-rebuffer gate merely because the last seek finished.
+    // Keep draining through the full observation window so late cache stalls are counted.
     let observation_end = drain_until(
         origin + args.observe + args.close_grace,
         origin + args.observe,
@@ -1415,8 +1404,7 @@ async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
                     }
                 }
             }
-            // The subscribed observer connection owns the run's clean-EOF boundary. This
-            // auxiliary query connection must never end coverage early during owner shutdown.
+            // Only the subscribed observer owns the clean-EOF boundary; exit silently on shutdown.
             Err(message) if cache_query_transport_closed(&message) => return,
             Err(message) => {
                 let _ = tx

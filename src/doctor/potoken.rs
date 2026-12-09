@@ -1,8 +1,4 @@
-//! PO-token provider detection for `ytt doctor`.
-//!
-//! PO-token providers are yt-dlp plugins, not executables, so a PATH lookup cannot see them.
-//! yt-dlp names the plugin directories it found in its `-v` debug header, and prints that
-//! header without a URL and without touching the network.
+//! Detects yt-dlp PO-token plugins via `yt-dlp -v` stderr header without network I/O.
 
 use std::time::Duration;
 
@@ -13,14 +9,10 @@ const PROVIDER_NAME_HINTS: &[&str] = &["bgutil", "getpot", "pot-provider", "pot_
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PluginDirs {
-    /// The probe failed, or this yt-dlp predates the header line.
     Unknown,
-    /// `--no-plugin-dirs` or `YTDLP_NO_PLUGINS`.
     Disabled,
     None,
-    /// A directory named like a known PO-token provider.
     Provider(String),
-    /// Plugins exist, but a directory name cannot tell whether one is a provider.
     Other(usize),
 }
 
@@ -51,9 +43,6 @@ pub(super) fn parse_plugin_dirs(debug_header: &str) -> PluginDirs {
     }
 }
 
-/// Ask the selected yt-dlp, built the way app-owned calls build it. Those calls ignore the
-/// user's yt-dlp config, while mpv's ytdl_hook reads it, so a `--plugin-dirs` or
-/// `--no-plugin-dirs` set there applies to playback and is not reflected here.
 pub(super) fn probe_plugin_dirs() -> PluginDirs {
     let Some(selection) = crate::tools::ytdlp_selection() else {
         return PluginDirs::Unknown;
@@ -66,8 +55,7 @@ pub(super) fn probe_plugin_dirs() -> PluginDirs {
     };
     let mut cmd = crate::tools::ytdlp_command_for(&selection.path.to_string_lossy());
     cmd.arg("-v");
-    // Without a URL yt-dlp prints the header and exits with a usage error, so the exit status
-    // carries no information here.
+    // Without a URL yt-dlp prints the header and exits non-zero; ignore exit status.
     runtime
         .block_on(crate::util::process::tokio_output_limited(
             cmd,
@@ -80,9 +68,6 @@ pub(super) fn probe_plugin_dirs() -> PluginDirs {
         })
 }
 
-/// The probe ignores the user's yt-dlp config unless `YTM_YTDLP_USER_CONFIG=1`, and mpv's
-/// ytdl_hook always reads it. Say so, because a plugin option set there changes what playback
-/// loads without changing the line above.
 pub(super) fn scope_note(lang: Language) -> Option<&'static str> {
     let reads_user_config =
         std::env::var("YTM_YTDLP_USER_CONFIG").is_ok_and(|value| value.trim() == "1");

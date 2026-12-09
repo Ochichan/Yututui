@@ -1,5 +1,3 @@
-//! Whole-attempt resource and deadline accounting for encrypted vault synchronization.
-
 use std::time::Duration;
 
 use crate::sync::{

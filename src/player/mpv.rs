@@ -1,10 +1,3 @@
-//! Spawning the mpv child process.
-//!
-//! mpv runs headless (`--no-video --no-terminal --idle=yes`) as a pure audio engine
-//! and exposes a JSON IPC endpoint we drive from [`super::ipc`]. `--no-config` keeps
-//! startup predictable and the footprint small. stdio is sent to null so mpv can never
-//! write into our terminal.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -15,12 +8,7 @@ use crate::config::MpvAudioRuntimeConfig;
 #[cfg(unix)]
 use crate::util::runtime;
 
-/// Built-in UI/OSD/subtitle/input options disabled for headless audio playback.
-///
-/// Even under `--no-config --no-video`, modern mpv loads ~8 built-in Lua UI scripts (`osc`,
-/// `stats`, `console`, `select`, `commands`, `auto_profiles`, `positioning`, `context_menu`),
-/// OSD, and subtitle auto-loading. Disabling them cuts mpv dirty RAM and startup time while
-/// keeping `ytdl_hook` active. Probed once per mpv binary so older builds (0.32–0.38) stay safe.
+// Even with --no-config --no-video, modern mpv loads built-in Lua UI scripts; disable to cut RAM/startup.
 const HEADLESS_AUDIO_FLAGS: &[&str] = &[
     "--osc=no",
     "--osd-level=0",
@@ -92,11 +80,7 @@ fn record_batch_rejected(key: &BinaryKey) {
     *rejected = Some(key.clone());
 }
 
-/// Probe `lifeline`, `--stream-record=`, `--media-controls=no`, modern packet-cache flags, and
-/// headless UI-script-disabling flags in ONE batched `guardian::probe` call (with one atomic cache
-/// write), falling back to individual probes only if the combined probe fails on an older mpv.
-/// Serialized by `WARM_PROBE_LOCK` so an eager `first_play` shares the in-flight startup probe
-/// instead of spawning duplicate `guardian -> mpv` processes.
+/// Batches startup capability probes into one spawn under `WARM_PROBE_LOCK`; falls back individually on old mpv.
 pub fn warm_startup_probes(check_stream_record: bool) -> bool {
     let _probe_guard = WARM_PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let program = crate::tools::mpv_program();
@@ -137,7 +121,6 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
     }
 
     if !batch_was_rejected(&key) {
-        // Fast path: modern mpv (>= 0.39) accepts every flag together in a single spawn.
         let mut args =
             Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + MODERN_CACHE_FLAGS.len() + 4);
         args.push("--no-config".to_owned());
@@ -180,14 +163,10 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
                 }
                 return check_stream_record;
             }
-            // Definitive option rejection by an older mpv build: skip repeating the combined
-            // batch on later lazy spawns for this same executable stamp.
             record_batch_rejected(&key);
         }
     }
 
-    // Fallback for older mpv builds: probe individually so unsupported optional flags fail closed
-    // without breaking playback.
     let _ = lifeline_supported();
     let sr_ok = check_stream_record && stream_record_supported();
     let _ = media_controls_flag_supported();
@@ -260,8 +239,7 @@ pub fn flag_supported(flag: &str) -> bool {
         cache_flag_in_memory(&key, flag, supported);
         return supported;
     }
-    // A wedged mpv must not block startup. A timeout is "unsupported" for this call only;
-    // `decided_success` is `None`, so it is not written to the probe cache.
+    // Timeout yields false for this call only; decided_success is None so it is not cached.
     let probe = super::guardian::probe(
         &program,
         vec![
@@ -288,11 +266,7 @@ pub fn flag_supported(flag: &str) -> bool {
     supported
 }
 
-/// Whether this platform can enforce the guardian-to-mpv hard-death lease.
-///
-/// POSIX uses mpv's `--input-ipc-client=fd://N` (introduced in 0.33). Windows instead uses
-/// parent-only outer and guardian-only inner kill-on-close Job Objects, so no mpv option gate is
-/// needed there.
+/// POSIX requires mpv >= 0.33 (`--input-ipc-client=fd://`); Windows uses nested Job Objects.
 pub fn lifeline_supported() -> bool {
     #[cfg(any(unix, windows))]
     {
@@ -311,8 +285,7 @@ pub fn lifeline_supported() -> bool {
             cache_lifeline_in_memory(&key, supported);
             return supported;
         }
-        // On POSIX the guardian injects its own valid fd:// client immediately before --version.
-        // An old mpv rejects that option, while a supported build proves the exact lease path.
+        // On POSIX the guardian injects fd:// before --version so unsupported mpv fails the probe.
         let supported = match super::guardian::probe(
             &program,
             vec!["--version".to_owned()],
@@ -339,7 +312,6 @@ pub fn lifeline_supported() -> bool {
     }
 }
 
-/// Fail closed before playback when the required process-lifetime primitive is unavailable.
 pub fn ensure_lifeline_supported() -> Result<()> {
     let program = crate::tools::mpv_program();
     if !crate::deps::on_path(&program) {
@@ -362,9 +334,6 @@ pub fn ensure_lifeline_supported() -> Result<()> {
     Ok(())
 }
 
-/// First `mpv --version` line, executed under the same native-lease guardian as every other mpv
-/// probe. An old POSIX mpv without `fd://` client support intentionally yields no version rather
-/// than creating a lease-free process.
 pub fn version_line(program: &str) -> Option<String> {
     if !crate::deps::on_path(program) {
         return None;
@@ -383,26 +352,15 @@ pub fn version_line(program: &str) -> Option<String> {
     stdout.lines().next().map(str::to_owned)
 }
 
-/// Whether mpv accepts `--media-controls` (added in mpv 0.39).
-///
-/// mpv ≥ 0.39 registers its **own** OS media session by default — Windows SMTC
-/// and macOS Now Playing — even in headless/audio-only mode, which would sit in
-/// the flyout next to the session `crate::media` publishes as a duplicate entry
-/// with raw stream metadata. Both our spawns pass `--media-controls=no` when
-/// supported (see [`flag_supported`]).
+/// mpv >= 0.39 registers its own OS media session by default; disable so `crate::media` owns it.
 pub fn media_controls_flag_supported() -> bool {
     flag_supported("--media-controls=no")
 }
 
-/// Whether mpv supports the `stream-record` property used by the radio recorder (a startup
-/// option since mpv ~0.31, so present on any mpv this app targets — probed anyway so an
-/// ancient build silently disables recording instead of erroring).
 pub fn stream_record_supported() -> bool {
     flag_supported("--stream-record=")
 }
 
-/// A per-process IPC endpoint: a Unix socket path on macOS/Linux, a named pipe on
-/// Windows. Unique per pid so concurrent instances never collide.
 pub fn ipc_path() -> Result<String> {
     let pid = std::process::id();
     #[cfg(windows)]
@@ -419,9 +377,6 @@ pub fn ipc_path() -> Result<String> {
     }
 }
 
-/// IPC endpoint for the *video overlay* mpv ([`crate::player::video`]), unique per
-/// (pid, spawn generation) so a `Shift+V` respawn never races the previous window's
-/// socket/pipe.
 pub fn video_ipc_path(generation: u64) -> Result<String> {
     let pid = std::process::id();
     #[cfg(windows)]
@@ -458,22 +413,6 @@ pub fn second_deck_supported() -> bool {
     crate::deps::on_path(&crate::tools::mpv_program()) && lifeline_supported()
 }
 
-/// Spawn mpv listening on `ipc_path` behind the same-binary guardian. The guardian owns the
-/// process tree and a heartbeat/native IPC lease; [`super::Mpv`] owns and boundedly reaps that
-/// guardian. Signal, panic, terminal-loss, and disk-recovery backstops live in
-/// [`super::lifetime`].
-///
-/// `cookies_file`, when present, is handed to mpv's bundled yt-dlp so authenticated
-/// streams resolve (age-gated / library tracks). yt-dlp owns stream resolution — PO
-/// tokens, signature deciphering, throttling — so we never touch those ourselves.
-///
-/// The yt-dlp that ytdl_hook runs is pinned to [`crate::tools`]' exact selection via
-/// `--script-opts=ytdl_hook-ytdl_path=…`; even a system selection is passed as an
-/// absolute path so mpv does not redo PATH lookup differently. ytdl_hook reads that
-/// option once at spawn, so the TUI's
-/// long-lived mpv keeps its spawn-time binary until restart — the playback self-heal
-/// therefore feeds mpv *resolved* CDN URLs (via the resolver) instead of watch URLs
-/// when a fresher yt-dlp lands mid-session; the daemon simply respawns its player.
 pub(crate) fn spawn(
     ipc_path: &str,
     cookies_file: Option<&Path>,
@@ -509,23 +448,16 @@ fn shared_spawn_args(
         "--no-video".to_owned(),
         "--no-terminal".to_owned(),
         "--idle=yes".to_owned(),
-        // Retained legacy protocol robustness: old JSON end-file events omitted a reason.
-        // Keeping a naturally ended file open
-        // gives the eof-reached observer one ordered loop turn before the app loads the next
-        // track; load failures still enter the explicit idle event used by the IPC actor.
+        // Keep ended files open so eof-reached fires reliably (mpv 0.32 end-file omitted reason).
         "--keep-open=yes".to_owned(),
         "--no-config".to_owned(),
-        // Don't decode embedded cover art into a video track — pure audio engine.
         "--audio-display=no".to_owned(),
         if gapless {
             "--gapless-audio=yes".to_owned()
         } else {
             "--gapless-audio=no".to_owned()
         },
-        // Only allocate mpv's RAM demuxer cache for network streams (`--cache=auto`).
-        // Local files already sit in the OS page cache, so forcing `--cache=yes` needlessly
-        // copies tens of MiB into mpv's private dirty heap. Preserve `--cache=yes` when the user
-        // explicitly turns on `--cache-on-disk=yes` without setting `--cache`.
+        // Use --cache=auto to avoid copying local files into RAM unless user requested --cache-on-disk.
         if explicit_disk_cache_requested(&audio.extra_args, environment_extra) {
             "--cache=yes".to_owned()
         } else {
@@ -540,24 +472,18 @@ fn shared_spawn_args(
     }
     args.extend(structured_audio_args(audio));
 
-    // Capability-selected current-media cache lifecycle options. They precede both raw user
-    // layers so the existing last-option-wins escape hatch remains authoritative.
+    // Precedes user extra_args/YTM_MPV_EXTRA so last-option-wins overrides remain authoritative.
     for arg in managed_cache_args {
         args.push(arg.clone());
     }
 
-    // Restrict ytdl_hook fallback to audio streams so a watch-URL fallback never builds
-    // multi-stream video+audio EDL timelines under `--no-video`. Placed before `extra_args` and
-    // `YTM_MPV_EXTRA` so user overrides win.
+    // Restrict ytdl_hook fallback to audio so watch URLs do not build video+audio EDLs.
     args.push("--ytdl-format=bestaudio/best[acodec!=none]/best".to_owned());
 
     for arg in crate::tools::mpv_ytdl_raw_option_args(cookies_file) {
         args.push(arg);
     }
 
-    // Pin ytdl_hook to the selected yt-dlp. Ancient option, no probe needed;
-    // `--no-config` above means there are no user script-opts to clobber. Before
-    // YTM_MPV_EXTRA so last-option-wins keeps the user lever.
     if let Some(sel) = crate::tools::ytdlp_selection()
         && let Some(pin) = sel.pin_for_mpv()
     {
@@ -567,18 +493,13 @@ fn shared_spawn_args(
             path = %pin.display(),
             "mpv ytdl_hook pinned"
         );
-        // `-append` (not `--script-opts=`) so a pin path containing a comma can't be misread as
-        // an option separator by mpv's script-opts parser. Under `--no-config` this is the only
-        // script-opt, so append is functionally identical in the normal case — just comma-safe.
+        // Use -append so a comma in the yt-dlp path is not parsed as an option separator.
         args.push(format!(
             "--script-opts-append=ytdl_hook-ytdl_path={}",
             pin.display()
         ));
     }
 
-    // The OS media session is ours (`crate::media`), not mpv's — see the probe
-    // docs. Placed before YTM_MPV_EXTRA so mpv's last-option-wins rule keeps
-    // `YTM_MPV_EXTRA=--media-controls=yes` working as a user override.
     if media_controls_flag_supported() {
         args.push("--media-controls=no".to_owned());
     }
@@ -587,9 +508,6 @@ fn shared_spawn_args(
         args.push(arg.clone());
     }
 
-    // Escape hatch for tests/debugging, e.g. `YTM_MPV_EXTRA="--ao=null --volume=0"`.
-    // Quote-aware so a value with spaces (`--x="/My Music/y"`) survives as one arg; simple
-    // space-separated flags behave exactly as the previous `split_whitespace`.
     if let Some(extra) = environment_extra {
         for a in split_shell_like(extra) {
             args.push(a);
@@ -598,9 +516,6 @@ fn shared_spawn_args(
     args
 }
 
-/// True when the user's extra mpv arguments explicitly enable disk caching (`--cache-on-disk=yes`)
-/// without passing an explicit `--cache` flag. In that case mpv needs `--cache=yes` so local files
-/// still open a seekable disk cache as before.
 fn explicit_disk_cache_requested(audio_extra: &[String], environment_extra: Option<&str>) -> bool {
     let mut disk_cache_enabled = false;
     let mut explicit_cache = false;
@@ -645,9 +560,7 @@ fn explicit_disk_cache_requested(audio_extra: &[String], environment_extra: Opti
     disk_cache_enabled && !explicit_cache
 }
 
-/// True when the user's extra mpv arguments explicitly set `--ytdl-format` (or `--ytdl_format`).
-/// In that case the player bypasses direct InnerTube stream resolution so mpv's `ytdl_hook` honors
-/// the user's explicit format selector.
+/// When set, bypass direct InnerTube resolution so mpv's `ytdl_hook` honors the user's format.
 pub(crate) fn explicit_ytdl_format_requested(
     audio_extra: &[String],
     environment_extra: Option<&str>,
@@ -739,10 +652,6 @@ pub(crate) fn structured_audio_args(audio: &MpvAudioRuntimeConfig) -> Vec<String
     args
 }
 
-/// Split a `YTM_MPV_EXTRA`-style string into args, honoring single/double quotes so a value
-/// with spaces (`--ao-null-device="/My Music/x"`) survives as ONE arg. Unquoted runs split on
-/// whitespace exactly like the previous `split_whitespace`, so simple debug values
-/// (`--ao=null --volume=0`) are unaffected. Not a full shell parser — no escapes or expansion.
 fn split_shell_like(s: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut cur = String::new();

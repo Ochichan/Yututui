@@ -133,7 +133,6 @@ pub struct ApprovedPairing {
 }
 
 impl PairingInvite {
-    /// Derive the opaque remote invite directory without exposing the pairing secret.
     pub fn invite_id_for_code(code: &PairingCode) -> Result<String, VaultError> {
         pairing_invite_id(code)
     }
@@ -168,7 +167,6 @@ impl PairingInvite {
         })
     }
 
-    /// Rehydrate an owner-only durable invite without minting a replacement code.
     pub(crate) fn resume(
         code: PairingCode,
         dataset_id: impl Into<String>,
@@ -279,7 +277,6 @@ impl PairingInvite {
         ))
     }
 
-    /// Reauthenticate an exact locally staged request after restart.
     pub fn resume_request(
         code: &PairingCode,
         encrypted: EncryptedObject,
@@ -301,10 +298,7 @@ impl PairingInvite {
         })
     }
 
-    /// Reauthenticate the exact locally journaled request without extending its lifetime.
-    ///
-    /// This is only used to recover an immutable request or consume a host approval that was
-    /// committed while the request was valid. It must never authorize a new membership change.
+    /// Reauthenticates a journaled request for recovery/handoff only; never authorizes new membership.
     pub(crate) fn resume_journaled_request(
         code: &PairingCode,
         encrypted: EncryptedObject,
@@ -325,7 +319,6 @@ impl PairingInvite {
         })
     }
 
-    /// Authenticate a locally staged request from its code proof and device signature.
     pub(crate) fn open_journaled_request(
         code: &PairingCode,
         encrypted: &EncryptedObject,
@@ -350,10 +343,7 @@ impl PairingInvite {
         Ok(payload)
     }
 
-    /// Reauthenticate the exact immutable request after the host has durably bound it.
-    ///
-    /// Expiry prevents a new approval from being committed. It does not make a membership change
-    /// that is already visible on the signed checkpoint chain impossible to hand off after crash.
+    /// Expiry blocks new approvals, not crash-recovery handoff of a committed membership change.
     pub(crate) fn review_bound_request(
         &self,
         sealed: &SealedPairingRequest,
@@ -378,8 +368,6 @@ impl PairingInvite {
         self.approve_reviewed(request, membership, encrypted_checkpoint, approver)
     }
 
-    /// Finish the authenticated handoff for a request whose exact device addition is already
-    /// committed to the signed membership/checkpoint chain.
     pub(crate) fn approve_committed(
         &self,
         sealed_request: &SealedPairingRequest,
@@ -487,10 +475,7 @@ impl PairingInvite {
         })
     }
 
-    /// Consume the one-time invite only after its approval handoff is durably published.
-    ///
-    /// Approval construction is intentionally retryable: a failed PUT must not strand a device
-    /// that has already been added to the encrypted checkpoint.
+    /// Consumes the invite only after durable handoff upload so failed PUTs remain retryable.
     pub fn finalize_approval(
         &self,
         sealed_request: &SealedPairingRequest,
@@ -591,9 +576,7 @@ impl ApprovedPairing {
         {
             return Err(VaultError::PairingProofFailed);
         }
-        // A host-signed approval is bound to the exact request nonce, device keys, membership
-        // addition, and checkpoint ciphertext. Once that membership is committed, delaying the
-        // immutable handoff past the ten-minute invite window cannot admit a different device.
+        // Approval binds exact nonce, keys, and checkpoint; late handoff after invite expiry cannot swap devices.
         let verified = payload.membership.verify(&MembershipAnchor::RootHash(
             payload.membership_root_hash.clone(),
         ))?;

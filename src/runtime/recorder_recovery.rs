@@ -8,9 +8,7 @@ impl RuntimeHandles {
     pub(super) fn dispatch_recorder(&mut self, app: &mut App, job: RecorderJob) {
         match job {
             save @ RecorderJob::Save { .. } => {
-                // The tiny journal+fsync is the Save acceptance boundary. It deliberately
-                // precedes blocking-pool admission: if shutdown rejects or hard-cuts the worker,
-                // next startup still recovers the explicit user action.
+                // Journal+fsync before pool admission so shutdown still recovers accepted Saves on next start.
                 match crate::recorder::job::accept_save(save) {
                     Ok(accepted) => {
                         let id = accepted.id();
@@ -42,7 +40,6 @@ impl RuntimeHandles {
         }
     }
 
-    /// Start tracked recorder crash recovery without awaiting it synchronously on startup.
     pub fn start_recorder_recovery(
         &mut self,
         temp_dir: PathBuf,
@@ -58,10 +55,7 @@ impl RuntimeHandles {
         admitted.then_some(rx)
     }
 
-    /// Recover durably accepted recorder Saves before ordinary temp recordings are wiped.
-    ///
-    /// Startup awaits the result, but all filesystem work runs in (and remains owned by) the
-    /// same tracked blocking set used for live recorder jobs.
+    /// Recover journaled Saves before wiping temp recordings, inside the tracked blocking set.
     pub async fn recover_recordings(
         &mut self,
         temp_dir: PathBuf,
@@ -88,9 +82,7 @@ impl RuntimeHandles {
                 admission_uncertain: true,
                 ..Default::default()
             });
-        // The worker sends immediately before returning its tracked label. Yield once so the
-        // normal non-blocking reap usually observes that completion here; if not, dispatch or
-        // teardown still owns and joins it.
+        // Yield once so non-blocking reap usually collects the worker; teardown joins otherwise.
         tokio::task::yield_now().await;
         self.background_tasks.reap_finished();
         report

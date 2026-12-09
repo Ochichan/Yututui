@@ -1,5 +1,3 @@
-//! Shared tri-state rating reducer used by both interactive and daemon owners.
-
 use crate::api::Song;
 use crate::library::Library;
 use crate::personal_state::Rating;
@@ -19,10 +17,6 @@ impl RatingChange {
     }
 }
 
-/// Session-only recommendation feedback emitted by an explicit track-rating change.
-///
-/// Persistent affinity still lives in [`Signals`]. This short-lived signal lets both playback
-/// owners apply the same immediate rerank nudge without teaching radio favorites as track taste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRatingSignal {
     Like,
@@ -38,10 +32,6 @@ impl SessionRatingSignal {
     }
 }
 
-/// Translate one semantic track-rating transition into its session recommendation signal.
-///
-/// Projection-only repairs and transitions to neutral are deliberately silent. Radio stations
-/// retain their independent favorite collection and never enter track recommendation feedback.
 pub fn session_signal(song: &Song, change: RatingChange) -> Option<SessionRatingSignal> {
     if song.is_radio_station() || change.before == change.after {
         return None;
@@ -53,7 +43,6 @@ pub fn session_signal(song: &Song, change: RatingChange) -> Option<SessionRating
     }
 }
 
-/// Read the one canonical rating. A contradictory legacy projection resolves to Disliked.
 pub fn current(library: &Library, signals: &Signals, video_id: &str) -> Rating {
     if signals.is_disliked(video_id) {
         Rating::Disliked
@@ -72,10 +61,6 @@ pub fn cycled(rating: Rating) -> Rating {
     }
 }
 
-/// Toggle only the liked side of the tri-state register.
-///
-/// Radio stations retain their separate binary favorite collection and never create track
-/// affinity signals.
 pub fn toggle_liked(
     library: &mut Library,
     signals: &mut Signals,
@@ -108,9 +93,6 @@ pub fn toggle_liked(
     set(library, signals, song, target, now)
 }
 
-/// Toggle only the disliked side of the tri-state register.
-///
-/// A radio station has no disliked state, so that request is an explicit no-op.
 pub fn toggle_disliked(
     library: &mut Library,
     signals: &mut Signals,
@@ -134,7 +116,6 @@ pub fn toggle_disliked(
     set(library, signals, song, target, now)
 }
 
-/// Apply one explicit rating and repair any legacy liked+disliked contradiction.
 pub fn set(
     library: &mut Library,
     signals: &mut Signals,
@@ -164,8 +145,7 @@ pub fn set(
         Rating::Neutral => {}
         Rating::Liked => {
             if was_disliked {
-                // Clearing the hard block above restores its old affinity. The explicit like then
-                // adds the ordinary like lift.
+                // Clearing dislike above restores prior affinity; liking below adds the like lift.
             }
             if !library.is_favorite(&song.video_id) {
                 let liked = library.toggle_favorite(song);
@@ -181,8 +161,6 @@ pub fn set(
                 debug_assert!(disliked);
                 signals_changed = true;
             }
-            // `was_liked && was_disliked` enters with `before == Disliked`. The favorite was
-            // removed above even though the semantic rating did not change.
         }
     }
 

@@ -1,10 +1,3 @@
-//! A same-binary guardian which makes every mpv lifetime fail closed.
-//!
-//! The owner first starts `ytt __mpv-guardian` blocked on a private request pipe. Only after
-//! Unix process-group ownership or both Windows Job Objects are armed does it send the request.
-//! The guardian then owns mpv, a heartbeat lease, and (on POSIX) an mpv-native `fd://` IPC lease.
-//! Losing any owner/guardian boundary terminates mpv and every helper it launched.
-
 use std::io::{BufRead, Read};
 use std::process::{Child, Stdio};
 #[cfg(windows)]
@@ -44,18 +37,16 @@ const CHILD_POLL: Duration = Duration::from_millis(50);
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_OUTPUT_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Set only by the hidden guardian's minimal SIGTERM handler. The owner sends SIGTERM instead of
-/// killing the guardian so the process which owns mpv always remains alive long enough to reap it.
+// Set by the SIGTERM handler so the guardian stays alive to reap mpv instead of being SIGKILLed.
 #[cfg(unix)]
 static GUARDIAN_TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
-/// Process-lifetime nonblocking self-pipe fds (FD_CLOEXEC) so SIGTERM wakes kqueue/poll immediately.
+// Nonblocking FD_CLOEXEC self-pipe woken by SIGTERM to unblock kqueue/poll.
 #[cfg(unix)]
 static GUARDIAN_WAKE_READ_FD: AtomicI32 = AtomicI32::new(-1);
 #[cfg(unix)]
 static GUARDIAN_WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-/// mpv's input IPC client is bidirectional and may emit events even though the guardian sends no
-/// commands. Drain continuously so a long session can never fill the socket buffer and stall mpv.
+// Drain mpv's bidirectional IPC socket continuously so its buffer cannot fill and stall mpv.
 #[cfg(all(unix, test))]
 struct NativeMpvLease {
     control: std::os::unix::net::UnixStream,
@@ -98,10 +89,6 @@ impl Drop for NativeMpvLease {
     }
 }
 
-/// The private heartbeat writer plus the fixed-capacity kill-all registry slot.
-///
-/// Dropping this value closes the request pipe. The guardian treats that EOF as an immediate
-/// teardown request; its native mpv lease and process-tree guard cover forced guardian death.
 pub(crate) struct GuardianLease {
     heartbeat: Option<HeartbeatOwner>,
     registration: Option<super::lifetime::MediaPidRegistration>,
@@ -161,8 +148,6 @@ impl GuardianLease {
         })
     }
 
-    /// Probes are already strictly bounded; a tiny OS thread keeps their owner lease alive while
-    /// the synchronous caller waits for the guardian response without blocking a runtime worker.
     fn new_probe(
         writer: std::process::ChildStdin,
         request_frame: Vec<u8>,
@@ -189,8 +174,7 @@ impl GuardianLease {
                 pulse_task,
             }) => {
                 let _ = control.send(RuntimeHeartbeatMsg::Stop);
-                // Never let a pathological blocked request write pin owner teardown. Detaching is
-                // safe: guardian termination closes the pipe and unblocks the writer independently.
+                // Detach rather than join so a blocked pipe write cannot stall teardown; guardian exit closes the pipe.
                 drop(writer_thread);
                 pulse_task.abort();
             }
@@ -202,14 +186,11 @@ impl GuardianLease {
         }
     }
 
-    /// Close the private owner pipe and let the guardian terminate mpv and observe its exit.
     pub(crate) fn request_shutdown(&mut self) {
         self.stop_heartbeat();
     }
 
-    /// Emergency fallback: request the stable guardian boundary to stop and retain the exact disk
-    /// marker. Unix registration teardown is cooperative SIGTERM; Windows uses its nested Job.
-    /// A later startup can prove whether cleanup completed without trusting a reused pid.
+    /// Stops the guardian and leaks the disk marker so next startup can verify cleanup.
     pub(crate) fn hard_kill_preserving_disk(&mut self) {
         self.stop_heartbeat();
         if let Some(registration) = self.registration.take() {
@@ -220,9 +201,7 @@ impl GuardianLease {
         }
     }
 
-    /// Guardian completion proves that mpv is no longer live. Remove PID/disk backstops without
-    /// sending another kill that could hit a rapidly reused pid. The guardian has already reaped
-    /// mpv itself; the owner only needs to reap the guardian.
+    /// Disarms PID/disk backstops once guardian exit is observed, avoiding signals to reused PIDs.
     pub(crate) fn disarm_after_guardian_exit(&mut self, clean: bool) {
         self.registration = None;
         if clean {
@@ -233,9 +212,7 @@ impl GuardianLease {
         self.stop_heartbeat();
     }
 
-    /// Remove every raw-pid hook before an unavoidable direct `wait()` while retaining the disk
-    /// marker. Used only if non-reaping guardian observation itself fails on Unix: the owner then
-    /// waits synchronously, so the guardian remains mpv's parent even without the emergency slot.
+    /// Removes raw-PID hooks before direct `wait()` while keeping the disk marker.
     #[cfg(unix)]
     fn disarm_before_unobserved_wait(&mut self) {
         self.registration = None;
@@ -252,7 +229,6 @@ impl Drop for GuardianLease {
     }
 }
 
-/// Pieces owned by the audio Mpv guard or an overlay OwnedProcessTree.
 pub(crate) struct GuardedSpawn {
     child_tree: Option<ChildTreeGuard>,
     child: Option<Child>,
@@ -279,16 +255,13 @@ impl Drop for GuardedSpawn {
         {
             let _ = shutdown_and_reap_guardian(child, tree, lease);
         }
-        // Keep the disk backstop until guardian exit/reap has been observed.
         drop(lease);
     }
 }
 
-/// Spawn a long-lived mpv behind the same-binary guardian.
 pub(crate) fn spawn(program: &str, mut args: Vec<String>, detached: bool) -> Result<GuardedSpawn> {
     let identity_marker = new_identity_marker()?;
-    // mpv accepts arbitrary script options even if no matching script is installed. This marker
-    // gives next-start recovery a unique command-line identity for audio and IPC-less overlays.
+    // mpv accepts arbitrary script-opts without a script, giving next-start recovery an exact argv marker.
     args.push(format!(
         "--script-opts-append=yututui-lifeline={identity_marker}"
     ));
@@ -307,9 +280,7 @@ pub(crate) fn spawn(program: &str, mut args: Vec<String>, detached: bool) -> Res
         GuardianResponse::Probe { .. } => bail!("mpv guardian returned an invalid spawn reply"),
     };
 
-    // The guardian was published before the heartbeat writer sent this request. Atomically replace
-    // that temporary `(guardian, guardian)` slot with `(mpv, guardian)`; shutdown racing either
-    // side of this CAS wins fail-closed without a spawn-before-registry interval.
+    // Atomically replace temporary (guardian, guardian) slot with (mpv, guardian).
     pending
         .lease
         .as_mut()
@@ -349,7 +320,6 @@ pub(crate) fn spawn(program: &str, mut args: Vec<String>, detached: bool) -> Res
     })
 }
 
-/// Run a bounded mpv probe without ever launching an unguarded mpv process.
 pub(crate) fn probe(
     program: &str,
     args: Vec<String>,
@@ -487,14 +457,10 @@ fn start_guardian(mut request: GuardianRequest, long_lived: bool) -> Result<Pend
         .take()
         .context("mpv guardian request pipe missing")?;
     let request_frame = encode_request(&request)?;
-    // Publish the still-blocked guardian before either heartbeat owner sends the request. The
-    // independent terminal watchdog can therefore kill long-lived startup and bounded probes with
-    // no spawn-before-registration window. Long-lived Ready later upgrades the low word atomically.
+    // Register the blocked guardian before sending the request so shutdown has no unguarded spawn window.
     let guardian_pid = protected.id();
     let registration = super::lifetime::register_live_mpv(guardian_pid, guardian_pid)
         .context("register blocked mpv guardian")?;
-    // Start before waiting for either Ready or a completed probe. The guardian begins its timeout
-    // as soon as mpv exists, and a slow executable must not look like owner death.
     let lease_result = if long_lived {
         GuardianLease::new_runtime(writer, request_frame, registration)
     } else {
@@ -514,8 +480,7 @@ fn start_guardian(mut request: GuardianRequest, long_lived: bool) -> Result<Pend
 
 #[cfg(unix)]
 unsafe extern "C" fn guardian_sigterm_handler(_signal: libc::c_int) {
-    // AtomicBool/AtomicI32 are lock-free on supported Unix targets, and write(2) on a nonblocking
-    // self-pipe is POSIX async-signal-safe, waking kqueue/poll without a check-before-wait race.
+    // Async-signal-safe: lock-free atomics plus nonblocking write(2) to self-pipe.
     GUARDIAN_TERMINATION_REQUESTED.store(true, Ordering::SeqCst);
     let wake_fd = GUARDIAN_WAKE_WRITE_FD.load(Ordering::Acquire);
     if wake_fd >= 0 {
@@ -581,8 +546,7 @@ fn ensure_guardian_may_spawn() -> Result<()> {
     Ok(())
 }
 
-/// Hidden same-binary command entry. `main` must dispatch this before runtime, persistence, or TUI
-/// initialization and exit with the returned status.
+/// Hidden `__mpv-guardian` entrypoint; must run before runtime, persistence, or TUI init.
 pub fn run_cli() -> i32 {
     #[cfg(unix)]
     if let Err(error) = install_guardian_sigterm_handler() {
@@ -607,8 +571,7 @@ fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
     use std::os::fd::AsRawFd;
 
     let request = read_request(&mut input)?;
-    // The request alone is not permission to spawn. The owner must have successfully installed
-    // its runtime/probe heartbeat writer and deliver this explicit first pulse.
+    // Require the owner's first heartbeat pulse so we never spawn without an active writer.
     read_startup_heartbeat(&mut input)?;
     ensure_guardian_may_spawn()?;
 
@@ -709,11 +672,6 @@ fn set_nonblocking_fd(fd: std::os::fd::RawFd) {
     }
 }
 
-/// Single-threaded event-driven Unix guardian supervisor.
-///
-/// Multiplexes owner heartbeat stdin, mpv's native IPC lease drain, optional probe stdout, and
-/// child exit (`pidfd_open`+`poll` on Linux, `kqueue` `EVFILT_PROC` on macOS) in one thread with
-/// zero periodic polling — eliminating 20 Hz wakeups and 2–3 auxiliary OS threads per guardian.
 #[cfg(unix)]
 fn supervise_unix_event_driven(
     child: &mut ProtectedChild,
@@ -936,7 +894,6 @@ fn supervise_unix_event_driven_inner(
             return Ok(None);
         }
 
-        // Drain owner heartbeat stdin non-blockingly.
         loop {
             let mut hbuf = [0u8; 64];
             match owner_stdin.read(&mut hbuf) {
@@ -958,7 +915,7 @@ fn supervise_unix_event_driven_inner(
             }
         }
 
-        // Drain mpv native IPC lease socket so its send buffer never blocks mpv.
+        // Drain mpv's IPC lease socket so a full send buffer cannot stall mpv.
         if !lease_eof {
             loop {
                 match mpv_lease.read(&mut scratch) {
@@ -981,7 +938,6 @@ fn supervise_unix_event_driven_inner(
             }
         }
 
-        // Drain probe stdout non-blockingly if active (bounded per pass; fail fast on overflow).
         if let Some(prev_fd) = probe_fd {
             match drain_probe(probe_stdout, &mut probe_fd, &mut scratch) {
                 ProbeDrain::Active => {}
@@ -1011,8 +967,7 @@ fn supervise_unix_event_driven_inner(
         {
             let status = child.reap_exited().context("reap protected mpv")?;
             debug_assert_eq!(status.success(), success);
-            // Allow a bounded final drain after reap so a normal pipe EOF completes, while an
-            // escaped descendant keeping stdout open fails closed instead of returning partial output.
+            // Bounded final drain after reap; an escaped descendant holding stdout open errors.
             if probe_fd.is_some() {
                 let drain_deadline = Instant::now() + PROBE_OUTPUT_JOIN_TIMEOUT;
                 loop {
@@ -1138,8 +1093,7 @@ fn supervise_unix_event_driven_inner(
 #[cfg(not(unix))]
 fn run_guardian(mut input: std::io::Stdin) -> Result<i32> {
     let request = read_request(&mut input)?;
-    // The request alone is not permission to spawn. The owner must have successfully installed
-    // its runtime/probe heartbeat writer and deliver this explicit first pulse.
+    // Require the owner's first heartbeat pulse so we never spawn without an active writer.
     read_startup_heartbeat(&mut input)?;
     let (lease_tx, lease_rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -1298,10 +1252,7 @@ fn supervise_inner(
         if let Some(success) = process::child_exit_without_reap(child.child())
             .context("poll protected mpv without reaping")?
         {
-            // Kill any remaining member while the direct child is still an unreaped group leader,
-            // then reap it here. Leaving the zombie for PID 1 is not safe in minimal containers
-            // whose init process does not reliably reap adopted children. The owner registry sends
-            // only cooperative SIGTERM to the still-owned guardian, never to this mpv pid.
+            // Terminate process group while direct child is unreaped, then reap so zombies never reach PID 1.
             let status = child.reap_exited().context("reap protected mpv")?;
             debug_assert_eq!(status.success(), success);
             return Ok(Some(status.success()));
@@ -1335,8 +1286,6 @@ fn finish_guardian(result: Result<Option<bool>>, windows_inner_job: Option<u64>)
     if let Err(error) = result {
         #[cfg(windows)]
         if let Some(job) = windows_inner_job {
-            // This normally terminates the guardian itself and never returns. If Windows rejects
-            // it, the process-tree kill already ran and returning closes the last inner handle.
             let _ = process::terminate_inherited_job(job);
         }
         #[cfg(not(windows))]
@@ -1353,9 +1302,7 @@ fn join_probe_output(output: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) 
         std::thread::sleep(Duration::from_millis(5));
     }
     if !output.is_finished() {
-        // A descendant that escaped its process group may retain stdout indefinitely. Detaching
-        // the reader is bounded here: this guardian process is about to exit, which tears the
-        // thread and its descriptor down even if the escaped writer never closes its copy.
+        // Detach on timeout; guardian exit tears down the thread and descriptor.
         drop(output);
         bail!("mpv probe output remained open after the protected process tree exited");
     }
@@ -1383,10 +1330,7 @@ pub(crate) fn wait_for_guardian_exit_without_reap(
     }
 }
 
-/// Unix owner teardown never kills or abandons the guardian: close heartbeat, request cooperative
-/// SIGTERM if needed, then wait until the guardian has terminated and reaped mpv. An
-/// uninterruptible kernel wait intentionally keeps ytt alive as the guardian's parent rather than
-/// delegating either process to an unreliable container PID 1.
+/// Unix teardown closes heartbeat, sends SIGTERM if needed, and waits so the guardian reaps mpv.
 #[cfg(unix)]
 pub(crate) fn shutdown_and_reap_guardian(
     mut child: Child,
@@ -1397,7 +1341,7 @@ pub(crate) fn shutdown_and_reap_guardian(
     if let Ok(Some(clean)) = wait_for_guardian_exit_without_reap(&child, Duration::from_millis(500))
     {
         lease.disarm_after_guardian_exit(clean);
-        // The guardian pid/process object is still retained, so this cannot target a reused group.
+        // Terminate group before wait() releases the guardian PID.
         child_tree.terminate();
         return child.wait().ok();
     }
@@ -1419,9 +1363,7 @@ pub(crate) fn shutdown_and_reap_guardian(
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
                 tracing::warn!(%error, pid = child.id(), "non-reaping guardian wait failed");
-                // Remove every raw pid/group hook before wait releases the process object. The
-                // cooperative request and closed heartbeat are already delivered, and this
-                // synchronous wait keeps the guardian available to reap mpv for as long as needed.
+                // Disarm raw-PID hooks before direct wait() releases the guardian PID.
                 lease.disarm_before_unobserved_wait();
                 child_tree.release_without_termination();
                 return child.wait().ok();
@@ -1430,8 +1372,6 @@ pub(crate) fn shutdown_and_reap_guardian(
     }
 }
 
-/// Windows keeps the bounded hard fallback: the parent-only outer and guardian-only inner Jobs
-/// preserve whole-tree ownership even if the guardian itself must be terminated.
 #[cfg(windows)]
 pub(crate) fn shutdown_and_reap_guardian(
     mut child: Child,
@@ -1478,8 +1418,7 @@ pub(crate) fn shutdown_and_reap_guardian(
             }
         })
     {
-        // Thread creation can fail under resource exhaustion. Recover ownership from the closure
-        // container and reap synchronously instead of dropping `Child` and leaving a zombie behind.
+        // Fall back to synchronous wait if thread spawn fails so Child is not dropped unreaped.
         tracing::warn!(%error, pid, "failed to start mpv guardian background reaper");
         let mut child = reaper_child
             .lock()

@@ -1,6 +1,3 @@
-//! Opening URLs in the system browser, shared by the TUI (About card, account
-//! connect flows) and one-shot CLI commands (`ytt auth …`).
-
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -18,9 +15,7 @@ pub struct BrowserOpenReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserOpenStatus {
-    /// The opener exited successfully or stayed alive long enough to imply handoff.
     Launched,
-    /// Every opener failed before the handoff window elapsed.
     Failed,
 }
 
@@ -71,17 +66,11 @@ impl BrowserOpenReport {
     }
 }
 
-/// Open `url` in the system's default browser, fire-and-forget. Spawns the platform opener
-/// (`open` / `xdg-open` / `cmd start`) detached with stdio nulled so it can't touch the TUI's
-/// terminal. Any failure is ignored here; auth flows that need user-visible diagnostics should
-/// call [`open_in_browser_checked`] directly.
 pub fn open_in_browser(url: &str) {
     let _ = open_in_browser_checked(url);
 }
 
-/// Open `url` in the system browser and return enough detail for auth surfaces to explain a
-/// definite failure. A helper that stays alive after [`EARLY_EXIT_WINDOW`] is treated as a
-/// successful handoff because several desktop openers keep a broker process around.
+/// Staying alive past `EARLY_EXIT_WINDOW` counts as handoff (desktop openers may keep a broker alive).
 pub fn open_in_browser_checked(url: &str) -> BrowserOpenReport {
     let mut attempts = Vec::new();
     for candidate in open_candidates(url) {
@@ -104,8 +93,6 @@ pub fn open_in_browser_checked(url: &str) -> BrowserOpenReport {
     }
 }
 
-/// Open a local file or folder with the system's default handler (the same platform openers
-/// as [`open_in_browser`], which all accept a path). Fire-and-forget.
 pub fn open_path(path: &std::path::Path) {
     open_in_browser(&path.to_string_lossy());
 }

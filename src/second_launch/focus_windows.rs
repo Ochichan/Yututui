@@ -1,11 +1,3 @@
-//! Win32 half of the focus ladder (`cfg(windows)` only; unsafe-inventory allowlisted).
-//!
-//! Two capture helpers record the hosting window at primary startup, and one resolver
-//! brings it back to the foreground from a second launch. The second launch was just
-//! started by the user, so it holds the interactive foreground grant —
-//! `SetForegroundWindow` from here is exactly the sanctioned hand-off; when the OS still
-//! refuses (foreground lock), the taskbar flash it substitutes is the accepted floor.
-
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
@@ -13,9 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-/// The classic-conhost console window hosting this process, if any. For Windows Terminal
-/// sessions this returns the hidden pseudo-console window — that's why
-/// [`terminal_host_pid`] exists.
+/// Under Windows Terminal this returns the hidden pseudo-console HWND; use [`terminal_host_pid`] for its UI.
 pub fn console_hwnd() -> Option<u64> {
     use windows_sys::Win32::System::Console::GetConsoleWindow;
     // SAFETY: GetConsoleWindow takes no arguments and returns null when the process has
@@ -28,8 +18,6 @@ pub fn console_hwnd() -> Option<u64> {
     }
 }
 
-/// Walk up the parent chain (bounded) looking for the Windows Terminal host process.
-/// Mirrors the `explorer_double_click_launch` sysinfo pattern in `main.rs`.
 pub fn terminal_host_pid() -> Option<u32> {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let mut system = System::new();
@@ -49,13 +37,6 @@ pub fn terminal_host_pid() -> Option<u32> {
     None
 }
 
-/// Resolve the best window for the recorded identity and bring it to the foreground.
-///
-/// Resolution order: a still-live recorded console HWND (classic consoles — that IS the
-/// terminal window), else the first visible top-level window of the recorded Windows
-/// Terminal host pid, else one owned by the player's own pid (exotic hosts). Returns
-/// `false` when nothing resolved; a foreground-lock refusal after a successful resolve
-/// still counts as attempted (the OS flashes the taskbar for us).
 pub fn bring_to_foreground(
     console_hwnd: Option<u64>,
     terminal_host_pid: Option<u32>,
@@ -128,7 +109,7 @@ fn first_visible_window_of_pid(pid: u32) -> Option<HWND> {
         };
         if matched {
             search.found = Some(hwnd);
-            return BOOL(0); // stop enumerating
+            return BOOL(0);
         }
         BOOL(1)
     }

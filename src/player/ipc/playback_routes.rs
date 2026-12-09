@@ -96,18 +96,13 @@ async fn begin_or_dispatch_command(
     };
     if let Some((destination, source_context, reserved_generation, resume)) = load {
         *request_id = request_id.wrapping_add(1);
-        // The public handle has already admitted this generation, but the actor does not publish
-        // it as issued until validation has succeeded and `loadfile` is actually dispatched.
-        // A seek/pause that supersedes recovery validation can therefore keep using the ready
-        // current generation instead of waiting forever for a file that was never sent to mpv.
+        // Delay publishing issued_file_generation until loadfile dispatch so cancelled recovery does not stall seeks.
         let file_generation = reserve_captured_file_generation(
             state,
             *file_generation_rx.borrow(),
             reserved_generation,
         );
         let load_request_id = *request_id;
-        // Synchronous fast path for typed local files, cached YouTube watch URLs, and
-        // non-resolvable direct targets: avoids spawning a Tokio task and an extra select turn.
         let sync_outcome = match &destination {
             crate::playback_target::PlaybackDestination::LocalFile(path) => Some(
                 crate::playback_target::normalize_local_path_for_mpv(path)
@@ -286,9 +281,7 @@ async fn validate_load_until_superseded(
                 }
             }
             result = &mut validation => {
-                // An admission can race the validation future becoming ready. Re-read the
-                // watch value at the commit boundary so unbiased select fairness cannot revive
-                // a superseded URL.
+                // Re-check file_generation_rx on completion so select! fairness cannot revive a superseded load.
                 if *file_generation_rx.borrow_and_update() > file_generation {
                     return LoadValidationOutcome::Superseded;
                 }
@@ -386,8 +379,7 @@ async fn dispatch_validated_load(
     state
         .media_source_contexts
         .insert(load.file_generation, load.source_context);
-    // Also track direct HTTPS stream URLs (such as prefetched CDN URLs) with an empty watch URL
-    // so mid-track failures still evict any matching entry from the global InnerTube stream cache.
+    // Track direct HTTPS URLs with empty watch URL so mid-track errors evict prefetched cache entries.
     if let Some(pair) = tracked_stream_for_load(load.resolved_from_watch, &load.url) {
         if state.resolved_watch_urls.len() >= ENTRY_GENERATION_CAPACITY {
             let oldest = state
@@ -462,9 +454,7 @@ async fn dispatch_validated_load(
         replied: false,
     });
 
-    // mpv 0.33+ exposes stable IDs. Legacy mpv 0.32 exposes only the selected filename, so its
-    // ordered snapshot remains the barrier that distinguishes a direct rapid replacement from
-    // a redirect child. Once stable event IDs are proven, the redundant query is omitted.
+    // Legacy mpv 0.32 lacks entry IDs; query playlist snapshot until EntryIds mode is detected.
     if let Some(identity_request_id) = identity_request_id {
         write_json(
             conn,
@@ -479,8 +469,7 @@ fn install_rejected_load_stop_boundary(state: &mut DispatchState, file_generatio
     reset_file_state(state);
     state.issued_file_generation = file_generation;
     state.admitted_file_generation = state.admitted_file_generation.max(file_generation);
-    // The old physical file may emit a final stop event, but no later uncorrelated property may
-    // be presented as the rejected owner's media while the internal Stop is in flight.
+    // Clear active_file_generation while internal Stop is in flight so old properties are not misattributed.
     state.active_file_generation = None;
 }
 

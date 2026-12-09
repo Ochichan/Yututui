@@ -49,9 +49,7 @@ struct SaveIntent {
     title: Option<String>,
     artist: Option<String>,
     station: Option<String>,
-    /// Kernel identities turn every mutable pathname below the trusted roots into a fail-closed
-    /// lookup. Missing fields identify a legacy journal which is readable for inventory, but may
-    /// not copy, publish, or remove bytes because its original generations cannot be proven.
+    /// Missing identities mark an older journal readable for inventory only, never mutated or published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_parent_identity: Option<safe_fs::FileObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,18 +68,13 @@ struct SaveIntent {
     stage_identity: Option<safe_fs::FileObjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination_identity: Option<safe_fs::FileObjectId>,
-    /// The destination was durably observed complete. Retained source/stage/journal generations
-    /// remain counted by the spool, but startup recovery must not report the same save again.
+    /// Destination observed complete; retained generations count toward spool usage without re-reporting.
     #[serde(default)]
     settled: bool,
-    /// At most one externally-raced destination can advance the durable name. Further retries
-    /// reuse that exact fallback and defer, so a hostile collision cannot consume the journal.
+    /// Allows at most one collision rename so repeated collisions defer instead of exhausting the journal.
     #[serde(default)]
     collision_reselected: bool,
     destination: Option<PathBuf>,
-    /// Present only after the complete staged bytes have been synced and before installation.
-    /// `default` keeps schema-1 journals written by older versions readable. A legacy journal
-    /// never treats an existing destination as committed because it has no identity proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     commit_identity: Option<CommitIdentity>,
 }
@@ -92,7 +85,6 @@ struct CommitIdentity {
     sha256: String,
 }
 
-/// Durable token returned only after the intent file and its parent directory are synced.
 pub struct AcceptedSave {
     journal_path: PathBuf,
     intent: SaveIntent,
@@ -113,7 +105,6 @@ pub struct RecoveryReport {
     pub discarded_temps: usize,
     pub warnings: Vec<String>,
     pub pending_bytes: u64,
-    /// Registry/lease/inventory uncertainty means no bounded-spool admission decision is safe.
     pub admission_uncertain: bool,
 }
 
@@ -216,8 +207,6 @@ where
     };
 
     let result = (|| -> Result<AcceptedSave, AcceptanceFailure> {
-        // Reject an obviously impossible Save before creating a durable intent. Once accepted,
-        // every later error is deferred and the journal remains the single retry owner.
         let source_parent_path = temp.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -238,9 +227,7 @@ where
                 "recording source has no basename",
             )
         })?;
-        // Acceptance must flush the mpv-owned source before publishing its recovery journal.
-        // Windows rejects FlushFileBuffers on a read-only handle, so retain write access on this
-        // exact pinned generation through the durability boundary.
+        // Windows rejects FlushFileBuffers on a read-only handle, so open the source with write access.
         let source = at_stage(
             "open recording source for durability flush",
             source_parent.open_child(source_name),
@@ -260,9 +247,6 @@ where
             )
             .into());
         }
-        // A durable journal is useful only if its mpv-created source inode, bytes, and owner
-        // directory entry survive the same cutoff. This remains pre-acceptance: a sync failure
-        // returns truthful SaveFailed and never publishes recovery ownership.
         at_stage("flush recording source", sync_source(source.file()?))?;
         let _publication = ownership::acquire_publication_lock(&temp_dir)?;
         if automatic && !bypass_limits {
@@ -352,9 +336,7 @@ where
         if let Err(error) = write(&journal_path, &mut intent) {
             match load_journal(&journal_path) {
                 Ok(visible) if same_request(&visible, &intent) => {
-                    // Atomic rename already published the exact intent; only the directory sync
-                    // failed. It is no longer retry-safe. Retry the durability boundary, then
-                    // admit the worker even if the filesystem still cannot confirm it.
+                    // Intent is already published on disk; retry parent sync and treat failure as ambiguous.
                     if let Err(sync_error) = resync_parent(&journal_path) {
                         tracing::warn!(%error, %sync_error, journal = %journal_path.display(), "accepted recording journal is visible but directory sync remains uncertain");
                         return Err(AcceptanceFailure::Ambiguous(io::Error::new(
@@ -518,17 +500,12 @@ where
                         .map(|(path, warning)| ExecuteOutcome::Committed(path, warning));
                 }
                 DestinationState::Foreign => {
-                    // The path was created or replaced by another process. Never overwrite it and
-                    // never interpret mere existence as proof that this intent committed. Keep
-                    // the identity so a durable stage from the interrupted attempt can be reused.
                     reselect_destination(save, expected)?;
                     continue;
                 }
                 DestinationState::Missing => {}
             }
         } else if pinned_name_occupied(&final_parent, &final_path)? {
-            // Schema-1 journals written before commit identities are still recoverable, but an
-            // existing path is untrusted. Keep the source and install under a fresh name.
             clear_destination(save)?;
             continue;
         }
@@ -571,8 +548,6 @@ where
                     .map(|(path, warning)| ExecuteOutcome::Committed(path, warning));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                // A non-cooperating writer won after selection. The no-replace primitive leaves
-                // its file untouched; choose another name while this intent retains retry ownership.
                 let identity = save
                     .intent
                     .commit_identity
@@ -711,9 +686,7 @@ fn unique_recording_path(
     ext: &str,
     current_token: &str,
 ) -> io::Result<PathBuf> {
-    // A journal which selected a name but was cut off before rename still reserves that name.
-    // This closes the fast-restart gap between the old process releasing the advisory lock and
-    // startup recovery replaying its intent.
+    // Reserve destinations claimed by pending journals across restarts before recovery replays them.
     let reserved = reserved_destinations(journals, dir, current_token);
     for n in 1..=MAX_NAME_ATTEMPTS {
         let name = if n == 1 {
@@ -794,8 +767,7 @@ fn stage_path(intent: &SaveIntent) -> PathBuf {
 
 pub(super) fn recover_pending(temp_dir: &Path, final_dir: &Path) -> RecoveryReport {
     let mut report = RecoveryReport::default();
-    // Fast path for profiles that have never recorded: avoid creating `.ytt-recorder-state` and
-    // fsyncing its parent directory when none of the recorder directories exist at all.
+    // Skip creating/fsyncing `.ytt-recorder-state` when no recorder directories exist yet.
     let no_recorder_dirs = [
         temp_dir.to_path_buf(),
         ownership::stable_root(temp_dir),
@@ -844,8 +816,6 @@ pub(super) fn recover_pending(temp_dir: &Path, final_dir: &Path) -> RecoveryRepo
             report.warnings.push(sanitize_error_text(format!(
                 "could not scan pending recordings: {error}"
             )));
-            // An incomplete directory enumeration cannot prove which temp files are ordinary.
-            // Abort recovery and cleanup as one conservative unit.
             return report;
         }
     };
@@ -999,8 +969,7 @@ fn cleanup_stale_owners(
             && unjournaled_stale_sources(namespace, &HashSet::new())
                 .is_ok_and(|sources| sources.is_empty())
         {
-            // The lease-only directory is inert. There is no portable identity-conditional
-            // rmdir, so preserve it without blocking recording capacity or claiming payload.
+            // No portable identity-conditional rmdir; leave inert lease-only directories intact.
             continue;
         }
         report.admission_uncertain = true;
@@ -1370,9 +1339,7 @@ fn cleanup_ordinary_temps(
     protected_final_roots: &HashSet<PathBuf>,
     report: &mut RecoveryReport,
 ) {
-    // A user can explicitly configure the final recordings directory to the cache temp path.
-    // There is then no path-only way to distinguish completed recordings from ordinary temps;
-    // preserving visible final audio is the safe side of that invalid cleanup overlap.
+    // Skip temp cleanup if final_dir overlaps temp_dir so completed recordings are not deleted.
     if final_dir == temp_dir || protected_final_roots.contains(temp_dir) {
         return;
     }

@@ -1,29 +1,5 @@
-//! The managed yt-dlp binary: on-disk layout, persisted state, and the
-//! downloader/updater that keeps it fresh.
-//!
-//! Layout under the app data dir (`~/.local/share/yututui` on Linux):
-//! ```text
-//! tools/
-//!   yt-dlp[.exe]     the managed standalone binary (official release asset)
-//!   yt-dlp.previous[.exe] previous verified managed binary for playback self-heal rollback
-//!   ytdlp.json       ManagedState: channel/version/check timestamps + probe cache
-//!   .update.lock     cross-process single-flight for downloads (bandwidth dedup)
-//!   .yt-dlp.tmp-<pid> in-flight download (atomically renamed into place)
-//! ```
-//!
-//! Two processes (TUI + daemon) may race here. Correctness never depends on the
-//! lock: temp names are pid-unique and the final rename is atomic, so concurrent
-//! updaters both produce a valid binary and the last writer wins; a reader exec'ing
-//! mid-rename sees the old or the new file, never a torn one.
-//!
-//! Update path (see [`check_and_update`]): resolve the channel's latest tag from the
-//! `releases/latest` **302 redirect** (the plain web endpoint — no GitHub API rate
-//! limits), then fetch the asset and its `SHA2-256SUMS` line from **tag-pinned**
-//! `releases/download/<tag>/…` URLs, verify the sums file with yt-dlp's pinned GPG
-//! signing key, and only then download the binary. The body streams to disk with an
-//! incremental SHA-256 (never ~40 MB buffered in RAM), is verified, then atomically
-//! renamed into place. The opt-out for users who refuse networked executable downloads
-//! is `tools.ytdlp_managed = false`.
+//! Managed standalone `yt-dlp` under `<data>/tools/`: resolves tags via `releases/latest` 302
+//! redirect, verifies `SHA2-256SUMS` via pinned GPG key, streams with SHA-256, and renames atomically.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -53,42 +29,22 @@ pub(crate) use probe_cache::{
 };
 use signature::verify_sha256sums_signature;
 
-/// Persisted managed-binary state. Every field `#[serde(default)]` so the file
-/// forward-migrates; a corrupt file loads as default (worst case: one redundant
-/// version probe / update check).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ManagedState {
-    /// Channel the installed binary came from (a channel switch forces a reinstall).
     pub channel: Option<YtdlpChannel>,
-    /// Version (release tag) of the installed managed binary.
     pub version: Option<String>,
-    /// Hex SHA-256 the installed binary was verified against.
     pub sha256: Option<String>,
-    /// Last verified mtime of the installed managed binary. A mismatch means the
-    /// metadata no longer describes the executable on disk.
     pub installed_mtime_unix: Option<u64>,
-    /// Last verified byte length of the installed managed binary.
     pub installed_len: Option<u64>,
-    /// Channel of the previous verified managed binary, if one is retained.
     pub previous_channel: Option<YtdlpChannel>,
-    /// Version (release tag) of the previous verified managed binary.
     pub previous_version: Option<String>,
-    /// Hex SHA-256 the previous managed binary was verified against.
     pub previous_sha256: Option<String>,
-    /// Last verified mtime of the previous managed binary.
     pub previous_mtime_unix: Option<u64>,
-    /// Last verified byte length of the previous managed binary.
     pub previous_len: Option<u64>,
-    /// Unix seconds of the last automatic rollback.
     pub last_rollback_unix: Option<u64>,
-    /// Unix seconds of the last *successful* update check.
     pub last_check_unix: Option<u64>,
-    /// Unix seconds of the last check *attempt* (backoff for failing networks).
     pub last_attempt_unix: Option<u64>,
-    /// `--version` probe results keyed by (path, mtime, len) so steady-state
-    /// startups spawn zero yt-dlp subprocesses (a PyInstaller binary takes several
-    /// hundred ms just to print its version).
     pub probe_cache: Vec<ProbeEntry>,
 }
 
@@ -100,9 +56,6 @@ pub struct BinaryInspection {
     pub len: u64,
 }
 
-/// `<data dir>/tools`, the directory everything in this module lives in. The
-/// `YTM_TOOLS_DIR` env var overrides it — unit tests and the QA sandbox must never
-/// touch (or probe-cache into) the user's real managed binary.
 pub fn tools_dir() -> Option<PathBuf> {
     if let Ok(env) = std::env::var("YTM_TOOLS_DIR")
         && !env.trim().is_empty()
@@ -112,7 +65,6 @@ pub fn tools_dir() -> Option<PathBuf> {
     crate::paths::data_dir().map(|d| d.join("tools"))
 }
 
-/// Where the managed binary is installed.
 pub fn managed_path() -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "yt-dlp.exe"
@@ -122,7 +74,6 @@ pub fn managed_path() -> Option<PathBuf> {
     tools_dir().map(|d| d.join(name))
 }
 
-/// Last verified managed binary retained for rollback after a bad update.
 pub fn previous_managed_path() -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "yt-dlp.previous.exe"
@@ -132,8 +83,6 @@ pub fn previous_managed_path() -> Option<PathBuf> {
     tools_dir().map(|d| d.join(name))
 }
 
-/// The managed binary path, but only when a file actually exists there (the
-/// selection candidate).
 pub fn installed_managed_path() -> Option<PathBuf> {
     managed_path().filter(|p| p.is_file())
 }
@@ -198,7 +147,6 @@ pub fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// (mtime seconds, byte length) of a file — the probe-cache key alongside the path.
 fn file_stamp(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
@@ -326,15 +274,6 @@ fn remove_probe_cache_for(path: &Path, state: &mut ManagedState) {
     state.probe_cache.retain(|e| e.path != path_str);
 }
 
-/// Probe a binary's version through the persistent cache: a hit for the same
-/// (path, mtime, len) returns without spawning anything; a miss runs
-/// `--version` and records the result. Failed probes are never cached, so a
-/// binary that gets fixed in place re-probes next time.
-/// The official release asset for this build's platform, or `None` where upstream
-/// publishes no standalone binary (then the managed feature quietly disables itself
-/// and the system binary is used). Names verified against the 2026-07 nightly
-/// release. The PyInstaller Linux builds link glibc; musl hosts get the dedicated
-/// `musllinux` assets.
 pub fn asset_name() -> Option<&'static str> {
     if cfg!(target_os = "macos") {
         Some("yt-dlp_macos")
@@ -373,29 +312,17 @@ pub fn asset_name() -> Option<&'static str> {
     }
 }
 
-/// Hard cap on the downloaded binary (current assets are ~40 MiB).
 const DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
-/// Cap on the SHA2-256SUMS manifest (currently ~1.5 KiB).
 const SUMS_MAX_BYTES: usize = 64 * 1024;
-/// Cap on the detached GPG signature for `SHA2-256SUMS`.
 const SUMS_SIG_MAX_BYTES: usize = 64 * 1024;
 
-/// What a [`check_and_update`] run concluded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
-    /// A new binary was downloaded, verified, installed, and selected.
     Installed { version: String },
-    /// The installed managed binary already matches the channel's latest release.
     AlreadyCurrent,
-    /// Nothing was installed (network/checksum failure, unsupported platform,
-    /// managed disabled, or another process holds the update lock).
     Unavailable(String),
 }
 
-/// Check the channel's latest release and install it when newer than (or different
-/// from) what's on disk. Emits [`ToolsEvent`]s along the way; the return value is
-/// for the caller's control flow. Never blocks playback — callers run it in a
-/// background task (the maintainer, the CLI, or the playback self-heal).
 pub async fn check_and_update(
     cfg: &ToolsConfig,
     progress: &(dyn Fn(ToolsEvent) + Sync),
@@ -451,15 +378,13 @@ async fn check_and_update_inner(
         return Unavailable(format!("cannot create {}: {e}", dir.display()));
     }
 
-    // Cross-process (and cross-task) single-flight. Only deduplicates bandwidth:
-    // if two updaters *did* race, pid-unique temps + atomic rename still guarantee
-    // a valid binary. Held until this function returns.
+    // Single-flight deduplicates downloads; pid-unique temps + atomic rename handle races.
     let Some(_lock) = acquire_update_lock_observing(&dir).await else {
         super::refresh_selection(cfg).await;
         return Unavailable("another update is already running".into());
     };
 
-    // A previous Windows update may have parked the then-running exe as `.old.exe`.
+    // Clean up `.old.exe` parked by a previous Windows update.
     #[cfg(windows)]
     {
         let _ = std::fs::remove_file(dest.with_extension("old.exe"));
@@ -512,7 +437,6 @@ async fn check_and_update_inner(
             return Unavailable(e);
         }
     };
-    // Tag-pinned URLs: the sums and the binary always come from the same release.
     let base = format!(
         "https://github.com/{}/releases/download/{tag}",
         channel.repo()
@@ -585,7 +509,6 @@ async fn check_and_update_inner(
 
     record_current_from_inspection(&mut state, Some(channel), &installed);
     state.last_check_unix = Some(now_unix());
-    // The fresh binary re-probes on next selection (its mtime/len changed anyway).
     remove_probe_cache_for(&dest, &mut state);
     save_state(&state);
 
@@ -606,16 +529,9 @@ async fn acquire_update_lock_observing(dir: &Path) -> Option<UpdateLock> {
     None
 }
 
-/// Don't retry after a failed check within this window (dead network, GitHub down).
 const ATTEMPT_BACKOFF: Duration = Duration::from_secs(15 * 60);
-/// How often a long-running process re-evaluates (daemon / week-long TUI session);
-/// each pass is a no-op while the last successful check is within the channel TTL.
 const MAINTAIN_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Background maintainer: keeps the managed binary fresh without blocking startup.
-/// Returns an abort-on-drop owner that the TUI/daemon retains through teardown; `emit`
-/// carries progress/outcomes (the TUI routes them to the status line, while the daemon
-/// passes a no-op because `check_and_update` already logs).
 pub fn spawn_maintainer<F>(cfg: ToolsConfig, emit: F) -> BackgroundTask
 where
     F: Fn(ToolsEvent) + Send + Sync + 'static,
@@ -633,14 +549,10 @@ where
 
 async fn maintain_once(cfg: &ToolsConfig, emit: &(dyn Fn(ToolsEvent) + Sync)) {
     let source = super::ytdlp_selection().map(|s| s.source);
-    // An explicit override is the user's choice — don't spend their bandwidth
-    // maintaining a copy that wouldn't be selected.
     if source == Some(super::YtdlpSource::Override) {
         return;
     }
-    // macOS: the managed copy is strictly a last resort (see `tools::select` — the
-    // standalone build pays a ~10s scan per exec there). Never download or refresh
-    // it while any other binary serves.
+    // macOS: never maintain managed copy while a system binary is active (per-exec Gatekeeper scan).
     if cfg!(target_os = "macos") && matches!(source, Some(super::YtdlpSource::System)) {
         return;
     }
@@ -657,7 +569,6 @@ async fn maintain_once(cfg: &ToolsConfig, emit: &(dyn Fn(ToolsEvent) + Sync)) {
     if managed_fresh {
         return;
     }
-    // A recent attempt with no successful check since means it failed — back off.
     let failed_recently = state.last_attempt_unix.is_some_and(|at| {
         now.saturating_sub(at) < ATTEMPT_BACKOFF.as_secs()
             && state.last_check_unix.is_none_or(|c| c < at)
@@ -668,7 +579,6 @@ async fn maintain_once(cfg: &ToolsConfig, emit: &(dyn Fn(ToolsEvent) + Sync)) {
     let _ = check_and_update(cfg, emit).await;
 }
 
-/// Exclusive advisory lock on `<tools>/.update.lock`. Dropping releases it.
 struct UpdateLock {
     _file: std::fs::File,
 }
@@ -688,9 +598,7 @@ impl UpdateLock {
 
 impl Drop for UpdateLock {
     fn drop(&mut self) {
-        // A cloned descriptor can outlive this guard while sharing its locked file
-        // description. Unlock explicitly so the guard's lexical lifetime remains the
-        // ownership boundary instead of waiting for the last duplicate to close.
+        // Unlock explicitly so a duplicated fd cannot hold the lock past drop.
         if let Err(error) = self._file.unlock() {
             tracing::warn!(%error, "failed to explicitly release yt-dlp update lock");
         }
@@ -701,13 +609,11 @@ fn download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("yututui/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
-        // Whole-transfer ceiling, generous enough for a ~40 MiB asset on a slow link.
         .timeout(Duration::from_secs(10 * 60))
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
 
-/// Fetch the release's `SHA2-256SUMS` and extract the entry for `asset`.
 async fn fetch_expected_sha(
     client: &reqwest::Client,
     base: &str,
@@ -741,7 +647,6 @@ async fn fetch_release_file(
         .map_err(|e| format!("{label} fetch failed: {e}"))
 }
 
-/// `<64-hex>  <filename>` lines → the (lowercased) hash for `asset`.
 pub(crate) fn parse_sha256sums(sums: &str, asset: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
@@ -752,8 +657,6 @@ pub(crate) fn parse_sha256sums(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// Stream `url` into `<dir>/.yt-dlp.tmp-<pid>`, hashing as it goes. Returns the temp
-/// path and the hex SHA-256. The temp file is removed on any error or task cancellation.
 async fn download_to_temp(
     client: &reqwest::Client,
     url: &str,
@@ -799,7 +702,6 @@ async fn download_to_temp(
         if let Err(e) = tmp.file_mut().write_all(&chunk).await {
             return Err(format!("cannot write {}: {e}", tmp.path().display()));
         }
-        // Throttle progress to 10% buckets so the status line isn't spammed.
         if let Some(total) = total
             && total > 0
         {
@@ -822,10 +724,7 @@ async fn download_to_temp(
     ))
 }
 
-/// Make the verified temp file executable and atomically move it into place.
-/// Windows can't replace a running exe, so the live one is parked as `.old.exe`
-/// first (cleaned up on the next update; short-lived yt-dlp processes keep running
-/// off the renamed handle).
+/// On Windows a running exe cannot be overwritten, so the live file is parked as `.old.exe` first.
 pub(crate) fn install_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -961,15 +860,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // `parse_tag_from_location` moved to `crate::util::github`; its unit test lives there.
-
     #[test]
     fn sha256sums_line_parses_for_the_exact_asset() {
         let sums = "\
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  yt-dlp\n\
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  yt-dlp_linux\n\
 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_aarch64\n";
-        // Exact name match only — `yt-dlp` must not match `yt-dlp_linux`'s line.
         assert_eq!(
             parse_sha256sums(sums, "yt-dlp_linux").as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -980,7 +876,6 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_a
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(parse_sha256sums(sums, "yt-dlp_macos"), None);
-        // Malformed lines never match.
         assert_eq!(
             parse_sha256sums("nothex  yt-dlp_linux", "yt-dlp_linux"),
             None
@@ -1055,7 +950,6 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_a
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("yt-dlp");
 
-        // First install.
         let tmp = dir.join(".yt-dlp.tmp-1");
         std::fs::write(&tmp, b"#!/bin/sh\necho one\n").unwrap();
         install_file(&tmp, &dest).unwrap();
@@ -1063,8 +957,6 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  yt-dlp_linux_a
         let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "executable for u/g/o");
 
-        // Overwrite while a reader holds the old file open (mpv/yt-dlp mid-exec):
-        // the open handle keeps reading the old inode; the path serves the new one.
         let held = std::fs::File::open(&dest).unwrap();
         let tmp2 = dir.join(".yt-dlp.tmp-2");
         std::fs::write(&tmp2, b"#!/bin/sh\necho two\n").unwrap();

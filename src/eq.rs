@@ -1,44 +1,25 @@
-//! 10-band graphic equalizer: presets, per-band gains, and the mpv lavfi filter chain.
-//!
-//! mpv applies audio filters via the `af` property (a comma-separated lavfi chain). We
-//! model the EQ as ten `equalizer` instances, one per ISO octave band, each *labeled*
-//! (`@eqN:`) so the settings screen can nudge a single band live with `af-command`
-//! instead of rebuilding the whole graph (which clicks audibly). Optional `dynaudnorm`
-//! normalization rides at the head of the chain. See [`build_af_string`].
-
 use serde::{Deserialize, Serialize};
 
 use crate::util::finite_or;
 
-/// Number of EQ bands.
 pub const BANDS: usize = 10;
 
-/// Center frequencies of the ten bands, in Hz (ISO octave spacing).
 pub const BAND_FREQS: [u32; BANDS] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
-/// The mpv filter label for band `i` (e.g. `eq3`). Used both in the `@label:` prefix of
-/// the filter chain and as the `af-command` target for a live single-band edit.
 pub fn band_label(i: usize) -> String {
     format!("eq{i}")
 }
 
-/// Per-band gain limits (dB) — the single source the TUI EQ sliders and the headless
-/// daemon's band clamp both apply.
 pub const BAND_GAIN_MIN: f64 = -12.0;
 pub const BAND_GAIN_MAX: f64 = 12.0;
 
-/// Clamp a band gain to the supported dB range and round to a whole dB, coalescing a
-/// non-finite value to flat. A stray NaN/inf (corrupt or hand-edited config) would
-/// otherwise format as `g=NaN` in [`build_af_string`] and make mpv reject the entire `af`
-/// chain (all EQ silently lost); a finite whole-dB gain is returned unchanged.
+/// Clamps and rounds to whole dB; coalesces NaN/inf so mpv does not reject `af` on `g=NaN`.
 pub fn clamp_band(g: f64) -> f64 {
     finite_or(g, 0.0)
         .clamp(BAND_GAIN_MIN, BAND_GAIN_MAX)
         .round()
 }
 
-/// Built-in equalizer presets. Each non-`Custom` variant maps to a fixed set of ten band
-/// gains (dB); `Custom` means "use the gains the user dialed in by hand".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EqPreset {
@@ -49,13 +30,10 @@ pub enum EqPreset {
     Vocal,
     Rock,
     Jazz,
-    /// Hand-tuned bands (the array lives in `App`/`Config`, not the preset).
     Custom,
 }
 
 impl EqPreset {
-    /// Every preset, in the order `e` cycles through them (Custom is reachable only by
-    /// editing a band, so it's intentionally excluded from the cycle).
     pub const CYCLE: [EqPreset; 6] = [
         EqPreset::Flat,
         EqPreset::BassBoost,
@@ -65,7 +43,6 @@ impl EqPreset {
         EqPreset::Jazz,
     ];
 
-    /// The next preset in the `e`-key cycle (Custom folds back to Flat).
     pub fn cycled(self) -> Self {
         let cur = Self::CYCLE.iter().position(|&p| p == self).unwrap_or(0);
         Self::CYCLE[(cur + 1) % Self::CYCLE.len()]
@@ -83,8 +60,6 @@ impl EqPreset {
         }
     }
 
-    /// The ten band gains (dB) for this preset. `Custom` has no intrinsic gains, so it
-    /// reports flat — callers that support custom EQ read the stored band array instead.
     pub fn gains(self) -> [f64; BANDS] {
         // Bands:        31   62  125  250  500   1k   2k   4k   8k  16k
         match self {
@@ -98,16 +73,9 @@ impl EqPreset {
     }
 }
 
-/// Build the mpv `af` chain for the given band gains and normalization, or `None` when
-/// nothing is active (all bands flat and normalization off) — in which case the caller
-/// should clear `af` entirely.
-///
-/// When *any* band is non-zero, *all ten* labeled bands are emitted (even the flat ones)
-/// so every `@eqN` label exists and the settings screen can later `af-command` it.
+/// Emits all ten `@eqN` labels whenever any band is non-zero so live `af-command` edits
+/// can target any band without rebuilding the filter graph (which clicks).
 pub fn build_af_string(bands: &[f64; BANDS], normalize: bool) -> Option<String> {
-    // Clamp every gain to a finite in-range whole dB before it reaches mpv, so no band
-    // source (persisted config, a live settings draft, a remote write) can emit `g=NaN` /
-    // `g=inf` and make mpv reject the chain. A valid whole-dB gain is unchanged.
     let bands: [f64; BANDS] = std::array::from_fn(|i| clamp_band(bands[i]));
     let mut filters: Vec<String> = Vec::new();
     if normalize {

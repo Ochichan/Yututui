@@ -75,10 +75,7 @@ impl App {
             return Vec::new();
         }
 
-        // Only rows that can actually need an overlay are worth cloning — both
-        // `ensure_local` and `gemini_candidate` early-return on this same predicate,
-        // so pre-filtering here is behavior-identical and skips the (typically
-        // Latin-majority) bulk of the queue/search/library surfaces.
+        // Pre-filter before cloning; ensure_local and gemini_candidate exit early on this same predicate.
         let needs = |song: &&Song| crate::romanize::needs_latinization(&song.title, &song.artist);
 
         let mut songs = Vec::new();

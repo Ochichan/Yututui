@@ -1,5 +1,3 @@
-//! Search and Server Library adapters over the bounded client.
-
 use super::client::{BinaryPayload, Endpoint, OpenSubsonicClient, ServerError};
 use super::model::{
     AccountScopeId, AlbumId, ArtistId, BackendId, CoverArtId, OpenSubsonicItemRef, ServerAlbum,
@@ -213,7 +211,6 @@ impl<'a> OpenSubsonicCatalog<'a> {
             .await
     }
 
-    /// Artwork is independently optional. Unsupported or unsafe images return `Ok(None)`.
     pub async fn cover_art(&self, id: &CoverArtId) -> Result<Option<BinaryPayload>, ServerError> {
         let payload = match self.client.get_cover_art(self.credential, id).await {
             Ok(payload) => payload,

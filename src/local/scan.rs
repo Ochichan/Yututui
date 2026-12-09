@@ -1,5 +1,3 @@
-//! Blocking filesystem scanner for Local Deck.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -12,16 +10,12 @@ use super::model::{FileFingerprint, LocalTrack, LocalTrackId};
 
 const AUDIO_EXTENSIONS: &[&str] = &["aac", "flac", "m4a", "mp3", "ogg", "opus", "wav", "wma"];
 
-/// Max directory depth for the download-folder scan root (`Artist/Album/track` = 2).
 pub const DOWNLOAD_SCAN_MAX_DEPTH: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalScanRoot {
     pub path: PathBuf,
     pub recursive: bool,
-    /// When set, descend at most this many directory levels below the root
-    /// (files at depth 0..=max_depth are indexed). Ignored when `recursive` is true
-    /// after merge with a full music root.
     #[serde(default)]
     pub max_depth: Option<u32>,
 }
@@ -255,8 +249,7 @@ where
         let modified_at = metadata_modified_unix(&metadata);
         let fingerprint = FileFingerprint::path_mtime_size(&canonical, modified_at, metadata.len());
         if let Some(track) = self.previous.find_unchanged(&fingerprint) {
-            // Cheap path-hint fill still runs on reuse: older indexes may lack
-            // artist/album that folder names can supply without re-reading tags.
+            // Still run path-hint fallback on reused tracks so untagged index entries gain folder hints.
             let mut track = track.clone();
             apply_path_metadata_fallback(&mut track, root, &canonical);
             self.seen_ids.push(track.id.clone());
@@ -350,11 +343,6 @@ fn apply_download_sidecar(track: &mut LocalTrack, sidecar: &crate::downloads::Do
     track.import_source_order = sidecar.import_source_order.filter(|order| *order > 0);
 }
 
-/// Fill empty artist/album fields from parent folder names relative to `root`.
-///
-/// - 0 dirs under root → no hints
-/// - 1 dir → artist = that folder
-/// - 2+ dirs → artist = first component, album = last component
 fn apply_path_metadata_fallback(track: &mut LocalTrack, root: &Path, file: &Path) {
     let Some((artist_hint, album_hint)) = path_metadata_hints(root, file) else {
         return;

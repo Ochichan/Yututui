@@ -1,10 +1,3 @@
-//! Desktop geometry persistence: `desktop.json` in yututray's independent
-//! config root. The playback owner's yututui configuration tree is compatibility-read-only.
-//!
-//! Saved debounced on move/resize by the event loop; on restore the rect is clamped to the
-//! union of currently-available monitors so a window saved on a now-disconnected display
-//! lands on the primary instead of off-screen (mirrors `position_near`'s monitor logic).
-
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -31,9 +24,6 @@ pub struct Size {
     pub h: u32,
 }
 
-/// Versioned, monitor-relative placement.  The legacy absolute `mini`
-/// field remains readable while this representation survives a monitor moving,
-/// changing scale, or disappearing between launches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPlacement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,22 +51,17 @@ impl PlacementV2 {
 pub struct DesktopState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini: Option<Point>,
-    /// Explicit behavior, independent of the selected skin. Unpinned panels are
-    /// transient popovers; pinned panels persist their position and stay on top.
     #[serde(default)]
     pub mini_pinned: bool,
     #[serde(default, skip_serializing_if = "PlacementV2::is_empty")]
     pub placement_v2: PlacementV2,
     #[serde(default)]
     pub keep_webview_alive: bool,
-    /// Mini player skin id (`PanelTheme::id`). Stored as a plain string so an id
-    /// written by a newer build degrades to the default theme instead of failing
-    /// the whole file; `None` means the default theme.
+    /// Stored as a raw string so unknown theme ids from newer builds fall back to default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_theme: Option<String>,
 }
 
-/// A monitor's logical rectangle, for clamping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorRect {
     pub x: i32,
@@ -85,18 +70,12 @@ pub struct MonitorRect {
     pub h: u32,
 }
 
-/// Live monitor information used to resolve a saved placement.  `key` is a
-/// best-effort platform monitor name; the work-area signature is the fallback
-/// when a driver changes the name without changing the display topology.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorDescriptor {
     pub key: Option<String>,
-    /// Work area in device-independent pixels for persistence and clamping.
     pub work_area: MonitorRect,
-    /// The same work area in the native global physical-pixel coordinate space.
     pub physical_work_area: MonitorRect,
-    /// Native scale for this monitor. Kept with the descriptor so a hidden window that was
-    /// initially created on a different-DPI monitor is never used as the conversion source.
+    /// Target monitor's native DPI scale, independent of any hidden host window's scale.
     pub scale_factor: f64,
 }
 
@@ -106,9 +85,6 @@ pub struct ResolvedPlacement {
     pub monitor_index: usize,
 }
 
-/// A live native-pixel rectangle reconciled against the currently attached displays.
-/// Unlike [`ResolvedPlacement`], this type is intentionally physical: it is used while a
-/// window already exists and the display topology or scale may have changed underneath it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconciledPhysicalRect {
     pub rect: WindowRect,
@@ -132,10 +108,6 @@ impl WindowPlacement {
         }
     }
 
-    /// Resolve onto current work areas. Prefer the stable monitor key, then an exact work-area
-    /// signature; if neither survives, center on the primary. The selected monitor index is
-    /// retained so callers can convert with the *target* monitor's DPI rather than the hidden
-    /// host window's current DPI.
     pub fn resolve(&self, monitors: &[MonitorDescriptor]) -> Option<ResolvedPlacement> {
         let primary = monitors.first()?;
         let host_index = self
@@ -190,9 +162,7 @@ impl WindowPlacement {
 }
 
 impl MonitorDescriptor {
-    /// Convert a logical rect resolved onto this monitor into native global physical pixels.
-    /// Conversion is monitor-relative so negative origins and mixed-DPI topologies do not borrow
-    /// the scale of whichever monitor happened to host the hidden window at creation time.
+    /// Monitor-relative conversion avoids applying one monitor's DPI to mixed-DPI global origins.
     pub fn to_physical(&self, rect: WindowRect) -> WindowRect {
         let scale = valid_scale(self.scale_factor);
         let relative_x = i64::from(rect.x).saturating_sub(i64::from(self.work_area.x));
@@ -217,9 +187,6 @@ impl MonitorDescriptor {
         )
     }
 
-    /// Convert a native global rectangle into the monitor-relative logical coordinate space used
-    /// by `placement_v2`. This inverse avoids dividing a mixed-DPI desktop-wide origin by one
-    /// monitor's scale, which shifts negative/adjacent displays on every save.
     pub fn to_logical(&self, rect: WindowRect) -> WindowRect {
         let scale = valid_scale(self.scale_factor);
         let relative_x = i64::from(rect.x).saturating_sub(i64::from(self.physical_work_area.x));
@@ -248,10 +215,6 @@ impl MonitorDescriptor {
     }
 }
 
-/// Keep an existing native window on a live work area and size it with the target monitor's
-/// DPI. The monitor with the greatest physical overlap wins; a window whose display vanished
-/// is centered on the primary. `logical_size` is the host-owned normal/content size in DIP,
-/// while `margin_dip` reserves an inset for frameless popovers.
 pub fn reconcile_physical_rect(
     current: WindowRect,
     logical_size: Size,
@@ -306,8 +269,6 @@ fn inset_rect(rect: MonitorRect, margin: u32) -> MonitorRect {
     }
 }
 
-/// Resolve a legacy absolute logical rect against live work areas, including removed-monitor
-/// recovery, while retaining the target monitor required for a correct physical conversion.
 pub fn resolve_legacy_rect(
     rect: WindowRect,
     monitors: &[MonitorDescriptor],
@@ -326,16 +287,10 @@ pub fn resolve_legacy_rect(
 }
 
 impl DesktopState {
-    /// `desktop.json` inside the tray companion's independent config root.
     pub fn path() -> Option<PathBuf> {
         crate::desktop::persistence::config_dir().map(|dir| dir.join("desktop.json"))
     }
 
-    /// Load persisted state, or defaults when absent/corrupt (never fails a launch).
-    ///
-    /// Routes through `safe_fs` like every other persisted store: schema-drift recovery
-    /// (a field a newer build wrote degrades that field, not the whole file), symlink
-    /// rejection, and a size cap — a tiny geometry file has no business being large.
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();
@@ -345,13 +300,12 @@ impl DesktopState {
                 crate::desktop::persistence::legacy_config_dir().map(|dir| dir.join("desktop.json"))
             && legacy.exists()
         {
-            // Compatibility read only: never migrate into or modify the playback owner's root.
+            // Read-only fallback: never rename or modify files in the playback owner's config dir.
             return Self::load_legacy_read_only(&legacy);
         }
         crate::util::safe_fs::load_json_or_default_limited(&path, MAX_STATE_BYTES)
     }
 
-    /// Decode legacy tray state without invoking recovery that may rename a core-owned file.
     fn load_legacy_read_only(path: &std::path::Path) -> Self {
         let Ok(bytes) = crate::util::safe_fs::read_no_symlink_limited(path, MAX_STATE_BYTES) else {
             return Self::default();
@@ -364,9 +318,6 @@ impl DesktopState {
             .unwrap_or_default()
     }
 
-    /// Persist state (best-effort). Atomic temp-write + rename with private perms so a crash
-    /// or a concurrent read never sees a half-written file. Output is byte-identical pretty
-    /// JSON. Creates the config dir if needed.
     pub fn save(&self) {
         if let Err(error) = self.save_checked() {
             tracing::warn!(target: "ytt_desktop", %error, "could not persist desktop state");
@@ -388,14 +339,8 @@ impl DesktopState {
     }
 }
 
-/// `desktop.json` holds only window geometry + a few flags; nothing legitimate approaches
-/// this. Bounds a corrupt/hostile file before it's read into memory.
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 
-/// Clamp a saved rect onto the available monitors. Keep it on the monitor with the greatest
-/// visible overlap (nudged fully on-screen); when it has no overlap at all, recenter onto the
-/// primary (`monitors[0]`). A saved size larger than its host work area is reduced before the
-/// position is clamped, so every returned edge is representable and on-screen.
 pub fn clamp_to_monitors(rect: WindowRect, monitors: &[MonitorRect]) -> WindowRect {
     let Some(primary) = monitors.first() else {
         return rect;
@@ -419,7 +364,7 @@ fn best_monitor_index(rect: WindowRect, monitors: &[MonitorRect]) -> Option<usiz
             let area = overlap_area(rect, *monitor.1);
             (area > 0).then_some((monitor.0, area))
         })
-        // Prefer the earlier monitor on ties; callers put the primary first.
+        // Prefer earlier monitor on ties (callers put primary first).
         .reduce(|best, candidate| {
             if candidate.1 > best.1 {
                 candidate
@@ -763,14 +708,11 @@ mod tests {
 
     #[test]
     fn state_without_mini_theme_still_parses() {
-        // A desktop.json written by an older build: the theme field is absent and the
-        // long-gone main-window keys are simply ignored (serde denies nothing here).
         let line = r#"{"main":{"x":1,"y":2,"w":1200,"h":800},"close_to_tray":true,"keep_webview_alive":false}"#;
         let s: DesktopState = serde_json::from_str(line).unwrap();
         assert_eq!(s.mini_theme, None);
         assert!(!s.mini_pinned);
         assert!(s.placement_v2.is_empty());
-        // And an absent theme never appears on disk (keeps old builds parsing it).
         assert!(!serde_json::to_string(&s).unwrap().contains("mini_theme"));
     }
 
@@ -1023,8 +965,6 @@ mod tests {
                     w: 1280,
                     h: 960,
                 },
-                // A left taskbar and 150% scaling make physical origins unsuitable for
-                // desktop-wide logical conversion; this is the target-native rectangle.
                 physical_work_area: MonitorRect {
                     x: 2000,
                     y: 60,

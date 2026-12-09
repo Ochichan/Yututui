@@ -1,5 +1,3 @@
-//! Explicit online-search handoff for Local Deck import-session rows.
-
 use super::local_import::load_import_session_row;
 use super::local_import_helpers::import_session_manual_search_query;
 use super::*;
@@ -54,8 +52,6 @@ impl App {
             self.dirty = true;
             return Some(Vec::new());
         }
-        // Reuse the admission-safe Local exit confirmation. The confirmation renderer detects
-        // this continuation and explains that the next surface is an online YouTube search.
         let effects = self.request_local_mode_switch();
         let Some(confirmation_token) = self.local_mode.pending_confirm_token else {
             return Some(effects);
@@ -71,8 +67,6 @@ impl App {
         Some(effects)
     }
 
-    /// Consume the manual-search handoff after Local exit has committed. A stale or changed
-    /// origin fails closed; the ordinary online Search state is updated exactly once only here.
     pub(in crate::app) fn complete_local_import_search_continuation(
         &mut self,
         expected_confirmation_token: Option<u64>,
@@ -101,9 +95,7 @@ impl App {
         {
             return Vec::new();
         }
-        // The pre-confirmation check normally makes this invariant stable. Recheck at commit so a
-        // concurrent config change can fail closed instead of silently normalizing YouTube to a
-        // different provider after the user authorized only YouTube.
+        // Recheck at commit so a concurrent config change cannot redirect an authorized YouTube search.
         if !self.config.effective_search().youtube {
             self.status.kind = StatusKind::Error;
             self.status.text = t!(

@@ -1,9 +1,3 @@
-//! Deterministic, network-independent engagement compaction.
-//!
-//! This module only builds and merges the canonical personal-state checkpoint. Publishing that
-//! checkpoint, collecting authenticated device acknowledgements, and deleting remote objects are
-//! sync-protocol responsibilities.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -18,7 +12,6 @@ use super::{
 const COMPACTION_HASH_KIND: &str = "yututui-engagement-compaction-v1";
 pub(crate) const RAW_EVENT_RETENTION_SECS: i64 = 365 * 24 * 60 * 60;
 
-/// A deterministic local candidate. It contains no credential, endpoint, or network result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngagementCompactionPlan {
     pub candidate: PersonalStateV2,
@@ -26,7 +19,6 @@ pub struct EngagementCompactionPlan {
     pub pruned_listening_operations: usize,
 }
 
-/// The lowest active device id is the sole compaction leader.
 pub fn engagement_compaction_leader(state: &PersonalStateV2) -> Option<DeviceId> {
     state
         .device_registry
@@ -36,11 +28,7 @@ pub fn engagement_compaction_leader(state: &PersonalStateV2) -> Option<DeviceId>
         .min()
 }
 
-/// Build a projection-preserving engagement compaction candidate.
-///
-/// `now_unix` is injected because wall time decides only the 365-day retention boundary. Given
-/// identical state and `now_unix`, the candidate and checkpoint id are byte-for-byte deterministic.
-/// `Ok(None)` means the ledger already contains exactly the bounded raw engagement window.
+/// Deterministic for identical state and now_unix (365-day retention cutoff).
 pub fn plan_engagement_compaction(
     state: &PersonalStateV2,
     local_device_id: &DeviceId,
@@ -56,9 +44,8 @@ pub fn plan_engagement_compaction(
             "only the lowest active device may compact personal state",
         ));
     }
-    // Every active device must durably install the signed vault checkpoint containing the current
-    // compaction before the leader may replace it. Otherwise an offline device could skip an
-    // intermediate generation and no longer prove which raw events the grandchild removed.
+    // Require quorum on the current compaction before replacing it so an offline device
+    // cannot skip a generation and lose proof of which raw events were pruned.
     if state.compaction_checkpoint.is_some() && !prior_compaction_has_quorum {
         return Ok(None);
     }
@@ -119,8 +106,7 @@ pub fn plan_engagement_compaction(
         retained_engagement_operations: retained.clone(),
         retained_listening_operations: retained_listening_operations.clone(),
         leader_authorization: None,
-        // Acknowledgements are sync-protocol objects signed by each device. Portable state must
-        // never manufacture or union them.
+        // Acknowledgements are signed vault objects; portable state must never synthesize or union them.
         acknowledged_by: BTreeSet::new(),
     };
 
@@ -157,7 +143,6 @@ pub fn plan_engagement_compaction(
     }))
 }
 
-/// Select a checkpoint without trusting or combining its unsigned acknowledgement cache.
 pub(crate) fn select_checkpoint(
     left: Option<&CompactionCheckpoint>,
     right: Option<&CompactionCheckpoint>,
@@ -404,8 +389,7 @@ pub(crate) fn retained_engagement_operation_ids(
     let mut retained = winners
         .into_iter()
         .filter(|(_, operation)| {
-            // Legacy imports use zero when the original store had no trustworthy event time.
-            // Preserve those events until the deterministic 20,000-event cap evicts them.
+            // Timestamp 0 marks legacy imports without event time; retain until the 20,000-event cap evicts them.
             operation.stamp.recorded_at_unix == 0 || operation.stamp.recorded_at_unix >= cutoff
         })
         .collect::<Vec<_>>();
@@ -572,8 +556,7 @@ struct CheckpointHashMaterial<'a> {
     retained_engagement_operations: &'a BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     retained_listening_operations: &'a BTreeSet<String>,
-    // Commit to every surviving covered operation, not only engagement ids. Otherwise an older
-    // state could replace a pruned engagement dot with a rating or membership operation.
+    // Commit to all surviving covered ops so an older state cannot swap a pruned dot for another op type.
     retained_covered_operations: Vec<&'a OperationEnvelope>,
 }
 

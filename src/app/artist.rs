@@ -1,10 +1,6 @@
-//! Artist detail screen ([`Mode::Artist`]) reducer methods. Reached only from a Search
-//! artist row; Back returns to Search with the results and cursor untouched.
-
 use super::*;
 
 impl App {
-    /// Handle artist-row double-click activation without flattening artist logic into mouse.rs.
     pub(in crate::app) fn artist_mouse_double_click(
         &mut self,
         target: Option<&MouseTarget>,
@@ -21,7 +17,6 @@ impl App {
         Some(self.artist_activate_selected())
     }
 
-    /// Scroll the artist section under the pointer, falling back to the focused section.
     pub(in crate::app) fn artist_mouse_scroll(&mut self, up: bool, col: u16, row: u16, n: usize) {
         let hovered = match self.mouse_target_at(col, row) {
             Some(
@@ -46,9 +41,6 @@ impl App {
         }
     }
 
-    /// An artist page arrived ([`SearchMsg::ArtistPage`]): open the detail screen. An empty
-    /// page (no songs and no albums) stays on Search with a status line instead of
-    /// presenting a blank screen.
     pub(in crate::app) fn on_artist_page(&mut self, page: crate::api::ArtistPage) -> Vec<Cmd> {
         self.dirty = true;
         if page.songs.is_empty() && page.albums.is_empty() {
@@ -67,7 +59,6 @@ impl App {
         Vec::new()
     }
 
-    /// Close the artist screen back to Search (results, cursor, and query untouched).
     pub(in crate::app) fn close_artist(&mut self) {
         self.search.artist = None;
         if self.mode == Mode::Artist {
@@ -77,9 +68,7 @@ impl App {
     }
 
     pub(in crate::app) fn on_key_artist(&mut self, k: KeyEvent) -> Vec<Cmd> {
-        // Section hop and close use raw keycodes (like the popups) so a rebind can never
-        // strand the screen; everything else reuses the Search-results action map — the
-        // artist lists deliberately share that muscle memory instead of a new context.
+        // Section hop and close stay on raw keycodes so rebinds cannot strand the screen.
         match k.code {
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
                 self.artist_toggle_section();
@@ -154,8 +143,6 @@ impl App {
         }
     }
 
-    /// Flip the cursor between the top-songs and albums sections; a section with no rows
-    /// never takes it.
     pub(in crate::app) fn artist_toggle_section(&mut self) {
         let Some(st) = self.search.artist.as_mut() else {
             return;
@@ -174,8 +161,6 @@ impl App {
         }
     }
 
-    /// Move the focused section's cursor up/down by `lines`, clamped (saturating, so
-    /// `usize::MAX` doubles as jump-to-top/bottom).
     fn artist_move_cursor(&mut self, up: bool, lines: usize) {
         let Some(st) = self.search.artist.as_mut() else {
             return;
@@ -197,13 +182,11 @@ impl App {
         self.dirty = true;
     }
 
-    /// The row under the focused section's cursor.
     fn artist_selected_row(&self) -> Option<Song> {
         let st = self.search.artist.as_ref()?;
         st.section_rows().get(st.section_selected()).cloned()
     }
 
-    /// Land the cursor on `(section, idx)` (a row click); no-op past the end.
     pub(in crate::app) fn artist_select(&mut self, section: ArtistSection, idx: usize) {
         let Some(st) = self.search.artist.as_mut() else {
             return;
@@ -223,9 +206,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Activate the focused row (Enter / double-click): a song plays right now, an album
-    /// row fetches its tracks and replaces the queue — the Search playlist row's exact
-    /// semantics.
     pub(in crate::app) fn artist_activate_selected(&mut self) -> Vec<Cmd> {
         let Some(row) = self.artist_selected_row() else {
             return Vec::new();

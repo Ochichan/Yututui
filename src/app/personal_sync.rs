@@ -1,5 +1,3 @@
-//! Primary-owner completion path for manual encrypted personal-state sync.
-
 use std::sync::Arc;
 
 use super::*;
@@ -15,10 +13,7 @@ pub enum PersonalSyncAction {
     Revoke(crate::personal_state::DeviceId),
 }
 
-/// A single-use remote reply shared by shutdown, the read-only gate, and worker completion.
-///
-/// Debug is deliberately absent so retained outcome diagnostics cannot accidentally expand to
-/// transport internals.
+/// Omit Debug so outcome diagnostics cannot leak transport internals.
 #[derive(Clone)]
 pub struct PersonalSyncReply(std::sync::Arc<PersonalSyncReplyInner>);
 
@@ -113,7 +108,6 @@ pub(crate) enum PersonalSyncCommitStage {
     },
 }
 
-/// Owner context retained while the persistence actor confirms one exact sync generation.
 #[derive(Clone)]
 pub struct PersonalSyncCommit {
     pub(crate) action: PersonalSyncAction,
@@ -146,10 +140,6 @@ pub(crate) struct PersonalSyncState {
     shutdown_context: Option<PersonalSyncShutdownContext>,
 }
 
-/// Canonical personal-state ledger plus the owner-only runtime needed to synchronize it.
-///
-/// Keeping these values together prevents the root [`App`] state from accumulating one flat
-/// field for every piece of personal-state coordination.
 #[derive(Default)]
 pub(crate) struct PersonalStateRuntime {
     pub(crate) ledger: crate::personal_state::PersonalStateV2,
@@ -419,7 +409,6 @@ impl App {
         }
     }
 
-    /// Build the final cross-store transaction for an accepted candidate still owned at quit.
     pub(crate) fn personal_sync_shutdown_persistence(
         &self,
         personal_paths: crate::personal_state::PersonalStatePaths,

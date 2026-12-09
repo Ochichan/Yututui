@@ -10,8 +10,7 @@ pub(super) fn durable_mutation_component(cmd: &Cmd) -> Option<&'static str> {
                 crate::app::TransferPlaylistCommitKind::RestoreThenFail { .. }
             ) =>
         {
-            // A previously accepted candidate may already own disk. Let the restore coordinator
-            // retain its waiter until persistence recovers or shutdown's final snapshot wins.
+            // Retain waiter until persistence recovers or shutdown's final snapshot wins.
             None
         }
         Cmd::Persist(crate::app::PersistCmd::TransferPlaylistCommit(_)) => Some("transfer state"),

@@ -1,9 +1,3 @@
-//! Pure, in-memory search domain for Local Deck Find.
-//!
-//! The corpus owns normalized metadata and stable local identities only. Building and
-//! querying it never performs filesystem or network I/O, so callers may safely move both
-//! operations to a background worker and reject stale snapshots by revision/generation.
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -11,7 +5,6 @@ use std::sync::Arc;
 
 use super::model::{AudioFormat, LocalAlbumId, LocalArtistId, LocalTrack, LocalTrackId};
 
-/// Searchable result families, in their fixed display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum LocalFindScope {
     #[default]
@@ -35,7 +28,6 @@ impl LocalFindScope {
     ];
 }
 
-/// Deterministic ordering applied to both rows and whole-result mixes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum LocalFindSort {
     #[default]
@@ -82,24 +74,20 @@ pub use query::{
     LocalFindParseError, LocalFindParseErrorKind, LocalFindQuery, LocalFindTerm,
     LocalFindYearRange,
 };
-/// Corpus generations supplied by the app. They are copied into every snapshot.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LocalFindCorpusRevision {
     pub index: u64,
     pub playlists: u64,
-    /// Downloaded-song snapshot used only while the scanner index is empty.
     pub downloads: u64,
-    /// Stable fingerprint of path-classification options such as the effective download root.
     pub options: u64,
 }
 
-/// Pure build options. Paths are compared only; they are never opened or probed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalFindCorpusOptions {
     pub downloaded_roots: Vec<PathBuf>,
 }
 
-/// Compact playlist input independent of the persisted playlist/app types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalFindPlaylistInput {
     pub id: String,
@@ -107,10 +95,7 @@ pub struct LocalFindPlaylistInput {
     pub entries: Vec<LocalFindPlaylistEntryInput>,
 }
 
-/// A caller-prevalidated playlist entry.
-///
-/// `readable_local_path` must only be populated after the caller has established that the path
-/// is an allowed readable local file. The pure resolver itself performs no filesystem I/O.
+/// `readable_local_path` must be caller-validated; the resolver performs no filesystem I/O.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalFindPlaylistEntryInput {
     pub local_track_id: Option<LocalTrackId>,
@@ -170,7 +155,6 @@ impl LocalFindPlaylistProjection {
     }
 }
 
-/// Resolve a single playlist without touching disk or app state.
 pub fn resolve_playlist_projection(
     tracks: &[LocalTrack],
     playlist: &LocalFindPlaylistInput,
@@ -178,7 +162,6 @@ pub fn resolve_playlist_projection(
     PlaylistResolver::new(tracks).resolve(playlist)
 }
 
-/// Stable typed identity carried by result rows and mouse targets.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalFindHitId {
     Track(LocalTrackId),
@@ -190,7 +173,6 @@ pub enum LocalFindHitId {
     Command(LocalFindCommand),
 }
 
-/// Why a playlist row matched the current query. Kept typed so the UI can localize it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalFindMatchReason {
     PlaylistName,
@@ -220,7 +202,6 @@ pub struct LocalFindGroup {
     pub hits: Vec<LocalFindHit>,
 }
 
-/// Immutable result snapshot. Generation and both corpus revisions make stale actions rejectable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindSnapshot {
     pub generation: u64,
@@ -237,10 +218,6 @@ impl LocalFindSnapshot {
         self.groups.iter().flat_map(|group| group.hits.iter())
     }
 
-    /// Return a flattened result by index without walking through preceding hits one by one.
-    ///
-    /// There are at most six result groups, so viewport and selection lookups stay bounded by
-    /// the number of groups rather than the size of a large result set.
     pub fn hit_at(&self, mut index: usize) -> Option<&LocalFindHit> {
         for group in &self.groups {
             if index < group.hits.len() {
@@ -295,9 +272,6 @@ impl SearchFields {
     }
 }
 
-/// Build a shared normalized sort key. The empty facet is extremely common (aggregate documents
-/// leave unused sort slots blank; many tracks have no album), so it reuses one static allocation
-/// instead of a fresh `Arc` header per document — the `String::new()` this replaced was free.
 fn sort_key_from(value: &str) -> Arc<str> {
     static EMPTY: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
     if value.is_empty() {
@@ -352,14 +326,9 @@ impl SearchDocument {
     }
 }
 
-/// Immutable normalized local catalog. Build it off the UI thread, then share it by `Arc`.
 #[derive(Debug, Clone)]
 pub struct LocalFindCorpus {
     revision: LocalFindCorpusRevision,
-    /// Canonical local payloads retained for late action resolution. The reducer keeps only
-    /// stable IDs in result snapshots; playback/details convert those IDs back to local files
-    /// here, including the in-memory downloaded-song fallback used before the scanner index is
-    /// available.
     local_tracks: BTreeMap<LocalTrackId, LocalTrack>,
     tracks: Vec<SearchDocument>,
     albums: Vec<SearchDocument>,
@@ -478,21 +447,16 @@ impl LocalFindCorpus {
         self.tracks.len()
     }
 
-    /// Resolve a stable result identity to the exact local payload captured by this corpus.
     pub fn local_track(&self, id: &LocalTrackId) -> Option<&LocalTrack> {
         self.local_tracks.get(id)
     }
 
-    /// Expand one selected row to its canonical, duplicate-free local track mix.
     pub fn mix_for_hit(&self, hit: &LocalFindHitId) -> Option<Vec<LocalTrackId>> {
         let ids = self.entity_tracks.get(hit)?;
         Some(dedupe_track_ids(ids.iter().cloned()))
     }
 
-    /// Expand the whole visible result according to the scope contract.
-    ///
-    /// All/Tracks uses direct track hits only; collection scopes expand their matched rows.
-    /// A revision mismatch returns `None`, allowing the reducer to reject a stale action.
+    /// Returns `None` on revision mismatch; All/Tracks expands direct track hits only.
     pub fn mix_for_snapshot(&self, snapshot: &LocalFindSnapshot) -> Option<Vec<LocalTrackId>> {
         if snapshot.corpus_revision != self.revision {
             return None;
@@ -514,7 +478,6 @@ impl LocalFindCorpus {
     }
 }
 
-/// Keep the first occurrence of every stable local track identity.
 pub fn dedupe_track_ids(track_ids: impl IntoIterator<Item = LocalTrackId>) -> Vec<LocalTrackId> {
     let mut seen = BTreeSet::new();
     track_ids

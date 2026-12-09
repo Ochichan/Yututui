@@ -1,11 +1,9 @@
-//! Structured Local Find query parser.
-
 use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
 
 use super::LocalFindSort;
-/// String field selected by a structured query prefix.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalFindField {
     Any,
@@ -18,14 +16,12 @@ pub enum LocalFindField {
     Format,
 }
 
-/// A normalized substring term. Terms are ANDed together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindTerm {
     pub field: LocalFindField,
     pub value: String,
 }
 
-/// Inclusive year constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalFindYearRange {
     pub start: i32,
@@ -38,7 +34,6 @@ impl LocalFindYearRange {
     }
 }
 
-/// Boolean local-media predicates supported by `is:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalFindIs {
     Lossless,
@@ -46,7 +41,6 @@ pub enum LocalFindIs {
     Downloaded,
 }
 
-/// Missing-metadata predicates supported by `missing:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalFindMissing {
     Artist,
@@ -54,7 +48,6 @@ pub enum LocalFindMissing {
     Cover,
 }
 
-/// Closed command set. No parsed value can represent a shell or arbitrary command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalFindCommand {
     Rescan,
@@ -99,7 +92,6 @@ impl LocalFindCommand {
     }
 }
 
-/// Safe parse result for a `>` command query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindCommandQuery {
     pub input: String,
@@ -129,7 +121,6 @@ impl LocalFindCommandQuery {
     }
 }
 
-/// Parsed Local Find query. All string values are NFKC-normalized and lowercased.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindQuery {
     pub raw: String,
@@ -245,7 +236,6 @@ impl LocalFindQuery {
                         )
                     })?);
                 }
-                // An unknown prefix is deliberately ordinary literal text.
                 _ => query.terms.push(LocalFindTerm {
                     field: LocalFindField::Any,
                     value: normalized.to_owned(),
@@ -260,7 +250,6 @@ impl LocalFindQuery {
         self.sort_override.unwrap_or(base)
     }
 
-    /// True only for a genuinely blank text query. `sort:recent` intentionally searches all.
     pub fn is_blank(&self) -> bool {
         self.command.is_none()
             && self.terms.is_empty()
@@ -303,8 +292,6 @@ impl LocalFindParseError {
         )
     }
 
-    /// User-facing parse feedback in the application's supported UI languages. Keep the typed
-    /// error kind in the parser so the reducer never has to translate brittle English strings.
     pub fn localized_message(&self) -> String {
         use crate::i18n::Language;
         match crate::i18n::current() {

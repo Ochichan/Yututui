@@ -1,5 +1,3 @@
-//! Standard/native history bookkeeping kept out of the credential-owning actor core.
-
 use super::NATIVE_CURSOR;
 use crate::open_subsonic::bridge_event::portable_server_track;
 use crate::open_subsonic::bridge_store::{
@@ -104,10 +102,8 @@ pub(super) fn observe_aggregate(
         .bridge_state
         .has_unresolved_outbound_submission(song.item.item_id())
     {
-        // An ambiguous local submission owns speculative exact evidence. Advancing the raw
-        // aggregate shadow here could consume an unrelated mobile increment and make it
-        // unrecoverable. Keep the prior shadow so the same server value is retried after explicit
-        // resolution or an exact native echo.
+        // Keep the prior aggregate shadow while an ambiguous local submission is open
+        // so advancing it cannot consume an unrelated remote increment.
         return Ok(());
     }
     let previous_shadow = store_set
@@ -141,7 +137,7 @@ pub(super) fn observe_aggregate(
         song.item.item_id().clone(),
         AggregatePlayShadow {
             play_count: plan.next_shadow.play_count,
-            // Missing/malformed values create count-only evidence but never erase a stronger time.
+            // Missing or malformed values emit count-only evidence without erasing an existing timestamp.
             played_at,
             observed_at_unix,
             counter_epoch: plan.next_shadow.counter_epoch,

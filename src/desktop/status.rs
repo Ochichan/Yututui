@@ -1,5 +1,3 @@
-//! Status polling for desktop companion surfaces.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,9 +57,7 @@ pub async fn poll_once() -> PollUpdate {
     }
 }
 
-/// Process-local serialization gate for the legacy v7 request/response socket. A status request
-/// is a one-shot connection, but callers from the periodic fallback and lifecycle command lane
-/// must still not overlap and race their projections.
+/// Serializes one-shot v7 status requests across the periodic fallback and lifecycle lanes.
 #[derive(Clone)]
 pub struct PollLane(Arc<tokio::sync::Mutex<()>>);
 

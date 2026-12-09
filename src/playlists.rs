@@ -1,12 +1,3 @@
-//! Local, on-disk playlists — the backend behind the DJ Gem assistant's playlist tools
-//! (`get_user_playlists`, `create_playlist`, `add_to_playlist`, `play_playlist`).
-//!
-//! yututui has no account-sourced playlists, so these are *ours*: created and edited
-//! locally, persisted to `<data dir>/playlists.json`. Persistence mirrors [`crate::config`]
-//! and [`crate::library`]: pretty JSON written atomically (temp file + rename), with both
-//! the playlist count and per-playlist track count bounded at write time (priority #1:
-//! flat memory).
-
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -17,23 +8,17 @@ use crate::api::{
 };
 use crate::util::safe_fs;
 
-/// Caps (bounded memory).
 const PLAYLISTS_MAX: usize = 999;
 pub(crate) const SONGS_PER_PLAYLIST_MAX: usize = 999;
-/// Upper bound on `playlists.json` when loading. With ≤999 playlists × ≤999 tracks written,
-/// a legitimate file is comfortably under this; a larger one is corrupt/hostile and set aside.
 const MAX_PLAYLISTS_BYTES: u64 = 50 * 1024 * 1024;
 
-/// A named, ordered collection of tracks with a stable slug `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playlist {
-    /// Stable, URL-ish slug derived from the name at creation (e.g. `"chill-vibes"`).
     pub id: String,
     pub name: String,
     pub songs: Vec<Song>,
 }
 
-/// The outcome of [`Playlists::add`], so callers can report a precise message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddResult {
     Added,
@@ -42,7 +27,6 @@ pub enum AddResult {
     Full,
 }
 
-/// Summary of repairs applied to a loaded playlists file.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PlaylistRepairReport {
     pub playlists_removed: usize,
@@ -66,13 +50,11 @@ impl PlaylistRepairReport {
     }
 }
 
-/// All local playlists, persisted to `<data dir>/playlists.json`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Playlists {
     pub playlists: Vec<Playlist>,
-    /// In-process mutation generation used by Local Find projections. It is deliberately
-    /// absent from playlists.json; persisted playlist shape and compatibility stay unchanged.
+    /// In-process mutation generation for Local Find cache invalidation.
     #[serde(skip)]
     pub(crate) revision: u64,
 }
@@ -90,19 +72,14 @@ impl Playlists {
         )
     }
 
-    /// Load from disk, falling back to empty if absent or unreadable.
     pub fn load() -> Self {
         Self::load_with_repair_report().0
     }
 
-    /// Load from disk and report any shape repair applied to the in-memory result.
     pub fn load_with_repair_report() -> (Self, PlaylistRepairReport) {
         let Some(path) = playlists_path() else {
             return (Playlists::default(), PlaylistRepairReport::default());
         };
-        // Schema-drift tolerant *and* size-bounded: one changed field no longer discards saved
-        // playlists, and a corrupt/hostile oversized file is set aside rather than read whole
-        // into memory. Loaded entries are then count-repaired to the same caps as mutations.
         let mut playlists = crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::Playlists,
             &path,
@@ -113,7 +90,6 @@ impl Playlists {
         (playlists, report)
     }
 
-    /// Persist atomically (temp file + rename). A missing data dir is a no-op.
     pub fn save(&self) -> std::io::Result<()> {
         crate::persist::ensure_persistence_writes_allowed()?;
         let Some(path) = playlists_path() else {
@@ -126,18 +102,11 @@ impl Playlists {
         &self.playlists
     }
 
-    /// Monotonic in-process generation for immutable Local Find projections.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Carry the live generation onto a freshly projected replacement, advancing it exactly
-    /// once when the serialized playlist content changed.
-    ///
-    /// Personal-state projection rebuilds the whole store, so its temporary revision cannot say
-    /// whether Local Find and GUI playlist caches are stale. Comparing the portable content keeps
-    /// rating-only and no-op syncs invisible to those caches while collapsing any number of
-    /// playlist operations in one committed sync into one replacement generation.
+    /// Preserves cache generation across rebuilt projections, advancing once only if playlists changed.
     pub(crate) fn inherit_revision_from(&mut self, previous: &Self) -> bool {
         let changed = self.playlists != previous.playlists;
         self.revision = previous.revision;
@@ -147,7 +116,6 @@ impl Playlists {
         changed
     }
 
-    /// Repair a deserialized playlists file so it obeys the same bounded shape as create/add.
     pub fn repair_loaded(&mut self) -> PlaylistRepairReport {
         let mut report = PlaylistRepairReport::default();
         if self.playlists.len() > PLAYLISTS_MAX {
@@ -193,8 +161,6 @@ impl Playlists {
         report
     }
 
-    /// Resolve a playlist by `id` first, then by case-insensitive name — the DJ Gem may
-    /// reference either.
     pub fn find(&self, key: &str) -> Option<&Playlist> {
         let key = key.trim();
         self.playlists.iter().find(|p| p.id == key).or_else(|| {
@@ -204,8 +170,6 @@ impl Playlists {
         })
     }
 
-    /// Create a playlist with a unique slug id. Returns the new id, or `None` if the name
-    /// is blank or the playlist cap is reached.
     pub fn create(&mut self, name: &str) -> Option<String> {
         let name = name.trim();
         if name.is_empty() || self.playlists.len() >= PLAYLISTS_MAX {
@@ -221,11 +185,8 @@ impl Playlists {
         Some(id)
     }
 
-    /// Add `song` to the playlist matched by `key` (id or name). De-dupes by `video_id`
-    /// and respects the per-playlist cap.
     pub fn add(&mut self, key: &str, song: Song) -> AddResult {
         let key = key.trim();
-        // Resolve to an index first (immutable borrow), then mutate.
         let idx = self.playlists.iter().position(|p| p.id == key).or_else(|| {
             self.playlists
                 .iter()
@@ -241,8 +202,6 @@ impl Playlists {
         result
     }
 
-    /// Bulk append with one destination lookup and one de-duplication set. Results stay
-    /// aligned with `songs`, allowing resumable import callers to checkpoint each row.
     pub(crate) fn add_many(&mut self, key: &str, songs: Vec<Song>) -> Vec<AddResult> {
         let key = key.trim();
         let idx = self.playlists.iter().position(|p| p.id == key).or_else(|| {
@@ -277,8 +236,6 @@ impl Playlists {
         results
     }
 
-    /// Remove the playlist matched by `key` (id or name), returning it so callers can
-    /// name it in a status message.
     pub fn delete(&mut self, key: &str) -> Option<Playlist> {
         let key = key.trim();
         let idx = self
@@ -295,8 +252,6 @@ impl Playlists {
         Some(removed)
     }
 
-    /// Remove one track (by `video_id`) from the playlist matched by `key`. Returns
-    /// whether anything was removed.
     pub fn remove_song(&mut self, key: &str, video_id: &str) -> bool {
         let key = key.trim();
         let idx = self.playlists.iter().position(|p| p.id == key).or_else(|| {
@@ -329,7 +284,6 @@ impl Playlists {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// A unique slug id derived from `name`, disambiguated with a numeric suffix.
     fn unique_id(&self, name: &str) -> String {
         let base = slug(name);
         let base = if base.is_empty() {
@@ -347,7 +301,6 @@ impl Playlists {
     }
 }
 
-/// Lowercase ASCII-alnum slug; runs of other chars collapse to a single `-`, trimmed.
 fn slug(name: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -481,8 +434,8 @@ mod tests {
         assert!(p.remove_song(&id, "a"));
         assert_ne!(p.revision(), before_remove);
         let after_remove = p.revision();
-        assert!(!p.remove_song(&id, "a")); // already removed
-        assert!(!p.remove_song("missing", "b")); // unknown playlist
+        assert!(!p.remove_song(&id, "a"));
+        assert!(!p.remove_song("missing", "b"));
         assert_eq!(p.revision(), after_remove);
         assert_eq!(p.find(&id).unwrap().songs.len(), 1);
         assert_eq!(p.find(&id).unwrap().songs[0].video_id, "b");

@@ -321,7 +321,6 @@ fn trim_history_drops_whole_pairs_oldest_first() {
         "trimming must never leave a leading model turn"
     );
 
-    // The char backstop also trims pair-wise…
     let mut history = vec![
         turn(HistoryRole::User, "old"),
         turn(HistoryRole::Model, &"x".repeat(HISTORY_MAX_CHARS)),
@@ -332,7 +331,6 @@ fn trim_history_drops_whole_pairs_oldest_first() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].text, "new");
 
-    // …and a single oversized pair is dropped outright, never half-trimmed.
     let mut history = vec![
         turn(HistoryRole::User, "q"),
         turn(HistoryRole::Model, &"x".repeat(HISTORY_MAX_CHARS + 1)),
@@ -354,10 +352,8 @@ fn chat_contents_leads_with_history_and_puts_context_only_on_the_current_turn() 
     assert_eq!(contents[2].role.as_deref(), Some("user"));
     assert_eq!(contents[0].joined_text(), "what's playing?");
     assert_eq!(contents[1].joined_text(), "아이돌 — YOASOBI.");
-    // The live context block rides only the current turn; history stays verbatim.
     assert!(contents[2].joined_text().contains("CTX-BLOCK"));
     assert!(!contents[0].joined_text().contains("CTX-BLOCK"));
-    // Empty history still opens (and ends) with the required user turn.
     let contents = chat_contents(&[], "hi".to_owned());
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0].role.as_deref(), Some("user"));

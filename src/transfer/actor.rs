@@ -1,7 +1,3 @@
-//! The TUI-side transfer actor. Owns its own clients (deliberately NOT routed through
-//! the interactive API actor, so a ten-minute import never queues behind — or starves —
-//! search), runs one job at a time, and throttles progress events to ~1/s.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -27,21 +23,14 @@ pub use local_playlist::LocalPlaylistRequest;
 use local_playlist::OwnerLocalPlaylistStore;
 
 pub enum TransferCmd {
-    /// Start the PKCE flow with the (possibly unsaved) draft Client ID.
-    AuthStart {
-        client_id: String,
-        port: u16,
-    },
+    AuthStart { client_id: String, port: u16 },
     Disconnect,
     ListSpotifyPlaylists,
     StartJob(Box<JobSpec>),
-    WriteReviewedLocal {
-        job_id: String,
-    },
+    WriteReviewedLocal { job_id: String },
     CancelJob,
 }
 
-/// Events back to the reducer. No secrets anywhere here.
 #[derive(Clone)]
 pub enum TransferEvent {
     AuthUrl(String),
@@ -52,12 +41,10 @@ pub enum TransferEvent {
     Disconnected,
     SpotifyPlaylists(Result<Vec<PickerPlaylist>, String>),
     Progress(TransferProgress),
-    /// Correlated, must-deliver request to the active local-playlist owner. Its reply travels on
-    /// a dedicated oneshot rather than the saturable transfer command queue.
+    /// Reply uses a dedicated oneshot rather than the saturable transfer command queue.
     LocalPlaylistRequest(LocalPlaylistRequest),
     JobDone(Arc<TransferReport>),
-    /// A newly requested job was not admitted because another job still owns the actor.
-    /// Unlike a terminal failure, this must not clear the active job's UI guard.
+    /// Unlike terminal failures, must not clear the active job's UI guard.
     JobRejected {
         job_id: String,
         error: String,
@@ -69,7 +56,6 @@ pub enum TransferEvent {
     },
 }
 
-/// What the picker popup needs per row.
 #[derive(Clone)]
 pub struct PickerPlaylist {
     pub source: TransferSource,
@@ -170,7 +156,6 @@ impl TransferHandle {
         }
     }
 
-    /// Signal actor shutdown and wait until every accepted child task has been aborted and joined.
     pub async fn shutdown(&mut self) -> bool {
         self.shutdown_tx.send_replace(true);
         let stopped = match self.done_rx.as_mut() {
@@ -235,9 +220,7 @@ impl Drop for ListActivityGuard {
 }
 
 async fn run_actor(mut channels: ActorChannels, emit: EventSink) {
-    // PKCE invokes its synchronous callback exactly once. A watch slot gives that callback a
-    // bounded, non-blocking actor-owned handoff without spawning an untracked retry task or
-    // dropping the URL when the owner queue is temporarily saturated.
+    // Watch slot gives the synchronous PKCE callback a non-blocking handoff if the owner queue is full.
     let (auth_url_tx, mut auth_url_rx) = watch::channel(None::<String>);
     let mut auth_task: Option<JoinHandle<TransferEvent>> = None;
     let mut job_task: Option<RunningJob> = None;
@@ -289,7 +272,7 @@ async fn run_actor(mut channels: ActorChannels, emit: EventSink) {
             ActorInput::Command(SequencedCmd { sequence, command }) => match command {
                 TransferCmd::AuthStart { client_id, port } => {
                     if auth_task.is_some() {
-                        None // flow already open in the browser
+                        None
                     } else {
                         auth_task =
                             Some(tokio::spawn(run_auth(client_id, port, auth_url_tx.clone())));
@@ -300,8 +283,7 @@ async fn run_actor(mut channels: ActorChannels, emit: EventSink) {
                     crate::spotify::auth::SpotifyToken::delete_saved(),
                 )),
                 TransferCmd::ListSpotifyPlaylists => {
-                    // Construct the guard before spawning so abort-before-first-poll still clears
-                    // the admission latch.
+                    // Create guard before spawn so abort-before-first-poll still clears list_active.
                     let activity = ListActivityGuard(Arc::clone(&channels.list_active));
                     list_tasks.spawn(async move {
                         let _activity = activity;
@@ -428,9 +410,7 @@ async fn cancel_running_job(
         return None;
     }
 
-    // Aborting between awaits is safe: the checkpoint flushes at every chunk boundary and resume
-    // reconciles against the destination. Awaiting the handle decides which side actually won:
-    // only a cancelled JoinError may manufacture a cancelled terminal.
+    // Await handle after abort so only a cancelled JoinError emits a cancelled terminal.
     running.task.abort();
     let job_id = running.job_id;
     Some(match running.task.await {
@@ -520,9 +500,7 @@ fn log_cleanup_join(component: &'static str, result: Result<TransferEvent, JoinE
     }
 }
 
-/// Terminal and response events own reducer state, so a temporary full owner spill queue must
-/// delay their producer instead of making the UI guard permanent. Actor shutdown interrupts the
-/// retry, and owner closure returns synchronously without leaving a detached retry task behind.
+/// Retries while owner queue is full so dropped terminal events cannot wedge UI state.
 async fn emit_reliably(
     emit: &EventSink,
     event: TransferEvent,
@@ -634,7 +612,6 @@ async fn run_one_job(
     emit: EventSink,
     local_request_ids: Arc<AtomicU64>,
 ) -> TransferEvent {
-    // Fresh config: picks up the cookie/market as they are *now*, not at spawn time.
     let cfg = Config::load();
     let mut ctx = match build_ctx(&spec, &cfg).await {
         Ok(ctx) => ctx,
@@ -646,7 +623,6 @@ async fn run_one_job(
             };
         }
     };
-    // Throttle the per-track beats to ~1/s for the status line.
     let mut last_beat: Option<Instant> = None;
     let emit_progress = Arc::clone(&emit);
     let mut progress = move |p: TransferProgress| {
@@ -684,7 +660,6 @@ async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
         spec.dest,
         TransferDest::SpotifyNewPlaylist { .. } | TransferDest::SpotifyMirrorPlaylist { .. }
     );
-    // LocalPlaylist writes locally but still *matches* against YouTube Music.
     let needs_ytm = matches!(spec.source, TransferSource::YtmPlaylist { .. })
         || matches!(
             spec.dest,
@@ -712,10 +687,7 @@ async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
                         ))
                     })?,
             ),
-            // No cookie is fine when YTM is only needed to *search* for matches (a LocalPlaylist
-            // dest) — anonymous search falls back to yt-dlp, so a Spotify→Library import still
-            // works. Reading a YTM playlist or writing to the account (new/existing playlist,
-            // likes) genuinely needs the cookie, so those still fail with a clear message.
+            // LocalPlaylist search can run anonymously via yt-dlp fallback; account reads/writes require a cookie.
             None => {
                 let account_op = matches!(spec.source, TransferSource::YtmPlaylist { .. })
                     || matches!(

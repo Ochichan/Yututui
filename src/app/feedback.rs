@@ -1,19 +1,12 @@
-//! Status-line and zoom feedback helpers.
-
 use std::time::{Duration, Instant};
 
 use super::*;
 
 impl App {
-    /// Whether a transient status is currently covering the title (drives the main loop's
-    /// expiry tick - see [`Msg::StatusTick`]).
     pub fn status_visible(&self) -> bool {
         self.status.set_at.is_some()
     }
 
-    /// Next monotonic wall-clock instant at which [`Msg::StatusTick`] has work to do: expiring a
-    /// transient status toast, collapsing the lyric-delay OSD, or polling an active sync pairing
-    /// wizard. Returns `None` when none of those timers are armed so the event loop stays parked.
     pub(crate) fn status_tick_deadline_at(&self, now: Instant) -> Option<Instant> {
         let mut earliest: Option<Instant> = None;
         let mut consider = |candidate: Instant| {
@@ -23,7 +16,7 @@ impl App {
             });
         };
         if let Some(set_at) = self.status.set_at {
-            // +1 ms ensures `set_at.elapsed() >= STATUS_TTL` holds on wake without a spin retry.
+            // +1 ms ensures set_at.elapsed() >= STATUS_TTL on wake without a spin retry.
             let deadline = set_at
                 .checked_add(STATUS_TTL + Duration::from_millis(1))
                 .unwrap_or(now);
@@ -35,12 +28,8 @@ impl App {
                 .unwrap_or(now);
             consider(deadline);
         }
-        // Join polls share the personal-sync lane. `start_join_poll` returns without
-        // moving `busy` or `last_poll_unix` while that sync is in progress, so a due
-        // deadline would make `StatusTick` win every idle `select!` until it finishes.
-        // Park instead: the sync completion event wakes the owner loop, which recomputes
-        // this deadline and starts the poll. Host polls still arm — they record `busy`
-        // themselves and do not no-op on the lane.
+        // Join polls share the personal-sync lane and no-op while busy; park instead of spinning
+        // on a due deadline. Sync completion wakes the loop and recomputes this deadline.
         let pairing_poll_ready = match &self.personal_state.sync_ui.wizard {
             Some(crate::app::sync_ui::SyncWizard::JoinWaiting(_)) => {
                 !self.personal_state.sync.in_progress
@@ -94,12 +83,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// One-shot hygiene when the render pass crosses into the miniplayer tier: drop
-    /// text-entry focus so the invisible inputs can't eat the transport keys (the
-    /// mode-owned modals keep their routing — see `mini_mode_owns_modal`). Uncommitted
-    /// Settings text editing is cancelled (the draft keeps its previous value). Surfaces
-    /// the miniplayer *does* render — the queue window and the status-line dropdowns —
-    /// stay open and operable.
     pub(in crate::app) fn sync_ui_tier(&mut self) {
         let tier = self.bridges.ui_tier.get();
         if tier != self.fx.last_ui_tier {
@@ -110,9 +93,7 @@ impl App {
             return;
         }
         self.close_atlas();
-        // Level-triggered, not edge-triggered: navigation inside the miniplayer re-focuses
-        // inputs (`s` → Search focuses its box), which would re-suppress the typeable
-        // globals the entry pass freed. The resets are cheap and idempotent.
+        // Level-triggered: miniplayer navigation can re-focus hidden inputs and trap typeable globals.
         if self.search.focus == SearchFocus::Input {
             self.search.focus = SearchFocus::Results;
             self.search.select_all = false;
@@ -122,9 +103,7 @@ impl App {
             self.ai.focus = AiFocus::Suggestions;
             self.dirty = true;
         }
-        // The results-filter popup renders only inside the (suppressed) Search view and its
-        // key capture runs before the mini routing guard — leaving it open would recreate
-        // the invisible-modal trap this hygiene exists to prevent.
+        // Search filter captures keys before the miniplayer guard, so close it here.
         if self.search_filter.open {
             self.search_filter.close();
             self.dirty = true;
@@ -136,9 +115,7 @@ impl App {
         }
     }
 
-    /// Apply the backend's actual logical grid tier before drawing. Text zoom can cross the Mini
-    /// boundary without a terminal resize event, so waiting for the render bridge's next reducer
-    /// turn would show one stale paused-lyric frame and start a pending OSD late.
+    /// Sync logical tier before draw; text zoom can cross the Mini boundary without a Resize event.
     pub(crate) fn prepare_ui_tier_for_render(&mut self, tier: crate::ui::layout::UiTier) {
         if self.bridges.ui_tier.replace(tier) != tier {
             let commands = self.update(Msg::Noop);
@@ -146,10 +123,6 @@ impl App {
         }
     }
 
-    /// Collapse or expand the docked control box on non-Player screens (Bottom bar mode
-    /// only — in the Top layout there is nothing to collapse, and the Player screen always
-    /// shows its controls). Shared by the `B` shortcut and the ▲/▼ footer button. Persists
-    /// like every other Settings-backed preference and shows a transient toast.
     pub(in crate::app) fn toggle_control_box(&mut self) -> Vec<Cmd> {
         if self.player_bar_position() != crate::config::PlayerBarPosition::Bottom {
             self.set_status_info(
@@ -168,8 +141,6 @@ impl App {
             self.dropdowns.eq_open = false;
             self.dropdowns.streaming_open = false;
         }
-        // The box moves/vanishes under native art only via screen switches (it never shows
-        // on Player), but the Player-screen rect is unaffected — no native clear needed.
         self.set_status_info(if collapsed {
             t!(
                 "Player bar collapsed on other screens (B to expand)",
@@ -191,10 +162,6 @@ impl App {
         )))]
     }
 
-    /// Step the text zoom one notch up or down (Ctrl+wheel / Ctrl+-/=). On terminals
-    /// without the text sizing protocol this explains itself in a toast instead of
-    /// silently doing nothing - the keys are advertised in the cheat-sheet, so a dead
-    /// key would read as a bug.
     pub(in crate::app) fn zoom_step(&mut self, zoom_in: bool) -> Vec<Cmd> {
         if !self.zoom.supported() {
             self.set_status_info(t!(
@@ -235,8 +202,7 @@ impl App {
             _ => format!("Text size {next}%"),
         };
         self.set_status_info(status);
-        // The virtual grid just changed size: force the full VT-clear redraw path so no
-        // scaled multicells (or native-image placements) from the old grid survive.
+        // Virtual grid size changed; force a full VT clear so scaled multicells/images do not linger.
         self.request_native_image_clear();
         self.config.text_zoom = Some(next);
         vec![Cmd::Persist(PersistCmd::Config(Box::new(
@@ -244,8 +210,6 @@ impl App {
         )))]
     }
 
-    /// Toggle the Ctrl+wheel zoom lock (`ToggleZoomWheelLock`). Persisted, so a
-    /// deliberately frozen gesture stays frozen across sessions.
     pub(in crate::app) fn toggle_zoom_wheel_lock(&mut self) -> Vec<Cmd> {
         let locked = !self.config.effective_zoom_wheel_lock();
         self.config.zoom_wheel_lock = Some(locked);
@@ -306,7 +270,6 @@ mod tests {
         let t0 = Instant::now();
         let mut app = App::new(100);
         app.personal_state.sync_ui.auto_poll_enabled = true;
-        // Without an active waiting/host wizard, stays parked so it never spins.
         assert_eq!(app.status_tick_deadline_at(t0), None);
 
         app.personal_state.sync_ui.wizard = Some(crate::app::sync_ui::SyncWizard::JoinWaiting(
@@ -322,7 +285,6 @@ mod tests {
             .expect("waiting sync wizard should arm status_tick");
         assert!(deadline > t0);
 
-        // Busy sync request parks until completion.
         app.personal_state.sync_ui.busy = Some(crate::app::sync_ui::SyncBusy::PairJoinPoll);
         assert_eq!(app.status_tick_deadline_at(t0), None);
     }

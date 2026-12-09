@@ -1,8 +1,3 @@
-//! Bounded local-address polling for automatic sync reconnect wakeups.
-//!
-//! This watcher never probes an endpoint or handles credentials. It only compares addresses
-//! reported by the operating system and turns an added usable address into one coalesced wakeup.
-
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -16,7 +11,6 @@ use tokio::task::JoinHandle;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Owns the single polling task and coalesces its observations into owner-lane wakeups.
 pub(crate) struct NetworkChangeWatch {
     task: JoinHandle<()>,
     activation: Arc<Activation>,
@@ -96,7 +90,6 @@ impl AddressSetReducer {
 }
 
 impl NetworkChangeWatch {
-    /// Start one parked task immediately, or leave the caller on its timed fallback.
     pub(crate) fn start() -> Option<Self> {
         let runtime = match Handle::try_current() {
             Ok(runtime) => runtime,
@@ -120,19 +113,16 @@ impl NetworkChangeWatch {
         })
     }
 
-    /// Wait for the next coalesced usable-address addition.
     pub(crate) async fn changed(&self) {
         self.activation.set(true);
         self.wake.wait().await;
     }
 
-    /// Stop address snapshots while automatic sync is not waiting on connectivity.
     pub(crate) fn park(&self) {
         self.activation.set(false);
         self.wake.clear();
     }
 
-    /// A disabled watcher remains pending while the scheduler's timed fallback stays active.
     pub(crate) async fn changed_or_pending(watch: Option<&Self>) {
         let Some(watch) = watch else {
             std::future::pending::<()>().await;

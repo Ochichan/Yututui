@@ -1,5 +1,3 @@
-//! Minimal TUI controls for the experimental detailed-history credential.
-
 use super::{App, Cmd, MusicServerBusy, MusicServerCommand, MusicServerHistoryHealth, StatusKind};
 
 impl App {

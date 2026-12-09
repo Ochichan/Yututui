@@ -1,7 +1,3 @@
-//! The transfer engine: fetch → match → write, with a checkpoint flush at every
-//! meaningful boundary so any abort resumes idempotently. One plain async fn — the CLI
-//! runs it on its own runtime, the TUI actor on a worker task.
-
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -46,19 +42,13 @@ mod source;
 mod spotify_sync;
 use source::*;
 
-/// Every job caps its work list here (YTM's own playlist cap is ~5,000 anyway).
 const TRACK_CAP: usize = 10_000;
-/// YTM playlist appends: chunk size and the pause between chunks.
 const YTM_ADD_CHUNK: usize = 50;
 const YTM_ADD_PAUSE: Duration = Duration::from_secs(1);
-/// Sequential like pacing (preserves the like-order timeline, stays polite).
 const YTM_LIKE_PAUSE: Duration = Duration::from_millis(1200);
-/// Spotify's add-items cap per call.
+/// Spotify API limit per add-items call.
 const SPOTIFY_ADD_CHUNK: usize = 100;
-/// Checkpoint flush cadence during matching/like-writing.
 const CHECKPOINT_EVERY: usize = 10;
-/// Matching outcomes use the append-only journal between compact snapshots. Bound the
-/// interval between durable appends even when a small job advances slowly.
 const MATCH_JOURNAL_DURABLE_EVERY: Duration = Duration::from_secs(1);
 
 struct MatchJournalCadence {
@@ -155,8 +145,6 @@ fn append_write_journal(cp: &mut Checkpoint, indexes: &[usize]) -> Result<(), Jo
     Ok(())
 }
 
-/// What a failed job means for the caller: `resumable` failures keep their checkpoint
-/// and print/emit the `resume` hint.
 pub struct JobError {
     pub resumable: bool,
     pub error: anyhow::Error,
@@ -178,13 +166,10 @@ fn local_playlist_job_error(error: LocalPlaylistStoreError) -> JobError {
     }
 }
 
-/// The clients a job may need; flows check for what they actually use and fail with a
-/// setup hint otherwise.
 pub struct JobCtx {
     pub ytm: Option<YtMusicApi>,
     pub spotify: Option<SpotifyClient>,
     pub search_config: SearchConfig,
-    /// Spotify search market (config `spotify.market`).
     pub market: Option<String>,
 }
 
@@ -206,8 +191,6 @@ impl JobCtx {
     }
 }
 
-/// Run (or resume) a transfer job to completion. The checkpoint under `job_id` is the
-/// single source of truth for what already happened.
 pub async fn run_job(
     job_id: String,
     spec: JobSpec,
@@ -247,7 +230,6 @@ pub(crate) async fn run_job_with_store(
         None
     };
 
-    // File exports never match anything — a straight fetch-and-write.
     if let TransferDest::File { path, format } = &spec.dest {
         let (path, format) = (path.clone(), *format);
         return export_file(
@@ -262,13 +244,9 @@ pub(crate) async fn run_job_with_store(
         .await;
     }
 
-    // Stage 1 — fetch (or resume from the checkpoint's frozen list).
     let mut cp = match resume {
         Some(mut cp) => {
-            // The caller's spec wins over the checkpointed one: this is what turns a
-            // finished dry-run into the write pass on resume (and lets --min-score /
-            // --take-best be adjusted between runs). Source/dest were used to build
-            // the frozen track list, so those stay meaningful either way.
+            // Caller spec overrides checkpoint spec so resume can convert dry-run to writes or adjust flags.
             cp.spec = spec.clone();
             if spec.rematch {
                 for entry in &mut cp.tracks {
@@ -299,7 +277,6 @@ pub(crate) async fn run_job_with_store(
     };
     let skipped_local = cp.skipped_local;
 
-    // Stage 2 — match everything still unresolved.
     if cp.stage == Stage::Fetching {
         cp.stage = Stage::Matching;
     }
@@ -344,8 +321,6 @@ pub(crate) async fn run_job_with_store(
         ));
     }
 
-    // Stage 3 — write (skipped on dry-run: the checkpoint keeps the matches, and a
-    // later `resume` performs exactly the writes).
     if !cp.spec.dry_run {
         write_stage(
             &mut cp,
@@ -470,8 +445,6 @@ async fn match_stage(
     local_snapshot: Option<&crate::playlists::Playlists>,
     progress: &mut (dyn FnMut(TransferProgress) + Send),
 ) -> Result<(), JobError> {
-    // A prior provider defer describes the previous attempt. Keep the aggregate counter,
-    // but only expose an active reason when this attempt also has to pause.
     cp.defer_reason = None;
     let cfg = MatchConfig {
         accept: cp.spec.min_score,
@@ -536,11 +509,9 @@ async fn match_stage(
         let mut journal = MatchJournalCadence::new();
         for idx in 0..cp.tracks.len() {
             if cp.tracks[idx].outcome.is_some() {
-                continue; // resumed work
+                continue;
             }
             let input = cp.tracks[idx].input.clone();
-            // Spotify's client already absorbs transient trouble internally; anything
-            // surfacing here (rate budget, auth) is systemic — abort resumably.
             let outcome = match_track_spotify(ctx.spotify()?, &input, &cfg, market.clone())
                 .await
                 .map_err(|e| checkpointed(cp, e))?;
@@ -569,8 +540,7 @@ async fn match_stage(
             });
         }
     } else if cp.tracks.iter().any(|entry| entry.outcome.is_none()) {
-        // Provider/search failures are not negative match evidence. Pause immediately
-        // and leave the failed row pending so resume can retry it without --rematch.
+        // Provider errors are not NotFound; pause with the row pending so resume retries without --rematch.
         let ytm = ctx.ytm()?;
         let pending = cp
             .tracks
@@ -593,8 +563,6 @@ async fn match_stage(
                 )
                 .await;
         }
-        // Surface matching start immediately — otherwise the CLI looks hung while the
-        // first concurrent yt-dlp searches run (often many seconds with no progress).
         progress(TransferProgress {
             job_id: cp.job_id.clone(),
             stage: Stage::Matching,
@@ -656,10 +624,8 @@ async fn match_stage(
                     ready_by_source.insert(source_sequence, (idx, input, result));
                 }
                 Some((_, idx, input, Err(failure))) => {
-                    // A systemic provider failure must stop new buffered work as soon as it is
-                    // observed, even when an earlier source row is still in flight. Parking the
-                    // error in `ready_by_source` would let later yt-dlp calls continue until the
-                    // ordered commit cursor eventually reached this row.
+                    // Drop stream immediately on systemic failure so buffered yt-dlp work stops
+                    // instead of waiting for ordered drain.
                     drop(stream);
                     tracing::warn!(
                         track = %input.display(),
@@ -689,9 +655,7 @@ async fn match_stage(
                 None => stream_finished = true,
             }
 
-            // Provider calls finish out of order, but committing in frozen source order keeps
-            // the last local-playlist slot deterministic. The unordered stream still backfills
-            // completed provider slots, so one slow early track does not stop later retrieval.
+            // Commit in frozen source order so local-playlist capacity boundaries stay deterministic.
             while let Some((idx, input, result)) =
                 take_ready_in_source_order(&mut ready_by_source, &mut next_source_sequence)
             {
@@ -745,11 +709,7 @@ async fn match_stage(
             if computed_capacity_skips > 0 {
                 record_capacity_skips(&mut cp.match_stats, computed_capacity_skips);
             }
-            // This is a deterministic in-memory bulk transition followed immediately by the
-            // compact stage snapshot below. Journaling thousands of synthetic capacity rows
-            // would add one open/write per row (and periodic fsyncs) without protecting any
-            // provider result; buffered provider results were committed above, and a crash
-            // simply recomputes the same boundary on resume.
+            // Bulk capacity skip is persisted by the stage snapshot below; avoid per-row journaling.
             mark_pending_capacity_skipped(cp);
         }
         if cache_write_enabled && let Some(cache) = match_cache.as_mut() {
@@ -920,8 +880,6 @@ fn auto_accept_ambiguous_candidates(
     Ok(accepted)
 }
 
-/// Spotify-direction retrieval: ISRC first when available, then Spotify field filters,
-/// release year, and finally plain text.
 async fn match_track_spotify(
     spotify: &mut SpotifyClient,
     input: &TrackInput,
@@ -954,8 +912,6 @@ async fn match_track_spotify(
     Ok(outcome)
 }
 
-/// Re-apply the local playlist cap after a step that may have matched more rows, marking the
-/// still-pending rows as capacity-skipped once the destination is full.
 fn enforce_local_capacity(
     cp: &mut Checkpoint,
     keys: Option<&mut std::collections::HashSet<String>>,
@@ -986,7 +942,6 @@ async fn write_stage(
     };
     let total = writes.len() as u32;
 
-    // The local store needs no network at all — handle it before the client-bound arms.
     if matches!(cp.spec.dest, TransferDest::LocalPlaylist { .. }) {
         let observed_revision = local_snapshot.map_or(0, crate::playlists::Playlists::revision);
         return write_local(
@@ -1012,8 +967,7 @@ async fn write_stage(
             let mut progress_counts = WriteProgressCounts::from_checkpoint(cp);
             let mut journal_batch = Vec::with_capacity(CHECKPOINT_EVERY);
             for (pending_index, (idx, key)) in pending.into_iter().enumerate() {
-                // rate_song is idempotent server-side, so a crash between the call and
-                // the checkpoint flush re-likes harmlessly on resume.
+                // rate_song is idempotent, so a crash before checkpoint flush re-likes safely.
                 ctx.ytm()?
                     .rate_song_liked(&key)
                     .await
@@ -1144,7 +1098,6 @@ fn collect_writes_without_deduping(cp: &Checkpoint) -> Vec<(usize, String)> {
 }
 
 fn collect_writes(cp: &Checkpoint, report: &mut TransferReport) -> Vec<(usize, String)> {
-    // Collect the ordered, deduped write list: (entry index, destination key).
     let mut seen: HashSet<String> = HashSet::new();
     let mut writes: Vec<(usize, String)> = Vec::new();
     for (idx, entry) in cp.tracks.iter().enumerate() {
@@ -1174,9 +1127,7 @@ fn best_safe_ambiguous_candidate(
         .max_by(|left, right| left.score.total_cmp(&right.score))
 }
 
-/// The exact destination key a row would write under the current review/take-best policy.
-/// Capacity accounting and write collection deliberately share this function so a review row
-/// cannot pass preflight and then overflow the local store later.
+/// Shared by capacity preflight and writes so review rows cannot pass preflight and overflow.
 fn effective_write_key(entry: &TrackEntry, take_best: bool) -> Option<&str> {
     match &entry.review_decision {
         Some(ReviewDecision::Rejected | ReviewDecision::Skipped) => return None,
@@ -1192,8 +1143,7 @@ fn effective_write_key(entry: &TrackEntry, take_best: bool) -> Option<&str> {
     }
 }
 
-/// Create (once) or find the YTM destination playlist; the id is checkpointed before
-/// the first add so a resume never creates a duplicate.
+/// Checkpoints destination ID before the first add so resume never creates a duplicate.
 async fn ensure_ytm_dest(
     cp: &mut Checkpoint,
     ctx: &mut JobCtx,
@@ -1211,8 +1161,6 @@ async fn ensure_ytm_dest(
         .map_err(|e| checkpointed(cp, ytm_job_error(e)))?;
     let dest = cp.spec.dest.clone();
     let (id, created_in_run) = match &dest {
-        // Append-or-create: a `--to-playlist NAME` target that doesn't exist yet is
-        // simply created under that exact name (no collision suffixing).
         TransferDest::YtmExistingPlaylist { name } => {
             match existing.iter().find(|(_, title, _)| title == name) {
                 Some((id, _, _)) => (id.clone(), false),
@@ -1232,7 +1180,6 @@ async fn ensure_ytm_dest(
                 .dest_name
                 .clone()
                 .unwrap_or_else(|| "Imported playlist".to_owned());
-            // Title collision policy: suffix rather than merging into someone's list.
             let mut name = base.clone();
             if existing.iter().any(|(_, title, _)| *title == name) {
                 name = format!("{base} (Spotify import)");
@@ -1278,8 +1225,7 @@ async fn ensure_spotify_dest(
         .await
         .map_err(|e| checkpointed(cp, spotify_job_error(e)))?
         .id;
-    // Prefer an editable exact-name target. Followed read-only playlists can appear in
-    // `/me/playlists`, so name equality alone is not enough for a write destination.
+    // Require writable ownership because /me/playlists includes followed read-only playlists.
     let existing = spotify
         .my_playlists()
         .await
@@ -1301,9 +1247,6 @@ async fn ensure_spotify_dest(
     Ok(EnsuredDestination { id, created_in_run })
 }
 
-/// Belt-and-braces resume idempotency: whatever already made it into the destination
-/// (a crash can land between a successful add and the checkpoint flush) is marked
-/// written before any new adds.
 async fn reconcile_written_ytm(
     cp: &mut Checkpoint,
     ctx: &mut JobCtx,
@@ -1414,8 +1357,6 @@ async fn export_file(
 fn progress_beat(job_id: &str, stage: Stage) -> impl FnMut(u32, u32, String) + use<> {
     let job_id = job_id.to_owned();
     move |_done, _total, _current| {
-        // Fetch pagination is fast; per-page progress is deliberately not surfaced (the
-        // interesting stages report per-track). Hook kept for symmetry/debugging.
         tracing::debug!(job = %job_id, stage = stage.label(), "fetch page");
     }
 }

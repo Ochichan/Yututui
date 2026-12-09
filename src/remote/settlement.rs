@@ -1,9 +1,3 @@
-//! Wire-level lifecycle barrier for owner-accepted remote requests.
-//!
-//! A request is not settled when the owner sends its oneshot response: one-shot connections still
-//! have to serialize/flush it, and session replies still have to cross the outbound writer. Each
-//! accepted request owns one token until that final write completes (or the peer/write fails).
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,8 +25,7 @@ pub struct WireSettlement {
 }
 
 impl WireSettlements {
-    /// Must be called while the hub's owner-admission lock is held. That outer lock is what makes
-    /// token creation and the monotonic quiesce transition one total order.
+    /// Caller must hold the hub owner-admission lock so token creation and quiesce form one total order.
     pub(crate) fn begin(&self) -> WireSettlement {
         let mut state = self
             .inner

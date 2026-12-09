@@ -1,11 +1,8 @@
-//! Mouse-binding helpers for the Settings Keys tab.
-
 use super::*;
 use crate::mousemap::{self, MouseBindingError, MouseContext, MouseGesture};
 
 impl App {
-    /// The mouse binding under the Keys-tab cursor. Mouse rows follow all keyboard rows in
-    /// stable context/gesture order so rendering, navigation, and hit targets share one index.
+    /// Mouse rows follow all keyboard rows in stable context/gesture order.
     pub(in crate::app) fn settings_current_mouse_binding(
         &self,
     ) -> Option<(MouseContext, MouseGesture)> {
@@ -22,8 +19,6 @@ impl App {
         Some((*context, *gesture))
     }
 
-    /// Step the selected gesture through safe preset actions. Conflicting single/double-click
-    /// choices are rejected by the binding model and surfaced without mutating the draft.
     pub(in crate::app) fn settings_change_mouse_binding(&mut self, dir: i32) {
         let Some((context, gesture)) = self.settings_current_mouse_binding() else {
             return;
@@ -67,8 +62,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Reset the mouse row under the cursor. Returns whether the cursor was on a mouse row so
-    /// the shared reset entry point knows whether to continue with keyboard bindings.
     pub(in crate::app) fn settings_reset_mouse_binding(&mut self) -> bool {
         let Some((context, gesture)) = self.settings_current_mouse_binding() else {
             return false;

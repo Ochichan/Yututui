@@ -1,11 +1,3 @@
-//! Synced lyrics: an LRC parser, a current-line lookup, and the fetch actor.
-//!
-//! Lyrics come from [lrclib.net](https://lrclib.net), using `/api/get` followed by bounded
-//! `/api/search` fallbacks. Responses carry `syncedLyrics` in LRC format (`[mm:ss.xx] text`). We
-//! parse that into time-stamped [`LyricLine`]s; the TUI's 100 ms lyric clock binary-searches the
-//! current line from interpolated playback position and stores it for rendering. The actor caches
-//! by `video_id` so re-opening the panel (or replaying) costs no network.
-
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt;
@@ -19,23 +11,14 @@ use crate::util::backpressure::{LYRICS_QUEUE, bounded_channel};
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 use crate::util::{http, sanitize};
 
-/// Session cache bounds. Found lyric payloads count their slice storage plus every retained
-/// `String` capacity; empty results and transient failures still count toward the entry bound.
 const CACHE_MAX_ENTRIES: usize = 64;
 const CACHE_MAX_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 const LYRICS_JSON_MAX: usize = 512 * 1024;
 const LRCLIB_API_BASE: &str = "https://lrclib.net";
-/// Per-HTTP-request timeout; the whole fallback pipeline has a separate shared deadline.
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(8);
-/// One budget shared by exact, fielded-search, and title-only-search stages.
 const LYRICS_PIPELINE_TIMEOUT: Duration = Duration::from_secs(12);
-/// How long a *transient* fetch failure is remembered before we retry. A genuine
-/// "this track has no synced lyrics" is cached for the whole session; only failures
-/// (network/parse) get this short cooldown so re-opening the panel later can recover.
 const NEGATIVE_TTL: Duration = Duration::from_secs(120);
 
-/// A per-track cache entry: a resolved result (kept for the session, even when empty — the
-/// track genuinely has no synced lyrics) versus a transient failure retried after a cooldown.
 enum CacheValue {
     Found(Arc<[LyricLine]>),
     Failed(Instant),
@@ -47,8 +30,6 @@ struct CacheEntry {
     last_used: u64,
 }
 
-/// Small dependency-free LRU. A monotonic touch stamp avoids a second owned copy of every video
-/// id; finding the oldest entry is O(64), bounded by [`CACHE_MAX_ENTRIES`].
 #[derive(Default)]
 struct LyricsCache {
     entries: HashMap<String, CacheEntry>,
@@ -77,8 +58,6 @@ impl LyricsCache {
         let payload_bytes = lyrics_payload_bytes(&lines);
         self.remove(&video_id);
 
-        // A single pathological response is still delivered to the current track, but retaining
-        // it would make the byte cap meaningless. It can be fetched again if revisited.
         if payload_bytes > CACHE_MAX_PAYLOAD_BYTES {
             return;
         }
@@ -146,11 +125,7 @@ fn lyrics_payload_bytes(lines: &[LyricLine]) -> usize {
     )
 }
 
-/// A session-only lyric timing offset, stored as exact signed 100 ms steps.
-///
-/// Positive values delay the displayed lyrics: line selection observes
-/// `playback_position - delay`, while clicking a lyric seeks to
-/// `line_timestamp + delay`.
+/// Signed 100 ms offset; positive values delay display (`pos - delay` lookup, `ts + delay` seek).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LyricDelay(i32);
 
@@ -168,13 +143,11 @@ impl LyricDelay {
         self.0
     }
 
-    /// Move the displayed lyrics 100 ms earlier.
     #[must_use]
     pub fn earlier(self) -> Self {
         Self(self.0.saturating_sub(1))
     }
 
-    /// Move the displayed lyrics 100 ms later.
     #[must_use]
     pub fn later(self) -> Self {
         Self(self.0.saturating_add(1))
@@ -185,13 +158,11 @@ impl LyricDelay {
         f64::from(self.0) * Self::STEP_SECONDS
     }
 
-    /// Playback position used to select the highlighted lyric line.
     #[must_use]
     pub fn active_position(self, playback_position: f64) -> f64 {
         playback_position - self.seconds()
     }
 
-    /// Seek position for a clicked lyric line, clamped to the finite track duration.
     #[must_use]
     pub fn seek_position(self, line_timestamp: f64, duration: f64) -> Option<f64> {
         if !line_timestamp.is_finite() || !duration.is_finite() || duration < 0.0 {
@@ -212,16 +183,12 @@ impl fmt::Display for LyricDelay {
     }
 }
 
-/// One timed lyric line.
 #[derive(Debug, Clone)]
 pub struct LyricLine {
-    /// Offset from track start, in seconds.
     pub time: f64,
     pub text: String,
 }
 
-/// Parse an LRC body into time-sorted lines. Metadata tags (`[ar:…]`, `[length:…]`) and
-/// malformed timestamps are ignored; a line may carry several timestamps (`[t1][t2] x`).
 pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -250,28 +217,22 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
     out
 }
 
-/// Parse a `mm:ss` / `mm:ss.xx` timestamp into seconds. Returns `None` for metadata tags.
 fn parse_timestamp(tag: &str) -> Option<f64> {
     let (m, s) = tag.split_once(':')?;
     let mins: f64 = m.trim().parse().ok()?;
     let secs: f64 = s.trim().parse().ok()?;
-    // Reject non-finite ("nan"/"inf" parse as f64) and out-of-range values. A non-finite time
-    // breaks the sorted-vector invariant `current_index`/`partition_point` rely on; the
-    // `secs` range and non-negative `mins` drop obviously malformed tags.
+    // Reject non-finite values so `partition_point` in `current_index` stays sound.
     if !mins.is_finite() || mins < 0.0 || !(0.0..60.0).contains(&secs) {
         return None;
     }
     Some(mins * 60.0 + secs)
 }
 
-/// Index of the line that should be highlighted at playback position `pos` — the last
-/// line whose timestamp is `<= pos`. `None` before the first line (or when empty).
 pub fn current_index(lines: &[LyricLine], pos: f64) -> Option<usize> {
     let pp = lines.partition_point(|l| l.time <= pos);
     (pp > 0).then(|| pp - 1)
 }
 
-/// Highlighted line at `playback_position` after applying the session lyric delay.
 pub fn current_index_with_delay(
     lines: &[LyricLine],
     playback_position: f64,
@@ -280,8 +241,6 @@ pub fn current_index_with_delay(
     current_index(lines, delay.active_position(playback_position))
 }
 
-/// Neutral actor request. Playback owners project their current [`crate::api::Song`] into this
-/// bounded metadata shape so the leaf actor never reaches into reducer state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LyricsRequest {
     pub video_id: String,
@@ -303,8 +262,6 @@ pub enum LyricsEvent {
 }
 
 pub struct LyricsHandle {
-    /// A capacity-one wake queue. The command itself lives in `latest`, so replacing a
-    /// pending fetch never needs to allocate another queue entry.
     wake_tx: mpsc::Sender<()>,
     latest: Arc<Mutex<Option<LyricsCmd>>>,
 }
@@ -318,9 +275,7 @@ impl LyricsHandle {
         let replaced_existing = latest.replace(LyricsCmd::Fetch(request)).is_some();
 
         match self.wake_tx.try_send(()) {
-            // A full wake queue already guarantees the actor will inspect `latest`. A full
-            // queue with an empty previous slot is possible when a redundant wake remains
-            // after the actor consumed a replacement; the new command is still accepted.
+            // A full wake channel still guarantees the actor will inspect `latest`.
             Ok(()) | Err(mpsc::error::TrySendError::Full(())) => {
                 if replaced_existing {
                     Ok(DeliveryReceipt::Coalesced {
@@ -332,7 +287,6 @@ impl LyricsHandle {
                 }
             }
             Err(mpsc::error::TrySendError::Closed(())) => {
-                // Nothing can consume this slot after the actor has gone away.
                 latest.take();
                 Err(DeliveryError::Closed)
             }
@@ -346,7 +300,6 @@ fn actor_channel() -> (LyricsHandle, mpsc::Receiver<()>) {
     (LyricsHandle { wake_tx, latest }, wake_rx)
 }
 
-/// Spawn the lyrics actor; results return as [`LyricsEvent`]s.
 pub fn spawn<F>(emit: F) -> LyricsHandle
 where
     F: Fn(LyricsEvent) + Send + Sync + 'static,
@@ -363,14 +316,11 @@ async fn run_actor<F>(
 ) where
     F: Fn(LyricsEvent) + Send + Sync + 'static,
 {
-    // Lazily build the HTTP/TLS client on the first cache miss so idle sessions never initialize
-    // an OpenSSL SSL_CTX or parse system CA certificates until lyrics are actually fetched.
+    // Lazily build the TLS client on first cache miss to skip OpenSSL/CA-store init when idle.
     let mut client: Option<reqwest::Client> = None;
     let mut cache = LyricsCache::default();
 
     while wake_rx.recv().await.is_some() {
-        // Latest-only: rapid track-skips replace this one slot, so the actor never walks a
-        // backlog. A redundant wake can remain after a replacement was consumed; skip it.
         let Some(cmd) = latest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -380,8 +330,6 @@ async fn run_actor<F>(
         };
         let LyricsCmd::Fetch(request) = cmd;
         let video_id = request.video_id.clone();
-        // A resolved result (even empty) is reused; a transient failure is reused only until
-        // its cooldown expires, after which we re-fetch instead of showing "no lyrics" forever.
         let cached = cache.get(&video_id, Instant::now());
         let lines = if let Some(lines) = cached {
             lines
@@ -431,9 +379,6 @@ enum StageResult {
     Transient,
 }
 
-/// Query lrclib through a bounded exact -> fielded -> cleaned-title fallback pipeline.
-/// `Ok(lines)` — a resolved answer (empty means the track genuinely has no synced lyrics).
-/// `Err(())` — a *transient* failure (network/parse) the caller should retry after a cooldown.
 async fn fetch(client: &reqwest::Client, request: &LyricsRequest) -> Result<Vec<LyricLine>, ()> {
     match tokio::time::timeout(
         LYRICS_PIPELINE_TIMEOUT,

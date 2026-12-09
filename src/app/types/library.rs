@@ -1,8 +1,5 @@
-//! Local-library navigation types.
-
 use crate::t;
 
-/// The lists in the library view.
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 pub enum LibraryTab {
     #[default]

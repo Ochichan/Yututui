@@ -1,6 +1,3 @@
-//! Dual-owner parity tests for typed local-file destinations (including colon-containing relative
-//! paths) and next-track / search-result prefetch targets.
-
 use std::path::PathBuf;
 
 use super::harness::*;

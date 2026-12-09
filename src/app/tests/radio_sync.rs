@@ -71,8 +71,6 @@ fn radio_resync_escalates_to_reconnect_when_seek_does_not_take() {
     assert_no_load(&cmds);
     admit_player_transition(&mut app, &mut cmds);
 
-    // Seconds later the playhead hasn't moved (an unseekable live cache) — the retry
-    // inside the window escalates to a stream reconnect.
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
     assert_eq!(load_url(&cmds), Some("https://example.com/groove.mp3"));
     admit_player_transition(&mut app, &mut cmds);

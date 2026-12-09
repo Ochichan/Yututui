@@ -185,10 +185,7 @@ impl PendingOperation {
     }
 }
 
-/// A pending-map value covered by an equal or newer panic-time owner.
-///
-/// The constructor is intentionally private to the publication helpers below. Actor code can
-/// move or requeue this value, but cannot create pending work that the panic hook does not own.
+/// Pending value guaranteed covered by `PanicShadow`; constructor stays private to publication helpers.
 #[derive(Clone)]
 pub(super) struct ShadowCoveredOperation(PendingOperation);
 

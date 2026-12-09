@@ -1,13 +1,3 @@
-//! Desktop notification for launches with no terminal to print to.
-//!
-//! A Finder/`.app`/GUI second launch has no tty: the focus ladder runs first, and this
-//! notification then explains why no new player window appeared — the same convention the
-//! platforms themselves use when they deny a focus request (GNOME's "app is ready"
-//! notification, Windows' taskbar flash).
-//!
-//! macOS release builds compile the notify-rust backend out (`panic = "abort"` no-op in
-//! `crate::notify`), so this module shells out to `osascript` there instead.
-
 use crate::remote::proto::InstanceFile;
 use crate::t;
 
@@ -19,12 +9,10 @@ pub fn notify_already_running(instance: Option<&InstanceFile>, focused: bool) {
             return;
         }
     }
-    // Blocking on purpose: the process exits right after this, and a detached notify
-    // thread would be killed before the toast reaches the OS.
+    // Must block: the process exits immediately after this call.
     crate::notify::emit_native_notification_blocking("YuTuTui!", &body);
 }
 
-/// "already running in <where>" with a best-effort location. Pure and tested.
 pub(crate) fn notification_body(instance: Option<&InstanceFile>, focused: bool) -> String {
     let hint = instance.and_then(|instance| instance.host_terminal.as_ref());
     let location_en;
@@ -56,8 +44,6 @@ pub(crate) fn notification_body(instance: Option<&InstanceFile>, focused: bool) 
             "そのウィンドウに切り替えました。"
         ));
     }
-    // Same hygiene as the recording notifications: never let captured env strings smuggle
-    // control bytes into a notification payload.
     body.chars().filter(|c| !c.is_control()).collect()
 }
 
@@ -75,6 +61,7 @@ fn pretty_terminal_name(term_program: Option<&str>) -> Option<&'static str> {
     }
 }
 
+// macOS release builds compile out notify-rust; shell out to osascript instead.
 #[cfg(target_os = "macos")]
 fn macos_osascript_notification(body: &str) -> bool {
     use crate::util::process::{ProcessProfile, std_command};
@@ -91,8 +78,6 @@ fn macos_osascript_notification(body: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// AppleScript string literal escaping (mirror of the desktop shell's helper — that one
-/// lives behind the `desktop` feature and is not compiled into `ytt`).
 #[cfg(any(target_os = "macos", test))]
 fn applescript_string(input: &str) -> String {
     let escaped = input.replace('\\', "\\\\").replace('"', "\\\"");

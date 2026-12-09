@@ -1,8 +1,3 @@
-//! Mergeable, portable personal and recommendation state.
-//!
-//! The v2 ledger is the synchronization source of truth. Existing runtime stores remain
-//! projections so the playback and recommendation paths do not depend on a network backend.
-
 mod compaction;
 mod coordinator;
 mod import;

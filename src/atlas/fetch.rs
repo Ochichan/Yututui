@@ -1,5 +1,3 @@
-//! Atlas fetch actor: mirror requests, disk cache, and per-kind coalescing.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -64,8 +62,7 @@ pub enum AtlasEvent {
         page: u32,
         rows: Vec<RadioStation>,
         from_cache: bool,
-        /// A cached page that a network refresh will follow; the reducer waits for that
-        /// refresh before asking for more pages.
+        /// Cached page with a network refresh pending; the reducer waits before paging further.
         refreshing: bool,
     },
     Country {
@@ -90,12 +87,9 @@ pub enum AtlasEvent {
     },
 }
 
-/// Bounded click backlog: a burst of tunes keeps the newest few pings, never grows.
 const CLICK_BACKLOG: usize = 8;
 
-/// One pending slot per command kind (latest wins), plus the click backlog. Interactive
-/// kinds drain before the bulk world pages so a country browse never waits behind a 500-row
-/// fetch that was already queued.
+/// Per-kind latest-wins slots plus click backlog; interactive kinds drain ahead of world pages.
 #[derive(Debug, Default)]
 struct PendingSet {
     world: Option<AtlasCmd>,
@@ -107,7 +101,6 @@ struct PendingSet {
 }
 
 impl PendingSet {
-    /// Stores `cmd`; returns whether an older command of the same kind was replaced.
     fn put(&mut self, cmd: AtlasCmd) -> bool {
         let slot = match cmd {
             AtlasCmd::Click { uuid } => {
@@ -198,8 +191,7 @@ where
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 (set.take_next(), set.take_clicks())
             };
-            // Clicks are fire-and-forget: each runs on its own task so a slow mirror never
-            // delays the listing work behind it.
+            // Spawn click pings separately so slow mirrors do not block listing requests.
             for uuid in clicks {
                 let client = fast_client.clone();
                 tokio::spawn(async move {
@@ -386,8 +378,7 @@ where
     }
 }
 
-/// Mirror fallback is bounded as a whole: a directory outage costs at most one minute of
-/// the actor's time, after which the interactive kinds get their turn.
+/// Caps total mirror-fallback time so a directory outage cannot starve interactive requests.
 async fn request_bounded(
     client: &reqwest::Client,
     query: &RadioQuery,
@@ -476,8 +467,6 @@ pub mod cache {
 
     pub fn load(kind: &CacheKind<'_>) -> anyhow::Result<Option<Loaded>> {
         let path = path(kind)?;
-        // Anything unreadable — missing, oversized, a symlink, wrong owner — is simply not a
-        // cache hit; the network path takes over and the next store overwrites it.
         let bytes = match safe_fs::read_no_symlink_limited(&path, ATLAS_JSON_MAX as u64) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -494,8 +483,7 @@ pub mod cache {
         if file.rows.len() > MAX_CACHED_ROWS {
             return Ok(None);
         }
-        // A cache file is user-writable data: re-validate every row exactly as a network row
-        // would be, dropping anything the parser would have rejected.
+        // Re-validate untrusted cache rows through the same filter as network responses.
         let rows: Vec<RadioStation> = file
             .rows
             .into_iter()

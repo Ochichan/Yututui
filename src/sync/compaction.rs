@@ -1,11 +1,3 @@
-//! Authenticated acknowledgements for a personal-state compaction checkpoint.
-//!
-//! The portable ledger's `acknowledged_by` field is deliberately not trusted by the vault.
-//! Acknowledgement is instead a per-device signed high-water object updated with a strong ETag
-//! compare-and-swap after that device durably installs a checkpoint carrying the generation.
-//! Physical cleanup may proceed only when every device active in the same membership epoch has
-//! signed and every installed checkpoint anchor is on the authenticated current lineage.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -63,7 +55,6 @@ struct CompactionGenerationMaterial<'a> {
     leader_authorization: &'a Option<CompactionLeaderAuthorization>,
 }
 
-/// Sign one compaction transition with the lowest device id active in the exact membership epoch.
 pub fn authorize_compaction(
     dataset_id: &str,
     compaction: &CompactionCheckpoint,
@@ -109,7 +100,6 @@ pub fn authorize_compaction(
     Ok(authorization)
 }
 
-/// Verify a retained leader authorization against its exact historical membership epoch.
 pub fn verify_compaction_authorization(
     dataset_id: &str,
     compaction: &CompactionCheckpoint,
@@ -291,10 +281,7 @@ impl SignedCompactionAck {
     }
 }
 
-/// Return true only when every device active in the exact membership epoch signed the checkpoint.
-///
-/// Duplicate acknowledgements are harmless. An acknowledgement from a revoked/unknown device or
-/// from another epoch/checkpoint is rejected instead of being silently ignored.
+/// Rejects acks from unknown/revoked devices or mismatched epochs instead of ignoring them.
 pub fn compaction_quorum(
     acknowledgements: &[SignedCompactionAck],
     compaction: &CompactionCheckpoint,
@@ -312,20 +299,8 @@ pub fn compaction_quorum(
     Ok(!active.is_empty() && acknowledged == active)
 }
 
-/// Scoping component for acknowledgement keys.
-///
-/// This used to be three separate path components — the checkpoint id plus two 64-character
-/// hashes — which made the relative key 255 characters before any vault root was prepended. That
-/// is 5 characters below Windows' 260-character `MAX_PATH`, so writing an acknowledgement failed
-/// on Windows under every root, and the whole `sync::manual::maintenance` suite failed there while
-/// passing everywhere else. Truncating the individual hashes was not enough on its own: two
-/// truncated hashes still leave 191 characters, and a typical Windows temp or AppData root pushes
-/// that back over the limit.
-///
-/// One derived component scopes the same thing in 32 characters. Nothing is weakened: the full
-/// values stay in the signed acknowledgement payload, which is what `SignedCompactionAck::verify`
-/// authenticates, and `compaction_generation_hash` already binds the checkpoint id and every other
-/// compaction field, so a change to any input still yields a different scope.
+/// Single 32-char derived scope keeps remote ack paths below Windows' 260-char MAX_PATH.
+/// Signed ack payloads carry the full checkpoint ID and hashes verified on read.
 const ACK_PATH_SCOPE_DOMAIN: &[u8] = b"yututui/compaction-ack-path-scope/v1";
 pub(crate) const ACK_PATH_SCOPE_CHARS: usize = 32;
 

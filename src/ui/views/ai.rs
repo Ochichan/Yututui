@@ -1,9 +1,3 @@
-//! The DJ Gem assistant view: a chat transcript over an optional pickable suggestions list
-//! and a prompt input box. Mirrors the search view's focus-accent convention.
-//!
-//! When no API key is configured the transcript area shows an onboarding block instead;
-//! the input still works (submitting yields an inline error pointing at settings).
-
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -21,7 +15,6 @@ use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
 
-/// Max rows the suggestions list takes when present.
 const SUGGESTIONS_HEIGHT: u16 = 7;
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
@@ -39,8 +32,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         0
     };
 
-    // The nav strip rides the top border line itself; `render_nav` overlays only the cells
-    // its text covers, so the border keeps drawing on either side of it.
     buttons::render_nav(
         frame,
         app,
@@ -53,12 +44,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let rows = Layout::vertical([
-        Constraint::Length(2), // reserved top band (aligns with Settings/Library)
-        Constraint::Min(0),    // transcript
-        Constraint::Length(suggestions_rows), // suggestions (0 when none)
-        Constraint::Length(3), // input box
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
-        Constraint::Length(1), // help
+        Constraint::Length(2),
+        Constraint::Min(0),
+        Constraint::Length(suggestions_rows),
+        Constraint::Length(3),
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
+        Constraint::Length(1),
     ])
     .split(inner);
 
@@ -75,15 +66,11 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
     render_footer(frame, app, rows[5]);
 
-    // DJ Gem mascot sits in the upper-center-right while the start screen shows.
-    // Drawn last so it overlays cleanly; it hides once a conversation begins.
     if app.ai.messages.is_empty() {
         render_mascot(frame, app, inner, rows[1]);
     }
 }
 
-/// The mascot may grow from one row below the top border down to the transcript's bottom
-/// edge, so its largest size still clears the suggestions, input box and docked player.
 fn render_mascot(frame: &mut Frame, app: &App, inner: Rect, transcript: Rect) {
     let top = inner.y + 1;
     let bounds = Rect {
@@ -129,7 +116,6 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_transcript(frame: &mut Frame, app: &App, area: Rect) {
-    // A little left breathing room so chat text doesn't hug the left border.
     const CHAT_LEFT_PAD: u16 = 2;
     let padded = Rect {
         x: area.x + CHAT_LEFT_PAD,
@@ -137,7 +123,6 @@ fn render_transcript(frame: &mut Frame, app: &App, area: Rect) {
         ..area
     };
 
-    // Onboarding when no key is set and nothing has been said yet.
     if !app.ai.available && app.ai.messages.is_empty() {
         let lines = vec![
             Line::from(
@@ -271,10 +256,7 @@ fn render_transcript(frame: &mut Frame, app: &App, area: Rect) {
 
 #[derive(Debug, Clone)]
 struct TranscriptLine {
-    /// The only retained copy of this rendered row. Markdown markers are already
-    /// stripped; rendering, selection highlighting, and drag-copy all share it.
     text: Arc<str>,
-    /// Styled runs as UTF-8 byte ranges into `text`, never duplicated strings.
     styles: Vec<StyleRange>,
 }
 
@@ -370,7 +352,6 @@ fn build_transcript_lines_with_thinking(
     let width = width.max(1);
     let accent = app.theme.style(R::Accent);
     for m in &app.ai.messages {
-        // A blank line between messages so exchanges breathe instead of stacking.
         if !lines.is_empty() {
             lines.push(TranscriptLine::blank());
         }
@@ -380,7 +361,6 @@ fn build_transcript_lines_with_thinking(
             AiRole::Error => (t!("err ", "오류  ", "エラー "), R::AiError),
         };
         let base = app.theme.style(role);
-        // Only assistant replies speak markdown; user prompts and errors stay verbatim.
         let chars = if m.role == AiRole::Ai {
             markdown_styled_chars(&m.text, base, accent)
         } else {
@@ -417,13 +397,12 @@ fn build_transcript_lines_with_thinking(
 }
 
 fn transcript_thinking_text(app: &App) -> Option<String> {
-    app.ai.thinking.then(|| {
-        // Animated dots while a request is in flight (the static text when the flag is off).
-        match crate::ui::anim::activity_dots(app) {
+    app.ai
+        .thinking
+        .then(|| match crate::ui::anim::activity_dots(app) {
             Some(dots) => format!("{}{dots}", t!("…thinking", "…생각 중", "…考え中")),
             None => t!("…thinking", "…생각 중", "…考え中").to_owned(),
-        }
-    })
+        })
 }
 
 fn cached_transcript_lines(app: &App, width: usize) -> (Arc<[TranscriptLine]>, Arc<[Arc<str>]>) {
@@ -488,9 +467,7 @@ fn fixture_messages_match(_cached: &TranscriptCache, _app: &App) -> bool {
     true
 }
 
-/// UI tests intentionally build fixtures by mutating `messages` directly instead of going through
-/// the private reducer helper. Keep that test seam exact without making production redraws hash or
-/// compare the full transcript; production invalidation is the monotonic revision above.
+/// Test-only fallback for fixtures that mutate `messages` directly instead of bumping revision.
 #[cfg(test)]
 fn fixture_messages_match(cached: &TranscriptCache, app: &App) -> bool {
     cached.fixture_messages.len() == app.ai.messages.len()
@@ -501,9 +478,6 @@ fn fixture_messages_match(cached: &TranscriptCache, app: &App) -> bool {
             .all(|((role, text), message)| *role == message.role && text == &message.text)
 }
 
-/// Wrap one styled message under its role tag. The tag renders as a reversed-video chip
-/// (its trailing padding stays plain) so who-said-what reads at a glance; continuation
-/// lines hang-indent under the message body.
 fn push_wrapped_styled(
     out: &mut Vec<TranscriptLine>,
     prefix: &str,
@@ -538,10 +512,7 @@ fn push_wrapped_styled(
     }
 }
 
-/// Markdown-lite styling for assistant replies — the subset Gemini actually emits:
-/// `**bold**`, `` `code` ``, `-`/`*` bullets, and `#` headings. Markers are stripped
-/// from the rendered text (and therefore from drag-copy). Anything unclosed stays
-/// literal, so a title like "*ハロー、プラネット。" is never eaten.
+/// Strips `**bold**`, `` `code` ``, bullets, and `#` headings; unclosed markers stay literal.
 fn markdown_styled_chars(text: &str, base: Style, accent: Style) -> Vec<(char, Style)> {
     let bold = base.add_modifier(Modifier::BOLD);
     let mut out = Vec::new();
@@ -555,7 +526,6 @@ fn markdown_styled_chars(text: &str, base: Style, accent: Style) -> Vec<(char, S
         let lead = &line[..line.len() - trimmed.len()];
         out.extend(lead.chars().map(|c| (c, base)));
 
-        // Heading: `#`s + a space → the hashes vanish, the line renders bold.
         let hashes = trimmed.chars().take_while(|&c| c == '#').count();
         if hashes > 0
             && let Some(heading) = trimmed[hashes..].strip_prefix(' ')
@@ -563,7 +533,6 @@ fn markdown_styled_chars(text: &str, base: Style, accent: Style) -> Vec<(char, S
             inline_styled_chars(heading, bold, bold, accent, &mut out);
             continue;
         }
-        // Bullet: `- ` / `* ` → an accent-colored `•`.
         if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
@@ -578,8 +547,6 @@ fn markdown_styled_chars(text: &str, base: Style, accent: Style) -> Vec<(char, S
     out
 }
 
-/// Inline spans within one line: `**bold**` and `` `code` `` (code renders in the
-/// accent color). Unclosed or empty markers fall through as literal text.
 fn inline_styled_chars(
     text: &str,
     base: Style,
@@ -613,8 +580,6 @@ fn inline_styled_chars(
     }
 }
 
-/// Plain-text wrapper kept as the styled wrap's shadow so the original wrapping tests
-/// keep pinning the shared behavior (word wrap, whitespace collapse, long-word split).
 #[cfg(test)]
 fn wrap_text_cells(text: &str, width: usize) -> Vec<String> {
     let chars: Vec<(char, Style)> = text.chars().map(|c| (c, Style::default())).collect();
@@ -624,10 +589,6 @@ fn wrap_text_cells(text: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// Word-wrap styled chars to `width` display cells: paragraphs split on `\n`, runs of
-/// whitespace collapse to one space, and a word longer than the width splits at the
-/// cell boundary — the exact behavior the plain wrapper always had, carried per char so
-/// markdown runs survive wrapping.
 fn wrap_styled_cells(chars: &[(char, Style)], width: usize) -> Vec<Vec<(char, Style)>> {
     let width = width.max(1);
     let mut out = Vec::new();
@@ -649,8 +610,6 @@ fn wrap_styled_cells(chars: &[(char, Style)], width: usize) -> Vec<Vec<(char, St
             if cur.is_empty() {
                 push_word_wrapped(&mut out, &mut cur, &mut cur_w, word, width);
             } else if cur_w + 1 + word_w <= width {
-                // The joining space carries the upcoming word's leading style (it's
-                // invisible either way — this just keeps runs mergeable).
                 cur.push((' ', word[0].1));
                 cur.extend_from_slice(word);
                 cur_w += 1 + word_w;
@@ -718,9 +677,6 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // The wheel scrolls this viewport freely; the render keeps a keyboard-moved cursor on
-    // screen with a margin (see `ui::scroll`). Resolved before the rows are built because
-    // the selection only highlights — and only marquees — while actually inside the window.
     let len = app.ai.suggestions.len();
     let offset = app.bridges.ai_scroll.resolve(
         app.ai.suggestions_selected.min(len.saturating_sub(1)),
@@ -740,16 +696,12 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
         .map(|(i, s)| {
             let title = app.display_title(s);
             let artist = app.display_artist(s);
-            // Fixed-width heart slot (like the library lists) so favoriting a row never
-            // shifts its title relative to its neighbors.
             let heart = if app.library.is_favorite(&s.video_id) {
                 "♥ "
             } else {
                 "  "
             };
             let text = format!("{title} — {artist}");
-            // The focused, visible cursor row marquees when clipped (the heart gutter
-            // stays put); the extra column keeps it clear of the overlaid scrollbar.
             let text = if focused && visible_sel == Some(i) {
                 crate::ui::anim::selected_marquee(
                     app,
@@ -776,21 +728,16 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
         .style(app.theme.style(R::TextPrimary))
         .highlight_style(highlight)
         .highlight_symbol("▶ ")
-        // Reserve the ▶ gutter even while the selection is scrolled off-view
-        // (`state.select` below is skipped then) — otherwise every visible row
-        // shifts 2 cells left whenever the wheel moves the cursor out of the
-        // viewport. Mirrors the Search results and Settings lists.
+        // Keep the 2-cell marker gutter reserved when selection scrolls off-view.
         .highlight_spacing(HighlightSpacing::Always);
 
-    // Pre-seed the wheel offset so ratatui honors it; only highlight the selection while
-    // it is actually visible, so the wheel can scroll past it.
+    // Only select while visible so ratatui does not snap the wheel offset back.
     let mut state = ListState::default().with_offset(offset);
     if let Some(sel) = visible_sel {
         state.select(Some(sel));
     }
     frame.render_stateful_widget(list, inner, &mut state);
     register_suggestion_rows(app, inner, state.offset(), len);
-    // Scrollbar on the right border, tracking the viewport position; hidden when it all fits.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -842,7 +789,6 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .border_style(app.theme.style(border))
         .style(app.theme.style(R::TextPrimary));
-    // Ctrl+A selects the whole prompt. Otherwise keep the visible text centered on the caret.
     let content_width = block.inner(input_area).width as usize;
     let para = if focused && app.ai.select_all && !app.ai.input.is_empty() {
         let hl = Style::default()
@@ -995,7 +941,6 @@ mod tests {
         let accent = Style::default().fg(Color::Cyan);
         let out = markdown_styled_chars("## Head\n- item one\n* item two\n#tag", base, accent);
         assert_eq!(plain_text(&out), "Head\n• item one\n• item two\n#tag");
-        // Heading text is bold; the bullet dot carries the accent.
         assert_eq!(
             out.iter().find(|(c, _)| *c == 'H').unwrap().1,
             base.add_modifier(Modifier::BOLD)

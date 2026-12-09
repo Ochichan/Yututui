@@ -324,7 +324,7 @@ fn provider_errors_are_classified_for_resume_safety() {
 
 #[test]
 fn first_ytm_provider_failure_defers_without_fabricating_missing() {
-    // Underscores deliberately make this an in-memory-only checkpoint id.
+    // Underscores keep this checkpoint ID in-memory only.
     let mut cp = Checkpoint::new(
         "job_provider_failure_no_persist".to_owned(),
         spec(TransferDest::YtmLikes),
@@ -852,7 +852,7 @@ fn write_stage_dedupes_matches_before_missing_client_error() {
 
 #[tokio::test]
 async fn ytm_reconciliation_failure_is_resumable_instead_of_assuming_empty() {
-    // Underscores deliberately make this an in-memory-only checkpoint id.
+    // Underscores keep this checkpoint ID in-memory only.
     let mut cp = Checkpoint::new(
         "job_reconcile_failure_no_persist".to_owned(),
         spec(TransferDest::YtmNewPlaylist {

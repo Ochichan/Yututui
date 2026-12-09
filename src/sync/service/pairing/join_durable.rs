@@ -1,9 +1,4 @@
-//! Signed owner-only crash journal for a joining device.
-//!
-//! The journal retains the one-time code only until the authenticated first merge commits. This
-//! lets a restarted join consume an approval that the host committed before expiry without asking
-//! the user to re-enter the code. Its signature and exact request-ciphertext hash also distinguish
-//! our own incomplete setup artifacts from unrelated or replaced files.
+//! Retains the one-time pairing code until first merge commits so restarted joins can consume approvals.
 
 use std::io;
 
@@ -102,10 +97,7 @@ impl<'a> JoinPairingStore<'a> {
         Ok(Some(snapshot))
     }
 
-    /// Authenticate the journal through the code-bound request when its secret keys are missing.
-    ///
-    /// This is sufficient for explicit cleanup, but never for creating membership or replacing
-    /// the lost device keys.
+    /// Code-bound authentication for explicit cleanup when private keys are missing; never authorizes membership.
     pub fn load_authenticated(
         &self,
     ) -> Result<Option<(JoinPairingSnapshot, DeviceRecord)>, VaultError> {

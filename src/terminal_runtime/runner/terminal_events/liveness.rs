@@ -23,8 +23,7 @@ impl fmt::Display for TerminalFailureClass {
     }
 }
 
-// Only `Transport` has a non-Unix producer; the owner-probe domains are constructed by the
-// multiplexer probes, which are Unix-only.
+// Only `Transport` has a non-Unix producer; multiplexer probes are Unix-only.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EvidenceDomain {
@@ -218,9 +217,7 @@ impl FailureStore {
         self.primary.get().is_some()
     }
 
-    /// Produce a non-consuming snapshot. Teardown may add a join diagnostic after the owner first
-    /// observes the primary liveness failure, so callers are deliberately allowed to read again.
-    /// Failure reporting must never wait behind a wedged secondary diagnostic producer.
+    /// Non-consuming snapshot: teardown may append join diagnostics after the first read.
     pub(super) fn error_snapshot(&self) -> Option<io::Error> {
         let primary = self.primary.get()?.clone();
         let secondary = match self.secondary.try_lock() {
@@ -307,8 +304,6 @@ impl ProbeOutcome {
                 error,
             }
         } else {
-            // A missing/old CLI, command timeout, malformed response, or incomplete inherited
-            // environment is evidence about the probe, not proof that the PTY client vanished.
             Self::Ambiguous {
                 domain,
                 stage: LivenessStage::OwnerProbe,

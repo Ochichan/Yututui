@@ -13,10 +13,7 @@ use crate::remote::proto::Topic;
 
 use super::{CloseReason, SessionClose};
 
-/// One outbound line: either a fully-serialized raw frame, or a push event whose
-/// payload is shared across sessions (`Arc`) with the tiny per-session envelope —
-/// `{"frame":"event","seq":N,"topic":"…","event":<payload>}` — spliced by the writer at
-/// write time. Serialize-once fan-out without a per-session payload copy.
+/// Push events share an `Arc` payload and splice the per-session envelope at write time.
 pub(crate) enum SessionLine {
     Raw(Vec<u8>),
     TrackedRaw {
@@ -26,8 +23,7 @@ pub(crate) enum SessionLine {
     Event {
         #[cfg(test)]
         topic: Topic,
-        /// Exact serialized envelope prefix, built at admission so byte accounting and the
-        /// bytes written to the socket cannot drift apart as sequence/topic widths change.
+        /// Pre-built at admission so byte accounting matches wire bytes exactly.
         prefix: Vec<u8>,
         payload: Arc<Vec<u8>>,
     },
@@ -46,12 +42,9 @@ impl SessionLine {
 
 #[derive(Debug)]
 struct OutboundBudgetState {
-    /// Whether the writer can still accept a newly admitted frame. This is cleared under the
-    /// same lock used by reservation, making close-vs-send a single ordered decision.
+    /// Cleared under the budget lock so close vs send is a single atomic decision.
     writer_alive: bool,
-    /// Includes the frame currently owned by the writer as well as frames still in the channel.
     items: usize,
-    /// Exact newline-delimited wire bytes for every counted item, including the in-flight frame.
     bytes: usize,
 }
 
@@ -74,8 +67,7 @@ impl OutboundBudget {
         }
     }
 
-    /// Reserve and enqueue while holding one mutex. The writer may receive the channel item in
-    /// parallel, but it cannot release the matching reservation until this decision completes.
+    /// Hold the budget mutex across reservation and send so the writer cannot release before admission finishes.
     pub(super) fn try_send(
         &self,
         line_tx: &mpsc::Sender<SessionLine>,
@@ -130,16 +122,12 @@ impl OutboundBudget {
             .expect("session byte accounting underflow");
     }
 
-    /// Serialize cancellation against admission. A producer either completes its send first, or
-    /// observes `writer_alive == false`; it can never reserve against a reset counter.
     pub(super) fn request_close(&self, close: &SessionClose, reason: CloseReason) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.writer_alive = false;
         close.request(reason);
     }
 
-    /// Stop admission, close the channel, and release every queued reservation exactly. The
-    /// caller has already released any in-flight frame before entering this method.
     pub(super) fn finish_writer(&self, line_rx: &mut mpsc::Receiver<SessionLine>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.writer_alive = false;
@@ -154,9 +142,7 @@ impl OutboundBudget {
         assert_eq!(state.bytes, 0, "writer closed with in-flight bytes");
     }
 
-    /// Abort-safe fallback. Dropping the receiver releases the actual frames immediately after
-    /// this guard runs; clearing the state under the admission lock prevents stale counters or a
-    /// close/reset rollback race even when the writer task itself is aborted.
+    /// Clear budget state under the lock so aborting the writer task cannot leave a rollback race.
     fn force_closed(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.writer_alive = false;
@@ -181,8 +167,7 @@ impl Drop for WriterBudgetGuard {
     }
 }
 
-/// A connection task owns its writer. If the server aborts the connection during shutdown, do
-/// not let dropping the writer's `JoinHandle` detach a socket task from that ownership tree.
+/// Aborts the writer task on drop so connection cancellation never detaches it.
 pub(super) struct WriterTask {
     pub(super) handle: tokio::task::JoinHandle<()>,
 }
@@ -193,7 +178,6 @@ impl Drop for WriterTask {
     }
 }
 
-/// Serialize one frame to a newline-terminated wire line.
 pub(super) fn frame_line(frame: &ServerFrame) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(frame)
         .unwrap_or_else(|_| br#"{"frame":"goodbye","reason":"shutting_down"}"#.to_vec());
@@ -264,9 +248,7 @@ pub(super) async fn run_session_writer<W: AsyncWrite + Unpin>(
         budget.release(cost);
         match outcome {
             Err(reason) => {
-                // Cancelling `write_all` may leave an arbitrary prefix on the stream. Appending a
-                // Goodbye would concatenate two JSON objects into one corrupt line, so close the
-                // socket without another frame whenever cancellation raced an in-flight write.
+                // Cancelled `write_all` may leave a partial line; skip Goodbye to avoid corrupting the JSON stream.
                 goodbye_is_frame_safe = false;
                 final_reason = Some(reason);
                 break;

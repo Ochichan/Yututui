@@ -1,14 +1,3 @@
-//! MusicGate: a rule-based content filter that keeps non-music videos (reactions, podcasts,
-//! tutorials, …) and gimmick re-uploads (karaoke / nightcore / 8D / sped-up / slowed+reverb)
-//! out of the streaming candidate pool.
-//!
-//! No DJ Gem, no YouTube Data API, no `regex` — just lowercased token matching over the title and
-//! channel name, mirroring [`super::canonical::version_penalty`]. The only metadata available
-//! is the (lean) [`crate::api::Song`]: `title` and `artist` (which holds the channel/uploader
-//! name for yt-dlp-sourced rows). The heuristics are deliberately conservative — they prefer
-//! to let a borderline track through over wrongly dropping a real song, and trusted channels
-//! (`"- Topic"`, VEVO) bypass the checks entirely.
-
 use crate::streaming::candidate::CandidateSource;
 use crate::streaming::config::StreamingMode;
 
@@ -27,10 +16,7 @@ pub struct MusicGateDecision {
     pub confidence: f32,
 }
 
-/// Title keywords that mark a video as definitely non-music, with the reason tag returned on a
-/// hit. Matched as whole words (see [`title_has_word`]) so e.g. "Chain Reaction" (a real song)
-/// is NOT caught by "reaction". Words known to be dangerous as song-title substrings —
-/// `review`, `news`, `lesson`, `trailer`, `commentary`, `edit` — are deliberately omitted.
+/// Whole-word matches only; omits collision-prone song words (review, news, lesson, trailer, commentary, edit).
 const NON_MUSIC_WORDS: &[(&str, &str)] = &[
     ("reacts", "reaction video"),
     ("reacting", "reaction video"),
@@ -44,11 +30,7 @@ const NON_MUSIC_WORDS: &[(&str, &str)] = &[
     ("mukbang", "mukbang"),
 ];
 
-/// Multi-word non-music markers, matched as substrings — a space-bearing phrase can't
-/// accidentally sit inside a single word, so the word-boundary guard isn't needed. Note: bare
-/// "reaction" is intentionally NOT a marker — it's a standalone word in real songs ("Chain
-/// Reaction", "Bad Reaction"). The reaction-*video* forms below (`(reaction`, `reaction to`,
-/// `reacts to`, …) don't occur in those titles.
+/// Substring phrases; omits bare "reaction" to avoid song titles like "Chain Reaction".
 const NON_MUSIC_PHRASES: &[(&str, &str)] = &[
     ("how to ", "tutorial"),
     ("behind the scenes", "behind the scenes"),
@@ -79,8 +61,6 @@ const NON_MUSIC_PHRASES: &[(&str, &str)] = &[
     ("ポッドキャスト", "podcast"),
 ];
 
-/// Softer risk markers that are too collision-prone for a global hard reject but useful for
-/// demoting or preflighting public YouTube search results.
 const RISK_PHRASES: &[(&str, &str, f32)] = &[
     ("review", "review", 0.35),
     ("commentary", "commentary", 0.50),
@@ -98,10 +78,7 @@ const RISK_PHRASES: &[(&str, &str, f32)] = &[
     ("レビュー", "review", 0.35),
 ];
 
-/// Gimmick / altered-version markers: re-uploads that aren't the real track. Distinctive
-/// enough for substring matching. `instrumental` / `live` / `cover` / `acoustic` / `slowed`
-/// (alone) are deliberately absent — those stay SOFT (a [`super::canonical::version_penalty`]
-/// demote, not a hard reject).
+/// Hard-reject gimmick markers; softer cuts (live, cover, acoustic, instrumental) stay in `version_penalty`.
 const GIMMICK_MARKERS: &[(&str, &str)] = &[
     ("karaoke", "karaoke"),
     ("nightcore", "nightcore"),
@@ -115,10 +92,6 @@ const GIMMICK_MARKERS: &[(&str, &str)] = &[
     ("slowed reverb", "slowed reverb"),
 ];
 
-/// Hard non-music reject. Returns `Some(reason)` when the title or channel identifies the
-/// content as definitely not a music track; `None` to pass. Trusted music channels
-/// (`"- Topic"`, VEVO) short-circuit to `None` — they're pre-curated and any keyword hit there
-/// would be a false positive.
 pub fn non_music_reason(title: &str, channel: &str) -> Option<&'static str> {
     if is_trusted_music_channel(channel) {
         return None;
@@ -134,15 +107,13 @@ pub fn non_music_reason(title: &str, channel: &str) -> Option<&'static str> {
             return Some(reason);
         }
     }
-    // Channel-name signal: only "podcast" is safe to reject on (other channel words risk FPs).
+    // Only "podcast" is rejected on channel names to avoid false positives.
     if title_has_word(&channel.to_lowercase(), "podcast") {
         return Some("podcast channel");
     }
     None
 }
 
-/// Full gate decision. Strong markers still reject, but public YouTube search candidates with
-/// weaker risk are demoted first so a sparse station is not starved by false positives.
 pub fn decide(
     title: &str,
     channel: &str,
@@ -201,8 +172,6 @@ pub fn decide(
     }
 }
 
-/// Risk score in [0,1] for borderline non-music. Kept separate from [`non_music_reason`] so the
-/// ranker can demote questionable public YouTube candidates without hard-dropping every one.
 pub fn non_music_risk_score(title: &str, channel: &str) -> f32 {
     if is_trusted_music_channel(channel) {
         return 0.0;
@@ -240,9 +209,6 @@ fn risk_reason(title: &str, channel: &str) -> &'static str {
     "non-music risk"
 }
 
-/// Gimmick / altered-version reject (karaoke / nightcore / 8D / sped-up / slowed+reverb).
-/// Separate from [`non_music_reason`] because these are *less* objectionable — the caller only
-/// applies them when the pool is healthy enough to spare them (never starving the station).
 pub fn gimmick_reason(title: &str) -> Option<&'static str> {
     let t = title.to_lowercase();
     GIMMICK_MARKERS
@@ -251,8 +217,6 @@ pub fn gimmick_reason(title: &str) -> Option<&'static str> {
         .map(|&(_, reason)| reason)
 }
 
-/// Altered-version marker used by the stricter streaming gate. This is broader than
-/// [`gimmick_reason`]: Focused/Balanced reject these by default, while Discovery only demotes.
 pub fn altered_version_reason(title: &str) -> Option<&'static str> {
     let t = title.to_lowercase();
     for (needle, reason) in [
@@ -296,10 +260,6 @@ fn live_version_marker(lower_title: &str) -> bool {
         || lower_title.ends_with(" live")
 }
 
-/// A positive [0,1] "this is real, official music" signal from the title + channel. Used as a
-/// small *additive ranking bonus* (never a filter). Trusted channels (`"- Topic"` / VEVO)
-/// score highest; explicit "official audio/video" titles next; weaker music markers lowest;
-/// an ordinary upload scores 0.
 pub fn music_tier_score(title: &str, channel: &str) -> f32 {
     if is_trusted_music_channel(channel) {
         return 1.0;
@@ -329,17 +289,11 @@ pub fn music_tier_score(title: &str, channel: &str) -> f32 {
     }
 }
 
-/// Whether the channel is a trusted, pre-curated music source: YouTube `"- Topic"`
-/// auto-channels and VEVO. Used to short-circuit the non-music check.
 pub fn is_trusted_music_channel(channel: &str) -> bool {
     let c = channel.to_lowercase();
     c.ends_with("- topic") || c.ends_with("-topic") || c.contains("vevo")
 }
 
-/// Whether `haystack` (already lowercased) contains `word` as a standalone token — not as a
-/// substring of a larger word. Avoids false positives like "chain reaction" matching
-/// "reaction" or "extract" matching "react". No regex: scan for the substring and accept only
-/// when neither neighboring byte is an ASCII letter.
 fn title_has_word(haystack: &str, word: &str) -> bool {
     let bytes = haystack.as_bytes();
     let mut from = 0;

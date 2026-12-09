@@ -7,12 +7,8 @@ use ratatui::layout::Rect;
 
 use crate::app::App;
 
-/// Draw the DJ Gem start-screen mascot inside `bounds` (the strip from the reserved top band
-/// down to the transcript's bottom edge, full view width). The left `TEXT_W` columns stay
-/// clear for the onboarding text; the largest Momoring size that fits the rest is used, so
-/// the mascot never spills over the input box or the docked player.
 pub fn render_dj_gem(frame: &mut Frame, app: &App, bounds: Rect) {
-    // Widest onboarding headline (JA/EN, 55 cells) plus the transcript's 2-cell left pad.
+    // Widest onboarding headline (55 cells) plus the transcript's 2-cell left pad.
     const TEXT_W: u16 = 57;
 
     let max_w = bounds.width.saturating_sub(TEXT_W);

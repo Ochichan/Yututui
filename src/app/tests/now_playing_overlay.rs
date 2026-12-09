@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn identify_key_needs_a_radio_stream() {
-    // Music mode: an info note, no overlay.
     let mut app = app_playing(1, 0);
     app.ai.available = true;
     let cmds = app.update(Msg::Key(key(KeyCode::Char('i'))));
@@ -19,7 +18,6 @@ fn identify_flags_obvious_station_content() {
         app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
         Some(&NowPlayingOverlayState::StationContent)
     );
-    // Station content is neither favoritable nor askable.
     assert!(!app.now_playing_can_favorite());
     app.ai.available = true;
     assert!(!app.now_playing_can_ask());
@@ -32,7 +30,6 @@ fn open_card_repopulates_live_on_title_change() {
         app.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
         Some(NowPlayingOverlayState::Playing { title, .. }) if title == "Track"
     ));
-    // The song flips under the open card → it re-populates from the fresh ICY title.
     app.update(PlayerMsg::Metadata(serde_json::json!({
         "icy-title": "Other - Song"
     })));
@@ -44,7 +41,6 @@ fn open_card_repopulates_live_on_title_change() {
 
 #[test]
 fn overlay_favorite_resolves_then_adds_to_music_favorites_once() {
-    // Favoriting is AI-free: DJ Gem stays OFF here.
     let mut app = radio_card("Artist - Track");
 
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
@@ -57,7 +53,6 @@ fn overlay_favorite_resolves_then_adds_to_music_favorites_once() {
             .is_some_and(|o| o.resolving)
     );
 
-    // A second press while resolving is a no-op (debounced).
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
     assert!(resolve_track_cmd(&cmds).is_none());
 
@@ -89,13 +84,10 @@ fn overlay_favorite_resolves_then_adds_to_music_favorites_once() {
     assert_eq!(app.status.kind, StatusKind::Info);
     assert!(app.status.text.contains("Track"));
 
-    // Repeat press: the resolved song rides the overlay — no re-search, and the
-    // toggle-precheck must NOT remove the favorite.
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
     assert!(resolve_track_cmd(&cmds).is_none());
     assert!(app.library.is_favorite("vid1"));
 
-    // Re-open the card for the same title: the cache carries the resolution too.
     app.update(Msg::Key(key(KeyCode::Char('i'))));
     app.update(Msg::Key(key(KeyCode::Char('i'))));
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
@@ -112,7 +104,6 @@ fn overlay_favorite_resolve_failures_keep_the_overlay_and_write_nothing() {
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
     let (seq, _) = resolve_track_cmd(&cmds).expect("resolve");
 
-    // Empty result: an error toast, the overlay stays, nothing is written.
     let cmds = app.update(Msg::TrackResolved {
         seq,
         result: Ok(Vec::new()),
@@ -122,7 +113,6 @@ fn overlay_favorite_resolve_failures_keep_the_overlay_and_write_nothing() {
     assert_eq!(app.status.kind, StatusKind::Error);
     assert!(app.library.favorites.is_empty());
 
-    // Stale seq: dropped entirely.
     let cmds = app.update(Msg::Key(key(KeyCode::Char('f'))));
     let (seq2, _) = resolve_track_cmd(&cmds).expect("second resolve");
     app.update(Msg::TrackResolved {
@@ -143,7 +133,6 @@ fn overlay_favorite_resolve_failures_keep_the_overlay_and_write_nothing() {
 
 #[test]
 fn overlay_ask_ai_is_gated_on_dj_gem_and_seeds_a_rich_block() {
-    // DJ Gem OFF: the ask action is hidden and pressing its key does nothing.
     let mut app = radio_card("Artist - Track");
     assert!(!app.now_playing_can_ask());
     let cmds = app.update(Msg::Key(key(KeyCode::Char('g'))));
@@ -153,7 +142,6 @@ fn overlay_ask_ai_is_gated_on_dj_gem_and_seeds_a_rich_block() {
         "the card stays put"
     );
 
-    // DJ Gem ON: the ask action hands off with a labeled, enriched block.
     app.ai.available = true;
     assert!(app.now_playing_can_ask());
     let cmds = app.update(Msg::Key(key(KeyCode::Char('g'))));
@@ -164,8 +152,6 @@ fn overlay_ask_ai_is_gated_on_dj_gem_and_seeds_a_rich_block() {
         "the card closes on handoff"
     );
     assert!(app.ai.thinking);
-    // The model gets the labeled block: station, untrusted raw title, local split, a
-    // standing "may be mislabeled" caution, and the rich structured request.
     assert!(prompt.starts_with("<now_playing>"));
     assert!(prompt.contains("station: Station groove — KR / MP3"));
     assert!(prompt.contains("raw_title (untrusted, as sent by the radio stream): Artist - Track"));
@@ -173,7 +159,6 @@ fn overlay_ask_ai_is_gated_on_dj_gem_and_seeds_a_rich_block() {
     assert!(prompt.contains("may be mislabeled"));
     assert!(prompt.contains("similar tracks"));
     assert!(prompt.contains("</now_playing>"));
-    // The transcript shows the compact line, not the block.
     let last = app.ai.messages.last().expect("transcript line");
     assert_eq!(last.role, AiRole::User);
     assert!(!last.text.contains("<now_playing>"));
@@ -182,7 +167,6 @@ fn overlay_ask_ai_is_gated_on_dj_gem_and_seeds_a_rich_block() {
 
 #[test]
 fn overlay_ask_ai_respects_the_thinking_guard() {
-    // DJ Gem connected but busy → an info note; the card stays put and nothing is sent.
     let mut app = radio_card("Artist - Track");
     app.ai.available = true;
     app.ai.thinking = true;
@@ -198,7 +182,6 @@ fn identify_overlay_swallows_player_keys_and_esc_closes() {
     app.update(Msg::Key(key(KeyCode::Char('i'))));
     assert!(app.overlays.now_playing_overlay.is_some());
 
-    // `n` (next track) must not leak through to the player underneath.
     let cmds = app.update(Msg::Key(key(KeyCode::Char('.'))));
     assert!(cmds.is_empty());
     assert_eq!(current(&app), "rad:groove");

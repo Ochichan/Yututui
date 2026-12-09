@@ -5,11 +5,6 @@ use std::time::{Duration, Instant};
 use crate::t;
 use crate::util::process;
 
-/// Copy `text` to the system clipboard. Mirrors `open_in_browser`: spawns the platform
-/// clipboard tool with stdio nulled and pipes `text` to its stdin, so no native clipboard crate
-/// is needed. macOS uses `pbcopy`, Windows `clip`; Linux tries `wl-copy` (Wayland) then
-/// `xclip`/`xsel` (X11). Returns whether a helper accepted the handoff; callers that only want a
-/// best-effort nicety can ignore the result.
 pub(in crate::app) fn copy_to_clipboard(text: &str) -> bool {
     fn pipe(cmd: &mut Command, text: &str) -> bool {
         let Ok(mut child) = cmd

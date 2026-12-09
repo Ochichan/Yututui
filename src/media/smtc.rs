@@ -1,20 +1,3 @@
-//! Windows SMTC adapter (`SystemMediaTransportControls`), per the media-controls
-//! spec §4.
-//!
-//! A console/TUI process has no top-level window, but the desktop interop
-//! (`ISystemMediaTransportControlsInterop::GetForWindow`) requires one owned by the
-//! calling thread — so a dedicated "smtc-worker" thread creates an invisible
-//! top-level window (a real one, not message-only, which has known compatibility
-//! problems) and runs the message pump SMTC needs. Complete snapshot diffs retain
-//! publication order while pure progress coalesces to one scalar clock (the pump
-//! is woken with a posted thread message); WinRT event handlers only forward a
-//! [`MediaCommand`] through the sink and return (spec C-1).
-//!
-//! SMTC does not interpolate playback position: the worker re-pushes timeline
-//! properties every ~5s while playing (spec W-3) from the snapshot's position
-//! clock, and immediately on track change / seek / pause. Live streams get a
-//! cleared timeline so no scrubber shows (W-4).
-
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -59,14 +42,11 @@ use super::{
 use crate::queue::Repeat;
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 
-/// Wait for the first *playing* snapshot before enabling the session, so launching
-/// the app never surfaces a blank SMTC entry or grabs media-key routing from the
-/// app the user is actually listening to.
+/// Enable SMTC lazily on first playback so launching idle does not steal media-key focus.
 pub const EAGER: bool = false;
 
-/// Posted to the worker thread to drain the snapshot channel.
 const WM_APP_UPDATE: u32 = WM_APP + 1;
-/// Timeline refresh cadence while playing (SMTC doesn't interpolate; spec W-3).
+// SMTC does not interpolate position; refresh timeline every 5s while playing.
 const TIMELINE_REFRESH_MS: u32 = 5_000;
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -92,9 +72,7 @@ pub(super) fn is_worker_retiring(error: &anyhow::Error) -> bool {
     error.downcast_ref::<WorkerRetiring>().is_some()
 }
 
-/// Owns a worker during the interval in which platform initialization may still
-/// be blocked. Unwinding or any early return cancels it and hands its join handle
-/// to a reaper, so a late session can never outlive the abandoned constructor.
+/// Cancels and hands an abandoned initialization worker to a reaper on drop/early return.
 struct InitializingWorker {
     owner: Option<StartupOwner>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -237,18 +215,13 @@ impl Drop for Backend {
     }
 }
 
-/// Everything the worker owns while the session lives.
 struct Session {
     smtc: SystemMediaTransportControls,
     hwnd: HWND,
     tokens: Vec<(&'static str, i64)>,
-    /// The last applied snapshot — the position clock the 5s timeline timer reads.
     snapshot: MediaSnapshot,
-    /// Stream reference for the current artwork, keyed by cache file.
     thumbnail: Option<(PathBuf, RandomAccessStreamReference)>,
-    /// Live thread-timer id, or 0 when stopped. With a NULL hwnd, `SetTimer`
-    /// IGNORES the requested id and returns a fresh one — killing anything other
-    /// than the returned id silently fails and leaks a timer per play/pause cycle.
+    /// Thread-timer id returned by SetTimer(None, ...); KillTimer requires this exact system-assigned id.
     timer_id: usize,
 }
 
@@ -273,9 +246,6 @@ fn worker(
         return;
     }
 
-    // The message pump: SMTC event delivery and our posted wake-ups both flow
-    // through here. Thread messages (hwnd == 0) are handled inline; anything for
-    // the hidden window goes through DefWindowProc.
     // SAFETY: `msg` points to valid storage for the duration of the pump; Win32
     // message APIs report termination/errors through return values.
     unsafe {
@@ -316,15 +286,13 @@ fn init_session(sink: &CommandSink) -> Result<Session> {
     // SAFETY: all Win32/WinRT calls are made on this dedicated worker thread after
     // RoInitialize; handles and HRESULT/Result values are checked before use.
     unsafe {
-        // Per-thread WinRT init; a "already initialized" style failure is fine.
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
 
-        // Ensure this thread has a message queue before the facade can post to it.
+        // Create this thread's Win32 message queue before exposing thread_id to PostThreadMessageW.
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
 
-        // An invisible **top-level** window (never shown). Message-only windows
-        // (HWND_MESSAGE) are avoided: GetForWindow against them misbehaves.
+        // Must be an invisible top-level window; GetForWindow misbehaves on HWND_MESSAGE windows.
         let instance = GetModuleHandleW(None).context("GetModuleHandleW failed")?;
         let class_name = w!("yututui_smtc_window");
         let class = WNDCLASSW {
@@ -333,8 +301,7 @@ fn init_session(sink: &CommandSink) -> Result<Session> {
             lpszClassName: class_name,
             ..Default::default()
         };
-        // Re-registering after a worker restart fails harmlessly; CreateWindowExW
-        // is the real gate.
+        // Class may already be registered from a prior worker generation.
         let _ = RegisterClassW(&class);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -461,7 +428,6 @@ fn init_session(sink: &CommandSink) -> Result<Session> {
             ))?,
         ));
 
-        // Static button set; per-track enablement follows in `apply` (spec §4.2).
         smtc.SetIsStopEnabled(true)?;
         smtc.SetIsFastForwardEnabled(false)?;
         smtc.SetIsRewindEnabled(false)?;
@@ -497,9 +463,6 @@ impl Session {
         }
     }
 
-    /// Apply one logical event completely before the next snapshot is installed: facets,
-    /// then the timeline, then the timer, so the timeline is always pushed against the facets
-    /// it belongs to and the timer decision reads fully installed state.
     fn apply_event(&mut self, changes: MediaChanges) -> windows::core::Result<()> {
         self.apply_facets(changes)?;
         if changes.track || changes.position || changes.status || changes.options {
@@ -528,23 +491,18 @@ impl Session {
             self.smtc.SetIsPreviousEnabled(caps.can_previous)?;
         }
         if changes.options || changes.track {
-            // Reflect shuffle/repeat back so the flyout toggles match (spec W-2).
             self.smtc.SetShuffleEnabled(self.snapshot.shuffle)?;
             self.smtc.SetAutoRepeatMode(match self.snapshot.repeat {
                 Repeat::Off => MediaPlaybackAutoRepeatMode::None,
                 Repeat::One => MediaPlaybackAutoRepeatMode::Track,
                 Repeat::All => MediaPlaybackAutoRepeatMode::List,
             })?;
-            // Session property, not a timeline field: consumers (Phone Link, AVRCP,
-            // third-party flyouts) extrapolate position between our 5s timeline pushes
-            // using this rate, and RateChangeRequested never fires until it's seeded.
+            // Seed PlaybackRate so AVRCP/flyouts extrapolate and RateChangeRequested can fire.
             self.smtc.SetPlaybackRate(self.snapshot.rate)?;
         }
         Ok(())
     }
 
-    /// Rebuild the display metadata (spec §4.3 order: ClearAll → Type → properties
-    /// → thumbnail → one Update call).
     fn update_display(&mut self) -> windows::core::Result<()> {
         let updater = self.smtc.DisplayUpdater()?;
         match &self.snapshot.track {
@@ -555,7 +513,7 @@ impl Session {
             }
             Some(track) => {
                 updater.ClearAll()?;
-                // Type must be set before touching MusicProperties.
+                // SetType must precede MusicProperties writes.
                 updater.SetType(MediaPlaybackType::Music)?;
                 let music = updater.MusicProperties()?;
                 music.SetTitle(&HSTRING::from(track.title.as_str()))?;
@@ -574,8 +532,6 @@ impl Session {
         Ok(())
     }
 
-    /// The current track's artwork as a stream reference, loaded from the cache
-    /// file once and reused until the file changes.
     fn thumbnail_reference(&mut self) -> Option<RandomAccessStreamReference> {
         let path = self.snapshot.track.as_ref()?.art_file.clone()?;
         if self.thumbnail.as_ref().map(|(p, _)| p) != Some(&path) {
@@ -586,8 +542,6 @@ impl Session {
         self.thumbnail.as_ref().map(|(_, r)| r.clone())
     }
 
-    /// Push the current timeline (start/end/seek range/position). Live streams get
-    /// a default (cleared) timeline so no scrubber is shown (spec W-4).
     fn push_timeline(&self) -> windows::core::Result<()> {
         let track = self.snapshot.track.as_ref();
         let duration = track
@@ -608,8 +562,6 @@ impl Session {
         self.smtc.UpdateTimelineProperties(&props)
     }
 
-    /// The 5s periodic tick while playing: SMTC doesn't interpolate, so without
-    /// this the flyout scrubber appears frozen (spec W-3).
     fn refresh_timeline(&self) {
         if self.snapshot.status == Status::Playing
             && let Err(e) = self.push_timeline()
@@ -629,8 +581,6 @@ impl Session {
         // worker's message queue; the returned timer id is stored for KillTimer.
         unsafe {
             if want && self.timer_id == 0 {
-                // Thread timer (no window): WM_TIMER lands in the pump directly.
-                // The system assigns the id — the one KillTimer must receive.
                 self.timer_id = SetTimer(None, 0, TIMELINE_REFRESH_MS, None);
             } else if !want && self.timer_id != 0 {
                 let _ = KillTimer(None, self.timer_id);
@@ -639,12 +589,8 @@ impl Session {
         }
     }
 
-    /// Orderly shutdown (spec W-1): Closed status → handlers off → metadata
-    /// cleared → disabled → window destroyed — so the flyout entry disappears
-    /// immediately on quit. The ClearAll must come *before* the disable
-    /// (a disabled control can reject updater calls) and everything runs
-    /// sequentially on this thread: Firefox observed that a non-sequential
-    /// cleanup leaves a ghost SMTC entry showing the bare executable name.
+    /// Sequential teardown prevents ghost SMTC entries: ClearAll must precede SetIsEnabled(false)
+    /// because a disabled control can reject DisplayUpdater calls.
     fn teardown(mut self) {
         let _ = self.smtc.SetPlaybackStatus(MediaPlaybackStatus::Closed);
         for (name, token) in self.tokens.drain(..) {
@@ -682,10 +628,6 @@ impl Session {
     }
 }
 
-/// The hidden window needs no behavior of its own — everything defers to
-/// `DefWindowProcW` (which the `windows` crate wraps as a plain fn, so it can't be
-/// used as a `WNDPROC` directly).
-///
 /// # Safety
 /// Windows calls this function with the standard window-procedure ABI and message
 /// parameters for the hidden SMTC window; the function forwards them unchanged.
@@ -708,8 +650,6 @@ fn timespan(seconds: f64) -> TimeSpan {
     }
 }
 
-/// Wrap raw image bytes in a WinRT stream reference (in-memory stream, simpler and
-/// more reliable from a console app than `StorageFile` round-trips — spec §4.3).
 fn stream_reference_from_bytes(bytes: &[u8]) -> windows::core::Result<RandomAccessStreamReference> {
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;

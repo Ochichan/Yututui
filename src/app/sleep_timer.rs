@@ -1,41 +1,26 @@
-//! Sleep-timer reducer: the popup, arming, the 1 Hz fade tick, and the fire path.
-//!
-//! The timer state machine itself lives in `yututui_core::sleep_timer` so the App and the
-//! headless daemon apply identical fade/fire semantics; this module only translates its
-//! [`SleepStep`]s into the App's canonical `player_intent` paths (SetVolume / pause) and
-//! feeds the popup.
-
 use super::*;
 use yututui_core::sleep_timer::{SLEEP_MAX_MINUTES, SleepStep, SleepTimer};
 
-/// Grouped sleep-timer state: the armed timer (the shared core machine) and its popup.
-/// Kept as one sub-struct so the flat `App` stays within the architecture gate's field
-/// budget; both halves belong to the same feature and reset together.
 #[derive(Debug, Default)]
 pub struct SleepState {
     pub timer: Option<SleepTimer>,
     pub popup: Option<SleepPopup>,
 }
 
-/// The open sleep-timer popup (minutes or `off`).
 #[derive(Debug, Default)]
 pub struct SleepPopup {
     pub input: String,
     pub cursor: TextCursor,
-    /// The last commit failed to parse; the popup reopens showing the hint.
     pub error: bool,
-    /// The input still holds the untouched preset — the first typed digit replaces it
-    /// instead of appending (`30` + `1` must read `1`, not `301`).
+    /// When true, the first typed char replaces the pre-filled preset instead of appending.
     pub untouched: bool,
 }
 
 impl App {
-    /// Whether the terminal runner should arm the 1 Hz sleep tick.
     pub fn sleep_timer_active(&self) -> bool {
         self.sleep.timer.is_some()
     }
 
-    /// Open the popup pre-filled with the configured preset.
     pub(in crate::app) fn open_sleep_popup(&mut self) {
         let preset = self.config.sleep_timer.effective_default_minutes();
         let input = preset.to_string();
@@ -48,8 +33,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Keystrokes while the sleep popup is open: digits edit the minutes, Enter commits,
-    /// Esc cancels. Mirrors the create-playlist popup's plain-char gate.
     pub(in crate::app) fn on_key_sleep_popup(&mut self, k: KeyEvent) -> Vec<Cmd> {
         if let Some(action) = self.keymap.text_edit_action(k.into()) {
             if let Some(popup) = self.sleep.popup.as_mut()
@@ -77,8 +60,6 @@ impl App {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 if let Some(popup) = self.sleep.popup.as_mut() {
-                    // The first typed character replaces the untouched preset, so both
-                    // `1` (minutes) and `o` (the start of "off") read naturally.
                     if popup.untouched {
                         popup.input.clear();
                         popup.cursor = TextCursor::default();
@@ -106,8 +87,6 @@ impl App {
         Vec::new()
     }
 
-    /// Commit the popup: `off`/empty/`0` cancels, a minute count arms the timer, anything
-    /// else reopens the popup with the error hint.
     pub(in crate::app) fn commit_sleep_popup(&mut self) -> Vec<Cmd> {
         let popup = self
             .sleep
@@ -134,7 +113,6 @@ impl App {
         }
     }
 
-    /// Arm the timer through the shared core state machine.
     pub(in crate::app) fn arm_sleep_timer(&mut self, minutes: u32) -> Vec<Cmd> {
         let minutes = minutes.clamp(1, SLEEP_MAX_MINUTES);
         let fade_secs = self.config.sleep_timer.effective_fade_secs();
@@ -150,8 +128,6 @@ impl App {
         Vec::new()
     }
 
-    /// Cancel the timer; a fade already in progress restores its pre-fade volume through
-    /// the canonical SetVolume path.
     pub(in crate::app) fn cancel_sleep_timer(&mut self) -> Vec<Cmd> {
         let mut cmds = Vec::new();
         if let Some(timer) = self.sleep.timer
@@ -178,7 +154,6 @@ impl App {
         cmds
     }
 
-    /// One 1 Hz tick while a timer is armed: advance the fade, or fire at the deadline.
     pub(in crate::app) fn handle_sleep_tick(&mut self) -> Vec<Cmd> {
         let Some(mut timer) = self.sleep.timer else {
             return Vec::new();
@@ -237,7 +212,6 @@ impl App {
         }
     }
 
-    /// The remote reply line for a successful arm: the remaining time in `mm:ss`.
     pub(in crate::app) fn sleep_timer_resp(&self) -> crate::remote::proto::RemoteResponse {
         let remaining = self
             .sleep

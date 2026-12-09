@@ -19,8 +19,6 @@ pub(super) fn test_endpoint(tag: &str) -> String {
     }
 }
 
-/// Bind + serve with a mini owner-loop stand-in: commands get a pong, subscribes go
-/// through a real Publisher over a fixed one-track queue (snapshot-before-reply).
 pub(super) fn start_server(tag: &str, hub: Arc<RemoteSessionHub>) -> String {
     let ep = test_endpoint(tag);
     let listener = bind(&ep).unwrap();
@@ -89,9 +87,6 @@ pub(super) fn start_server(tag: &str, hub: Arc<RemoteSessionHub>) -> String {
     ep
 }
 
-/// Serve commands but deliberately retain their reply senders. This injects an
-/// owner-loop/network delay without external I/O and lets the session deadline own
-/// the outcome deterministically.
 pub(super) fn start_stalled_command_server(
     tag: &str,
     hub: Arc<RemoteSessionHub>,
@@ -120,7 +115,7 @@ pub(super) fn start_stalled_command_server(
 
 pub(super) async fn connect(ep: &str) -> Stream {
     let name = ep.to_fs_name::<GenericFilePath>().unwrap();
-    // The accept loop may not be polling yet on a fresh listener; retry briefly.
+    // Retry briefly while the freshly spawned accept loop starts polling.
     for _ in 0..50 {
         if let Ok(conn) = Stream::connect(name.clone()).await {
             return conn;
@@ -169,7 +164,6 @@ pub(super) fn hello(version: u8, min_version: u8, token: &str) -> HelloRequest {
     }
 }
 
-/// Hello → subscribe → ping → command over one long-lived duplex connection.
 #[tokio::test]
 async fn session_handshake_ping_command_and_subscribe() {
     let ep = start_server("roundtrip", test_hub());
@@ -200,8 +194,6 @@ async fn session_handshake_ping_command_and_subscribe() {
         },
     )
     .await;
-    // The initial player snapshot precedes the Reply; `system`
-    // is event-only and produces no snapshot.
     match read_json_line::<_, ServerFrame>(&mut reader).await {
         ServerFrame::Event { seq, topic, event } => {
             assert_eq!(seq, 1);
@@ -345,8 +337,6 @@ async fn timed_out_session_retry_reuses_late_completion_without_duplicate_owner_
         "the dedupe registry must retain the late owner reply"
     );
 
-    // A new correlation id may retry the same stable request id. It receives the first
-    // execution's late response and does not enqueue a second owner mutation.
     write_json(
         &mut write_half,
         &ClientFrame {
@@ -370,7 +360,6 @@ async fn timed_out_session_retry_reuses_late_completion_without_duplicate_owner_
         "retry must not reach the owner a second time"
     );
 
-    // Reusing an identity for different semantics is rejected, never silently deduped.
     write_json(
         &mut write_half,
         &ClientFrame {
@@ -438,7 +427,6 @@ async fn timed_out_session_retry_reuses_late_completion_without_duplicate_owner_
 async fn session_hello_rejections() {
     let ep = start_server("reject", test_hub());
 
-    // Wrong token.
     let conn = connect(&ep).await;
     let (read_half, mut write_half) = tokio::io::split(conn);
     let mut reader = BufReader::new(read_half);
@@ -451,8 +439,6 @@ async fn session_hello_rejections() {
     assert!(!ack.ok);
     assert_eq!(ack.reason.as_deref(), Some("bad_token"));
 
-    // A v7-only client must not get a session (it never tries in practice — the
-    // descriptor gate — but the wire answer is still bad_version).
     let conn = connect(&ep).await;
     let (read_half, mut write_half) = tokio::io::split(conn);
     let mut reader = BufReader::new(read_half);
@@ -603,7 +589,6 @@ async fn idle_session_is_garbage_collected_with_goodbye() {
     let ack: HelloAck = read_json_line(&mut reader).await;
     assert!(ack.ok);
 
-    // Send nothing: the server GCs us with a best-effort goodbye, then EOF.
     match read_json_line::<_, ServerFrame>(&mut reader).await {
         ServerFrame::Goodbye { reason } => assert_eq!(reason, "idle_timeout"),
         other => panic!("expected goodbye, got {other:?}"),

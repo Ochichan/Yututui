@@ -1,7 +1,3 @@
-//! Docked control box (Bottom player-bar position): the transport must be live on every
-//! screen that shows the box, and the legacy Top position must leave other screens exactly
-//! as they were — no rows reserved, no player controls clickable.
-
 use super::*;
 use crate::config::PlayerBarPosition;
 
@@ -40,7 +36,6 @@ fn wheel_over_docked_volume_cluster_adjusts_volume_on_library() {
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(app.playback.volume, 45, "wheel over the cluster nudges");
 
-    // Off the cluster the wheel still scrolls the list (no volume change).
     app.update(Msg::MouseScroll {
         up: true,
         col: 5,
@@ -66,8 +61,6 @@ fn queue_pos_click_from_other_screen_follows_to_player() {
         row: rect.y,
         multi: false,
     });
-    // The queue window lives on the Player screen — the click navigates there and opens it,
-    // never an invisible popup over Search.
     assert_eq!(app.mode, Mode::Player);
     assert!(app.queue_popup.open);
 }
@@ -78,10 +71,8 @@ fn cycling_player_bar_position_previews_live_and_persists_on_close() {
     app.update(Msg::Key(key(KeyCode::Char('o'))));
     focus_settings_field(&mut app, Field::PlayerBarPosition);
     app.update(Msg::Key(key(KeyCode::Right)));
-    // Draft previews live: the whole UI relocates the bar before the value is committed.
     assert_eq!(app.player_bar_position(), PlayerBarPosition::Top);
     assert!(!app.control_box_active());
-    // Closing Settings commits the draft into config.
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('q'))));
     assert_eq!(
         app.config.player_bar_position, None,
@@ -98,9 +89,7 @@ fn cycling_player_bar_position_previews_live_and_persists_on_close() {
 #[test]
 fn collapse_toggle_reclaims_rows_and_persists() {
     let mut app = app_playing(2, 0);
-    // Library, not Search: the search input owns typeable keys, so `B` would be text there
-    // (the footer click still works — same rule as every typeable global like `A`).
-    app.mode = Mode::Library; // default Bottom layout
+    app.mode = Mode::Library;
     render_at_size(&app, 80, 24);
     assert!(
         app.hits
@@ -109,7 +98,6 @@ fn collapse_toggle_reclaims_rows_and_persists() {
         "footer offers the ▼ toggle on non-Player screens"
     );
 
-    // `B` collapses: the box's rows and controls vanish from non-Player screens…
     let cmds = app.update(Msg::Key(key(KeyCode::Char('B'))));
     assert!(
         cmds.iter().any(|c| matches!(c, Cmd::Persist(_))),
@@ -126,13 +114,11 @@ fn collapse_toggle_reclaims_rows_and_persists() {
         "collapsed box must not take clicks"
     );
     assert!(app.hits.seekbar_rect().is_none());
-    // …but the Player screen always keeps its controls.
     app.mode = Mode::Player;
     assert!(app.control_box_active());
     render_at_size(&app, 80, 24);
     assert!(app.hits.seekbar_rect().is_some());
 
-    // And `B` again expands.
     app.mode = Mode::Library;
     app.update(Msg::Key(key(KeyCode::Char('B'))));
     assert!(!app.config.control_box_collapsed());
@@ -142,7 +128,7 @@ fn collapse_toggle_reclaims_rows_and_persists() {
 #[test]
 fn eq_dropdown_drops_up_from_the_docked_status_line() {
     let mut app = app_playing(2, 0);
-    app.mode = Mode::Search; // default Bottom: status line near the screen bottom
+    app.mode = Mode::Search;
     render_at_size(&app, 80, 24);
     let anchor = app
         .hits
@@ -172,23 +158,20 @@ fn eq_dropdown_drops_up_from_the_docked_status_line() {
 
 #[test]
 fn returning_to_player_replays_the_title_intro_only_when_enabled() {
-    // Flags off (the default test config): the off-mode byte-identity contract — a mode
-    // switch must arm nothing.
     let mut app = app_playing(2, 0);
     app.mode = Mode::Library;
-    app.update(Msg::Resize); // pump detect_fx with mode=Library as the anchor
-    app.update(Msg::Key(ctrl(KeyCode::Char('h')))); // Home → Player
+    app.update(Msg::Resize);
+    app.update(Msg::Key(ctrl(KeyCode::Char('h'))));
     assert_eq!(app.mode, Mode::Player);
     assert!(
         app.fx.track_intro.is_none(),
         "animations off: no intro may arm"
     );
 
-    // Master + track_intro on: returning to Player replays the cascade.
     let mut app = app_playing(2, 0);
     app.config.animations.master = true;
     app.config.animations.track_intro = true;
-    app.update(Msg::Resize); // consume the initial track-change arm
+    app.update(Msg::Resize);
     app.fx.track_intro = None;
     app.mode = Mode::Library;
     app.update(Msg::Resize);

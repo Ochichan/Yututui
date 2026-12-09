@@ -1,14 +1,8 @@
-//! Cross-owner durability acknowledgements for exact OpenSubsonic submissions.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::util::delivery::DeliveryError;
 
-/// Secret-free confirmation lane for a durable OpenSubsonic submission.
-///
-/// The source journal first records that handoff began, then that the bridge queued the event.
-/// It removes the marker only after the bridge durably acknowledges the source transition.
 #[derive(Clone)]
 pub struct OpenSubsonicSubmissionAck {
     event_id: String,
@@ -83,7 +77,6 @@ impl OpenSubsonicSubmissionAck {
         }
     }
 
-    /// Ask the source actor to re-announce this durable event in the current process.
     pub(crate) fn defer_submission(&self) {
         self.deferred_submission.store(true, Ordering::Release);
     }
@@ -120,8 +113,6 @@ impl OpenSubsonicSubmissionAck {
         self.removal_durability.load(Ordering::Acquire) == MARKER_ACK_DURABLE
     }
 
-    /// Retire a marker whose exact server/account identity no longer belongs to the active
-    /// profile. This is a distinct, audited source-journal outcome, never a fake server ack.
     pub(crate) fn retire_account_scope(&self) -> Result<(), DeliveryError> {
         self.request(
             OpenSubsonicMarkerAckStage::ScopeRetired,

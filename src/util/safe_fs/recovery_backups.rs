@@ -13,12 +13,9 @@ use super::{
     reject_symlink, sync_parent_dir,
 };
 
-/// Recovery backups for secret-bearing files are useful, but old credentials should not
-/// accumulate indefinitely.
 pub const SECRET_BACKUP_RETENTION: usize = 3;
 const RECOVERY_BACKUP_LABELS: &[&str] = &["corrupt", "too-large", "unreadable"];
 
-/// Metadata for a recovery backup. Contents are intentionally never read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryBackup {
     pub path: PathBuf,
@@ -27,50 +24,35 @@ pub struct RecoveryBackup {
     pub modified_unix: Option<u64>,
 }
 
-/// Move an unparseable file aside so a fresh default won't silently destroy it. Never
-/// overwrites an existing backup (numbered `*.corrupt.N.bak`).
 pub fn backup_aside(path: &Path) -> io::Result<PathBuf> {
     backup_with_label(path, "corrupt")
 }
 
-/// Secret-bearing counterpart to [`backup_aside`]. Preserves the newest recovery copy and
-/// prunes older secret backups beyond [`SECRET_BACKUP_RETENTION`].
 pub fn backup_aside_secret(path: &Path) -> io::Result<PathBuf> {
     backup_with_label_retained(path, "corrupt", SECRET_BACKUP_RETENTION)
 }
 
-/// Move an oversized file aside (`*.too-large.bak`). Public counterpart to [`backup_aside`]
-/// for callers (e.g. `Config::load`) that read with their own size cap outside
-/// [`crate::util::safe_fs::load_json_or_default_limited`].
 pub fn backup_too_large(path: &Path) -> io::Result<PathBuf> {
     backup_with_label(path, "too-large")
 }
 
-/// Secret-bearing counterpart to [`backup_too_large`].
 pub fn backup_too_large_secret(path: &Path) -> io::Result<PathBuf> {
     backup_with_label_retained(path, "too-large", SECRET_BACKUP_RETENTION)
 }
 
-/// Secret-bearing backup for present-but-unreadable files.
 pub fn backup_unreadable_secret(path: &Path) -> io::Result<PathBuf> {
     backup_with_label_retained(path, "unreadable", SECRET_BACKUP_RETENTION)
 }
 
-/// List app-created recovery backups for `path` without reading their contents.
 pub fn recovery_backups(path: &Path) -> io::Result<Vec<RecoveryBackup>> {
     recovery_backups_for_labels(path, RECOVERY_BACKUP_LABELS)
 }
 
-/// Enforce the default secret-backup retention for `path`.
 pub fn enforce_secret_backup_retention(path: &Path) -> io::Result<usize> {
     ensure_process_mutation_allowed()?;
     rotate_recovery_backups(path, SECRET_BACKUP_RETENTION, None)
 }
 
-/// Move a file aside under a labeled, numbered backup (`*.<label>.bak`, then
-/// `*.<label>.N.bak`) without ever overwriting an existing one. Shared by
-/// [`backup_aside`] (unparseable JSON) and the oversized-file path in
-/// [`crate::util::safe_fs::load_json_or_default_limited`].
 pub(super) fn backup_with_label(path: &Path, label: &str) -> io::Result<PathBuf> {
     backup_with_label_inner(path, label)
 }

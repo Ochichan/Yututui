@@ -1,15 +1,3 @@
-//! Persisted manifest of downloaded tracks' YouTube identity and rich metadata.
-//!
-//! [`crate::library::scan_downloads`] rebuilds the on-disk download list from bare files on
-//! every launch, which loses the YouTube video id (and the real artist/duration). This
-//! manifest — persisted to `<data dir>/downloads.json`, mirroring [`crate::library::Library`]'s
-//! atomic write — remembers each download's enriched [`Song`] so a downloaded-and-online track
-//! can still produce its YouTube share URL after a restart. Records are keyed by the
-//! `local:{canonical path}` `video_id` that both [`Song::local_file`] and
-//! [`Song::with_local_path`] derive identically, so a scanned file and its remembered record
-//! match exactly. The id-in-filename scheme ([`crate::download`]) covers files this manifest
-//! doesn't know (e.g. copied from another machine); this manifest adds the richer metadata.
-
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -22,21 +10,12 @@ use crate::api::{Song, is_youtube_video_id};
 use crate::search_source::SearchSource;
 use crate::util::safe_fs;
 
-/// Cap on remembered downloads (bounded memory; matches the scan cap).
 const STORE_MAX: usize = 999;
-/// Cap the on-disk read so a bloated/corrupt/synced `downloads.json` can't be slurped whole
-/// at startup; an oversize file is moved to `*.too-large.bak` (never destroyed) and the store
-/// falls back to empty. `STORE_MAX` records of paths/titles stay far below this.
 const STORE_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const SIDECAR_SCHEMA_VERSION: u32 = 2;
 const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
 const MIN_TAGGED_AUDIO_BYTES: u64 = 32;
 
-/// Per-file metadata handoff written next to downloaded audio.
-///
-/// The global download manifest is still the main app-level memory. This sidecar travels with
-/// the audio file, so a Local Deck rescan can recover the YouTube origin and catalog metadata
-/// even if the file is moved within a scanned root or the central manifest is missing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadSidecar {
@@ -164,11 +143,9 @@ impl DownloadSidecar {
     }
 }
 
-/// The download manifest, persisted to `<data dir>/downloads.json`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadStore {
-    /// Enriched download records, most-recent first, de-duplicated by `video_id`.
     tracks: Vec<Song>,
 }
 
@@ -185,12 +162,10 @@ impl DownloadStore {
         )
     }
 
-    /// Load from disk, falling back to an empty store if absent or unreadable.
     pub fn load() -> Self {
         let Some(path) = store_path() else {
             return DownloadStore::default();
         };
-        // Schema-drift tolerant: one changed field no longer discards download history.
         let mut store = crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::Downloads,
             &path,
@@ -201,7 +176,6 @@ impl DownloadStore {
         store
     }
 
-    /// Persist atomically (temp file + rename). A missing data dir is a no-op.
     pub fn save(&self) -> std::io::Result<()> {
         crate::persist::ensure_persistence_writes_allowed()?;
         let Some(path) = store_path() else {
@@ -210,10 +184,7 @@ impl DownloadStore {
         crate::persist::write_store_json(&path, self)
     }
 
-    /// Whether an existing remembered download shares this YouTube id — the bulk-download dedup
-    /// uses it to skip tracks already fetched in a previous session. Missing artifacts are kept
-    /// in the manifest for scan-time metadata enrichment, but never suppress a replacement
-    /// download after an unlink raced manifest persistence.
+    /// Checks only entries with existing files so unlinked tracks do not block replacements.
     pub fn contains_youtube_id(&self, yt: &str) -> bool {
         self.tracks_with_existing_files()
             .any(|song| song.youtube_id() == Some(yt))
@@ -231,16 +202,12 @@ impl DownloadStore {
         })
     }
 
-    /// Remember an enriched downloaded track (dedup by `video_id`, newest first).
     pub fn record(&mut self, song: &Song) {
         self.tracks.retain(|s| s.video_id != song.video_id);
         self.tracks.insert(0, song.clone());
         self.tracks.truncate(STORE_MAX);
     }
 
-    /// Re-key imported download records after their inbox artifacts are organized. The
-    /// destination scan remains authoritative, but the manifest must not persist a path that was
-    /// removed by the same reducer turn.
     pub(crate) fn relocate_import_paths(
         &mut self,
         session_id: &str,
@@ -270,19 +237,12 @@ impl DownloadStore {
         changed
     }
 
-    /// Drop records whose on-disk file is among `paths` (after a confirmed delete).
     pub fn remove_paths(&mut self, paths: &[PathBuf]) {
         let doomed: HashSet<&PathBuf> = paths.iter().collect();
         self.tracks
             .retain(|s| s.local_path.as_ref().is_none_or(|p| !doomed.contains(p)));
     }
 
-    /// Fold the remembered enriched metadata (real artist/duration + `yt_video_id`, and the
-    /// clean catalog title) into each bare scanned song when the `video_id` matches; otherwise
-    /// keep the scanned song unchanged. The scan's own `video_id`/`local_path` are kept — the
-    /// on-disk scan is the source of truth for *where each file actually is* (the stored record's
-    /// raw path can be stale, e.g. moved/symlinked dirs), while the manifest only lends the
-    /// richer fields a bare scan can't know. A remembered record for a deleted file never matches.
     pub fn enrich(&self, scanned: Vec<Song>) -> Vec<Song> {
         let by_id: HashMap<&str, &Song> = self
             .tracks
@@ -336,9 +296,8 @@ pub(crate) fn is_existing_manifest_artifact(path: &Path) -> bool {
     let Some(parent) = absolute.parent() else {
         return false;
     };
-    // The manifest predates a persisted trusted-root identity, so it cannot safely walk and pin
-    // the whole chain here. Still fail open for download replacement when either the artifact or
-    // its immediate containing directory is a symlink/reparse point.
+    // Manifest entries lack a trusted root; treat symlink/reparse parents or targets as absent
+    // so replacement downloads still proceed.
     if fs::symlink_metadata(parent)
         .map(|metadata| !metadata.is_dir() || is_link_or_reparse_point(&metadata))
         .unwrap_or(true)
@@ -376,8 +335,6 @@ pub fn write_sidecar(song: &Song, audio_path: &Path) -> io::Result<()> {
     write_sidecar_noreplace(song, audio_path)
 }
 
-/// Publish an import sidecar durably without replacing any existing foreign path. An exact
-/// already-published payload is idempotent success; every other collision is preserved.
 pub(crate) fn write_sidecar_noreplace(song: &Song, audio_path: &Path) -> io::Result<()> {
     let path = sidecar_path(audio_path);
     let json = sidecar_bytes(song)?;
@@ -480,9 +437,6 @@ pub(crate) enum StagedAudioRewriteFaultPoint {
 
 type StagedAudioFaultHook<'a> = &'a dyn Fn(StagedAudioRewriteFaultPoint, &Path) -> io::Result<()>;
 
-/// Rewrite tags on a private same-directory copy, validate the rewritten container, flush it,
-/// and only then atomically replace the downloaded path. A deterministic backup published from
-/// the exact original handle keeps the prior bytes recoverable across the publish boundary.
 pub(crate) fn write_audio_tags_staged(
     song: &Song,
     audio_path: &Path,
@@ -500,8 +454,6 @@ pub(crate) fn write_audio_tags_staged(
     )
 }
 
-/// Copy one downloaded import object into a deterministic claim-owned generation, then rewrite
-/// and validate metadata exclusively through that generation's already-open handle.
 pub(crate) struct ImportAudioGeneration {
     pub(crate) path: PathBuf,
     pub(crate) source_object_id: safe_fs::FileObjectId,
@@ -826,9 +778,8 @@ where
         let backup_generation = original.publish_noreplace(&parent, backup_name)?;
         #[cfg(windows)]
         let backup_generation = {
-            // A second hard link to the live destination prevents MoveFileExW from replacing its
-            // original name on Windows. Preserve the exact validated bytes in an independent,
-            // exclusive generation instead.
+            // On Windows a second hard link blocks MoveFileExW from replacing the live path; copy
+            // the validated bytes into an independent generation instead.
             let mut backup = parent.create_new(backup_name)?;
             let mut source = original.file()?.try_clone()?;
             source.seek(SeekFrom::Start(0))?;
@@ -861,9 +812,8 @@ where
                 "audio staging name no longer binds the rewritten generation",
             ));
         }
-        // Windows cannot replace a destination while these validation handles still reference
-        // its current generation, even though every open permits delete sharing. The durable
-        // backup name already retains that exact object for recovery.
+        // Windows cannot replace the destination while validation handles remain open, even with
+        // delete sharing; the durable backup retains the prior object.
         drop(current_stage);
         drop(current);
         drop(original);

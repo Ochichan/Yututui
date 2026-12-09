@@ -1,9 +1,3 @@
-//! Read-only `ytt -r watch` client for protocol-v8 push sessions.
-//!
-//! This deliberately does not reuse the desktop gateway: the CLI opens one authenticated
-//! local-socket session, subscribes to the small read-only topic surface, and exits when that
-//! connection ends. There is no reconnect or replay path.
-
 use std::future::Future;
 use std::io::{self, Write};
 use std::time::Duration;
@@ -32,14 +26,11 @@ const EXIT_TRANSPORT: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const SUBSCRIBE_ID: u64 = 1;
 
-/// Run a read-only protocol-v8 watch session against the current, validated owner.
 pub async fn run(topics: Vec<crate::remote::proto::Topic>, json: bool, quiet: bool) -> i32 {
     race_operation_with_cancel(run_operation(topics, json, quiet), tokio::signal::ctrl_c()).await
 }
 
-/// Poll cancellation first so Tokio installs its signal handler before descriptor I/O,
-/// connect, or either handshake write can run. Once installed, SIGINT remains captured even
-/// while a synchronous descriptor check is in progress, and every Ctrl-C path exits cleanly.
+/// Poll cancellation first so Tokio installs the SIGINT handler before descriptor I/O or connect runs.
 async fn race_operation_with_cancel<O, C>(operation: O, cancel: C) -> i32
 where
     O: Future<Output = i32>,
@@ -365,8 +356,7 @@ where
     let mut shutting_down = false;
 
     loop {
-        // `select!` constructs disabled branch futures too, so give the no-ping case a
-        // harmless distant instant instead of unwrapping the optional deadline.
+        // `select!` constructs disabled branches too; supply a distant instant when no ping is pending.
         let next_pong_deadline =
             pong_deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
         tokio::select! {

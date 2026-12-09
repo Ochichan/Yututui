@@ -121,9 +121,6 @@ fn mismatched_native_album_art_stays_hidden_until_scale_one() {
     assert!(app.art_active(), "art returns at scale 1");
 }
 
-/// Render the UI into a TestBackend of the given size and return the registered mouse
-/// targets plus the first screen row as text (the nav strip).
-
 #[test]
 fn search_rows_keep_alignment_when_selection_scrolls_off() {
     let mut app = App::new(100);
@@ -132,7 +129,6 @@ fn search_rows_keep_alignment_when_selection_scrolls_off() {
     app.search.results = songs(40);
     app.search.selected = 0;
 
-    // Column of each row's leading `[` source tag.
     let bracket_cols = |buf: &ratatui::buffer::Buffer| -> Vec<usize> {
         (0..24)
             .filter_map(|y| buffer_row(buf, y).chars().position(|c| c == '['))
@@ -143,7 +139,6 @@ fn search_rows_keep_alignment_when_selection_scrolls_off() {
     let cols_before = bracket_cols(&before);
     assert!(!cols_before.is_empty(), "results should be on screen");
 
-    // Wheel far past the keyboard selection (which stays on row 0, now off-screen).
     for _ in 0..10 {
         app.update(Msg::MouseScroll {
             up: false,
@@ -175,7 +170,6 @@ fn help_overlay_scrolls_with_wheel_and_keys_and_resets_on_open() {
     app.update(Msg::Key(key(KeyCode::Char('?'))));
     assert!(app.overlays.help_visible);
 
-    // First render records the viewport; the sheet is far longer than 12 rows.
     render_at(&app, 40, 12);
     assert_eq!(app.bridges.help_scroll.offset(), 0);
 
@@ -197,7 +191,6 @@ fn help_overlay_scrolls_with_wheel_and_keys_and_resets_on_open() {
         "scroll keys must not dismiss the overlay"
     );
 
-    // Close and reopen: the offset starts back at the top.
     app.update(Msg::Key(key(KeyCode::Esc)));
     app.update(Msg::Key(key(KeyCode::Char('?'))));
     assert_eq!(app.bridges.help_scroll.offset(), 0);
@@ -208,7 +201,6 @@ fn zoom_wheel_lock_freezes_the_gesture_but_not_the_keys() {
     let mut app = app_playing(3, 0);
     app.zoom.set_mode(crate::zoom::ZoomMode::Osc66);
 
-    // Ctrl+L locks, persists, and explains itself.
     let cmds = app.update(Msg::Key(ctrl(KeyCode::Char('l'))));
     assert_eq!(app.config.zoom_wheel_lock, Some(true));
     assert!(matches!(
@@ -217,7 +209,6 @@ fn zoom_wheel_lock_freezes_the_gesture_but_not_the_keys() {
     ));
     assert!(!app.status.text.is_empty());
 
-    // Ctrl+wheel now scrolls instead of zooming.
     app.update(Msg::MouseScroll {
         up: true,
         col: 5,
@@ -226,11 +217,9 @@ fn zoom_wheel_lock_freezes_the_gesture_but_not_the_keys() {
     });
     assert_eq!(app.zoom.percent(), 100, "locked gesture must not zoom");
 
-    // The keyboard chords stay live.
     app.update(Msg::Key(ctrl(KeyCode::Char('='))));
     assert_eq!(app.zoom.percent(), 125);
 
-    // Ctrl+L again unlocks and the wheel zooms once more.
     app.update(Msg::Key(ctrl(KeyCode::Char('l'))));
     assert_eq!(app.config.zoom_wheel_lock, Some(false));
     app.update(Msg::MouseScroll {

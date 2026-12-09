@@ -1,10 +1,3 @@
-//! Direct YouTube InnerTube HTTP client for low-latency anonymous search and audio stream
-//! resolution, with bounded in-memory caching and clean fallback to `yt-dlp`.
-//!
-//! This module stays neutral (no dependency on `crate::api`, `crate::app`, `crate::player`, or
-//! `crate::recorder`) so both the search layer and the player IPC boundary can share its HTTP
-//! connection pool, `visitorData` token, and resolved stream cache.
-
 mod player;
 mod search;
 
@@ -176,8 +169,6 @@ pub(crate) fn parse_visitor_data_from_sw_js_data(body: &str) -> Option<String> {
     }
 }
 
-/// Warm the shared HTTP connection pool and `visitorData` token once in the background so the
-/// first interactive search or track play avoids a cold TLS + visitorData round-trip.
 pub fn prewarm() {
     static PREWARMED: AtomicBool = AtomicBool::new(false);
     if PREWARMED.swap(true, Ordering::AcqRel) {

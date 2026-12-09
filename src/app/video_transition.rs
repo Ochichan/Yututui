@@ -1,10 +1,3 @@
-//! Admission-atomic ownership transitions for the external video overlay.
-//!
-//! Opening a video while audio is playing first admits an absolute audio pause. Closing an
-//! overlay which owns that pause first admits the matching absolute unpause. Process lifetime,
-//! projected playback state, ownership, and user-visible status therefore move together only
-//! after the player lane accepts the command.
-
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -16,9 +9,7 @@ enum VideoSpawner {
     Fail,
 }
 
-/// Spawn a quiet child tree which remains alive until its owner closes or drops it.
-/// Test overlays need only a real process handle; keeping the wait primitive in the platform
-/// shell avoids launching mpv or depending on a Unix-only `sleep` executable on Windows.
+/// Uses platform shell wait to avoid spawning mpv or Unix-only sleep on Windows.
 #[cfg(test)]
 pub(in crate::app) fn spawn_fake_video_overlay_process()
 -> std::io::Result<crate::util::process_tree::OwnedProcessTree> {
@@ -64,7 +55,6 @@ pub(in crate::app) fn spawn_fake_video_overlay_process()
     }
 }
 
-/// Overlay-open state committed after the audio pause command is admitted.
 #[derive(Clone)]
 pub struct VideoOpenPlan {
     id: String,
@@ -76,7 +66,6 @@ pub struct VideoOpenPlan {
     expected_pause_owned: bool,
 }
 
-/// Overlay-finish state committed after the audio unpause command is admitted.
 #[derive(Clone)]
 pub struct VideoFinishPlan {
     status: String,
@@ -98,9 +87,6 @@ impl App {
         self.video.paused_audio
     }
 
-    /// `v`: toggle the external mpv video overlay. A playing audio track is paused through a
-    /// typed player intent before the process is spawned. Audio which was already paused remains
-    /// user-owned, so opening and closing the overlay needs no player command.
     pub(in crate::app) fn toggle_video_overlay(&mut self) -> Vec<Cmd> {
         self.toggle_video_overlay_with(VideoSpawner::Real)
     }
@@ -203,8 +189,6 @@ impl App {
             self.video_open_is_current(&plan),
             "video-open state changed before player admission commit"
         );
-        // Admission is authoritative: the absolute pause is now queued for mpv, so projected
-        // playback and ownership may move before the overlay process is launched.
         self.playback.paused = true;
         self.video.paused_audio = true;
         self.dirty = true;
@@ -222,8 +206,7 @@ impl App {
             return effects;
         }
 
-        // The pause was already admitted. Compensate with another absolute, typed intent; if
-        // that lane is temporarily busy, ownership stays explicit and `v` can retry the finish.
+        // Pause was admitted; compensate with an unpause intent (if busy, ownership stays set for retry).
         effects.extend(self.video_unpause_intent(
             t!(
                 "Failed to launch mpv",
@@ -235,8 +218,6 @@ impl App {
         effects
     }
 
-    /// Finish immediately when the overlay never owned audio. Otherwise defer every ownership
-    /// and process-state mutation until the absolute unpause is admitted.
     pub(in crate::app) fn finish_video_overlay(
         &mut self,
         status: &str,
@@ -287,9 +268,7 @@ impl App {
         Vec::new()
     }
 
-    /// A committed track transition could not reach the overlay command lane. The old overlay
-    /// is no longer truthful, so close it now, then compensate its owned audio pause through the
-    /// same typed finish admission path.
+    /// Close the stale overlay and compensate its owned audio pause when overlay load fails.
     pub(crate) fn compensate_video_load_rejection(&mut self) -> Vec<Cmd> {
         self.close_video();
         self.dirty = true;
@@ -306,8 +285,6 @@ impl App {
         }
     }
 
-    /// `Shift+V`: persist the next layout and respawn a live overlay. A failed respawn uses the
-    /// same admission-atomic finish path, so owned audio is never optimistically resumed.
     pub(in crate::app) fn toggle_video_layout(&mut self) -> Vec<Cmd> {
         self.toggle_video_layout_with(VideoSpawner::Real)
     }

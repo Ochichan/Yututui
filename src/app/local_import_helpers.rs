@@ -1,5 +1,3 @@
-//! Pure helpers for Local Deck import-session rows.
-
 use crate::t;
 use crate::transfer::checkpoint::{ReportCandidate, ReviewDecision};
 use crate::transfer::session::{ImportSessionRow, ImportSessionRowStatus};

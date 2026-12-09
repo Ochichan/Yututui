@@ -83,14 +83,11 @@ fn outbound_queue_trips_on_exact_items_and_bytes_without_underflow() {
         "item cap trips without an extra in-flight slot"
     );
 
-    // Cost-inclusive reservation rejects a single oversized frame before it owns memory.
     let (_, fat, mut fat_rx) = hub.register().unwrap();
     assert!(!fat.try_send_line(raw(65)));
     assert!(fat_rx.try_recv().is_err());
     assert_eq!(fat.budget.snapshot(), (true, 0, 0));
 
-    // A closed receiver exercises reserve + failed-send rollback. The single budget lock keeps a
-    // concurrent writer reset from interleaving between those operations, so zero cannot wrap.
     let (_, disconnected, disconnected_rx) = hub.register().unwrap();
     drop(disconnected_rx);
     assert!(!disconnected.try_send_line(raw(8)));
@@ -102,10 +99,6 @@ fn outbound_queue_trips_on_exact_items_and_bytes_without_underflow() {
 
 #[test]
 fn concurrent_send_close_and_writer_finish_never_underflow_or_admit_after_close() {
-    // The barrier makes admission and teardown contend for the same budget mutex. Either order is
-    // legal: a send that wins is drained by finish_writer; a close that wins rejects it. Every
-    // iteration must converge to one closed zero state, with no reset-between-reserve-and-rollback
-    // window and no subsequent admission against the dead writer.
     for _ in 0..512 {
         let hub = hub(SessionTuning {
             max_queued_items: 1,

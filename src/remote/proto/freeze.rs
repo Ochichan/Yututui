@@ -1,16 +1,5 @@
-//! Golden corpus for the frozen v7 one-shot wire.
-//!
-//! These literals are the byte shapes the shipped v1.5.9 binaries emit and parse
-//! (`src/remote/proto.rs` was unchanged between the v1.5.9 tag and the v8 split, so
-//! serializing with the split types reproduces the shipped wire exactly). Two guarantees:
-//!
-//! 1. **Parse forever**: every literal a v7 client can send still deserializes.
-//! 2. **Byte-stable replies**: what we serialize for v7-visible shapes is byte-identical
-//!    to what v1.5.9 produced — additive fields must be `skip_serializing_if` so they
-//!    never appear here.
-//!
-//! If one of these tests fails, the change breaks shipped `ytt -r` / tray binaries.
-//! Fix the change, never the literal.
+//! Golden wire corpus for frozen v7 one-shot compatibility.
+//! Additive fields must use `skip_serializing_if` so legacy shapes stay byte-identical.
 
 use super::*;
 
@@ -95,7 +84,7 @@ fn golden_v7_command_lines_parse_forever() {
                 state: ToggleState::Toggle,
             },
         ),
-        // The pre-rename alias shipped in old tray panels must parse forever.
+        // Pre-rename alias kept for legacy wire compatibility.
         (
             r#"{"version":7,"token":"tok","command":{"cmd":"radio","state":"on"}}"#,
             RemoteCommand::Streaming {
@@ -322,7 +311,6 @@ fn chapter_snapshot_field_is_absent_without_chapters_and_additive_with_them() {
 
     let plain = serde_json::to_string(&player(None)).unwrap();
     assert!(!plain.contains("chapter"), "{plain}");
-    // An owner that predates the field produces exactly this and must still parse.
     assert_eq!(
         serde_json::from_str::<PlayerModel>(&plain).unwrap(),
         player(None)
@@ -387,8 +375,6 @@ fn retained_replay_proof_is_additive_and_old_response_shape_stays_frozen() {
         r#"{"ok":true,"reason":"ok","message":"pong","retained_replay":true}"#
     );
 
-    // A shipped client deserializes the marked response as its original response body because
-    // unknown additive fields remain ignored.
     let legacy: RemoteResponse = serde_json::from_str(&replay_line).unwrap();
     assert_eq!(legacy, RemoteResponse::ok("pong".to_owned()));
 }
@@ -480,7 +466,6 @@ fn golden_v8_status_artwork_is_additive() {
         seed_terms: 0,
         ab_loop: None,
     };
-    // Absent artwork never appears on the wire (v7 byte stability).
     let artless_line = serde_json::to_string(&artless).unwrap();
     assert!(!artless_line.contains("artwork"));
     assert!(!artless_line.contains("is_live"));
@@ -503,8 +488,6 @@ fn golden_v8_status_artwork_is_additive() {
     assert!(counts_line.contains("\"banned_artists\":1"));
     assert!(counts_line.contains("\"seed_terms\":3"));
 
-    // Present artwork serializes as a nested ref with `mime` omitted when unknown,
-    // and round-trips.
     let with_art = StatusSnapshot {
         artwork: Some(ArtworkRef {
             key: "vid".to_string(),
@@ -580,7 +563,6 @@ fn status_live_signal_is_additive_and_explicit() {
 
 #[test]
 fn golden_v7_status_lines_parse_forever() {
-    // As emitted by a fully-populated v1.5.9 server (byte shape above).
     let line = "{\"title\":\"Song\",\"artist\":\"Artist\",\"paused\":false,\"volume\":55,\"position\":2,\"total\":3,\
 \"streaming\":true,\"owner_mode\":\"daemon\",\"settings\":{\"autoplay_streaming\":true,\"streaming_mode\":\"Balanced\",\
 \"streaming_source\":\"youtube\",\"speed_tenths\":10,\"seek_seconds\":10,\"normalize\":false,\"gapless\":true,\
@@ -592,7 +574,6 @@ fn golden_v7_status_lines_parse_forever() {
     assert_eq!(snap.repeat, Repeat::All);
     assert_eq!(snap.elapsed_ms, Some(61_500));
 
-    // The very old pre-`streaming` rename shape ("radio") must also keep parsing.
     let old = r#"{"title":null,"artist":null,"paused":true,"volume":30,"position":0,"total":0,"radio":false}"#;
     let snap: StatusSnapshot = serde_json::from_str(old).unwrap();
     assert!(!snap.streaming);
@@ -609,7 +590,6 @@ fn golden_v7_instance_file_is_byte_stable_and_parses() {
         mode: InstanceMode::StandaloneTui,
         protocol_version: 7,
         capabilities: vec!["remote-control".to_string(), "status".to_string()],
-        // Byte-stability proof: an absent hint must serialize to the exact golden line.
         host_terminal: None,
     };
     let line = serde_json::to_string(&file).unwrap();
@@ -624,8 +604,6 @@ fn golden_v7_instance_file_is_byte_stable_and_parses() {
 
 #[test]
 fn v7_lines_with_unknown_future_fields_still_parse() {
-    // Additive-evolution tolerance: serde ignores unknown fields on every v7 shape, so a
-    // newer peer adding fields can never break an old-shaped consumer built from this code.
     let req = r#"{"version":7,"token":"tok","command":{"cmd":"status"},"future_field":true}"#;
     assert!(serde_json::from_str::<RemoteRequest>(req).is_ok());
 

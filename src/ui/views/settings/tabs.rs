@@ -1,5 +1,3 @@
-//! Width-aware Settings tab strip.
-
 use std::ops::Range;
 
 use ratatui::Frame;

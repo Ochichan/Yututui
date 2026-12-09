@@ -1,9 +1,5 @@
 use super::{StartupRecoveryError, ensure_startup_recovery_coherent};
 
-/// Every non-config store that participates in the process-wide recovery frontier.
-///
-/// TUI and daemon owners share this loader so neither can start actors, child cleanup, logging,
-/// or player effects after checking only the subset of stores it happens to use immediately.
 pub struct StartupStoreSet {
     pub(crate) personal_state: crate::personal_state::PersonalStateV2,
     pub(crate) personal_state_device_id: Option<crate::personal_state::DeviceId>,
@@ -63,9 +59,7 @@ fn load_startup_store_set_after_preflight(
                     .map_err(personal_state_startup_error)?;
             let commit = crate::personal_state::PersonalStateCommit::prepare(state)
                 .map_err(personal_state_startup_error)?;
-            // On a brand-new empty profile with no legacy files on disk, keep the empty ledger in
-            // memory instead of running a 5-file synced transaction before first_draw. Any real
-            // personal-state mutation commits atomically via the persistence actor.
+            // Keep an empty new profile in memory instead of running a 5-file synced commit before first_draw.
             if !has_legacy_files || crate::persist::persistence_access().is_read_only() {
                 commit.into_state_and_projection()
             } else {
@@ -94,11 +88,7 @@ fn load_startup_store_set_after_preflight(
     })
 }
 
-/// Inspect the recovery frontier for every persistent store before any ordinary loader is allowed
-/// to back up, repair, migrate, or save bytes.
-///
-/// This phase deliberately never invokes `Config::load` or a store's normal `load`. Each call only
-/// acquires that store's intent lock and validates its journal/sidecar/checksum/decoded candidate.
+/// Validates every store's journal frontier before any mutating loader or migration runs.
 pub fn preflight_all_startup_stores() -> Result<(), StartupRecoveryError> {
     preflight_all_startup_stores_inner().map(|_| ())
 }
@@ -127,7 +117,6 @@ fn preflight_all_startup_stores_inner()
     Ok(sync_private_store)
 }
 
-/// Load the non-config startup stores through the mandatory inspect-only phase.
 pub fn load_startup_store_set() -> Result<StartupStoreSet, StartupRecoveryError> {
     let sync_private_store = preflight_all_startup_stores_inner()?;
     let stores = load_startup_store_set_after_preflight(sync_private_store)?;
@@ -135,8 +124,6 @@ pub fn load_startup_store_set() -> Result<StartupStoreSet, StartupRecoveryError>
     Ok(stores)
 }
 
-/// Two-phase startup shared by the TUI and daemon: validate every frontier first, then and only
-/// then run loaders which may perform recoverable backup/migration work.
 pub fn load_verified_startup_state()
 -> Result<(crate::config::Config, StartupStoreSet), StartupRecoveryError> {
     let sync_private_store = preflight_all_startup_stores_inner()?;
@@ -165,10 +152,6 @@ fn load_sync_private_store_if_present()
     load_sync_private_store_at(paths.private_store())
 }
 
-/// Resolve the exact enrolled device which owns new causal operations for `personal_state`.
-///
-/// The private store is only used to authenticate the binding. Callers receive the portable
-/// device identifier, never credentials, endpoint details, or private key material.
 pub(crate) fn load_personal_state_device_id(
     personal_state: &crate::personal_state::PersonalStateV2,
 ) -> Result<Option<crate::personal_state::DeviceId>, StartupRecoveryError> {

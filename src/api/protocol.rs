@@ -1,5 +1,3 @@
-//! Actor command/event protocol and bounded request handle.
-
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
 use crate::search_source::{SearchConfig, SearchSource};
@@ -8,36 +6,26 @@ use crate::streaming::{CandidateSource, StreamingConfig, StreamingMode};
 use super::Song;
 use super::domain::ArtistPage;
 
-/// Which auth mode the live API client ended up in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiMode {
     Authenticated,
     Anonymous,
 }
 
-/// What the reducer wants done with a remote playlist's tracks once they arrive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaylistIntent {
-    /// Replace the queue with the playlist and start playing.
     Play,
-    /// Append the playlist's tracks to the queue.
     Enqueue,
-    /// Save the playlist as a local playlist (named after it).
     Import,
 }
 
-/// What the reducer wants done with an artist row once its page arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtistIntent {
-    /// Open the artist detail screen.
     Open,
-    /// Append the artist's songs playlist to the queue.
     Enqueue,
-    /// Save the artist's songs playlist as a local playlist (named after the artist).
     Import,
 }
 
-/// Commands the reducer sends to the API actor.
 pub enum ApiCmd {
     Search {
         request_id: u64,
@@ -62,31 +50,24 @@ pub enum ApiCmd {
         mode: StreamingMode,
         config: StreamingConfig,
     },
-    /// Resolve free-text artist/title (e.g. an AI-identified radio song) to real YouTube
-    /// tracks, WITHOUT touching the Search screen — the reply is its own event, keyed by
-    /// `seq`, not [`ApiEvent::SearchResults`].
     ResolveTrack {
         seq: u64,
         query: String,
         config: SearchConfig,
     },
-    /// Search public YouTube playlists by name (YouTube-only; other providers have no
-    /// playlist catalog here). Results return as ordinary [`ApiEvent::SearchResults`]
-    /// rows whose ids carry [`crate::api::PLAYLIST_ID_PREFIX`].
-    SearchPlaylists { request_id: u64, query: String },
-    /// Search YouTube Music artists by name (YouTube-only). Results return as ordinary
-    /// [`ApiEvent::SearchResults`] rows whose ids carry [`crate::api::ARTIST_ID_PREFIX`].
-    SearchArtists { request_id: u64, query: String },
-    /// Fetch a remote playlist's full track list; `title` and `intent` ride along so the
-    /// reducer knows what to do with the answer.
+    SearchPlaylists {
+        request_id: u64,
+        query: String,
+    },
+    SearchArtists {
+        request_id: u64,
+        query: String,
+    },
     PlaylistTracks {
         playlist_id: String,
         title: String,
         intent: PlaylistIntent,
     },
-    /// Fetch an artist's page. `Open` answers as [`ApiEvent::ArtistPage`]; `Enqueue`/`Import`
-    /// chain into the artist's songs playlist and answer as [`ApiEvent::PlaylistTracks`],
-    /// reusing the playlist-row reducer path.
     ArtistPage {
         channel_id: String,
         title: String,
@@ -188,7 +169,6 @@ impl ApiCmd {
     }
 }
 
-/// Events emitted by the API actor.
 pub enum ApiEvent {
     ModeResolved {
         mode: ApiMode,
@@ -199,8 +179,6 @@ pub enum ApiEvent {
         query: String,
         source: SearchSource,
         songs: Vec<Song>,
-        /// The multi-source operation deadline dropped one or more sources; the Search screen
-        /// shows a subtle indicator so partial results don't look like the full set.
         timed_out: bool,
     },
     SearchError {
@@ -223,34 +201,28 @@ pub enum ApiEvent {
         seed_video_id: String,
         error: String,
     },
-    /// Best-match tracks answering [`ApiCmd::ResolveTrack`] (possibly empty).
     TrackResolved {
         seq: u64,
         result: Result<Vec<Song>, String>,
     },
-    /// A remote playlist's tracks, answering [`ApiCmd::PlaylistTracks`].
     PlaylistTracks {
         title: String,
         intent: PlaylistIntent,
         songs: Vec<Song>,
     },
-    /// Fetching a remote playlist's tracks failed.
     PlaylistTracksError {
         title: String,
         error: String,
     },
-    /// An artist's page, answering [`ApiCmd::ArtistPage`] with [`ArtistIntent::Open`].
     ArtistPage {
         page: ArtistPage,
     },
-    /// Fetching an artist's page (or its songs playlist) failed.
     ArtistPageError {
         title: String,
         error: String,
     },
 }
 
-/// Handle for issuing API requests; results return as [`ApiEvent`]s.
 pub struct ApiHandle {
     pub(super) interactive_tx: Sender<ApiCmd>,
     pub(super) bulk_tx: Sender<ApiCmd>,
@@ -283,8 +255,6 @@ impl ApiHandle {
         })
     }
 
-    // This actor-boundary method mirrors the typed command field-for-field so correlation and
-    // seed context cannot be accidentally dropped at call sites.
     #[allow(clippy::too_many_arguments)]
     pub fn streaming(
         &self,

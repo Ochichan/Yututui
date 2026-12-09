@@ -1,11 +1,6 @@
-//! Immediate persistence for free-text settings fields.
-
 use super::super::*;
 
 impl App {
-    /// Persist a free-text config field (cookies path, download dir, API key) to disk the
-    /// moment its edit is committed. Other draft fields persist when the settings screen
-    /// closes. A changed key also rebuilds the DJ Gem actor so it takes effect immediately.
     pub(in crate::app) fn settings_persist_text_field(&mut self, field: Field) -> Vec<Cmd> {
         let value = match self
             .settings
@@ -101,10 +96,7 @@ impl App {
                 let old_key = self.config.gemini_api_key.clone();
                 self.config.gemini_api_key = settings::blank_to_none(&value);
                 if self.config.gemini_api_key != old_key {
-                    // Gate the live DJ Gem rebuild on the *draft's* enable toggle: it commits to
-                    // `config.ai_enabled` only on close, so a key saved while DJ Gem is draft-disabled
-                    // must not spawn the actor (and a key saved right after re-enabling DJ Gem in the
-                    // draft should spawn it now). `close_settings` reconciles the final state.
+                    // Read ai_enabled/romanized_titles from the draft because config commits only on close.
                     let (ai_on, romanized_on) = self
                         .settings
                         .as_ref()
@@ -152,7 +144,6 @@ impl App {
                     t!("Settings saved", "설정을 저장했어요", "設定を保存しました").to_owned();
             }
             Field::ThemeColor(_) => return Vec::new(),
-            // Non-text fields never reach here (only Field::kind()==Text enters edit mode).
             _ => return Vec::new(),
         }
         cmds.push(Cmd::Persist(PersistCmd::Config(Box::new(

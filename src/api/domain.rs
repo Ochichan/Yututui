@@ -1,5 +1,3 @@
-//! Track domain model and metadata sanitization.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,26 +8,19 @@ use crate::playback_target::{
 };
 use crate::search_source::SearchSource;
 
-/// Marker prefix for *playlist* rows in search results — their `video_id` is
-/// `"ytpl:<playlist id>"`. Never sent to the wire; strip via [`Song::youtube_playlist_id`].
+/// Synthetic `Song::video_id` prefix for playlist rows; strip via [`Song::youtube_playlist_id`].
 pub const PLAYLIST_ID_PREFIX: &str = "ytpl:";
 
-/// Marker prefix for *artist* rows in search results — their `video_id` is
-/// `"ytar:<channel id>"`. Never sent to the wire; strip via [`Song::youtube_artist_id`].
+/// Synthetic `Song::video_id` prefix for artist rows; strip via [`Song::youtube_artist_id`].
 pub const ARTIST_ID_PREFIX: &str = "ytar:";
 
-/// An artist's browse page, trimmed to what the TUI shows: top songs plus album/single
-/// rows (the latter as `ytpl:` playlist rows, playable via the playlist machinery).
 #[derive(Debug, Clone)]
 pub struct ArtistPage {
     pub channel_id: String,
     pub name: String,
     pub subscribers: Option<String>,
-    /// Top songs — ordinary playable track rows.
     pub songs: Vec<Song>,
-    /// Albums and singles as `ytpl:` rows.
     pub albums: Vec<Song>,
-    /// The artist's full "Songs" playlist, when the page exposes one.
     pub songs_playlist_id: Option<String>,
 }
 
@@ -129,9 +120,6 @@ pub(super) fn is_forbidden_metadata_char(ch: char) -> bool {
         )
 }
 
-/// A search result track, trimmed to what the UI needs. Serializable so the local
-/// library (favorites/history) can persist tracks verbatim. `local_path` is set only for
-/// downloaded/local audio files; old persisted JSON omits it and still deserializes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Song {
     pub video_id: String,
@@ -139,14 +127,9 @@ pub struct Song {
     pub artist: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<String>,
-    /// Pre-formatted duration string (e.g. "3:45").
     pub duration: String,
-    /// Album name, when the provider exposes it (YT Music search does). Feeds scrobble
-    /// metadata and Spotify↔YTM matching; old persisted JSON omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
-    /// Album artist from the source catalog, when available. Local Deck uses this for
-    /// album grouping after downloaded tracks are scanned back from disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_artist: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -169,36 +152,25 @@ pub struct Song {
     pub explicit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc: Option<String>,
-    /// Source catalog key/URI that produced this playable song, such as a Spotify URI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_key: Option<String>,
-    /// Human-openable source URL, when the import source provides one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_url: Option<String>,
-    /// Transfer/import session that produced this row, if it came through the import flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_source_order: Option<u32>,
-    /// Numeric duration in seconds, when known exactly (search results, imports). Display
-    /// still uses `duration`; consumers needing seconds fall back to parsing that string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<u32>,
-    /// The provider this result came from. Defaults to YouTube for old persisted JSON.
     #[serde(default, skip_serializing_if = "SearchSource::is_youtube")]
     pub source: SearchSource,
-    /// Non-YouTube playback target. Old/pure YouTube tracks omit it and use `video_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable: Option<PlayableRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_path: Option<PathBuf>,
-    /// The original YouTube video ID, preserved when a catalog track is downloaded and its
-    /// `video_id` becomes a `local:` identity. `None` for pure local files and for remote
-    /// tracks (whose `video_id` is already the YouTube ID). Old persisted JSON omits it.
+    /// Original YouTube video ID preserved after download switches `video_id` to `local:`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yt_video_id: Option<String>,
-    /// Radio Browser's normalized ISO-3166 alpha-2 code. Safe catalog metadata retained after
-    /// `RadioStation` becomes a queueable `Song`; absent for ordinary tracks and unknown stations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radio_country_code: Option<String>,
 }
@@ -215,7 +187,6 @@ pub struct SongImportMetadata {
     pub explicit: Option<bool>,
 }
 
-/// How a non-local track should be handed to mpv/yt-dlp.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum PlayableRef {
@@ -243,8 +214,7 @@ pub enum PlayableRef {
         file: String,
         url: String,
     },
-    /// Exact server/account/item identity. Upstream URLs and credentials deliberately stay in
-    /// the OpenSubsonic owner; playback must first mint a short-lived loopback proxy route.
+    /// Opaque server identity; upstream URLs and credentials stay in the OpenSubsonic owner.
     OpenSubsonic {
         item: OpenSubsonicItemRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,9 +274,6 @@ impl Song {
         }
     }
 
-    /// A YT Music search result with the richer fields the catalog exposes. Seconds are
-    /// derived from the display string once, here, so downstream consumers (matching,
-    /// scrobbling) don't re-parse.
     pub fn from_search(
         video_id: impl Into<String>,
         title: impl Into<String>,
@@ -372,10 +339,6 @@ impl Song {
         }
     }
 
-    /// Convert one sanitized OpenSubsonic catalog row into the common playable song model.
-    ///
-    /// The opaque `(backend, account, item)` tuple remains the identity and playback target;
-    /// no authenticated upstream URL is materialized in UI state or handed directly to mpv.
     pub fn from_open_subsonic(server: crate::open_subsonic::ServerSong) -> Self {
         let duration = server.duration_secs.map_or_else(String::new, |seconds| {
             let minutes = seconds / 60;
@@ -403,12 +366,6 @@ impl Song {
         song
     }
 
-    /// Build a locally playable track from a file path. Rich metadata parsing is intentionally
-    /// avoided, but a YouTube id embedded in the filename by our downloader (`Title [<id>].m4a`,
-    /// see [`crate::download`]) is recovered into `yt_video_id` and stripped from the displayed
-    /// title — this is what lets a downloaded-and-online track still produce its share URL after
-    /// a restart. Plain/foreign filenames are unaffected. Session downloads can additionally
-    /// preserve richer metadata via [`Self::with_local_path`].
     pub fn local_file(path: PathBuf) -> Self {
         let stem = path.file_stem().and_then(|s| s.to_str());
         let (title, yt_video_id) = match stem.and_then(Self::parse_embedded_id) {
@@ -451,10 +408,6 @@ impl Song {
         }
     }
 
-    /// Parse a trailing ` [<id>]` YouTube-id tag off a file stem, returning
-    /// `(title_without_tag, id)`. The id must be exactly 11 URL-safe base64 chars (the YouTube
-    /// video-id shape), which makes accidental matches on bracketed titles like `Mix [Vol. 3]`
-    /// effectively impossible. Returns `None` when there is no tag or no real title before it.
     pub(crate) fn parse_embedded_id(stem: &str) -> Option<(&str, &str)> {
         let rest = stem.trim_end().strip_suffix(']')?;
         let open = rest.rfind('[')?;
@@ -466,9 +419,6 @@ impl Song {
         (!title.is_empty()).then_some((title, id))
     }
 
-    /// Preserve known catalog metadata while making this entry play from `path`. The
-    /// original YouTube ID is kept in `yt_video_id` so the track still knows its online
-    /// URL even though `video_id` becomes a `local:` identity.
     pub fn with_local_path(&self, path: PathBuf) -> Self {
         Self {
             video_id: Self::local_id(&path),
@@ -501,8 +451,6 @@ impl Song {
         }
     }
 
-    /// Attach a recovered YouTube id to an otherwise id-less local track (used when the id is
-    /// restored from the download manifest or a title match rather than the filename).
     pub fn with_yt_id(mut self, id: String) -> Self {
         self.yt_video_id = Some(id);
         self
@@ -556,17 +504,11 @@ impl Song {
         self.local_path.is_some()
     }
 
-    /// True for live radio stations from Radio Browser. These are streams, not tracks, so they
-    /// stay out of song history and recommendation signals.
     pub fn is_radio_station(&self) -> bool {
         self.source == SearchSource::RadioBrowser
             || matches!(&self.playable, Some(PlayableRef::RadioStream { .. }))
     }
 
-    /// The real YouTube video ID for this track, if it originated from YouTube. Pure local
-    /// files (dropped into the library, never sourced online) return `None`. Downloaded
-    /// catalog tracks keep their original ID via `yt_video_id` even though `video_id`
-    /// becomes a `local:` identity. Playlist rows (`ytpl:` ids) are not videos.
     pub fn youtube_id(&self) -> Option<&str> {
         if let Some(id) = self.yt_video_id.as_deref() {
             return (!is_definitely_non_video_youtube_ref(id)).then_some(id);
@@ -595,25 +537,19 @@ impl Song {
         }
     }
 
-    /// The YouTube playlist id when this row is a playlist search result (see
-    /// [`PLAYLIST_ID_PREFIX`]); `None` for ordinary tracks.
     pub fn youtube_playlist_id(&self) -> Option<&str> {
         self.video_id.strip_prefix(PLAYLIST_ID_PREFIX)
     }
 
-    /// The YouTube Music channel id when this row is an artist search result (see
-    /// [`ARTIST_ID_PREFIX`]); `None` for ordinary tracks.
     pub fn youtube_artist_id(&self) -> Option<&str> {
         self.video_id.strip_prefix(ARTIST_ID_PREFIX)
     }
 
-    /// A shareable public URL for this track, if it has a YouTube origin.
     pub fn share_url(&self) -> Option<String> {
         self.youtube_id()
             .map(|id| format!("https://www.youtube.com/watch?v={id}"))
     }
 
-    /// The string passed to mpv: either a local file path or a YouTube Music watch URL.
     pub fn playback_target(&self) -> String {
         self.playback_target_checked().unwrap_or_default()
     }
@@ -626,11 +562,6 @@ impl Song {
             .unwrap_or_else(|| self.watch_url_checked())
     }
 
-    /// A player-ready direct target or an exact credentialed reference for the owner to resolve.
-    ///
-    /// OpenSubsonic credentials and upstream URLs never enter [`Song`]. The playback owner turns
-    /// this exact reference into a short-lived loopback route before using the ordinary direct
-    /// handoff path.
     pub fn playback_destination_checked(&self) -> Result<PlaybackDestination, PlayableUrlError> {
         if let Some(path) = &self.local_path {
             crate::playback_target::normalize_local_path_for_mpv(path)?;
@@ -650,7 +581,6 @@ impl Song {
         }
     }
 
-    /// A URL mpv/yt-dlp can resolve and play for catalog tracks.
     pub fn watch_url(&self) -> String {
         self.watch_url_checked().unwrap_or_default()
     }
@@ -702,14 +632,10 @@ impl Song {
         }
     }
 
-    /// Whether resolving this song runs yt-dlp's YouTube extractor, the only one that reports
-    /// rejected YouTube cookies.
     pub fn resolves_through_youtube(&self) -> bool {
         !self.is_local() && matches!(self.playable, Some(PlayableRef::YoutubeVideo { .. }) | None)
     }
 
-    /// Direct streams/radio URLs do not benefit from yt-dlp pre-resolution. YouTube and
-    /// yt-dlp-backed sources do, so the skip-ahead resolver can ask only for those.
     pub fn prefetch_target(&self) -> Option<String> {
         if self.is_local() {
             return None;

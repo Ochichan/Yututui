@@ -58,8 +58,7 @@ pub(in crate::daemon) fn engine_with_queue(ids: &[&str]) -> DaemonEngine {
             ab_loop: yututui_core::ab_loop::AbLoopState::Off,
         },
         crossfade: crossfade::DaemonCrossfade::new(crate::crossfade::LocalCrossfade::Off),
-        // An explicit missing path: the default one may hold the developer's real cookies, and
-        // resolving it copies them into the test data directory.
+        // Explicit missing path avoids copying real user cookies into the test data dir.
         config: Config {
             cookies_file: Some(crate::paths::test_base().join("no-cookies.txt")),
             ..Config::default()
@@ -525,7 +524,6 @@ fn session_event_bias_caps_and_classifies_recent_skips() {
 
 #[tokio::test]
 async fn remote_semantic_caps_reject_abuse() {
-    // Over-long search query (via Play) is rejected before the search fan-out.
     let mut engine = engine_with_queue(&["seed"]);
     let (resp, _, _) = engine
         .handle_remote(RemoteCommand::Play {
@@ -536,9 +534,7 @@ async fn remote_semantic_caps_reject_abuse() {
     assert_eq!(resp.reason.as_deref(), Some("query_too_long"));
 }
 
-// yt-dlp self-heal parity with the TUI reducer (src/app/tests.rs). Single-track
-// queues on the skip paths keep these hermetic: with no next track the engine
-// stops instead of calling `load_current` (which would spawn a real mpv).
+// Single-track queues stop instead of calling `load_current` and spawning mpv.
 
 const EXTRACTION_ERR: &str = "mpv could not play this track (unrecognized file format)";
 
@@ -563,7 +559,6 @@ async fn stale_heal_result_is_dropped() {
     engine
         .handle_player_event(PlayerEvent::Error(EXTRACTION_ERR.to_owned()))
         .await;
-    // Playback moved on (remote Next) while the check ran.
     engine.queue.next(false);
     let effects = engine.handle_heal_result("a".to_owned(), true).await;
     assert!(effects.is_empty(), "stale heal result is dropped");
@@ -669,7 +664,6 @@ async fn generic_initial_load_failure_retries_once_through_a_direct_url() {
         "the override is one-shot"
     );
 
-    // The direct URL failing too takes the plain path: no second retry, skip to `b`.
     let effects = engine.handle_player_event(generic_load_failure()).await;
     assert!(
         !effects

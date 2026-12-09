@@ -1,5 +1,3 @@
-//! Opt-in desktop startup helpers for the tray companion.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -49,11 +47,7 @@ pub fn install() -> Result<String, StartupError> {
     install_for_exe(&exe)
 }
 
-/// Re-register the login-startup entry when it points at a stale exe path — a rename
-/// (`yututray` → `yututray`) or a moved install. No-op unless startup
-/// is currently enabled. The registry value-name / LaunchAgent label are stable (the
-/// `io.github.ochi.yututui.tray` family), so re-installing overwrites rather than duplicates.
-/// Best-effort: called on every desktop start so upgrades heal themselves silently.
+/// Re-register login startup if enabled and pointing at a missing or retired `ytt-tray` executable.
 pub fn self_heal() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -72,9 +66,7 @@ struct StartupRegistration {
     args: Vec<String>,
 }
 
-/// Parse the display command emitted by both startup backends without evaluating a shell.
-/// Generated entries contain only a quoted executable plus plain arguments; accepting both
-/// quote styles also makes macOS' plist display form compare semantically with Windows' form.
+/// Parse both Windows double-quoted and macOS single-quoted startup commands without a shell.
 fn parse_startup_command(command: &str) -> Option<StartupRegistration> {
     let mut chars = command.trim().chars().peekable();
     let mut words = Vec::new();
@@ -120,8 +112,7 @@ fn should_self_heal(current_exe: &Path, registration: &StartupRegistration) -> b
     {
         return false;
     }
-    // A valid alternate installation/portable copy is user-owned. Only repair a path that no
-    // longer exists, or the retired `ytt-tray` binary name from before the desktop rename.
+    // Keep existing alternate installs intact; only repair missing paths or the old `ytt-tray` name.
     !registration.executable.exists()
         || registration
             .executable
@@ -235,8 +226,7 @@ fn platform_install(exe: &Path, _command: &str) -> Result<(), StartupError> {
     })?;
 
     let plist = launch_agent_plist(exe, &paths.stdout_log, &paths.stderr_log);
-    // Write-then-rename so a crash mid-write can't leave a truncated agent that
-    // launchd rejects while status() still reports it as Enabled.
+    // Atomic write+rename so a crash mid-write cannot leave a truncated LaunchAgent plist.
     let tmp = paths.plist.with_extension("plist.tmp");
     std::fs::write(&tmp, plist).map_err(|e| {
         StartupError::LaunchAgent(format!(

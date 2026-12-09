@@ -1,5 +1,3 @@
-/// Clear the per-file dedup/latch state when a file ends for ANY reason, so the next
-/// load's first `time-pos`/cache second and duration are never dedup-suppressed.
 fn cache_io_failure_exit(
     state: &DispatchState,
     reason: crate::player::long_form_seek::CacheReason,
@@ -67,9 +65,7 @@ fn reset_file_state_preserving_resume(state: &mut DispatchState, preserve_genera
 }
 
 fn reset_file_state_for_start(state: &mut DispatchState) {
-    // `start-file` is the expected lifecycle boundary for the just-dispatched recovery load.
-    // Keep its exact-seek quarantine until that same generation is correlated; stale gates were
-    // already removed synchronously by a replacing Load/Stop/transport intent.
+    // Preserve pending recovery seek quarantine across the expected start-file boundary.
     reset_file_state_preserving_resume(state, Some(state.issued_file_generation));
 }
 
@@ -226,9 +222,7 @@ fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) 
     }
 }
 
-/// Forward `demuxer-cache-time`, deduplicated to whole seconds like time-pos. Unlike time-pos,
-/// a null is a signal the reducer needs — the property became unavailable (stream teardown,
-/// cache-less demuxer) — so it is forwarded once as `CacheTime(None)`.
+// Forward null once after a real value so reducers drop stale cache time.
 fn observe_cache_time(
     emit: &EventSink,
     state: &mut DispatchState,
@@ -285,9 +279,7 @@ fn emit_file_event_for_generation(
             "ignored terminal event for an uncorrelated inactive playlist entry"
         );
     } else {
-        // Old mpv does not include playlist IDs; an explicitly active but not-yet-correlated
-        // entry can also end before its load reply. Quarantine only those plausible current
-        // terminals. Never relabel a known-different entry with the current generation.
+        // Quarantine current-entry or legacy ID-less terminals; never relabel a different entry.
         emit_file_event(emit, state, event);
     }
 }
@@ -475,8 +467,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         state.uncorrelated_file_loaded = false;
     }
     if generation_changed && generation == state.issued_file_generation {
-        // Missing source context is deliberately fail-closed. Normal owner paths install an
-        // explicit value before `loadfile`; this fallback only covers malformed correlation.
+        // Default missing context to Live so malformed correlation never enables disk cache.
         let source_context = state
             .media_source_contexts
             .get(&generation)
@@ -489,8 +480,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         queue_cache_action(state, action);
         replay_quarantined_cache_facts(state);
     } else if generation != state.issued_file_generation {
-        // Owners still need correctly tagged stale telemetry, but an older rapid replacement
-        // must never arm cache policy for the newest admitted media.
+        // Drop quarantined cache facts for older generations so rapid replacements never arm stale policy.
         state.quarantined_cache_facts = QuarantinedCacheFacts::default();
     }
     release_pending_resume_if_ready(state);
@@ -589,9 +579,7 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
         let newer_direct_load_is_pending = state.legacy_loads.len() > index + 1;
         state.legacy_loads.drain(..=index);
         if newer_direct_load_is_pending {
-            // The owner has already admitted a newer replacement. Even if this older file
-            // reaches start-file, its quarantined properties are stale and must not be flushed
-            // into the newer reducer generation. Keep waiting for the newest direct start.
+            // A newer replacement is queued; discard stale quarantined events and keep waiting.
             state.active_file_generation = None;
             state.quarantined_file_events.clear();
             state.legacy_redirect_generation = None;
@@ -626,10 +614,7 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
     }
 }
 
-/// Borrowed view of the two high-rate numeric mpv properties. Parsing into this (zero-copy
-/// `&str` fields, `data` as a plain optional number) skips the full `serde_json::Value` tree that
-/// `proto::parse_line` builds. `None` deliberately covers both JSON null and a missing `data`
-/// field, matching the general parser's `Value::Null` fallback.
+// Zero-copy fast path for high-rate time-pos/demuxer-cache-time lines (None matches null or missing data).
 #[derive(serde::Deserialize)]
 struct NumericPropertyLine<'a> {
     event: &'a str,
@@ -645,13 +630,8 @@ fn json_nonnegative_u64(value: &serde_json::Value) -> Option<u64> {
     })
 }
 
-/// Translate one mpv line into a player event for the runtime.
 fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
-    // Flush the previous complete measurement window before accounting this line, so forwarded
-    // counts and raw counts always describe the same set of fully-dispatched events.
     log_numeric_perf(state, false);
-    // Fast path: normalize and dedup the two high-rate progress properties before allocating.
-    // Guard with a cheap substring check so non-progress IPC lines are never parsed twice.
     let trimmed = line.trim();
     if (trimmed.contains("time-pos") || trimmed.contains("demuxer-cache-time"))
         && let Ok(property) = serde_json::from_str::<NumericPropertyLine>(trimmed)
@@ -691,9 +671,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                     observe_cache_duration(state, Some(d));
                     emit_file_event(emit, state, PlayerEvent::Duration(Some(d)));
                 }
-                // Null after a real value = the property became unavailable (live edge,
-                // mid-file teardown) — forward the loss ONCE so a reducer that missed the
-                // load-time clear (late event from the old file) can't keep a stale length.
+                // Forward first null after a real duration once so reducers clear stale track length.
                 None => {
                     observe_cache_duration(state, None);
                     if std::mem::take(&mut state.duration_known) {
@@ -919,15 +897,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                             PlayerEvent::Eof,
                         );
                     }
-                    // Property changes and lifecycle events are delivered asynchronously.
-                    // Keep the latch armed if the explicit fallback wins that race.
                     state.eof_emitted = true;
                 }
                 "error" => {
                     note_resolved_watch_playback_error(state, generation);
-                    // Current mpv normally exposes only `loading failed`; legacy 0.32 exposes
-                    // no detail. Keep the owner signal URL-free in either case. The owner allows
-                    // one generic refresh only with confirmed same-item mid-track evidence.
+                    // Emit URL-free generic failure; mpv 0.32 omits file_error and newer mpv reports "loading failed".
                     let _ = file_error;
                     emit_file_event_for_generation(
                         emit,
@@ -944,9 +918,6 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                         "waiting for legacy mpv idle/start/eof terminal boundary"
                     );
                 }
-                // `stop` (our own Stop/replace), `quit`, `redirect`, and any future reason:
-                // no event (the reducers own those transitions), but the per-file dedup
-                // state must not survive into the next load's first second.
                 reason => tracing::debug!(reason, "mpv end-file"),
             }
             if let Some(entry_id) = playlist_entry_id {
@@ -1070,8 +1041,6 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                 tracing::warn!(command = %pending.label, error = %error, "mpv command failed");
             }
         }
-        // Script messages are a video-overlay concern ([`super::video`]); the audio
-        // engine has no keys to press.
         MpvIncoming::ClientMessage { .. } | MpvIncoming::Other => {}
     }
 }

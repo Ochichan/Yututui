@@ -1,21 +1,12 @@
-//! Owner-independent preconditions for starting a local crossfade.
-
-/// Conditions checked on every progress report before an owner looks at the overlap window.
-///
-/// Both owners fill every field, so a condition added here cannot be forgotten on one side.
 #[derive(Debug, Clone, Copy)]
 pub struct OverlapPreGate {
     pub paused: bool,
-    /// The local crossfade setting is off.
     pub setting_off: bool,
-    /// An A-B loop wraps the position back before the track can end.
     pub ab_loop_active: bool,
-    /// A video window is attached. Only the App opens one; the daemon passes `false`.
     pub video_overlay: bool,
 }
 
 impl OverlapPreGate {
-    /// Whether the owner may go on to check the overlap window.
     pub fn open(self) -> bool {
         !(self.paused || self.setting_off || self.ab_loop_active || self.video_overlay)
     }

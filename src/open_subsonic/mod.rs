@@ -1,5 +1,3 @@
-//! OpenSubsonic/Navidrome catalog, storage, and network integration.
-
 pub mod actor;
 pub mod auth;
 mod bridge_event;
@@ -81,6 +79,5 @@ pub use transaction::{
     remove_store_set, reset_store_set,
 };
 
-/// Bounded owner-lane handoff. Durable submissions exceeding this transient window remain in the
-/// scrobble JSONL source journal and replay after restart; ephemeral now-playing reports yield first.
+/// Overflowing durable submissions replay from the scrobble JSONL journal; now-playing yields first.
 pub(crate) const OWNER_PLAYBACK_REPORT_QUEUE_MAX: usize = 1024;

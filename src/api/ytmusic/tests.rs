@@ -1,5 +1,3 @@
-//! Tests for the YouTube Music API integration.
-
 use super::*;
 
 #[cfg(unix)]
@@ -671,7 +669,6 @@ fn artist_row_parts_builds_a_ytar_row() {
     assert_eq!(song.youtube_playlist_id(), None);
     assert_eq!(song.title, "Some Artist");
     assert!(song.artist.is_empty());
-    // The subscriber count rides in the duration slot (rows render it in parentheses).
     assert_eq!(song.duration, "1M subscribers");
 
     let bare = artist_row_parts("X".to_owned(), None, "UCx");

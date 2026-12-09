@@ -1,7 +1,4 @@
-//! Top-level modal rendering for personal-sync setup and device lifecycle.
-//!
-//! Move-only connection and pairing values stay in `App`. These renderers borrow them only for
-//! the current frame and publish semantic mouse targets that contain no secret data.
+//! Borrows move-only sync/pairing state per frame and publishes secret-free mouse targets.
 
 mod form;
 mod lifecycle;

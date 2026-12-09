@@ -1,9 +1,5 @@
-//! Unix destination-chain checks for path-stable private publication.
-//!
-//! A safe target directory is insufficient when another account owns or can write an ancestor:
-//! that account could rename the checked directory and replace it before a path-based publish.
-//! Walking bottom-up proves that every component is controlled by the current user or root and
-//! that shared writable components use sticky deletion semantics (for example `/tmp`).
+//! Verify every ancestor up to root is owned by current user or root, and shared writable
+//! ancestors (e.g. `/tmp`) set the sticky bit so no component can be swapped before publish.
 
 #![cfg(unix)]
 

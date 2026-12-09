@@ -1,5 +1,3 @@
-//! Private per-user runtime directory for sockets and short-lived descriptors.
-
 use std::io;
 #[cfg(unix)]
 use std::path::Path;
@@ -68,24 +66,18 @@ fn runtime_base() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// Private app runtime directory. Unix callers get a `0700` directory.
 pub fn app_runtime_dir() -> io::Result<PathBuf> {
     let dir = app_runtime_dir_path();
-    // Runtime sockets/descriptors are coordination state, not durable user persistence. They
-    // must remain available before writer-lease selection and to a read-only secondary.
+    // Coordination state bypasses the durable mutation gate so it works before writer-lease init and in read-only secondaries.
     safe_fs::ensure_private_coordination_dir(&dir)?;
     Ok(dir)
 }
 
-/// Resolve the app runtime directory without creating it or repairing its permissions.
-///
-/// Strict readers use this to validate the directory exactly as it exists. Writers and normal
-/// runtime setup should keep using [`app_runtime_dir`], which establishes the private directory.
+/// Path only; does not create the directory or change its permissions.
 pub(crate) fn app_runtime_dir_path() -> PathBuf {
     runtime_base().join(format!("yututui-{}", uid_tag()))
 }
 
-/// Legacy base used before the private runtime dir migration.
 pub fn legacy_runtime_base() -> PathBuf {
     #[cfg(unix)]
     {
@@ -99,7 +91,6 @@ pub fn legacy_runtime_base() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// Filesystem-safe per-user tag for socket and descriptor filenames.
 pub fn filesystem_user_tag() -> String {
     user_tag()
 }

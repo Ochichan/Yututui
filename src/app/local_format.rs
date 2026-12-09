@@ -1,5 +1,3 @@
-//! Local Deck formatting and row helper functions.
-
 use super::App;
 use super::local_import_helpers::*;
 use super::types::ImportReviewAction;

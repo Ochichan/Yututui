@@ -233,7 +233,7 @@ async fn time_pos_overlap_fires_once_and_late_outgoing_eof_is_stale() {
         _ => panic!("expected daemon Load"),
     };
     assert_overlap(&engine_load);
-    // The load clears the duration; restore it so only `overlap_fired` can stop a second advance.
+    // Restore cleared duration so only `overlap_fired` prevents a second advance.
     assert!(
         owners
             .engine

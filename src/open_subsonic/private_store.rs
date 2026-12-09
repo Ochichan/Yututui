@@ -1,5 +1,3 @@
-//! Owner-only OpenSubsonic credentials.
-
 use age::secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -21,7 +19,7 @@ pub enum CredentialKind {
     Password,
 }
 
-/// Secret-bearing setup input. Deliberately lacks `Debug`, `Clone`, and serde.
+/// Secret-bearing setup input; must not implement Debug, Clone, or serde.
 pub struct ServerCredential {
     kind: CredentialKind,
     username: Option<SecretString>,
@@ -41,10 +39,7 @@ impl ServerCredential {
         })
     }
 
-    /// Attach the account identity proven by the authenticated `tokenInfo` endpoint.
-    ///
-    /// The username is private ownership evidence only. API-key requests continue to omit the
-    /// legacy `u` authentication parameter as required by the OpenSubsonic extension.
+    /// Binds tokenInfo username as ownership evidence; API-key requests still omit legacy u.
     pub(crate) fn bind_api_key_username(
         &mut self,
         username: impl Into<String>,
@@ -85,7 +80,7 @@ impl ServerCredential {
     }
 }
 
-/// Credential plus stable account binding. Deliberately lacks `Debug` and `Clone`.
+/// Secret-bearing store state; must not implement Debug or Clone.
 pub struct OpenSubsonicPrivateState {
     revision: u64,
     backend_id: BackendId,
@@ -210,7 +205,6 @@ impl OpenSubsonicPrivateState {
         }
     }
 
-    /// Copies the selected password into an ephemeral, non-serializable login value.
     pub fn native_history_credential(&self) -> Result<Option<NativeHistoryCredential>, StoreError> {
         let (username, password) = match &self.native_history {
             NativeHistorySetting::Off => return Ok(None),

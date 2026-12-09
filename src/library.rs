@@ -1,13 +1,3 @@
-//! The local, on-disk library: favorite tracks, recently-played history, and radio stations.
-//!
-//! This is *our* library, persisted to the data dir — independent of any YouTube
-//! account, so it works in anonymous mode. (Account-sourced views — liked songs,
-//! your YTM playlists, home recommendations — need a cookie and layer on later.)
-//!
-//! Both collections are bounded on load/write paths (priority #1: flat memory over long
-//! sessions) and de-duplicated by `video_id`. Persistence mirrors [`crate::config`]:
-//! pretty JSON written atomically (temp file + rename).
-
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::api::Song;
 use crate::util::safe_fs;
 
-/// Caps on the collections (bounded memory).
 const FAVORITES_MAX: usize = 999;
 const HISTORY_MAX: usize = 999;
 const RADIO_FAVORITES_MAX: usize = 999;
@@ -28,8 +17,6 @@ const LIBRARY_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const AUDIO_EXTENSIONS: &[&str] = &["aac", "flac", "m4a", "mp3", "ogg", "opus", "wav", "wma"];
 pub(crate) const FAVORITE_LOOKUP_LINEAR_LIMIT: usize = 32;
 
-/// Favorite membership lookup. Small libraries scan the authoritative vectors; large-library
-/// callers can share an owned index across renders.
 pub(crate) struct FavoriteLookup<'a> {
     library: &'a Library,
     ids: Option<Arc<HashSet<String>>>,
@@ -55,20 +42,14 @@ pub struct DownloadScan {
     pub limit: usize,
 }
 
-/// Saved tracks and play history, persisted to `<data dir>/library.json`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
-    /// Saved tracks, most-recently-favorited first.
     pub favorites: Vec<Song>,
-    /// Recently played, most-recent first; capped at [`HISTORY_MAX`].
     pub history: VecDeque<Song>,
-    /// Favorite live radio stations, most-recently-favorited first; capped separately from songs.
     pub radio_favorites: Vec<Song>,
-    /// Recently played live radio stations, most-recent first; capped at [`RADIOS_MAX`].
     pub radios: VecDeque<Song>,
-    /// Mutation counter for downstream caches (rows, favorites, id recovery). Every production
-    /// `&mut self` method bumps it; collection lengths additionally catch direct fixture changes.
+    /// Bumped by every `&mut self` mutator for downstream cache invalidation.
     #[serde(skip)]
     pub(crate) rev: u64,
 }
@@ -86,14 +67,10 @@ impl Library {
         )
     }
 
-    /// Load from disk, falling back to an empty library if absent or unreadable.
     pub fn load() -> Self {
         let Some(path) = library_path() else {
             return Library::default();
         };
-        // Schema-drift tolerant: one changed field no longer discards saved tracks/history.
-        // Size-capped like the sibling Playlists load: a corrupt/oversized library.json is set
-        // aside instead of being read wholesale into memory at startup.
         let mut lib = crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::Library,
             &path,
@@ -104,7 +81,6 @@ impl Library {
         lib
     }
 
-    /// Persist atomically (temp file + rename). A missing data dir is a no-op.
     pub fn save(&self) -> std::io::Result<()> {
         crate::persist::ensure_persistence_writes_allowed()?;
         let Some(path) = library_path() else {
@@ -125,7 +101,6 @@ impl Library {
         self.rev = self.rev.wrapping_add(1);
     }
 
-    /// Toggle `song`'s favorite status. Returns `true` if it is now a favorite.
     pub fn toggle_favorite(&mut self, song: &Song) -> bool {
         self.touch();
         if song.is_radio_station() {
@@ -145,7 +120,6 @@ impl Library {
         }
     }
 
-    /// Toggle a live radio station's favorite status, separate from track favorites.
     pub fn toggle_radio_favorite(&mut self, song: &Song) -> bool {
         self.touch();
         if !song.is_radio_station() {
@@ -166,8 +140,6 @@ impl Library {
         }
     }
 
-    /// Remove the favorite at `index` (position in [`Self::favorites`]). Returns whether a
-    /// track was removed — `false` for an out-of-range index. Powers the library's delete.
     pub fn remove_favorite_at(&mut self, index: usize) -> bool {
         self.touch();
         if index < self.favorites.len() {
@@ -178,14 +150,11 @@ impl Library {
         }
     }
 
-    /// Remove the history entry at `index` (position in [`Self::history`]). Returns whether a
-    /// track was removed — `false` for an out-of-range index. Powers the library's delete.
     pub fn remove_history_at(&mut self, index: usize) -> bool {
         self.touch();
         self.history.remove(index).is_some()
     }
 
-    /// Remove a station from radio favorites only, leaving its recent-play entry intact.
     pub fn remove_radio_favorite_by_id(&mut self, video_id: &str) -> bool {
         self.touch();
         let before = self.radio_favorites.len();
@@ -193,7 +162,6 @@ impl Library {
         self.radio_favorites.len() != before
     }
 
-    /// Remove a station from recently played radio only, leaving its favorite status intact.
     pub fn remove_radio_recent_by_id(&mut self, video_id: &str) -> bool {
         self.touch();
         let before = self.radios.len();
@@ -201,8 +169,6 @@ impl Library {
         self.radios.len() != before
     }
 
-    /// Record that `song` is being played. Normal tracks move to the front of history; live radio
-    /// stations move to the Radio tab instead so they never feed song history.
     pub fn record_play(&mut self, song: &Song) {
         self.touch();
         if song.is_radio_station() {
@@ -216,7 +182,6 @@ impl Library {
         }
     }
 
-    /// Record a live radio station in its own list, de-duped by id and kept out of song lists.
     pub fn record_radio(&mut self, song: &Song) {
         self.touch();
         if !song.is_radio_station() {
@@ -231,10 +196,7 @@ impl Library {
     }
 
     fn trim_to_caps(&mut self) {
-        // Bound the raw lists BEFORE normalize: on a bloated/corrupt/synced library.json,
-        // normalize_radio_entries is O(n²) (a `retain`/`insert` per moved radio), which would
-        // burn startup CPU. A generous multiple of the caps leaves every realistic library
-        // untouched while capping the worst case.
+        // Pre-truncate before `normalize_radio_entries`, which is O(n^2) on moved entries.
         self.favorites.truncate(FAVORITES_MAX.saturating_mul(4));
         self.radio_favorites
             .truncate(RADIO_FAVORITES_MAX.saturating_mul(4));
@@ -311,19 +273,10 @@ pub(crate) fn library_path() -> Option<PathBuf> {
     crate::paths::data_dir().map(|d| d.join("library.json"))
 }
 
-/// Max directory depth under the download root (`Artist/Album/track` = depth 2).
 const DOWNLOADS_MAX_DEPTH: u32 = 2;
 
-/// Scan the configured download directory for directly playable local audio files.
-///
-/// Walks up to [`DOWNLOADS_MAX_DEPTH`] directory levels so mixed layouts work:
-/// root files, `Artist/track`, and `Artist/Album/track`. Deeper nesting is skipped.
-/// Missing/unreadable directories simply produce an empty list.
 pub fn scan_downloads(dir: &Path) -> DownloadScan {
-    // Bounded top-K by lowercased relative path: keep at most DOWNLOADS_MAX entries while
-    // streaming the walk (a max-heap drops the current largest once full), so a folder with
-    // far more files than the cap uses O(cap) memory instead of collecting + sorting everything.
-    // Output is the alphabetically-first DOWNLOADS_MAX.
+    // Max-heap keeps the alphabetically-first DOWNLOADS_MAX entries in O(cap) memory.
     use std::collections::BinaryHeap;
     let mut heap: BinaryHeap<(String, PathBuf)> = BinaryHeap::new();
     let mut truncated = false;
@@ -336,7 +289,7 @@ pub fn scan_downloads(dir: &Path) -> DownloadScan {
         heap.push((key, path.to_path_buf()));
         if heap.len() > DOWNLOADS_MAX {
             truncated = true;
-            heap.pop(); // drop the largest key, keeping the smallest DOWNLOADS_MAX
+            heap.pop();
         }
     });
     let mut kept = heap.into_vec();
@@ -418,11 +371,11 @@ mod tests {
     fn remove_favorite_at_drops_the_indexed_track() {
         let mut lib = Library::default();
         lib.toggle_favorite(&song("a"));
-        lib.toggle_favorite(&song("b")); // b is now first (newest-first)
-        assert!(lib.remove_favorite_at(0)); // removes b
+        lib.toggle_favorite(&song("b"));
+        assert!(lib.remove_favorite_at(0));
         let ids: Vec<&str> = lib.favorites.iter().map(|s| s.video_id.as_str()).collect();
         assert_eq!(ids, vec!["a"]);
-        assert!(!lib.remove_favorite_at(5)); // out of range
+        assert!(!lib.remove_favorite_at(5));
         assert_eq!(lib.favorites.len(), 1);
     }
 
@@ -433,7 +386,6 @@ mod tests {
             lib.record_play(&song(&i.to_string()));
         }
         assert_eq!(lib.history.len(), HISTORY_MAX);
-        // The most recent play is at the front.
         assert_eq!(
             lib.history.front().unwrap().video_id,
             (HISTORY_MAX + 24).to_string()
@@ -510,7 +462,6 @@ mod tests {
 
         let scan = scan_downloads(&dir);
         let titles: Vec<&str> = scan.songs.iter().map(|s| s.title.as_str()).collect();
-        // Sorted by lowercased relative path: a, Artist/Album/nested, Artist/cover, b
         assert_eq!(titles, vec!["a", "nested", "cover", "b"]);
         assert!(!scan.truncated);
         assert_eq!(scan.limit, DOWNLOADS_MAX);

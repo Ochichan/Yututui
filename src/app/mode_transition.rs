@@ -1,9 +1,3 @@
-//! Admission-atomic dedicated Radio/Local mode switches.
-//!
-//! Switching modes swaps queues and may replace the active mpv file. The visible mode, theme,
-//! queue stashes, and transient UI therefore belong to the same accepted transaction as
-//! recorder teardown, `Stop`, and the optional replacement `Load`.
-
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -80,9 +74,7 @@ impl App {
             self.local_mode.pending_import_search = None;
             return Vec::new();
         }
-        // The first Enter owns this confirmation until its player batch settles. Repeated Enter
-        // must not create a second intent whose Busy rejection could clear the first intent's
-        // single-use online-search continuation.
+        // Ignore repeat Enter while the first batch is pending so a Busy rejection cannot clear its continuation.
         if self.local_mode.pending_intent_token.is_some() {
             return Vec::new();
         }
@@ -248,13 +240,9 @@ impl App {
             && actual_target_theme == plan.expected_target_theme
     }
 
-    /// Apply projections which affect track-load follow-ups before committing the prepared load.
-    /// In particular, `streaming_active()` must already observe the target dedicated mode when
-    /// the track commit decides whether to refill the queue.
+    /// Must run before track commit so streaming_active() sees the target mode when deciding refills.
     pub(in crate::app) fn commit_mode_switch_before_track(&mut self, plan: &ModeSwitchPlan) {
-        // The accepted player batch already carries the absolute unpause needed when this
-        // overlay owned audio. Retire the old process and its ownership in the same reducer
-        // commit as the queue/mode swap; a rejected batch leaves all three untouched.
+        // Batch already carries the unpause; retire the overlay process in the same commit.
         self.close_video();
         self.video.paused_audio = false;
 

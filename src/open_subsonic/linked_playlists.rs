@@ -1,14 +1,3 @@
-//! Pure occurrence matching and write planning for linked OpenSubsonic playlists.
-//!
-//! OpenSubsonic identifies playlist members only by item ID and mutates playlists with
-//! index-based removals followed by appends. YuTuTui keeps a permanent entry ID for every local
-//! occurrence. This module bridges those representations without consulting playlist names,
-//! clocks, credentials, storage, or the network.
-//!
-//! Conflict authority deliberately lives outside this module. A caller turns [`RemoteDelta`]
-//! into personal-state entry operations, lets the causal reducer resolve concurrent edits, then
-//! passes the resulting exact item order to [`plan_remote_update`].
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -16,10 +5,8 @@ use crate::personal_state::PlaylistEntryId;
 
 use super::ItemId;
 
-/// Existing collection limit shared by local and linked server playlists.
 pub const MAX_LINKED_PLAYLIST_ENTRIES: usize = 999;
 
-/// One local occurrence that can be matched back to a server playlist occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedPlaylistEntry {
     pub entry_id: PlaylistEntryId,
@@ -32,7 +19,6 @@ impl LinkedPlaylistEntry {
     }
 }
 
-/// Identifies the bounded input that failed validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaylistSequence {
     LocalEntries,
@@ -54,7 +40,6 @@ impl fmt::Display for PlaylistSequence {
     }
 }
 
-/// A bounded planning or readback-verification failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkedPlaylistError {
     TooManyEntries {
@@ -112,7 +97,6 @@ impl fmt::Display for LinkedPlaylistError {
 
 impl std::error::Error for LinkedPlaylistError {}
 
-/// A stable local/shadow occurrence matched to one exact remote occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OccurrenceMatch {
     pub entry_index: usize,
@@ -121,24 +105,18 @@ pub struct OccurrenceMatch {
     pub item_id: ItemId,
 }
 
-/// An unmatched stable local/shadow occurrence, including its original position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedLinkedEntry {
     pub index: usize,
     pub entry: LinkedPlaylistEntry,
 }
 
-/// An unmatched remote occurrence, including its exact occurrence index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedRemoteOccurrence {
     pub index: usize,
     pub item_id: ItemId,
 }
 
-/// Exact changes observed between the last verified server shadow and the current server order.
-///
-/// `removed` entries retain their stable local entry IDs. `added` entries intentionally do not
-/// invent local IDs; the owning actor creates those before appending ledger operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteDelta {
     pub retained: Vec<OccurrenceMatch>,
@@ -146,12 +124,8 @@ pub struct RemoteDelta {
     pub added: Vec<IndexedRemoteOccurrence>,
 }
 
-/// Match a previous verified remote shadow to a current remote playlist.
-///
-/// Matching is an exact-item-ID LCS. Duplicate item IDs remain separate occurrences. Reconstruction
-/// always takes an available exact diagonal, then skips a remote occurrence before a stable entry
-/// when either skip preserves the same maximum length. That fixed rule makes every tie
-/// deterministic on every device.
+/// Exact-item-ID LCS preserving duplicates; ties take the diagonal, then skip
+/// remote before stable entry for cross-device determinism.
 pub fn plan_remote_delta(
     previous_shadow: &[LinkedPlaylistEntry],
     current_remote: &[ItemId],
@@ -170,34 +144,24 @@ pub fn plan_remote_delta(
     })
 }
 
-/// What the caller knows about delivery of the pending local server projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingRemoteMergeMode {
-    /// The pending write has not started. Equal local/remote additions are independent.
     LocalNotDelivered,
-    /// The server accepted the complete desired projection before this readback.
     LocalDelivered,
-    /// Delivery is unknown. Exact desired additions found remotely reuse their stable IDs.
     DeliveryUnknown,
 }
 
-/// One stable local occurrence preserved in a pending three-way merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingExistingOccurrence {
-    /// Position in the base shadow, or `None` when this was a local addition.
     pub base_index: Option<usize>,
     pub desired_index: usize,
-    /// Exact position in the remote state, or `None` for an untransmitted local addition.
     pub remote_index: Option<usize>,
     pub entry: LinkedPlaylistEntry,
 }
 
-/// Provenance for one occurrence in a pending local/remote merged order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingMergeOccurrence {
-    /// A base survivor, delivered local addition, or locally anchored addition.
     Existing(PendingExistingOccurrence),
-    /// An occurrence created remotely after the base shadow. The caller assigns its local ID.
     RemoteOnly(IndexedRemoteOccurrence),
 }
 
@@ -210,16 +174,12 @@ impl PendingMergeOccurrence {
     }
 }
 
-/// Provenance for one exact occurrence in the current server readback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingRemoteOccurrence {
-    /// The readback occurrence reuses a stable base or pending-local entry ID.
     Existing(PendingRemoteExistingOccurrence),
-    /// The readback occurrence is a true remote addition and needs a new stable local ID.
     RemoteOnly(IndexedRemoteOccurrence),
 }
 
-/// One current server occurrence with a reusable stable entry ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRemoteExistingOccurrence {
     pub base_index: Option<usize>,
@@ -228,7 +188,6 @@ pub struct PendingRemoteExistingOccurrence {
     pub entry: LinkedPlaylistEntry,
 }
 
-/// Deterministic three-way result for an in-flight local projection and a changed server state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRemoteMergePlan {
     ordered_occurrences: Vec<PendingMergeOccurrence>,
@@ -242,12 +201,10 @@ impl PendingRemoteMergePlan {
         &self.ordered_occurrences
     }
 
-    /// Exact current server order. This always has one element per input remote occurrence.
     pub fn remote_occurrences(&self) -> &[PendingRemoteOccurrence] {
         &self.remote_occurrences
     }
 
-    /// Stable desired entries removed by the remote side under the selected delivery policy.
     pub fn removed_existing(&self) -> &[IndexedLinkedEntry] {
         &self.removed_existing
     }
@@ -257,18 +214,8 @@ impl PendingRemoteMergePlan {
     }
 }
 
-/// Merge an in-flight local projection with a concurrently changed remote playlist.
-///
-/// Base occurrences are first matched to exact remote occurrences by the same deterministic LCS
-/// used by [`plan_remote_delta`], then unmatched equal-item occurrences are paired in base/remote
-/// order. The latter step recognizes exact occurrence moves without treating titles or other
-/// metadata as identity. A base occurrence survives only when both local and remote retained it,
-/// so deletion on either side wins. Surviving base occurrences follow remote order.
-///
-/// Local additions attach to the nearest preceding surviving base occurrence in the pending local
-/// order. Additions sharing an anchor are ordered by stable entry ID and are inserted before the
-/// remote-only siblings following that anchor. This is independent of wall clocks and input map
-/// iteration order.
+/// Base survivors follow remote order (either-side deletion wins); local additions
+/// attach to their nearest surviving base anchor ahead of remote-only siblings.
 pub fn plan_pending_remote_merge(
     previous_shadow: &[LinkedPlaylistEntry],
     desired: &[LinkedPlaylistEntry],
@@ -565,21 +512,16 @@ fn append_local_group(
     }));
 }
 
-/// Counts shown before the first, deletion-free link is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InitialMergePreview {
     pub add_to_local: usize,
     pub add_to_remote: usize,
 }
 
-/// The provenance of an occurrence in the first deletion-free merged order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitialMergeOccurrence {
-    /// One exact occurrence already exists on both sides.
     Matched(OccurrenceMatch),
-    /// The actor must create a stable local entry ID for this server-only occurrence.
     RemoteOnly(IndexedRemoteOccurrence),
-    /// This local-only occurrence is appended to the unchanged server order.
     LocalOnly(IndexedLinkedEntry),
 }
 
@@ -593,7 +535,6 @@ impl InitialMergeOccurrence {
     }
 }
 
-/// First-link plan that preserves every local and remote occurrence without removing either side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialMergePlan {
     preview: InitialMergePreview,
@@ -615,12 +556,7 @@ impl InitialMergePlan {
     }
 }
 
-/// Plan the first merge without deleting local or server occurrences.
-///
-/// The current server order is retained byte-for-byte. Exact LCS matches reuse stable local entry
-/// IDs, server-only occurrences are imported in place, and unmatched local occurrences are
-/// appended in their existing local order. Playlist names are not an input and can never create a
-/// link or an occurrence match.
+/// Retains server order via exact LCS and appends unmatched local entries without deletions.
 pub fn plan_initial_merge(
     local_entries: &[LinkedPlaylistEntry],
     current_remote: &[ItemId],
@@ -682,11 +618,8 @@ pub fn plan_initial_merge(
     })
 }
 
-/// A server-compatible update plan.
-///
-/// OpenSubsonic removals are index-based and additions append to the end. The planner therefore
-/// retains the longest prefix of `desired` that is a subsequence of `current`, removes every
-/// other current occurrence in descending index order, then appends the remaining desired suffix.
+/// OpenSubsonic removes by index and appends at the end: retain the longest desired
+/// prefix subsequence, remove other indices descending, then append the suffix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePlaylistUpdatePlan {
     retained_current_indexes: Vec<usize>,
@@ -716,7 +649,6 @@ impl RemotePlaylistUpdatePlan {
         self.remove_indexes_descending.is_empty() && self.append_item_ids.is_empty()
     }
 
-    /// Accept a write only after a complete playlist readback exactly matches the desired order.
     pub fn verify_readback(&self, actual: &[ItemId]) -> Result<(), LinkedPlaylistError> {
         ensure_bounded(PlaylistSequence::RemoteReadback, actual.len())?;
         if self.desired == actual {
@@ -798,11 +730,7 @@ fn validate_unique_entry_ids(
     Ok(())
 }
 
-/// Extend the deterministic LCS anchors with exact residual occurrence pairing.
-///
-/// LCS establishes the same stable anchors used by normal remote observation. Remaining equal
-/// items are paired in base order with remote order, recognizing moves while leaving duplicate
-/// occurrences distinct. Entries and remote positions without an exact counterpart remain `None`.
+/// Pairs residual equal-item occurrences in order after LCS anchors to detect moves.
 fn complete_base_remote_mapping(
     entries: &[LinkedPlaylistEntry],
     remote: &[ItemId],
@@ -913,8 +841,7 @@ fn deterministic_lcs_pairs(
             entry_index += 1;
             remote_index += 1;
         } else if lengths[at(entry_index, remote_index + 1)] == best {
-            // If both skips keep a maximum LCS, this fixed direction is the deterministic tie
-            // break used on every device.
+            // Fixed tie-break direction for cross-device LCS determinism.
             remote_index += 1;
         } else {
             entry_index += 1;

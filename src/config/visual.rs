@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::t;
 
-/// Source/detail level for remote album art shown inside the terminal. `High` preserves the
-/// historical max-resolution preference and 768px cap; `Original` keeps the fetched source
-/// dimensions intact. Persisted in `config.json`.
+/// `High` caps remote album art at 768px; `Original` preserves source dimensions.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumArtQuality {
@@ -15,7 +13,6 @@ pub enum AlbumArtQuality {
 }
 
 impl AlbumArtQuality {
-    /// Step through `Standard → High → Original`, wrapping in either direction.
     pub fn cycled(self, forward: bool) -> Self {
         match (self, forward) {
             (Self::Standard, true) => Self::High,
@@ -27,7 +24,6 @@ impl AlbumArtQuality {
         }
     }
 
-    /// Short human label for the Playback settings row.
     pub fn label(self) -> &'static str {
         match self {
             Self::Standard => t!(
@@ -45,10 +41,6 @@ impl AlbumArtQuality {
     }
 }
 
-/// Window layout for the external mpv video overlay launched from the player (`v`), cycled
-/// live with `Shift+V` and chosen as the open default in Settings. `Compact` docks a small
-/// ~30% window top-right; `Large` centers a ~50% window; `Fullscreen` fills the screen.
-/// Persisted in `config.json`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoOverlay {
@@ -59,7 +51,6 @@ pub enum VideoOverlay {
 }
 
 impl VideoOverlay {
-    /// Step to the next/previous layout in the `Compact → Large → Fullscreen` cycle.
     pub fn cycled(self, forward: bool) -> Self {
         match (self, forward) {
             (Self::Compact, true) => Self::Large,
@@ -71,12 +62,10 @@ impl VideoOverlay {
         }
     }
 
-    /// The next layout (for the forward-cycling `Shift+V` toggle).
     pub fn toggled(self) -> Self {
         self.cycled(true)
     }
 
-    /// Short human label for the status toast.
     pub fn label(self) -> &'static str {
         match self {
             Self::Compact => t!("top-right · 30%", "우상단 · 30%", "右上 · 30%"),
@@ -85,9 +74,6 @@ impl VideoOverlay {
         }
     }
 
-    /// mpv flags for the overlay window. `Compact` docks a borderless top-right ~30% window;
-    /// `Large` a borderless centered ~50% window; `Fullscreen` fills the screen (borderless/
-    /// on-top/autofit are meaningless there, so they're dropped).
     pub fn mpv_window_args(self) -> Vec<String> {
         match self {
             Self::Compact => vec![
@@ -106,10 +92,7 @@ impl VideoOverlay {
     }
 }
 
-/// Where the player control block (title / seekbar / transport / status) sits. `Top` is the
-/// legacy layout: the block heads the Player view and other screens carry no player chrome.
-/// `Bottom` (the default) docks the block above the footer on every screen, and the Player
-/// view centers its filler in the space above. Persisted in `config.json`.
+/// `Top` renders only on Player; `Bottom` docks above the footer on every screen.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerBarPosition {
@@ -119,7 +102,6 @@ pub enum PlayerBarPosition {
 }
 
 impl PlayerBarPosition {
-    /// The other position (for the Settings `< >` cycle — two states, so both directions agree).
     pub fn toggled(self) -> Self {
         match self {
             Self::Top => Self::Bottom,
@@ -127,7 +109,6 @@ impl PlayerBarPosition {
         }
     }
 
-    /// Short human label for the Settings row.
     pub fn label(self) -> &'static str {
         match self {
             Self::Top => t!("Top (classic)", "상단 (클래식)", "上部 (クラシック)"),

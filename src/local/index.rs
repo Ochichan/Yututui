@@ -1,5 +1,3 @@
-//! Persisted Local Deck index.
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,7 +25,6 @@ pub struct LocalIndexLoadWarning {
     pub backup_path: Option<PathBuf>,
 }
 
-/// Read-only Local Deck catalog built from on-disk audio files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalIndex {
@@ -99,8 +96,7 @@ impl LocalIndex {
             }
         };
 
-        // Fast path: deserialize directly from the UTF-8 buffer without building a Value DOM.
-        // Check schema_version before normalize() so newer-schema files still trigger backup+warn.
+        // Check schema_version before normalize() so newer-schema files still trigger backup + warning.
         if let Ok(mut index) = serde_json::from_str::<LocalIndex>(text) {
             let schema_version = u64::from(index.schema_version);
             if schema_version > u64::from(INDEX_SCHEMA_VERSION) {
@@ -283,8 +279,6 @@ fn unix_now() -> i64 {
 mod tests {
     use super::*;
 
-    /// Same label+sequence scheme as `test_util::isolated_dir_pair`: the pid+nanos key this
-    /// replaced could hand two tests the same directory when the clock resolved coarsely.
     fn temp_dir(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
 

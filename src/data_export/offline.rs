@@ -1,8 +1,4 @@
-//! Read-only, fail-closed loading for an offline personal-data export.
-//!
-//! Normal app startup deliberately repairs or defaults damaged stores so playback can continue.
-//! An export has a different contract: a present store that cannot be read completely must abort
-//! the backup, while a genuinely absent store is a valid first-run default.
+//! Read-only offline export loader: present unreadable stores abort instead of repairing or defaulting.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,8 +16,7 @@ use crate::station::StationStore;
 
 use crate::persist::{PendingStoreIntent, StoreKind, pending_store_intent};
 
-// Keep these aligned with the owning stores. They are repeated here rather than widening the
-// production persistence API solely for an export-only reader.
+// Keep aligned with owning store size caps.
 const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 const LIBRARY_MAX_BYTES: u64 = 50 * 1024 * 1024;
 const PLAYLISTS_MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -29,10 +24,8 @@ const SIGNALS_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const STATION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const INTENT_SNAPSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-// Raw byte limits do not bound serde allocation: a small JSON token such as `""` can become a
-// 24-byte String, and an array of empty objects can materialize large Rust structs. Walk the JSON
-// once without building a value tree and reject shapes whose conservative heap estimate exceeds
-// the same aggregate budget used for a live-owner clone.
+// Byte caps do not bound serde heap expansion (e.g. `""` -> 24B String);
+// preflight walks JSON without building a Value tree against the clone heap budget.
 const JSON_MAX_DEPTH: usize = 64;
 const JSON_CONTAINER_LIMIT: usize = 200_000;
 const JSON_ENTRY_LIMIT: usize = 1_000_000;
@@ -518,7 +511,6 @@ pub(crate) fn load_sources() -> Result<OfflineSources, ExportError> {
     load_sources_at(SourcePaths::resolved())
 }
 
-/// Load only the daemon-owned playlist store without invoking its recovery/defaulting loader.
 pub(crate) fn load_playlists_read_only(
     live_estimated_bytes: usize,
 ) -> Result<Playlists, ExportError> {
@@ -654,8 +646,6 @@ where
         }
     };
 
-    // The journal is the persist actor's own record of a write that may not have reached the
-    // snapshot yet. Resolving it through `crate::persist` keeps one reader for one format.
     let intent = resolve_intent(store, kind, path)?;
     let legacy_sidecar_path = sibling_with_suffix(path, ".intent.latest.json", store)?;
 
@@ -692,8 +682,7 @@ where
                     "persistence journal sidecar checksum does not match its latest intent",
                 ));
             }
-            // The snapshot and the sidecar were read one after another. Re-resolving proves the
-            // actor did not land a newer write in between, so the export is never a torn view.
+            // Re-resolve after reading sidecar to detect concurrent writes.
             if resolve_intent(store, kind, path)?
                 != (PendingStoreIntent::Replace {
                     sidecar,
@@ -705,9 +694,7 @@ where
                     "the store changed while exporting; run the export again",
                 ));
             }
-            // The present base was validated above to retain fail-closed corruption semantics, but
-            // the journal makes this sidecar authoritative. Release the base T before decoding its
-            // replacement so both materialized stores are never live together.
+            // Drop base before decoding sidecar so both materialized stores are never live together.
             drop(base);
             parse_store(
                 store,
@@ -717,8 +704,7 @@ where
                 prior_estimate,
             )
         }
-        // Nothing is pending. A journal-less profile written by an older build can still hold a
-        // legacy sidecar; refusing a newer one keeps the original fail-closed guarantee.
+        // Reject a mismatched legacy sidecar when no journal intent is pending.
         PendingStoreIntent::Committed => {
             match read_optional(
                 store,
@@ -977,7 +963,6 @@ mod tests {
         fs::write(&path, base).expect("write base");
         let sidecar_path = path.with_file_name("counted.json.intent.latest.json");
         fs::write(&sidecar_path, sidecar).expect("write sidecar");
-        // Any store whose label has no dedicated preflight profile keeps this fixture generic.
         let journal = serde_json::json!({
             "v": 1,
             "op": "replace",

@@ -41,7 +41,6 @@ fn s_enters_search_and_x_toggles_shuffle() {
     assert!(app.queue.shuffle);
     let saved = save_config(&cmds).expect("a SaveConfig cmd");
     assert_eq!(saved.shuffle, Some(true));
-    // Shuffle keeps the current track current.
     assert_eq!(current(&app), "id0");
 }
 
@@ -62,7 +61,6 @@ fn e_cycles_eq_preset_and_emits_filter() {
     );
     app.admit_player_intents_for_test(&cmds);
     assert_eq!(app.audio.preset, EqPreset::BassBoost);
-    // Cycle the rest of the way back to Flat → the chain is cleared (empty string).
     let mut last = Vec::new();
     for _ in 0..(EqPreset::CYCLE.len() - 1) {
         last = app.update(Msg::Key(key(KeyCode::Char('e'))));
@@ -84,7 +82,6 @@ fn speed_up_and_down_clamp_and_emit() {
     )));
     app.admit_player_intents_for_test(&cmds);
     assert!((app.playback.speed - 1.1).abs() < 1e-9);
-    // Floor at SPEED_MIN no matter how many times we press down.
     for _ in 0..50 {
         let cmds = app.update(Msg::Key(key(KeyCode::Char('['))));
         app.admit_player_intents_for_test(&cmds);
@@ -104,8 +101,6 @@ fn ctrl_r_toggles_autoplay_streaming() {
             .autoplay_streaming,
         Some(true)
     );
-    // Plain `r` while autoplay is on is now refused (they're mutually exclusive in music mode):
-    // repeat stays Off, a status message is shown, and autoplay is untouched.
     app.update(Msg::Key(key(KeyCode::Char('r'))));
     assert!(app.autoplay_streaming);
     assert_eq!(app.queue.repeat, crate::queue::Repeat::Off);

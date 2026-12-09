@@ -1,5 +1,3 @@
-//! Bounded durable state for explicitly linked OpenSubsonic playlists.
-
 #![allow(
     dead_code,
     reason = "the linked-playlist owner runtime consumes this durable API in the next integration step"
@@ -30,10 +28,7 @@ const MAX_REMOTE_FINGERPRINT_CHARS: usize = 256;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlaylistLinkState {
     Linked,
-    /// The remote row no longer proves exact ownership and writable access.
-    ///
-    /// The link and any local projection remain durable, but automatic reads and writes stay
-    /// dormant until an explicit same-account setup refresh requeues access verification.
+    /// Automatic reads/writes stay dormant until a same-account setup refresh re-verifies access.
     AccessNeedsAttention,
     ServerMissing,
 }
@@ -60,33 +55,25 @@ pub(crate) struct PlaylistLink {
     pub server_playlist_id: ServerPlaylistId,
     pub managed_by_yututui: bool,
     pub state: PlaylistLinkState,
-    /// Independent of remote access/missing state: incompatible local content is resolved only by
-    /// a later compatible local snapshot, never by reconnect/setup.
+    /// Cleared only by a compatible local snapshot, never by reconnect or setup refresh.
     #[serde(default)]
     pub content_needs_attention: bool,
     pub shadow: PlaylistShadow,
 }
 
-/// One all-or-nothing batch waiting to cross the personal-state owner boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingPlaylistImportPurpose {
-    /// The deletion-free initial merge used by both import-copy and explicit link setup.
     InitialOrImportCopy,
-    /// A later exact server snapshot observed for an existing explicit link.
     RemoteObservation,
-    /// An explicit local deletion after the corresponding server lifecycle choice.
     Delete,
 }
 
-/// One all-or-nothing batch waiting to cross the personal-state owner boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingPlaylistImportBatch {
-    /// Durable acknowledgement for the batch itself. The contained operations retain their own
-    /// deterministic acknowledgement IDs so a partially applied crash replay remains idempotent.
+    /// Batch ack ID; inner ops keep deterministic ack IDs for idempotent partial replay.
     pub operation_id: String,
-    /// Explicit causal target; never infer queue ordering from the opaque operation ID.
     pub local_playlist_id: PlaylistId,
     pub purpose: PendingPlaylistImportPurpose,
     pub operations: Vec<ExternalOperationInput>,
@@ -96,11 +83,9 @@ pub(crate) struct PendingPlaylistImportBatch {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PendingPlaylistProjectionStage {
     Queued,
-    /// The write may have reached the server. Never resend it before a bounded readback.
+    /// Write may have reached the server; require bounded readback before retrying.
     Ambiguous,
     Readback,
-    /// A deterministic policy or permission failure requires user action. Automatic delivery must
-    /// remain dormant until the link is explicitly resolved or a later setup refresh requeues it.
     NeedsAttention,
 }
 
@@ -114,11 +99,7 @@ pub(crate) struct PendingPlaylistProjection {
     pub base_remote_fingerprint: String,
 }
 
-/// A durable non-idempotent create intent.
-///
-/// This record crosses the storage boundary before `createPlaylist` is sent. If the response is
-/// lost, its absence of a confirmed server ID deliberately blocks another create instead of
-/// risking a duplicate server playlist.
+/// Persisted before createPlaylist so a lost response blocks duplicate creates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingPlaylistCreate {
@@ -140,9 +121,6 @@ impl OpenSubsonicBridgeState {
         self.playlist_links.get(playlist_id)
     }
 
-    /// Insert a new explicit link or refresh the shadow for the same exact local/server pair.
-    ///
-    /// Reusing either side for a different pair is rejected; equal server names are irrelevant.
     pub(crate) fn upsert_playlist_link(
         &mut self,
         link: PlaylistLink,
@@ -287,8 +265,7 @@ impl OpenSubsonicBridgeState {
             .count()
     }
 
-    /// Server-side deletions need an explicit keep/restore decision, not connection repair.
-    /// An in-progress restore is already represented by create recovery and is not counted twice.
+    /// Excludes in-progress restores already tracked by create recovery.
     pub(crate) fn playlist_links_needing_decision(&self) -> usize {
         self.playlist_links
             .iter()
@@ -338,8 +315,6 @@ impl OpenSubsonicBridgeState {
         Ok(())
     }
 
-    /// Advance delivery state without allowing the desired projection or its comparison base to
-    /// change underneath an ambiguous write.
     pub(crate) fn replace_playlist_projection(
         &mut self,
         playlist_id: &PlaylistId,

@@ -687,8 +687,6 @@ fn numeric_perf_window_counts_borrowed_fallback_and_forwarded_lines() {
         r#"{"event":"property-change","name":"time-pos","data":1.8}"#,
         r#"{"event":"property-change","name":"demuxer-cache-time","data":100.2}"#,
         r#"{"event":"property-change","name":"demuxer-cache-time","data":null}"#,
-        // An escaped property name cannot be borrowed by the fast-path struct, but the
-        // allocating generic parser still recognizes it and must be represented in stats.
         r#"{"event":"property-change","name":"time-\u0070os","data":2.0}"#,
     ] {
         dispatch_incoming(line, &emit, &mut state);
@@ -710,7 +708,6 @@ fn null_duration_reports_loss_once_after_a_real_value() {
     let mut state = DispatchState::default();
 
     let null_line = r#"{"event":"property-change","id":2,"name":"duration","data":null}"#;
-    // A null before any real value (observe echo on an unloaded player) stays silent.
     dispatch_incoming(null_line, &emit, &mut state);
     assert!(rx.try_recv().is_err());
 
@@ -721,7 +718,6 @@ fn null_duration_reports_loss_once_after_a_real_value() {
     );
     assert!(matches!(recv_file_event(&mut rx).1, PlayerEvent::Duration(Some(d)) if d == 180.5));
 
-    // First null after a real value → the loss is forwarded once, then silence.
     dispatch_incoming(null_line, &emit, &mut state);
     assert!(matches!(
         recv_file_event(&mut rx).1,

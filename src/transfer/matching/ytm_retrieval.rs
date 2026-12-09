@@ -31,10 +31,7 @@ const QUERY_MEMO_MAX: usize = 2_048;
 const VIDEO_MEMO_MAX: usize = 2_048;
 const SINGLE_FLIGHT_LOCK_MAX: usize = 2_048;
 const PUBLIC_QUERY_BUDGET: usize = 3;
-/// This is a deadlock/systemic-stall guard, not a sum of provider timeouts. Four tracks share
-/// paced catalog/public queues, so a 25-second wall-clock cap could expire a healthy track merely
-/// while it waited behind its siblings. Individual video/public/preflight calls keep their much
-/// shorter deadlines; this wider envelope allows the bounded quality stages to finish.
+/// Stall guard across 4 tracks sharing paced queues; individual provider calls use shorter timeouts.
 const TRACK_MATCH_DEADLINE: Duration = Duration::from_secs(60);
 const PUBLIC_SEARCH_RETRY_DELAY: Duration = Duration::from_millis(1_200);
 const PUBLIC_SEARCH_MAX_ATTEMPTS: u16 = 2;
@@ -199,8 +196,7 @@ impl From<anyhow::Error> for YtmMatchFailure {
     }
 }
 
-/// Self-pacing between catalog searches. YTM default 600 ms (~1.6 rps), overridable via
-/// `YTM_TRANSFER_PACE_MS` when a run trips throttling (or for the brave).
+/// Default 600 ms catalog spacing, overridable via YTM_TRANSFER_PACE_MS.
 pub struct Pacing {
     min_interval: Duration,
     last: Option<Instant>,
@@ -222,10 +218,7 @@ impl Pacing {
         Self::new(Duration::from_millis(ms))
     }
 
-    /// Space public yt-dlp process starts independently from first-party YTM requests.
-    /// Two searches may still overlap, but a large import cannot burst several extractor
-    /// processes at YouTube in the same instant. Set `YTM_TRANSFER_PUBLIC_PACE_MS=0` to
-    /// disable this guard for diagnostics.
+    /// Spaces yt-dlp starts independently of YTM pacing; set YTM_TRANSFER_PUBLIC_PACE_MS=0 to disable.
     fn public_default() -> Self {
         let ms = std::env::var("YTM_TRANSFER_PUBLIC_PACE_MS")
             .ok()
@@ -245,11 +238,7 @@ impl Pacing {
     }
 }
 
-/// Whether a failed public-video query is equivalent to a successful empty result.
-///
-/// yt-dlp already returns `Ok([])` for a valid search with no rows. Process failures,
-/// timeouts, HTTP rejection, and malformed output are provider failures and must remain
-/// errors so the engine's consecutive-failure circuit can stop an unhealthy import.
+/// yt-dlp returns Ok([]) for valid empty searches; process/network errors stay hard for the circuit breaker.
 pub(crate) fn video_search_error_is_soft(_err: &anyhow::Error) -> bool {
     false
 }
@@ -456,8 +445,7 @@ async fn match_track_ytm_shared_inner(
         }
     }
 
-    // Music-scoped video rescue precedes generic public search. A VideosFilter row is
-    // deliberately review-only until finalist metadata confirms authority/playability.
+    // VideosFilter rows stay review-only until finalist metadata verifies authority and playability.
     if cfg.media_kind == ImportMediaKind::MusicVideo
         || !matches!(outcome, MatchOutcome::Matched { .. })
     {
@@ -602,9 +590,7 @@ async fn match_track_ytm_shared_inner(
                     .position(|candidate| candidate.key == song.video_id)
                     .filter(|idx| official_signal_score(&candidates[*idx]) >= 0.7)
             });
-            // `--allow-user-videos` relaxes provenance, not hard safety. Always preflight the
-            // best auto-eligible public finalist before accepting it so full metadata can still
-            // reject live/private/no-audio/description-only cover and low-quality uploads.
+            // Always preflight auto-eligible public finalists even with --allow-user-videos to reject live/private/no-audio.
             let preflight_started = Instant::now();
             let preflight = preflight_ytm_candidates_shared(
                 api,
@@ -711,8 +697,7 @@ async fn shared_catalog_songs(
         count_persistent_query_hit(state, &memo_key).await;
         return Ok(SharedCatalogSongs::Complete(hit));
     }
-    // Keep persistent catalog hits usable in anonymous/degraded runs, but do not take a
-    // semaphore slot or the shared pacing delay when a live catalog request is impossible.
+    // Skip semaphore and pacer when live catalog is unavailable while keeping cached hits usable.
     if !api.transfer_catalog_available() {
         return Ok(SharedCatalogSongs::Unavailable);
     }
@@ -721,8 +706,7 @@ async fn shared_catalog_songs(
         .acquire()
         .await
         .expect("catalog semaphore should not close");
-    // Another concurrent query may have opened the authenticated-parser cooldown while
-    // this one waited for the gate.
+    // Recheck after gate wait in case another query opened the parser cooldown.
     if !api.transfer_catalog_available() {
         return Ok(SharedCatalogSongs::Unavailable);
     }
@@ -736,8 +720,7 @@ async fn shared_catalog_songs(
         }
     }
     if degraded {
-        // A parser/provider failure is not a successful negative lookup. Do not memoize it,
-        // and let the same primary query cross the provider boundary into public fallback.
+        // Do not memoize parser/provider errors so the primary query can fall back to public search.
         return Ok(SharedCatalogSongs::Unavailable);
     }
     let songs = songs
@@ -785,7 +768,7 @@ async fn shared_video_songs(
             .expect("video semaphore should not close");
         state.public_pace.lock().await.tick().await;
         let result = api.search_transfer_video(query, search_config).await;
-        // A retry must not occupy scarce public-search capacity during its backoff.
+        // Release public-search permit before backoff.
         drop(permit);
         {
             let mut diagnostics = state.diagnostics.lock().await;
@@ -821,8 +804,7 @@ async fn shared_video_songs(
             }
         }
     };
-    // Cache successful empty searches, but never cache a process/network/provider failure
-    // as an empty result. The latter must remain retryable and visible to the engine circuit.
+    // Cache empty searches, never provider errors.
     let songs = songs
         .into_iter()
         .map(|song| (song, YoutubeSearchKind::YoutubeVideoSearch))
@@ -926,9 +908,7 @@ async fn count_persistent_query_hit(state: &SharedYtmMatchState, key: &str) {
     }
 }
 
-/// Clone a query-cache entry behind a short lexical guard. Awaiting diagnostics while a
-/// temporary `query_memo` guard is still alive can otherwise retain the cache lock longer than
-/// intended and makes a cache hit vulnerable to future lock-order changes.
+/// Drops query_memo guard before awaiting diagnostics.
 async fn cached_query(
     state: &SharedYtmMatchState,
     key: &str,
@@ -943,16 +923,13 @@ async fn count_persistent_video_hit(state: &SharedYtmMatchState, key: &str) {
     }
 }
 
-/// Clone a metadata-cache entry behind a short lexical guard. Keeping this lookup separate is
-/// important: matching directly on `video_memo.lock().await.get(...)` extends the temporary
-/// guard through the entire `match` arm, and the cache-miss arm then deadlocks when it checks the
-/// same mutex again after acquiring its single-flight lock.
+/// Separate function ensures video_memo lock drops before the miss arm runs;
+/// inline matching holds the guard across the arm and deadlocks on re-lock.
 async fn cached_video_metadata(state: &SharedYtmMatchState, key: &str) -> Option<YtdlpVideoMeta> {
     let mut memo = state.video_memo.lock().await;
     match memo.get(key).cloned() {
         Some(Some(meta)) if usable_transfer_preflight(&meta) => Some(meta),
-        // Old/partial cache rows must not be treated as verified metadata. Remove them so a
-        // fresh provider lookup can repair the evidence instead of silently auto-accepting it.
+        // Evict partial/legacy metadata cache rows so a fresh lookup repairs them.
         Some(_) => {
             memo.remove(key);
             None
@@ -1054,9 +1031,7 @@ fn transfer_preflight_rank(
         return None;
     }
     let score = score_candidate_breakdown_with_config(input, candidate, cfg).total;
-    // A localized flat-search title can make a real official upload appear weak until full
-    // metadata reveals its native title/channel. Let one official-like finalist through that
-    // bootstrap boundary; acceptance still happens only after metadata is reapplied and scored.
+    // Allow an official-like finalist with a localized flat title into metadata preflight before scoring.
     (score >= cfg.ambiguous_floor || official_signal_score(candidate) >= 0.7).then_some(score)
 }
 
@@ -1073,8 +1048,7 @@ async fn fetch_transfer_preflight(
             .acquire()
             .await
             .expect("preflight semaphore should not close");
-        // Public search and metadata extraction share a start-rate budget; otherwise their
-        // independent concurrency limits can still burst five yt-dlp processes at once.
+        // Search and metadata share public_pace so their concurrency limits cannot burst yt-dlp starts.
         state.public_pace.lock().await.tick().await;
         summary.attempts = summary.attempts.saturating_add(1);
         {
@@ -1088,7 +1062,7 @@ async fn fetch_transfer_preflight(
                     anyhow::anyhow!("YouTube metadata response lacked usable audio evidence")
                 })
         });
-        // Neither the provider permit nor the start-rate mutex may be held during backoff.
+        // Release permit before backoff.
         drop(permit);
         match result {
             Ok(meta) => return Ok(meta),
@@ -1282,10 +1256,7 @@ fn should_stop_ytm_search(outcome: &MatchOutcome, cfg: &MatchConfig) -> bool {
                 MatchPolicy::Aggressive => cfg.accept,
                 MatchPolicy::Exhaustive => unreachable!("handled above"),
             };
-            // Under authenticated-catalog degrade, video-only matches never carry
-            // catalog_song/trusted_channel/official_like. Requiring quality_source then
-            // forces every fallback query (multi-second yt-dlp each) and looks hung.
-            // Strict still wants a quality signal; Balanced/Aggressive stop on score alone.
+            // Under degraded catalog, video-only matches lack quality signals; Balanced/Aggressive stop on score.
             match cfg.policy {
                 MatchPolicy::Strict => *total >= target && quality_source,
                 MatchPolicy::Balanced | MatchPolicy::Aggressive => *total >= target,

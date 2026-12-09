@@ -13,7 +13,6 @@ use super::super::{
 use super::transition::{AnchorActivationKind, commit_with_anchor_transition};
 use super::{SyncAttemptKind, SyncServiceError, open_saved_webdav_transport};
 
-/// A network-produced candidate which contains no endpoint, credential, or private key.
 #[derive(Clone)]
 pub struct PreparedManualSync {
     pub state: PersonalStateV2,
@@ -93,8 +92,6 @@ where
         .credential()
         .ok_or(SyncServiceError::MissingCredential)?;
     let transport = open(&profile, credential)?;
-    // Setup or the fresh pairing join already proved the saved profile's WebDAV behavior.
-    // Re-running that state-changing probe here would rewrite its marker on every no-op sync.
     prepare_manual_sync_with_transport_guarded(local_state, &private, &transport, revision_guard)
 }
 
@@ -193,7 +190,6 @@ pub(super) fn prepare_manual_sync_with_budget_guarded<
     })
 }
 
-/// Install a candidate only while both its ledger and private rollback-anchor revisions match.
 pub fn apply_manual_sync(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -238,10 +234,6 @@ pub fn apply_manual_sync(
     )
 }
 
-/// Run one bidirectional sync and retain only redacted health/audit details locally.
-///
-/// The network phase still returns a detached candidate; installation performs the same exact
-/// ledger and private-store revision checks as callers which schedule preparation elsewhere.
 pub fn sync_now(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -270,15 +262,13 @@ pub fn sync_now(
             let _ = record_sync_success(sync_paths, now, &applied.summary);
         }
         Err(error) => {
-            // A health/audit write must never replace the authoritative sync error. These stores
-            // contain operational hints only; a later status read can recover to Needs attention.
+            // Never let a health/audit write failure mask the authoritative sync error.
             let _ = record_sync_failure(sync_paths, now, *error);
         }
     }
     result
 }
 
-/// Apply a detached network result on the primary owner lane and retain redacted status.
 pub fn apply_prepared_sync_now(
     current_state: &PersonalStateV2,
     playlist_revision: u64,

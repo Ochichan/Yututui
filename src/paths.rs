@@ -1,33 +1,9 @@
-//! Central resolution of the per-user **config**, **data**, and **cache** directories.
-//!
-//! Every persistent store (config, library, playlists, signals, station, session,
-//! downloads, …) resolves its base directory here so that **tests never touch the real
-//! user directories**. Two override layers sit in front of the platform default:
-//!
-//! 1. An env override (`YTM_CONFIG_DIR` / `YTM_DATA_DIR` / `YTM_CACHE_DIR`) — used by the
-//!    CLI smoke test and the `verify` skill to run against a throwaway directory, and by
-//!    anyone who wants to relocate their stores. In the unit-test build, only the test thread
-//!    which installed a scoped override through `test_util::env` can observe it; unrelated
-//!    parallel tests cannot escape their sandbox while that process-global variable is set.
-//! 2. Under `#[cfg(test)]`, a process-unique temp directory. In-crate tests drive real
-//!    `save()` calls (the daemon parity/engine tests persist the library and config while
-//!    exercising playback and settings commands); without this redirect those writes land
-//!    in the developer's real `~/Library/Application Support/yututui`, injecting fixture
-//!    tracks into their library and resetting their settings on every `cargo test`. The
-//!    redirect is keyed on the process id and initialized once, so parallel test threads
-//!    share one sandbox and none of them can escape to the real directories — and it needs
-//!    no per-test `set_var`, which would be a data race under the parallel test runner.
+//! Central config/data/cache path resolution with env overrides and `#[cfg(test)]` sandboxing.
 
 use std::path::PathBuf;
 
-/// A non-empty directory read from env var `name`: surrounding whitespace trimmed and a
-/// leading `~` / `~/` expanded to the home directory (matching the old `config_path`'s
-/// `YTM_CONFIG_DIR` handling, so a literal `~` never creates a directory named `~`).
-/// Returns `None` when the variable is unset or blank.
 fn env_dir(name: &str) -> Option<PathBuf> {
-    // Unit tests share one process. Environment mutation is serialized by test_util, but path
-    // readers in unrelated test threads do not take that lock. Only expose an override to the
-    // thread which installed it; every parallel reader remains inside the process sandbox.
+    // Expose env overrides only to the test thread that installed them; other threads stay sandboxed.
     #[cfg(test)]
     if !crate::test_util::env::scoped_mutation_active() {
         return None;
@@ -48,25 +24,19 @@ fn env_dir(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-/// The process-unique sandbox root used to isolate every store under `#[cfg(test)]`.
-///
-/// Shared with `test_util::with_isolated_data_dir`, which carves per-test directories out of it
-/// for tests that write through a real store.
 #[cfg(test)]
 pub(crate) fn test_base() -> PathBuf {
     use std::sync::OnceLock;
     static BASE: OnceLock<PathBuf> = OnceLock::new();
     BASE.get_or_init(|| {
         let base = std::env::temp_dir().join(format!("yututui-test-{}", std::process::id()));
-        // A recycled pid could inherit a prior test run's files; start clean so no round-trip
-        // test can read another run's leftovers.
+        // Clear leftovers in case this PID was recycled from an earlier test run.
         let _ = std::fs::remove_dir_all(&base);
         base
     })
     .clone()
 }
 
-/// Holds `config.json`; `None` when the platform has no resolvable config directory.
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir("YTM_CONFIG_DIR") {
         return Some(dir);
@@ -81,8 +51,6 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// The per-user **data** directory (library, playlists, signals, station, downloads,
-/// romanized-title cache, AI usage log, transfers, managed tools). `None` when unresolvable.
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir("YTM_DATA_DIR") {
         return Some(dir);
@@ -97,11 +65,7 @@ pub fn data_dir() -> Option<PathBuf> {
     }
 }
 
-/// The data directory containing the local-media index.
-///
-/// The default deliberately retains the historical `ytm-tui` application directory so existing
-/// indexes remain visible. An explicit data-directory override and the test sandbox follow the
-/// central `yututui` data domain like every other persistent store.
+/// Uses the `"ytm-tui"` app directory by default to preserve existing local-media indexes.
 pub fn local_index_data_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir("YTM_DATA_DIR") {
         return Some(dir);
@@ -116,8 +80,6 @@ pub fn local_index_data_dir() -> Option<PathBuf> {
     }
 }
 
-/// The per-user **cache** directory (session resume snapshot, media artwork, art picker).
-/// `None` when unresolvable.
 pub fn cache_dir() -> Option<PathBuf> {
     if let Some(dir) = env_dir("YTM_CACHE_DIR") {
         return Some(dir);
