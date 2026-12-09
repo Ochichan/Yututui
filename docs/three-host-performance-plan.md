@@ -1,0 +1,28 @@
+# YuTuTui performance measurement plan
+
+The baseline is YuTuTui 1.8.1 at `3f7423ed`. This discovery pass checked host access and read the code and previous results. App measurements begin in the next pass.
+
+## Hosts and setup
+
+- The local Mac runs macOS 27.3 on an M5 Pro with 18 logical CPUs and 64 GiB RAM. Rust, mpv 0.42.0, yt-dlp, tmux and vmmap are available.
+- mini runs NixOS 27.05 on a Ryzen 5 7530U with 12 logical CPUs and 13.57 GiB usable RAM. gram runs NixOS 27.05 on an i5-1340P with 16 logical CPUs and 15.33 GiB usable RAM. Both accepted SSH with their configured keys and exposed readable `/proc/self/smaps_rollup`.
+- Both Linux login environments have Nix. Use the repository's locked development shell for Rust and media tools and supply tmux and Python from the same nixpkgs revision. Check compiler, dependency versions, power source and governor before sampling. Run the timed process and input controller on the host so SSH latency stays outside the measurement.
+- Start with one isolated terminal run on each host. The Unix launcher creates a detached tmux session at `scripts/tui-perf.sh`, while the current terminal-liveness path checks clients. Verify that a real PTY client stays attached and that the app accepts input throughout. Use a synthetic profile, a loopback media fixture and null audio output. Verify playback progress and cleanup before collecting a batch.
+
+## Measurements
+
+1. **Startup.** Start the clock immediately before launching the executable. Measure the first completed screen and the first acknowledged input that changes the screen. Use `YTM_STARTUP_TRACE` to attribute time to individual phases in separate diagnostic runs. Its clock starts after argument handling. Its `first_draw` mark precedes tool discovery, download scanning and player initialization. Test a fresh app profile, a fixed populated profile with empty app caches, and a repeat launch with populated caches. Record OS page-cache conditions separately. Take 30 launches per condition per host and report median and p95 with raw samples.
+2. **CPU and dirty memory.** Measure empty idle, paused after playback, and steady playback of the same fixture. Keep the app's default visuals as one condition and reproduce the README's art-off, animations-off settings as a second condition. Record one-core CPU percentage and RSS for ytt, mpv, guardian and the whole tree. Collect macOS `vmmap -summary` DIRTY and Linux `smaps_rollup` Private_Dirty and Shared_Dirty per process. Keep the Linux fields separate and include their sum for comparison with the historical README. Shared pages can appear in multiple process totals. Use a separate pass for memory snapshots so sampler overhead does not bias idle CPU.
+3. **Interaction and playback.** Use the existing render cases at 100×30 and 160×50, with and without lyrics over album art. Capture p95 draw time, allocations and the existing screen and hit-map digests. Also measure key-to-visible-selection latency through the PTY, play-to-first-confirmed-progress on the local fixture, and cold/warm seek-to-confirmed-position latency. Keep the renderer microbenchmark and end-to-end timings separate.
+4. **Retention.** After opening, seeking, pausing and closing media, sample settled dirty memory. Repeat the sequence over 15 minutes to distinguish a one-time allocation from growth across tracks. Record cache I/O alongside memory for changes that move costs between RAM and disk.
+
+## Experiments in priority order
+
+1. Attribute idle process-tree memory before changing ownership or lifetime. The 1.7.7 README recorded 6.56 MiB DIRTY for ytt and 47.39 MiB for its tree on macOS. If mpv still dominates the empty-player case, prototype deferring startup to the first playback request. Measure the first-play penalty, restored sessions and remote-control behavior. Ask before adopting an experiment that changes the user's experience.
+2. If first input lags first draw, compare phase traces with empty and populated download folders. The runner currently awaits tool selection and the download scan together. Attribute each cost independently before prototyping reuse or moving work off the input path. Verify that the first key is honored and that library results and visible ordering stay correct.
+3. Recheck the album-art and lyrics cases on the current revision. The benchmark records an older 1.547× draw-p95 ratio at 160×50. Later commits optimized offscreen work, allocations and plasma. Profile the remaining work only if the current measurements justify it. Compare visible cells, styles and click targets at the existing checkpoints, with animation cadence held fixed.
+4. If CPU profiles point to substantial compute after those experiments, compare the current size-optimized release profile with `opt-level=3` in an isolated build. Compare binary size, startup and full-app CPU as well as draw time. Consider profile-guided optimization only if the simpler build experiment establishes a worthwhile target.
+
+## Deciding which change to keep
+
+Run each candidate against the same baseline on each host. Alternate baseline-first and candidate-first order. Use the existing scenario-specific pair counts and thresholds, including seven pairs for idle and render. Retain all samples and report per-host deltas and uncertainty. Rerun a noisy condition as a complete batch. A first-play or input regression must be visible in the report even if idle memory improves. Keep a change when its target benefit is repeatable, the other measured paths remain within baseline variability or their existing budgets, and the functional checks pass. Any proposed change to visible output, timing behavior users experience, interaction or defaults goes to the user first.

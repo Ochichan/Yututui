@@ -1,0 +1,35 @@
+{
+  "commit": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "build": "cargo build --release --locked --bin ytt --example tui_render_perf",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14) (built from a source tarball)",
+  "ytt_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034",
+  "ytt_bytes": 20254216,
+  "render_sha256": "ddb8ad025933474777de5252677f8a1fe21d2c82e98d38c5fd9825dc7151fae7",
+  "utc": "2026-12-04T06:16:56.963841+00:00",
+  "kernel": "7.3.7",
+  "arch": "x86_64",
+  "logical_cpus": 16,
+  "load_1m_5m_15m": [
+    3.5244140625,
+    4.82421875,
+    5.26806640625
+  ],
+  "python": "3.13.13",
+  "versions": {
+    "mpv": "mpv v0.41.0 Copyright \u00a9 2000-2025 mpv/MPlayer/mplayer2 projects",
+    "yt-dlp": "2026.06.09",
+    "tmux": "tmux 3.6a",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "cpu": "13th Gen Intel(R) Core(TM) i5-1340P",
+  "os": "NixOS 27.05 (Axolotl)",
+  "memory_bytes": 16461533184,
+  "governor": [
+    "powersave"
+  ],
+  "power": {
+    "ucsi-source-psy-USBC000:002": "1",
+    "ADP0": "1",
+    "ucsi-source-psy-USBC000:001": "0"
+  }
+}

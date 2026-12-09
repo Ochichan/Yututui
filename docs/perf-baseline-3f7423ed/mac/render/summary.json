@@ -1,0 +1,82 @@
+{
+  "canvas_art100x30": {
+    "runs": 7,
+    "draws_per_run": 4000,
+    "median_run_p95_ms": 0.08325,
+    "all_run_p95_ms": [
+      0.08325,
+      0.08338,
+      0.08054,
+      0.07963,
+      0.07942,
+      0.09638,
+      0.11242
+    ],
+    "hit_map_digest": "e0b06451474d35fc",
+    "buffer_style_digest": "558d3f8a824c4ef6",
+    "checkpoint_digest": "48408947b66511da",
+    "median_allocations_per_draw": 43.0,
+    "median_reallocations_per_draw": 31.0,
+    "median_allocated_bytes_per_draw": 21690.0
+  },
+  "canvas_art160x50": {
+    "runs": 7,
+    "draws_per_run": 4000,
+    "median_run_p95_ms": 0.212292,
+    "all_run_p95_ms": [
+      0.21229,
+      0.21125,
+      0.204,
+      0.20658,
+      0.21779,
+      0.21363,
+      0.27929
+    ],
+    "hit_map_digest": "7e8b81a33a8b7e62",
+    "buffer_style_digest": "b5305c7db5eedb4e",
+    "checkpoint_digest": "7724a50d819e167d",
+    "median_allocations_per_draw": 43.0,
+    "median_reallocations_per_draw": 32.0,
+    "median_allocated_bytes_per_draw": 26146.0
+  },
+  "canvas_art_lyrics100x30": {
+    "runs": 7,
+    "draws_per_run": 4000,
+    "median_run_p95_ms": 0.085,
+    "all_run_p95_ms": [
+      0.085,
+      0.08521,
+      0.08496,
+      0.087,
+      0.08463,
+      0.08208,
+      0.10354
+    ],
+    "hit_map_digest": "e0b06451474d35fc",
+    "buffer_style_digest": "2c84434c86eb8ab8",
+    "checkpoint_digest": "1ebe85ba752338a6",
+    "median_allocations_per_draw": 47.0,
+    "median_reallocations_per_draw": 34.0,
+    "median_allocated_bytes_per_draw": 22945.0
+  },
+  "canvas_art_lyrics160x50": {
+    "runs": 7,
+    "draws_per_run": 4000,
+    "median_run_p95_ms": 0.215041,
+    "all_run_p95_ms": [
+      0.21504,
+      0.21483,
+      0.21033,
+      0.20933,
+      0.21896,
+      0.21892,
+      0.32104
+    ],
+    "hit_map_digest": "7e8b81a33a8b7e62",
+    "buffer_style_digest": "32523d363bdbb7bf",
+    "checkpoint_digest": "5bf30fd47fc061fe",
+    "median_allocations_per_draw": 47.0,
+    "median_reallocations_per_draw": 35.0,
+    "median_allocated_bytes_per_draw": 27401.0
+  }
+}

@@ -1,0 +1,14 @@
+/nix/store/kmj28ab2q8pv63rdmmdmjvc8dk56hx72-tmux-3.6a-man
+/nix/store/p9khd7ksnl2kxrc8kqv5kpa5dqd207rd-tmux-3.6a
+/nix/store/l9k0anq0z7zz81zcwy035jfwap9ga6rl-python3-3.13.13
+/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0
+/nix/store/jfnnrn72slgs4ryx4g09lb97r193xddp-ffmpeg-8.1.1-bin
+/nix/store/5jmxk2dc87b03a5wxrwipsl4i8gn1sd9-ffmpeg-8.1.1-man
+/nix/store/3zflyvibi53f8b4nvn9apmvs87d7gy1i-yt-dlp-2026.06.09-man
+/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09
+/nix/store/ly5j6qg2q3vn899jd9dz0hx11gvjh9f1-procps-4.0.6
+/nix/store/sr26flm2nkfa12dkrwj2630kqsfakky4-coreutils-9.11
+/nix/store/b67fr4nba948zxxpmdsnzqr06l9fnnag-bash-interactive-5.3p9-man
+/nix/store/0641h8qfqaxnwrsw2nzrz6i1wbzyx92l-bash-interactive-5.3p9
+/nix/store/51ng815cag7jga0yc55wph1z9nymshx5-gawk-5.4.0-man
+/nix/store/cdd73p8qiphg0scs02i6lrg1sjsdvbkx-gawk-5.4.0

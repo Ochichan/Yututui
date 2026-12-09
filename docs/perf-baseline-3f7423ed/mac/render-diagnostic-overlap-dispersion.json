@@ -1,0 +1,38 @@
+{
+  "canvas_art100x30": {
+    "run_count": 7,
+    "draw_count": 28000,
+    "median_run_p50_ms": 0.063083,
+    "median_run_p95_ms": 0.067708,
+    "mean_draw_cv_across_runs": 0.018442805520503883,
+    "at_or_below_10_percent_cv": true,
+    "median_allocations_per_draw": 43.0
+  },
+  "canvas_art160x50": {
+    "run_count": 7,
+    "draw_count": 28000,
+    "median_run_p50_ms": 0.159958,
+    "median_run_p95_ms": 0.169917,
+    "mean_draw_cv_across_runs": 0.012578428956231373,
+    "at_or_below_10_percent_cv": true,
+    "median_allocations_per_draw": 43.0
+  },
+  "canvas_art_lyrics100x30": {
+    "run_count": 7,
+    "draw_count": 28000,
+    "median_run_p50_ms": 0.066,
+    "median_run_p95_ms": 0.07,
+    "mean_draw_cv_across_runs": 0.02923734137143283,
+    "at_or_below_10_percent_cv": true,
+    "median_allocations_per_draw": 47.0
+  },
+  "canvas_art_lyrics160x50": {
+    "run_count": 7,
+    "draw_count": 28000,
+    "median_run_p50_ms": 0.161625,
+    "median_run_p95_ms": 0.17275,
+    "mean_draw_cv_across_runs": 0.014074221868582017,
+    "at_or_below_10_percent_cv": true,
+    "median_allocations_per_draw": 47.0
+  }
+}

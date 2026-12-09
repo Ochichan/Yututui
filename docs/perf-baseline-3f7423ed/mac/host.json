@@ -1,0 +1,28 @@
+{
+  "commit": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "build": "cargo build --release --locked --bin ytt --example tui_render_perf",
+  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "ytt_sha256": "b4e8bb4194cd83d2f1c30c69bf147c2ccf978b36005fea5fd299408699aac2fb",
+  "ytt_bytes": 15294240,
+  "render_sha256": "f84670f34556609fc704ce684049dbeaacfdaeaf72e96e9f251a4001a04e0d4d",
+  "utc": "2026-12-04T05:56:55.784331+00:00",
+  "kernel": "27.3.0",
+  "arch": "arm64",
+  "logical_cpus": 18,
+  "load_1m_5m_15m": [
+    37.99951171875,
+    46.07958984375,
+    30.26220703125
+  ],
+  "python": "3.11.15",
+  "versions": {
+    "mpv": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects",
+    "yt-dlp": "2026.10.26",
+    "tmux": "tmux 3.8",
+    "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "cpu": "Apple M5 Pro",
+  "os": "macOS 27.3",
+  "memory_bytes": 68719476736,
+  "power": "Now drawing from 'AC Power'"
+}

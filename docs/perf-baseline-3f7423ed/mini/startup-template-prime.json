@@ -1,0 +1,28 @@
+{
+  "condition": "populated_template",
+  "draw_capture_polls": 23,
+  "first_input_key": "?",
+  "first_screen_sha256": "b5966efede0e5c70d5f21883137238bd08266a3e50a5116955ec42a274e58d52",
+  "graceful_exit": true,
+  "height": 30,
+  "input_capture_polls": 187,
+  "input_to_visible_response_ms": 744.798365,
+  "interaction_samples": [],
+  "launch_to_first_draw_ms": 89.777436,
+  "launch_to_first_key_response_ms": 834.579572,
+  "phase": "template_prime",
+  "response_description": "Help \u00b7 keybindings",
+  "response_screen_sha256": "c163f8cdeb4e10fac67e8081353c9546de8826aac98871c074d0b208e1606864",
+  "run_id": "b75230b789214b9e91c3cb7d85514dcc",
+  "sample_index": 0,
+  "schema": "ytt.startup-baseline.v1",
+  "started_at": "2026-12-04T06:08:14.103069+00:00",
+  "tmux_client": {
+    "pid": 99653,
+    "session": "bench",
+    "tty": "/dev/pts/1"
+  },
+  "trace": false,
+  "trace_events": [],
+  "width": 100
+}
