@@ -70,6 +70,11 @@ jobs:
       - name: Architecture invariants
         run: scripts/check-architecture.sh
 
+      - name: StatusSnapshot literal completeness
+        run: |
+          python3 scripts/check-snapshot-literals.py --self-test
+          python3 scripts/check-snapshot-literals.py
+
       - name: File-size ratchet
         run: scripts/check-file-size.sh
 
