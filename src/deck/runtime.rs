@@ -258,22 +258,22 @@ fn spawn_input_reader() -> io::Result<InputReader> {
 }
 
 fn is_terminal_closed(err: &io::Error) -> bool {
-    if matches!(
+    matches!(
         err.kind(),
         io::ErrorKind::UnexpectedEof
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::NotConnected
-    ) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        matches!(err.raw_os_error(), Some(libc::EIO | libc::ENXIO))
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    ) || is_terminal_closed_errno(err)
+}
+
+#[cfg(unix)]
+fn is_terminal_closed_errno(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EIO | libc::ENXIO))
+}
+
+#[cfg(not(unix))]
+fn is_terminal_closed_errno(_err: &io::Error) -> bool {
+    false
 }
