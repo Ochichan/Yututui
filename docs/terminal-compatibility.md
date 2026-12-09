@@ -1,6 +1,6 @@
 # Terminal Compatibility
 
-Status: terminal capability matrix, updated 2026-08-25. Entries marked
+Status: terminal capability matrix, updated 2026-12-10. Entries marked
 `Expected` still need a dated smoke run before being claimed as verified.
 
 ytm-tui probes terminal capabilities and falls back where possible. Terminal
@@ -90,7 +90,7 @@ where the direct terminal supports one and otherwise fails safe:
 | Direct WezTerm or iTerm2 | Kitty keyboard query | Exact when the terminal's extended-key reporting is enabled |
 | Direct Konsole / Yakuake 26.04+ | Kitty query, then Win32 input fallback | Expected exact; needs a recorded smoke run |
 | Windows Terminal through WSL | Kitty query, then Win32 input fallback | Expected exact; needs a recorded smoke run |
-| tmux, GNU screen, Zellij, SSH, or an unknown terminal | Legacy safe fallback | Ambiguous `^H` never navigates by default |
+| tmux, masil, GNU screen, Zellij, SSH, or an unknown terminal | Legacy safe fallback | Ambiguous `^H` never navigates by default |
 
 In Legacy mode, while **Delete previous word** remains bound to its factory
 `Ctrl+Backspace` chord, ytm-tui reserves ambiguous `^H`: it deletes a word in
@@ -122,11 +122,15 @@ layers:
   without letting a second blocking read pin the liveness worker. This includes
   the Distrobox/Podman `conmon` case where the PTY endpoint remains open after
   its interactive client disappears.
-- Supported tmux, GNU screen, and Zellij 0.40.1+ sessions are checked through their
-  client-query CLIs as well as the terminal reply. A parsed no-client result is
+- Supported tmux, masil, GNU screen, and Zellij 0.40.1+ sessions are checked through their
+  client-query CLIs as well as the terminal reply (`masil` sessions detected from a `masil-<uid>`
+  `$TMUX` socket query `masil list-clients` directly). A parsed no-client result is
   definitive and shuts down immediately. A missing, inaccessible, timed-out,
   or malformed query is ambiguous and must recur independently in that owner
   layer before shutdown. Distinct multiplexer layers keep independent evidence.
+  Inside multiplexers (`TMUX`, `STY`, `ZELLIJ`, `ZELLIJ_SESSION_NAME`), native
+  image protocol hints stay conservative and fall back to halfblocks unless
+  overridden via `YTM_TUI_IMAGE_PROTOCOL`.
 - On Windows, normal console control events trigger guarded shutdown. A ConPTY
   broker that deliberately keeps the console and `ytt` process alive after its
   visible client disappears is not distinguishable from a live client inside
@@ -248,7 +252,7 @@ terminals.
 |---|---|
 | Local playback, search, library, downloads, scrobbling | Intended for daily use; regressions are treated as bugs. |
 | v7 remote one-shot protocol | Frozen and backward-compatible. |
-| v8 sessions (watch / tray mini player) | Additive where possible; breaking changes require explicit release notes. |
+| v8 sessions (watch / tray mini player / `ytt deck`) | Additive where possible; breaking changes require explicit release notes. |
 | Config files | Additive migrations; avoid destructive changes. |
 | Terminal graphics / zoom | Best-effort by terminal capability; this matrix defines support expectations. |
 | AI / DJ Gem | Optional; behavior may change with upstream models and providers. |

@@ -5,7 +5,7 @@ English · [한국어](MANUAL.ko.md) · [日本語](MANUAL.ja.md)
 Press `?` anywhere in the app to open the key guide. It uses your current keybindings.
 The [README](README.md) has a shorter command reference.
 
-[DJ Gem and Momoring](#dj-gem) · [Atlas globe](#atlas-mode) · [All chapters](#contents)
+[Command Palette](#command-palette) · [Side-pane Deck](#side-pane-deck) · [DJ Gem and Momoring](#dj-gem) · [Atlas globe](#atlas-mode) · [All chapters](#contents)
 
 <a id="contents"></a>
 
@@ -48,12 +48,19 @@ or guide buttons. Install the missing program, then choose **Check again**. Run 
 the full setup report.
 
 <details>
-<summary>Terminal closing and background playback</summary>
+<summary>Terminal closing, lazy mpv, and background playback</summary>
 
-On POSIX systems, guarded playback requires mpv 0.33 or newer. The interactive `ytt` process exits
-when it confirms that its terminal or multiplexer is gone. Retained Windows ConPTY or tmux-control
-brokers can look like attached clients, as can repeated nesting of tmux, Screen, or Zellij. Use
-`ytt daemon` or a host-side lifetime supervisor or lease in those cases. See
+On POSIX systems, guarded playback requires mpv 0.33 or newer. Anonymous YouTube search and stream
+resolution use a direct InnerTube client first and fall back automatically to `yt-dlp` when
+cookies, PO tokens, or explicit format overrides apply. The interactive TUI starts `mpv` lazily on
+first play and retires it after 30 seconds of idle time once media is unloaded; `ytt daemon` also
+stays free of idle `mpv` processes until playback starts.
+
+The interactive `ytt` process exits when it confirms that its terminal or multiplexer is gone
+(covering direct/conmon PTYs and supported `tmux`, `masil`, GNU `screen`, and `Zellij` sessions).
+Retained Windows ConPTY or tmux-control brokers can look like attached clients, as can repeated
+nesting of tmux, Screen, or Zellij. Use `ytt daemon` (optionally paired with `ytt deck`) or a
+host-side lifetime supervisor or lease in those cases. See
 [terminal compatibility](docs/terminal-compatibility.md#terminal-lifetime-detection) for the
 supported cases.
 
@@ -137,6 +144,8 @@ and transport controls. The full layout returns when the window grows.
 | `↑` / `↓` | Change volume |
 | `f` | Cycle the current song through like, dislike, and unrated |
 | `x` / `r` | Toggle shuffle or cycle repeat |
+| `b` / `Alt+Shift+B` | Cycle A-B loop (`Off → A → A-B → Off`) / clear A-B loop |
+| `Ctrl+K` | Open the fuzzy Command Palette (anywhere) |
 | `c` | Show the queue |
 | `Shift+L` | Show synchronized lyrics |
 | `z` / `Shift+Z` | Show lyrics 0.1 seconds earlier or later |
@@ -155,6 +164,85 @@ backend** exposes the underlying mpv audio options.
 
 Right-click a row to open its context menu. You can remap mouse gestures through `mouse_bindings`
 in `config.json`.
+
+<a id="command-palette"></a>
+
+### Command Palette
+
+Press `Ctrl+K` from any screen (or click the palette hint in the footer when width allows) to open
+the fuzzy Command Palette. Type to filter and run context-aware actions or jump straight to
+chapters, bookmarks, playlists, DJ presets, Settings fields, themes, EQ presets, and animation
+toggles.
+
+- Moving through **Theme** and **Animation** entries previews them live in memory without writing
+  your config file. Press `Enter` to save, or `Esc` to revert cleanly.
+- **EQ** presets apply only when you press `Enter`.
+
+<a id="ab-loop"></a>
+
+### A-B loop
+
+Press `b` on Player to cycle a track-scoped A-B loop: first press marks **A**, second press marks
+**B** and starts looping, and third press turns the loop off. Press `Alt+Shift+B` to clear the loop
+immediately. You can also control it from another shell:
+
+```sh
+ytt -r ab-loop              # cycle Off → A → A-B → Off
+ytt -r ab-loop a 42.5       # set A at 42.5 seconds (omit seconds for current position)
+ytt -r ab-loop b 78         # set B at 78 seconds
+ytt -r ab-loop clear        # clear loop
+```
+
+Active bounds appear on the seekbar, status line, and tray mini player. Local crossfade and
+SponsorBlock skips pause while an A-B loop is active, and changing tracks clears the loop.
+
+<a id="side-pane-deck"></a>
+
+### Side-pane Deck (`ytt deck`)
+
+Run `ytt deck` in a narrow terminal split (such as a `tmux`, `masil`, or `Zellij` side pane) for a
+lightweight player card docked next to your work:
+
+```sh
+tmux split-window -h -l 34 "ytt deck"
+# or inside masil:
+masil split-window -h -l 34 "ytt deck"
+```
+
+`ytt deck` attaches to a running `ytt` or `ytt daemon` over the local Protocol v8 socket. If no
+player is running, it starts `ytt daemon` automatically in the background (pass `--no-auto-start`
+to stay on the standby card, or `--resume` to restore the last session when auto-starting).
+
+Options:
+
+| Flag | Effect |
+| --- | --- |
+| `--no-art` | Disable album artwork thumbnails for this run |
+| `--no-visualizer` | Start with animated equalizer bars turned off |
+| `--no-auto-start` | Do not launch `ytt daemon` automatically when offline |
+| `--resume` | Restore the saved session when auto-starting `ytt daemon` |
+| `--theme <preset>` | Override the theme preset (for example `default`, `gruvbox`, `nord`, `rose_pine`) |
+
+The deck adapts to pane size: a compact strip below 24×8 cells, a rounded card with cover art,
+seekbar, animated equalizer bars, and transport/volume controls at side-pane size, and a tall
+sidebar that adds a lower drawer cycling **Up Next → Lyrics → Hidden** (`Tab`). Synced lyrics
+stream live when attached to `ytt daemon`.
+
+| Key | Action in `ytt deck` |
+| --- | --- |
+| `Space` / `p` | Play or pause |
+| `n` / `>` / `→` · `b` / `<` / `←` | Next or previous track |
+| `[` / `h` · `]` / `l` | Seek backward or forward |
+| `+` / `=` · `-` (or wheel) | Volume up or down |
+| `z` · `R` · `a` | Toggle shuffle · cycle repeat · toggle streaming |
+| `v` · `c` | Toggle equalizer bars · toggle cover art |
+| `Tab` | Cycle lower drawer (`Up Next → Lyrics → Hidden`) |
+| `j` / `k` / `↑` / `↓` + `Enter` | Navigate and play a track in the visible Up Next drawer |
+| `s` / `r` (when offline) | Start or resume `ytt daemon` |
+| `q` / `Esc` / `Ctrl+C` / `Ctrl+Q` | Close the deck (keeps `ytt daemon` playing) |
+
+You can also click transport buttons, the seekbar, mode toggles, and Up Next rows directly, or
+scroll the mouse wheel over Up Next to move the selection (and anywhere else to change volume).
 
 <a id="skip-non-music"></a>
 
