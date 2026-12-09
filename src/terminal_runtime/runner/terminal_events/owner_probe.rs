@@ -8,6 +8,7 @@ pub(super) use crate::terminal_policy::OWNER_PROBE_TIMEOUT;
 pub(super) enum OwnerProbeDomain {
     Environment,
     Tmux,
+    Masil,
     Screen,
     Zellij,
 }
@@ -35,6 +36,7 @@ pub(super) enum TerminalOwnerProbe {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TerminalOwnerLayer {
     Tmux { pane: OsString },
+    Masil { pane: OsString },
     Screen { session: OsString },
     Zellij { session: OsString },
 }
@@ -85,8 +87,15 @@ impl TerminalOwnerProbe {
             }
         }
         if tmux_marker.is_some() || tmux_pane.is_some() {
+            let is_masil = tmux_marker
+                .as_deref()
+                .is_some_and(crate::terminal_policy::is_masil_tmux_os);
             match tmux_pane {
+                Some(pane) if is_masil => layers.push(TerminalOwnerLayer::Masil { pane }),
                 Some(pane) => layers.push(TerminalOwnerLayer::Tmux { pane }),
+                None if is_masil => incomplete.push(
+                    "masil was detected without TMUX_PANE, so client attachment cannot be verified",
+                ),
                 None => incomplete.push(
                     "tmux was detected without TMUX_PANE, so client attachment cannot be verified",
                 ),
@@ -209,6 +218,7 @@ impl TerminalOwnerLayer {
     fn domain(&self) -> OwnerProbeDomain {
         match self {
             Self::Tmux { .. } => OwnerProbeDomain::Tmux,
+            Self::Masil { .. } => OwnerProbeDomain::Masil,
             Self::Screen { .. } => OwnerProbeDomain::Screen,
             Self::Zellij { .. } => OwnerProbeDomain::Zellij,
         }
@@ -231,28 +241,32 @@ impl TerminalOwnerLayer {
         }
 
         match self {
+            Self::Masil { pane } => {
+                check_tmux_compatible_attached("masil", "masil attachment query", pane, timeout)
+            }
             Self::Tmux { pane } => {
-                let args = [
-                    OsString::from("list-clients"),
-                    OsString::from("-t"),
-                    pane.clone(),
-                    OsString::from("-F"),
-                    OsString::from("#{client_control_mode}\t#{client_termname}"),
-                ];
-                let output = run_command_bounded("tmux", &args, timeout)?;
-                if !output.status.success() {
-                    return Err(command_failure("tmux attachment query", &output));
-                }
-                match tmux_has_attached_client(&output.stdout) {
-                    Some(true) => Ok(()),
-                    Some(false) => Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "the tmux session has no attached terminal clients",
-                    )),
-                    None => Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "tmux returned an invalid client listing",
-                    )),
+                let args = tmux_list_clients_args(pane);
+                match run_command_bounded("tmux", &args, timeout) {
+                    Ok(output) if output.status.success() => {
+                        parse_tmux_client_listing("tmux", &output.stdout)
+                    }
+                    Ok(output) => Err(command_failure("tmux attachment query", &output)),
+                    Err(primary) => {
+                        // Fall back to `masil` only when stock `tmux` is absent AND `$TMUX` names an
+                        // explicit socket (never on timeout, and never onto masil's default socket).
+                        if primary.kind() == io::ErrorKind::NotFound
+                            && std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+                            && let Some(remaining) = remaining_budget(deadline)
+                        {
+                            return check_tmux_compatible_attached(
+                                "masil",
+                                "masil attachment query",
+                                pane,
+                                remaining,
+                            );
+                        }
+                        Err(primary)
+                    }
                 }
             }
             Self::Screen { session } => {
@@ -311,6 +325,50 @@ struct CommandOutput {
     stderr: Vec<u8>,
 }
 
+fn tmux_list_clients_args(pane: &OsString) -> [OsString; 5] {
+    [
+        OsString::from("list-clients"),
+        OsString::from("-t"),
+        pane.clone(),
+        OsString::from("-F"),
+        OsString::from("#{client_control_mode}\t#{client_termname}"),
+    ]
+}
+
+fn remaining_budget(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+}
+
+fn parse_tmux_client_listing(program: &str, stdout: &[u8]) -> io::Result<()> {
+    match tmux_has_attached_client(stdout) {
+        Some(true) => Ok(()),
+        Some(false) => Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            format!("the {program} session has no attached terminal clients"),
+        )),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{program} returned an invalid client listing"),
+        )),
+    }
+}
+
+fn check_tmux_compatible_attached(
+    program: &str,
+    label: &str,
+    pane: &OsString,
+    timeout: Duration,
+) -> io::Result<()> {
+    let args = tmux_list_clients_args(pane);
+    let output = run_command_bounded(program, &args, timeout)?;
+    if !output.status.success() {
+        return Err(command_failure(label, &output));
+    }
+    parse_tmux_client_listing(program, &output.stdout)
+}
+
 fn run_command_bounded(
     program: &str,
     args: &[OsString],
@@ -327,10 +385,20 @@ fn run_command_bounded(
         timeout,
         64 * 1024,
     )
-    .map_err(|_error| {
-        io::Error::other(format!(
-            "{program} attachment query failed or exceeded its bound"
-        ))
+    .map_err(|error| {
+        let kind = if error.chain().any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+        }) {
+            io::ErrorKind::NotFound
+        } else {
+            io::ErrorKind::Other
+        };
+        io::Error::new(
+            kind,
+            format!("{program} attachment query failed or exceeded its bound"),
+        )
     })?;
     Ok(CommandOutput {
         status: output.status,
@@ -607,5 +675,29 @@ mod tests {
         assert!(!message.contains(marker));
         assert!(!message.contains("%7"));
         assert!(!message.contains("/private"));
+    }
+
+    #[test]
+    fn masil_socket_is_classified_as_masil_layer_and_stays_fail_closed_without_pane() {
+        let env = HashMap::from([
+            ("TERM", OsString::from("tmux-256color")),
+            ("TMUX", OsString::from("/tmp/masil-501/default,1234,0")),
+            ("TMUX_PANE", OsString::from("%7")),
+        ]);
+        assert_eq!(
+            TerminalOwnerProbe::detect_with(|key| env.get(key).cloned()),
+            TerminalOwnerProbe::Layers(vec![TerminalOwnerLayer::Masil {
+                pane: OsString::from("%7"),
+            }])
+        );
+
+        let missing_pane = HashMap::from([
+            ("TERM", OsString::from("tmux-256color")),
+            ("TMUX", OsString::from("/tmp/masil-501/default,1234,0")),
+        ]);
+        assert!(matches!(
+            TerminalOwnerProbe::detect_with(|key| missing_pane.get(key).cloned()),
+            TerminalOwnerProbe::Unsupported { ref reason } if reason.contains("masil")
+        ));
     }
 }

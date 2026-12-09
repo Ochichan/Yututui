@@ -30,20 +30,22 @@ pub(super) enum EvidenceDomain {
     Transport,
     OwnerEnvironment,
     OwnerTmux,
+    OwnerMasil,
     OwnerScreen,
     OwnerZellij,
 }
 
 impl EvidenceDomain {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 
     const fn index(self) -> usize {
         match self {
             Self::Transport => 0,
             Self::OwnerEnvironment => 1,
             Self::OwnerTmux => 2,
-            Self::OwnerScreen => 3,
-            Self::OwnerZellij => 4,
+            Self::OwnerMasil => 3,
+            Self::OwnerScreen => 4,
+            Self::OwnerZellij => 5,
         }
     }
 }
@@ -54,6 +56,7 @@ impl fmt::Display for EvidenceDomain {
             Self::Transport => "transport",
             Self::OwnerEnvironment => "owner_environment",
             Self::OwnerTmux => "owner_tmux",
+            Self::OwnerMasil => "owner_masil",
             Self::OwnerScreen => "owner_screen",
             Self::OwnerZellij => "owner_zellij",
         })

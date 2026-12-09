@@ -13,6 +13,7 @@ pub mod crossfade;
 pub mod daemon;
 pub mod data_export;
 pub mod data_import;
+pub mod deck;
 pub mod deps;
 pub mod doctor;
 pub mod download;

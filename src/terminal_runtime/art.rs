@@ -539,6 +539,15 @@ fn terminal_probe_timeout_until(
 fn trusted_protocol_hint() -> Option<ratatui_image::picker::ProtocolType> {
     use ratatui_image::picker::ProtocolType;
 
+    // Inherited outer-terminal hints (e.g. KITTY_WINDOW_ID) are stale inside multiplexers when
+    // passthrough is disabled; rely on the actual bounded probe result instead of forcing native art.
+    if ["TMUX", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME"]
+        .into_iter()
+        .any(env_nonempty)
+    {
+        return None;
+    }
+
     let term = std::env::var("TERM")
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -645,6 +654,10 @@ mod tests {
         ("WT_SESSION", None),
         ("TERM", None),
         ("TERM_PROGRAM", None),
+        ("TMUX", None),
+        ("STY", None),
+        ("ZELLIJ", None),
+        ("ZELLIJ_SESSION_NAME", None),
     ];
 
     fn with_terminal_env<T>(vars: &[(&str, Option<&str>)], f: impl FnOnce() -> T) -> T {
@@ -719,6 +732,15 @@ mod tests {
         with_terminal_env(&[("TERM", Some("foot"))], || {
             assert_eq!(trusted_protocol_hint(), None);
         });
+        with_terminal_env(
+            &[
+                ("KITTY_WINDOW_ID", Some("1")),
+                ("TMUX", Some("/tmp/masil-501/default,123,0")),
+            ],
+            || {
+                assert_eq!(trusted_protocol_hint(), None);
+            },
+        );
     }
 
     #[test]

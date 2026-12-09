@@ -171,6 +171,7 @@ fn owner_domain(domain: OwnerProbeDomain) -> EvidenceDomain {
     match domain {
         OwnerProbeDomain::Environment => EvidenceDomain::OwnerEnvironment,
         OwnerProbeDomain::Tmux => EvidenceDomain::OwnerTmux,
+        OwnerProbeDomain::Masil => EvidenceDomain::OwnerMasil,
         OwnerProbeDomain::Screen => EvidenceDomain::OwnerScreen,
         OwnerProbeDomain::Zellij => EvidenceDomain::OwnerZellij,
     }
