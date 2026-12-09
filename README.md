@@ -184,7 +184,7 @@ Local playback and seek medians (null audio; seek and pause measured December 5 
 
 The first play from idle includes the one-time launch of the guardian and mpv (also incurred when playing again after 30-second idle retirement). With mpv warm, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
 
-In `tui_render_perf` (macOS M5 Pro, 21 cases × 4,000 draws), 17 of 21 scenes — player, search, library, DJ Gem, reducer input, all canvas scenes, all four half-animation scenes, and empty Local Deck — make `0` heap allocations (`0 B`) per draw. Total allocations across all 21 cases dropped 90.7% (1,339,144 → 124,467), total allocated bytes dropped 97.8% (222.74 MiB → 4.84 MiB), and p95 draw times improved 24.0%–44.2% across every case with all 21 buffer, style, and hit-map digests unchanged.
+In `tui_render_perf` (macOS M5 Pro, 21 cases × 4,000 draws), 17 of 21 scenes — player, search, library, DJ Gem, reducer input, all canvas scenes, all four half-animation scenes, and empty Local Deck — make `0` heap allocations (`0 B`) per draw. Total allocations across all 21 cases dropped 90.7% (1,339,144 → 124,467), total allocated bytes dropped 97.8% (222.74 MiB → 4.84 MiB), and p95 update-to-draw times improved 24.0%–44.2% across every case with all 21 buffer, style, and hit-map digests unchanged.
 
 </details>
 

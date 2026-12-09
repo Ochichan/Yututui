@@ -603,7 +603,7 @@ pub async fn run(
         open_subsonic_routes.clone(),
     );
     tools::init_mpv_program(&cfg.tools);
-    let seeded_ytdlp_pin = if eager_mpv_start {
+    let mut seeded_ytdlp_pin = if eager_mpv_start {
         tools::seed_cached_selection(&cfg.tools);
         tools::ytdlp_selection().and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf))
     } else {
@@ -1182,6 +1182,11 @@ pub async fn run(
         }
         if handles.take_player_restart_request() {
             player_startup.cancel_and_join().await;
+            if seeded_ytdlp_pin.is_none() && tools::ytdlp_selection().is_none() {
+                tools::seed_cached_selection(&app.config.tools);
+                seeded_ytdlp_pin = tools::ytdlp_selection()
+                    .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
+            }
             // Re-seed live crossfade setting since `SetOverlap` is only sent on toggles.
             let respawn_runtime = live_player_runtime(&app, &player_runtime);
             player_startup = spawn_audio_player(
@@ -1193,6 +1198,11 @@ pub async fn run(
             );
             player_ready_pending = true;
         } else if !player_ready_pending && handles.needs_lazy_player_start() {
+            if seeded_ytdlp_pin.is_none() && tools::ytdlp_selection().is_none() {
+                tools::seed_cached_selection(&app.config.tools);
+                seeded_ytdlp_pin = tools::ytdlp_selection()
+                    .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
+            }
             handles.mark_lazy_player_starting();
             let lazy_runtime = live_player_runtime(&app, &player_runtime);
             player_startup = spawn_audio_player(

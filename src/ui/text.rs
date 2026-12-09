@@ -184,6 +184,18 @@ impl<const N: usize> StackStr<N> {
         std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
     pub fn push_str(&mut self, s: &str) {
         let bytes = s.as_bytes();
         if self.len + bytes.len() <= N {

@@ -85,11 +85,20 @@ impl InputBackend for CrosstermInput {
         self.owner_generation = self.owner_generation.wrapping_add(1).max(1);
         #[cfg(unix)]
         {
-            let check = self
+            let check = match self
                 .preflight
                 .as_mut()
                 .and_then(OwnerProbePreflight::take_result)
-                .unwrap_or_else(|| self.owner.check());
+            {
+                Some(OwnerProbeCheck::Direct) => OwnerProbeCheck::Direct,
+                Some(OwnerProbeCheck::Layers(checks))
+                    if checks.iter().all(|layer| layer.result.is_ok()) =>
+                {
+                    OwnerProbeCheck::Layers(checks)
+                }
+                // Revalidate live before failing startup in case a client attached after preflight.
+                _ => self.owner.check(),
+            };
             self.preflight = None;
             match check {
                 OwnerProbeCheck::Direct => vec![ProbeOutcome::NoEvidence],

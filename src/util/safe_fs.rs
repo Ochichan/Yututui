@@ -1268,95 +1268,127 @@ where
     load_json_bytes_or_recover(path, Some(max_bytes))
 }
 
-fn deserialize_value_via_slice<T: DeserializeOwned>(value: &Value) -> Option<T> {
-    let encoded = serde_json::to_vec(value).ok()?;
-    serde_json::from_slice::<T>(&encoded).ok()
+fn deserialize_value_via_slice<T: DeserializeOwned>(value: &Value, buf: &mut Vec<u8>) -> Option<T> {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, value).ok()?;
+    serde_json::from_slice::<T>(buf).ok()
 }
 
 pub fn recover_lenient<T>(value: Value) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    if let Some(parsed) = deserialize_value_via_slice::<T>(&value) {
+    let mut encode_buf = Vec::new();
+    if let Some(parsed) = deserialize_value_via_slice::<T>(&value, &mut encode_buf) {
         return parsed;
     }
-    let Ok(mut root) = serde_json::to_value(T::default()) else {
+    let Ok(default_root) = serde_json::to_value(T::default()) else {
         return T::default();
     };
-    let is_valid = |candidate: &Value| deserialize_value_via_slice::<T>(candidate).is_some();
-    recover_lenient_graft(&mut root, &value, &is_valid);
-    deserialize_value_via_slice::<T>(&root).unwrap_or_default()
+    let mut root = default_root.clone();
+    {
+        let mut is_valid = |candidate: &Value| {
+            deserialize_value_via_slice::<T>(candidate, &mut encode_buf).is_some()
+        };
+        recover_lenient_graft(&default_root, &mut root, &value, &mut is_valid);
+    }
+    if let Some(parsed) = deserialize_value_via_slice::<T>(&root, &mut encode_buf) {
+        return parsed;
+    }
+    // Cross-field invariant fallback: merge individually valid top-level fields one by one.
+    let mut merged = default_root;
+    if let Value::Object(recovered) = root {
+        let mut path = Vec::with_capacity(1);
+        for (key, val) in recovered {
+            let prev = merged.as_object().and_then(|o| o.get(&key)).cloned();
+            path.clear();
+            path.push(key);
+            path_set(&mut merged, &path, val);
+            if deserialize_value_via_slice::<T>(&merged, &mut encode_buf).is_none() {
+                match prev {
+                    Some(v) => path_set(&mut merged, &path, v),
+                    None => path_remove(&mut merged, &path),
+                }
+            }
+        }
+    }
+    deserialize_value_via_slice::<T>(&merged, &mut encode_buf).unwrap_or_default()
 }
 
-fn recover_lenient_graft(root: &mut Value, value: &Value, is_valid: &dyn Fn(&Value) -> bool) {
-    if let (Value::Object(_), Value::Object(incoming)) = (&*root, value) {
-        let incoming = incoming.clone();
+fn recover_lenient_graft(
+    default_root: &Value,
+    root: &mut Value,
+    value: &Value,
+    is_valid: &mut dyn FnMut(&Value) -> bool,
+) {
+    if let (Value::Object(_), Value::Object(incoming)) = (default_root, value) {
         let mut path: Vec<String> = Vec::new();
         let mut budget: usize = MAX_RECOVERY_DESERIALIZES;
-        for (key, sub) in &incoming {
+        for (key, sub) in incoming {
             path.push(key.clone());
-            graft(root, &mut path, sub, &mut budget, is_valid);
+            graft(default_root, root, &mut path, sub, &mut budget, is_valid);
             path.pop();
         }
     }
 }
 
+/// Probes each field/element against `default_root` (never the accumulated `root`) so large
+/// unrelated sibling fields are not re-encoded on every element-wise validation attempt.
 fn graft(
+    default_root: &Value,
     root: &mut Value,
     path: &mut Vec<String>,
     incoming: &Value,
     budget: &mut usize,
-    is_valid: &dyn Fn(&Value) -> bool,
+    is_valid: &mut dyn FnMut(&Value) -> bool,
 ) {
     if *budget == 0 {
         return;
     }
-    let current = path_get(root, path).cloned();
+    let current = path_get(default_root, path);
 
-    path_set(root, path, incoming.clone());
+    let mut probe = default_root.clone();
+    path_set(&mut probe, path, incoming.clone());
     *budget -= 1;
-    if is_valid(root) {
+    if is_valid(&probe) {
+        path_set(root, path, incoming.clone());
         return;
     }
 
-    match (current.as_ref(), incoming) {
+    match (current, incoming) {
         (Some(Value::Object(_)), Value::Object(sub)) => {
-            path_set(root, path, current.clone().unwrap());
             for (key, child) in sub {
                 if *budget == 0 {
                     break;
                 }
                 path.push(key.clone());
-                graft(root, path, child, budget, is_valid);
+                graft(default_root, root, path, child, budget, is_valid);
                 path.pop();
             }
         }
         (Some(Value::Array(_)), Value::Array(items)) => {
             let mut kept: Vec<Value> = Vec::new();
             if items.len() <= MAX_ELEMENTWISE_ARRAY {
+                let mut elem_probe = default_root.clone();
                 let mut attempted = 0usize;
                 for item in items {
                     if *budget == 0 {
                         break;
                     }
-                    path_set(root, path, Value::Array(vec![item.clone()]));
+                    path_set(&mut elem_probe, path, Value::Array(vec![item.clone()]));
                     *budget -= 1;
                     attempted += 1;
-                    if is_valid(root) {
+                    if is_valid(&elem_probe) {
                         kept.push(item.clone());
                     } else if attempted >= 256 && kept.len() * 10 < attempted {
                         // Element type drifted; abort element-wise probing once keep-ratio collapses.
-                        path_set(root, path, current.clone().unwrap());
                         return;
                     }
                 }
             }
             path_set(root, path, Value::Array(kept));
         }
-        _ => match current {
-            Some(value) => path_set(root, path, value),
-            None => path_remove(root, path),
-        },
+        _ => {}
     }
 }
 
