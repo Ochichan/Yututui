@@ -1,6 +1,3 @@
-//! The artist detail view: a header (name · subscribers) over two lists — top songs and
-//! albums/singles. Reached from a Search artist row; Esc/Back returns to Search.
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -20,7 +17,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // The nav strip rides the top border line itself, like every other screen.
     buttons::render_nav(
         frame,
         app,
@@ -32,8 +28,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    // The two lists share the leftover space evenly; an empty section folds to its
-    // 3-row frame so the populated one gets the room (the anonymous page can lack songs).
     let (songs_c, albums_c) = match app.search.artist.as_ref() {
         Some(st) if st.page.songs.is_empty() && !st.page.albums.is_empty() => {
             (Constraint::Length(3), Constraint::Fill(1))
@@ -44,12 +38,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         _ => (Constraint::Fill(1), Constraint::Fill(1)),
     };
     let rows = Layout::vertical([
-        Constraint::Length(2), // reserved top band (status toast, aligned with Search)
-        Constraint::Length(1), // header: artist name · subscribers
-        songs_c,               // top songs
-        albums_c,              // albums / singles
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
-        Constraint::Length(1), // help
+        Constraint::Length(2),
+        Constraint::Length(1),
+        songs_c,
+        albums_c,
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
+        Constraint::Length(1),
     ])
     .split(inner);
 
@@ -58,7 +52,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let Some(st) = app.search.artist.as_ref() else {
-        // Defensive: the mode is only entered with state present.
         return;
     };
 
@@ -147,7 +140,6 @@ fn render_section(frame: &mut Frame, app: &App, area: Rect, section: ArtistSecti
     );
     let visible_sel = (offset..offset + list_area.height as usize).contains(&selected);
 
-    // Marker gutter (2) and heart slot (2) precede the shared title/artist/duration body.
     let body_w = (list_area.width as usize).saturating_sub(4);
     let items: Vec<ListItem> = rows
         .iter()
@@ -160,7 +152,6 @@ fn render_section(frame: &mut Frame, app: &App, area: Rect, section: ArtistSecti
             let heart = if is_favorite { "♥ " } else { "  " };
             let title = app.display_title(song);
             let artist = app.display_artist(song);
-            // The highlighted row keeps one color so the selection reads as a block.
             let muted = if visible_sel && index == selected {
                 Style::default()
             } else {
@@ -206,7 +197,6 @@ fn render_section(frame: &mut Frame, app: &App, area: Rect, section: ArtistSecti
     }
     frame.render_stateful_widget(list, list_area, &mut state);
 
-    // Each visible row is a click target: single-click selects, double-click activates.
     for vis in 0..list_area.height {
         let item = offset + vis as usize;
         if item >= len {

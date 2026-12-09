@@ -1,5 +1,3 @@
-//! Bounded, preview-first import of portable personal-state exports.
-
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -48,8 +46,7 @@ pub fn plan_from_file(path: &Path) -> Result<(PersonalStatePaths, ImportPlan), I
     plan_from_file_with_recovery(path, true)
 }
 
-/// Preview an import from the currently installed coherent frontier without acquiring a writer
-/// lease or repairing transaction artifacts.
+/// Preview from the installed frontier without acquiring a writer lease or repairing journals.
 pub fn preview_from_file(path: &Path) -> Result<(PersonalStatePaths, ImportPlan), ImportError> {
     plan_from_file_with_recovery(path, false)
 }
@@ -88,7 +85,6 @@ pub fn apply_plan(
     commit.commit(paths).map_err(ImportError::from)
 }
 
-/// The installed frontier plus the device this installation syncs as, when sync is configured.
 fn load_current_state(
     paths: &PersonalStatePaths,
     recover_pending: bool,

@@ -1,7 +1,3 @@
-//! The `?` help overlay: a centered cheat-sheet of every keybinding, drawn on top of the
-//! active view. Content is generated from the live [`crate::keymap::KeyMap`], so it always
-//! reflects the current (possibly remapped) keys. Toggled by `Action::ToggleHelp`.
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -13,7 +9,6 @@ use crate::keymap::{self, Action, KeyContext, KeyMap};
 use crate::t;
 use crate::theme::ThemeRole as R;
 
-/// Render the cheat-sheet as a centered popup over `area`.
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     render_sheet(
         frame,
@@ -30,7 +25,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Render the mouse cheat-sheet as a centered popup over `area`.
 pub fn render_mouse(frame: &mut Frame, app: &App, area: Rect) {
     render_sheet(
         frame,
@@ -43,28 +37,16 @@ pub fn render_mouse(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// How each row of a cheat-sheet is laid out.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SheetStyle {
-    /// One line per row — a right-aligned key column then a short label. Used by the
-    /// keybindings sheet, whose right-hand labels are short and always fit.
     Compact,
-    /// Each item stacked and spaced — the gesture label bold on its own line, the
-    /// description word-wrapped and indented on the line(s) below, with a blank line
-    /// between items. Used by the mouse sheet, whose descriptions are full sentences.
     Roomy,
 }
 
-/// Left indent of a Roomy gesture label; its description sits two cells further in.
 const LABEL_INDENT: usize = 2;
 const DESC_INDENT: usize = 4;
-/// Gap kept between the two columns so wrapped text never collides across the seam.
 const COL_GUTTER: usize = 2;
 
-/// Shared cheat-sheet popup. Two columns when there's room (the whole list fits without
-/// scrolling on most terminals); on narrow grids (small terminals, or text zoom shrinking
-/// the virtual grid) it goes near-full-screen and single-column, and the wheel / arrow
-/// keys scroll it (`bridges.help_scroll`) so every row stays reachable.
 fn render_sheet(
     frame: &mut Frame,
     app: &App,
@@ -74,8 +56,6 @@ fn render_sheet(
     style: SheetStyle,
     groups: Vec<(String, Vec<(String, String)>)>,
 ) {
-    // Two ~38-col columns need ~76 usable columns; below that, one column reads better
-    // than two crushed ones, and a small screen deserves the whole screen.
     let narrow = area.width < 80;
     let popup = if narrow {
         centered(area, 96, 96)
@@ -91,7 +71,6 @@ fn render_sheet(
         .style(crate::ui::popup_style(app, R::TextPrimary));
     let inner = block.inner(popup);
 
-    // Column rects first: wrapping needs the real column width before lines are built.
     let two_col = !narrow;
     let rects: Vec<Rect> = if two_col {
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
@@ -100,7 +79,6 @@ fn render_sheet(
     } else {
         vec![inner]
     };
-    // Wrap to the narrower column, minus a gutter so the two columns never touch.
     let gutter = if two_col { COL_GUTTER } else { 0 };
     let text_w = rects
         .iter()
@@ -109,8 +87,6 @@ fn render_sheet(
         .unwrap_or(0)
         .saturating_sub(gutter);
 
-    // Build one line-block per group (pre-wrapped, so `len` below counts real rows and the
-    // existing scroll math keeps working), then place whole groups into columns.
     let blocks: Vec<Vec<Line<'static>>> = groups
         .into_iter()
         .map(|(gtitle, rows)| build_group(app, style, &gtitle, &rows, text_w))
@@ -125,7 +101,6 @@ fn render_sheet(
     let len = columns.iter().map(Vec::len).max().unwrap_or(0);
     let offset = app.bridges.help_scroll.view(inner.height, len) as u16;
 
-    // A scroll hint on the bottom border when rows continue below the fold.
     let more = len > usize::from(inner.height) + usize::from(offset);
     let block = if more {
         block.title_bottom(
@@ -150,8 +125,6 @@ fn render_sheet(
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// Build the lines for one cheat-sheet group, wrapped to `text_w` display cells. The header
-/// is always a bold group title; the row layout follows `style`.
 fn build_group(
     app: &App,
     style: SheetStyle,
@@ -176,17 +149,13 @@ fn build_group(
                     Span::styled(label.to_owned(), crate::ui::popup_style(app, R::HelpAction)),
                 ]));
             }
-            // A little padding after each group so the sections breathe.
             lines.push(Line::from(""));
         }
         SheetStyle::Roomy => {
             let key_style = crate::ui::popup_style(app, R::HelpKey).add_modifier(Modifier::BOLD);
             let desc_style = crate::ui::popup_style(app, R::HelpAction);
-            // A blank line under the header, then each item stacked and spaced.
             lines.push(Line::from(""));
             for (label, desc) in rows {
-                // Gesture label on its own line; wrap it too on the rare over-long label,
-                // hanging the continuation two cells past the label indent.
                 let label_w = text_w.saturating_sub(LABEL_INDENT);
                 for (i, seg) in crate::ui::text::wrap_to_width(label, label_w)
                     .into_iter()
@@ -202,7 +171,6 @@ fn build_group(
                         key_style,
                     )));
                 }
-                // Description word-wrapped and indented under the label.
                 let desc_w = text_w.saturating_sub(DESC_INDENT);
                 for seg in crate::ui::text::wrap_to_width(desc, desc_w) {
                     lines.push(Line::from(Span::styled(
@@ -210,7 +178,6 @@ fn build_group(
                         desc_style,
                     )));
                 }
-                // One blank line between items.
                 lines.push(Line::from(""));
             }
         }
@@ -218,15 +185,11 @@ fn build_group(
     lines
 }
 
-/// Place whole group-blocks into two columns, choosing the boundary that best balances the
-/// two columns' heights (whole groups stay intact). Mirrors `settings.rs::render_keys`.
 fn split_blocks(blocks: Vec<Vec<Line<'static>>>) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let heights: Vec<usize> = blocks.iter().map(Vec::len).collect();
     let total: usize = heights.iter().sum();
     let n = heights.len();
 
-    // `best_k` = how many leading groups go in the left column. Try 1..n so neither column
-    // is empty; pick the split that minimizes the height difference.
     let mut best_k = 1usize;
     let mut best_diff = usize::MAX;
     let mut left_sum = 0usize;
@@ -251,8 +214,7 @@ fn split_blocks(blocks: Vec<Vec<Line<'static>>>) -> (Vec<Line<'static>>, Vec<Lin
     (left, right)
 }
 
-/// The keymap currently visible to the user. While Settings is open, its draft is the source of
-/// truth so both cheat-sheets update immediately after capture, before the user saves or closes.
+/// Uses the Settings draft keymap while Settings is open so live edits show immediately.
 fn visible_keymap(app: &App) -> &KeyMap {
     app.settings
         .as_deref()
@@ -289,8 +251,7 @@ fn help_groups(app: &App) -> Vec<(String, Vec<(String, String)>)> {
                 (key, action.human_label_for(ctx).to_owned())
             })
             .collect();
-        // The text-input / results groups submit on Enter directly in their key handlers
-        // (not via a keymap binding), so list that as a fixed row at the top of the group.
+        // Enter submission is handled directly in key handlers rather than via KeyMap.
         if matches!(
             ctx,
             KeyContext::SearchInput | KeyContext::SearchResults | KeyContext::AiInput
@@ -893,9 +854,6 @@ fn mouse_row(
     )
 }
 
-/// The Ctrl/Cmd+click multi-select row, shared by the Search and Library groups. The
-/// modifier label follows the platform convention: ⌘ on macOS, Ctrl elsewhere (the app
-/// accepts both, but the cheat-sheet shows the native one).
 fn multi_click_row() -> (String, String) {
     let modk = if cfg!(target_os = "macos") {
         "⌘"
@@ -917,7 +875,6 @@ fn multi_click_row() -> (String, String) {
     )
 }
 
-/// A rect centered in `area`, sized to the given width/height percentages.
 fn centered(area: Rect, pct_w: u16, pct_h: u16) -> Rect {
     let w = area.width * pct_w / 100;
     let h = area.height * pct_h / 100;

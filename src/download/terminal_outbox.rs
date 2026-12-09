@@ -19,10 +19,7 @@ pub(super) struct TerminalSupervisor {
     pub(super) cancel: watch::Receiver<bool>,
 }
 
-/// Durable wake-up edge for terminal downloads.
-///
-/// The payload remains in [`OutstandingDownloads`]; this object only tells the notifier to scan
-/// that bounded owner state.  A notifier panic therefore cannot consume or lose a completion.
+/// Wake-up signal only; completion payloads stay in [`OutstandingDownloads`] across notifier restarts.
 #[derive(Default)]
 pub(super) struct TerminalOutbox {
     wake: Notify,
@@ -67,8 +64,6 @@ pub(super) async fn run(
             let Some(event) = outstanding.terminal_event(admission_id) else {
                 continue;
             };
-            // Saturation is retried inside `emit_terminal`. Every return means the terminal
-            // owner either accepted the event, closed, or cancelled; all three retire it.
             let _ = emit_terminal(&emit, event, &cancel).await;
             outstanding.retire(admission_id);
         }

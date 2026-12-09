@@ -1,13 +1,5 @@
-//! Neutral, CJK-safe track-identity helpers shared by matching and lyrics lookup.
-//!
-//! This module deliberately stays below both playback owners and provider actors.  It keeps
-//! normalization and explicit recording-version checks in one place without making a leaf actor
-//! depend on the transfer feature.
-
 use unicode_normalization::UnicodeNormalization;
 
-/// NFKC → lowercase → `&`/`×` become " and " → drop punctuation/symbols (letters of any
-/// script survive) → collapse whitespace.
 pub fn normalize(s: &str) -> String {
     let nfkc: String = s.nfkc().collect();
     let lower = nfkc.to_lowercase();
@@ -22,17 +14,13 @@ pub fn normalize(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Remove conservative metadata/video decoration while preserving identity-changing markers.
-///
-/// Live, remix, acoustic, instrumental and cover markers deliberately survive.  They are checked
-/// separately by [`versions_compatible`] and must never be erased merely to improve recall.
+/// Preserves recording-version markers (live, remix, acoustic, instrumental, cover) for `versions_compatible`.
 pub fn normalize_stripped(s: &str) -> String {
     strip_video_noise(&normalize(&strip_translation_brackets(&strip_annotations(
         s,
     ))))
 }
 
-/// Phrase-level video-title noise, removed from an already normalized value.
 pub(crate) fn strip_video_noise(normalized: &str) -> String {
     const NOISE_PHRASES: [&str; 12] = [
         "official music video",
@@ -188,7 +176,6 @@ fn is_translation_gloss(base_ascii: bool, base_other: bool, inner: &str) -> bool
     (inner_no_ascii && base_ascii && !base_other) || (inner_all_ascii && base_other && !base_ascii)
 }
 
-/// Char-level normalized Levenshtein: `1 − dist/max_chars`. CJK works unmodified.
 pub fn similarity(a: &str, b: &str) -> f32 {
     if a == b {
         return 1.0;
@@ -258,9 +245,7 @@ struct VersionSignature {
     taylors_version: bool,
 }
 
-/// Reject explicit recording-version mismatches while treating presentation/remaster text as
-/// metadata.  Single ambiguous words are recognized only inside annotations/dash suffixes;
-/// unambiguous phrases such as "live at" and "sped up" may appear in the full title.
+/// Ambiguous single-word version markers only match in annotations or dash suffixes; explicit phrases match anywhere.
 pub fn versions_compatible(source: &str, candidate: &str) -> bool {
     version_signature(source) == version_signature(candidate)
 }

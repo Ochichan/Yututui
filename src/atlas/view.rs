@@ -1,5 +1,3 @@
-//! Camera orientation, inverse projection, and deterministic drag kinetics for Atlas.
-
 use crate::atlas::{LatLon, wrap_longitude};
 
 pub const MIN_LAT: f32 = -78.0;
@@ -14,7 +12,6 @@ pub struct Camera {
     pub scale: f32,
 }
 
-/// Trigonometric camera state shared by the projection and the raster hot loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraFrame {
     pub sin_lat: f32,
@@ -57,8 +54,6 @@ impl Camera {
         }
     }
 
-    /// Projects through the shared `LatLon::to_unit` coordinate convention without pointwise
-    /// trigonometry.
     #[inline]
     pub fn project_unit(&self, unit: [f32; 3]) -> (f32, f32, f32) {
         let frame = self.frame();
@@ -124,10 +119,8 @@ pub const KINETIC_MAX_SPEED: f32 = 2400.0;
 pub const KINETIC_DECELERATION: f32 = 1800.0;
 pub const KINETIC_MAX_FRAME: f32 = 0.1;
 
-/// Pointer velocity in dots per second. Convention shared with [`VelocityTracker::record`]
-/// and [`Camera::rotate_by`] callers: `vx` grows to the right, `vy` grows **downward**
-/// (terminal rows), and rotation is applied so the point under the pointer follows it —
-/// a downward fling raises the centre latitude, a rightward fling lowers the longitude.
+/// Pointer velocity in dots/sec (+vx right, +vy down).
+/// Rotation follows the pointer: +vy raises center latitude, +vx lowers longitude.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Kinetic {
     pub vx: f32,
@@ -195,7 +188,6 @@ impl Kinetic {
     }
 }
 
-/// At the centre of the disc, a pointer arc length maps directly to this angular distance.
 #[inline]
 pub fn degrees_per_dot(radius_dots: f32) -> f32 {
     let radius = if radius_dots.is_finite() {
@@ -216,8 +208,6 @@ struct MotionSample {
     vy: f32,
 }
 
-/// Deterministic pointer-motion smoothing. Timestamps are supplied by the caller so tests and
-/// UI event replay do not depend on a wall clock.
 #[derive(Clone, Debug, Default)]
 pub struct VelocityTracker {
     samples: Vec<MotionSample>,
@@ -228,7 +218,6 @@ impl VelocityTracker {
         Self::default()
     }
 
-    /// Records a displacement ending at `at`, in seconds from a caller-owned monotonic epoch.
     pub fn record(&mut self, dx: f32, dy: f32, dt: f32, at: f32) {
         if !dx.is_finite()
             || !dy.is_finite()

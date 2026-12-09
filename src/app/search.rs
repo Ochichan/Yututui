@@ -1,5 +1,3 @@
-//! Search-screen reducer methods.
-
 use super::*;
 use crate::util::query::{
     MAX_FILTER_QUERY_BYTES, MAX_SEARCH_QUERY_BYTES, QueryRejectReason, sanitize_query_for_submit,
@@ -7,16 +5,11 @@ use crate::util::query::{
 };
 
 impl App {
-    /// The effective single search result, if any. A one-row `picked` set remains
-    /// authoritative even when its last toggle left the visual cursor on another row.
     pub(in crate::app) fn selected_search_song(&self) -> Option<Song> {
         self.effective_single_search_index()
             .and_then(|index| self.search.results.get(index).cloned())
     }
 
-    /// Resolve the single-row fallback shared by Enter, enqueue, favorite, download, and
-    /// add-to-playlist. Multi-row callers handle their selection first; when exactly one picked
-    /// row remains, it wins over the cursor.
     fn effective_single_search_index(&self) -> Option<usize> {
         match self.search_selection_indices().as_slice() {
             [index] => Some(*index),
@@ -24,10 +17,6 @@ impl App {
         }
     }
 
-    /// Row indices of the effective results selection: the Ctrl/Cmd-picked rows when any
-    /// exist, else the inclusive drag/selection range between the anchor and the cursor —
-    /// the Library list's model exactly. Ascending; `pub(crate)` because the results
-    /// render highlights these rows.
     pub(crate) fn search_selection_indices(&self) -> Vec<usize> {
         effective_selection_indices(
             &self.search.picked,
@@ -37,7 +26,6 @@ impl App {
         )
     }
 
-    /// Tracks in the current results selection, in visible row order.
     pub(in crate::app) fn selected_search_songs(&self) -> Vec<Song> {
         self.search_selection_indices()
             .into_iter()
@@ -45,12 +33,6 @@ impl App {
             .collect()
     }
 
-    /// The multi-selected result *songs*, only when more than one row is effectively
-    /// selected. Playlist and artist rows are skipped — every per-track bulk action
-    /// (play, enqueue, playlist, download) is undefined for them — but as long as any
-    /// song remains the selection stays authoritative (a mixed pick of one song +
-    /// playlist rows must act on that song, not fall back to whatever the cursor row
-    /// is). `None` means "use the single-row path".
     pub(in crate::app) fn multi_selected_search_songs(&self) -> Option<Vec<Song>> {
         if self.search_selection_indices().len() <= 1 {
             return None;
@@ -65,8 +47,6 @@ impl App {
         if songs.is_empty() { None } else { Some(songs) }
     }
 
-    /// Ctrl/Cmd+click on a results row: toggle it in/out of the discontiguous selection
-    /// (see [`Self::library_toggle_pick`] — identical semantics).
     pub(in crate::app) fn search_toggle_pick(&mut self, index: usize) -> Vec<Cmd> {
         let len = self.search.results.len();
         if index >= len {
@@ -88,14 +68,11 @@ impl App {
         Vec::new()
     }
 
-    /// Collapse the results multi-select onto the cursor (plain click/nav semantics).
     pub(in crate::app) fn collapse_search_selection(&mut self) {
         self.search.anchor = self.search.selected;
         self.search.picked.clear();
     }
 
-    /// Move the search-results cursor up/down by `lines`, clamped, collapsing the
-    /// multi-select range onto the cursor (like keyboard nav in the Library).
     pub(in crate::app) fn move_search_cursor(&mut self, up: bool, lines: usize) {
         let len = self.search.results.len();
         if len == 0 {
@@ -110,8 +87,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Move the results cursor **without** collapsing the multi-select anchor — the
-    /// keyboard mirror of a mouse drag-select (Shift+nav), like the Library's.
     fn extend_search_cursor(&mut self, up: bool, lines: usize) {
         let len = self.search.results.len();
         if len == 0 {
@@ -122,7 +97,6 @@ impl App {
         } else {
             (self.search.selected + lines).min(len - 1)
         };
-        // Extending is a range gesture — discontiguous picks yield to the range.
         self.search.picked.clear();
         self.dirty = true;
     }
@@ -165,7 +139,6 @@ impl App {
                     return Vec::new();
                 }
                 let action = self.keymap.action(KeyContext::SearchInput, k.into());
-                // Ctrl+A selects the whole query (desktop-style); idempotent re-select.
                 if action == Some(Action::SelectAll) {
                     self.search.select_all = !self.search.input.is_empty();
                     self.dirty = true;
@@ -174,8 +147,6 @@ impl App {
                 if action == Some(Action::ToggleSearchSourceMenu) {
                     return self.toggle_search_source_menu();
                 }
-                // With the query selected, the next key consumes the selection: a character
-                // replaces it, Backspace clears it, anything else just deselects + falls through.
                 if std::mem::take(&mut self.search.select_all) {
                     self.dirty = true;
                     let chord = Chord::from(k);
@@ -244,10 +215,6 @@ impl App {
                 }
                 Vec::new()
             }
-            // Enter plays the highlighted result right now, keeping the existing queue
-            // intact. A playlist row fetches its tracks first, then replaces the queue.
-            // With a multi-selection (drag / Shift+nav / Ctrl+click) it plays the whole
-            // selection, mirroring the Library's Enter.
             SearchFocus::Results if k.code == KeyCode::Enter => {
                 match self.multi_selected_search_songs() {
                     Some(songs) => self.play_now_many(songs),
@@ -270,12 +237,7 @@ impl App {
             SearchFocus::Results => match self.keymap.action(KeyContext::SearchResults, k.into()) {
                 Some(Action::ToggleSearchSourceMenu) => self.toggle_search_source_menu(),
                 Some(Action::ToggleSearchKind) => self.toggle_search_kind(),
-                // `/` opens the results-filter popup (like the Library filter, but as its
-                // own window over the list).
                 Some(Action::SearchFilter) => self.open_search_filter(),
-                // `\` adds the highlighted result — or the whole multi-selection — to the
-                // queue without interrupting playback. A playlist row appends its track
-                // list; an artist row appends the artist's songs playlist.
                 Some(Action::Enqueue) => match self.multi_selected_search_songs() {
                     Some(songs) => self.enqueue_many(songs),
                     None => match self.selected_search_song() {
@@ -330,8 +292,6 @@ impl App {
                     self.dirty = true;
                     Vec::new()
                 }
-                // Shift+nav extends the multi-select range (keyboard mirror of a mouse
-                // drag), exactly like the Library list.
                 Some(Action::SelectUp) => {
                     let step = self.nav_repeat_step(Action::SelectUp);
                     self.extend_search_cursor(true, step);
@@ -358,7 +318,6 @@ impl App {
                     self.extend_search_cursor(false, self.search.results.len());
                     Vec::new()
                 }
-                // Favorite the highlighted result (♥ appears on the row).
                 Some(Action::Favorite) => {
                     if let Some(song) = self.selected_search_song() {
                         if song.youtube_artist_id().is_some() {
@@ -371,8 +330,6 @@ impl App {
                     }
                     Vec::new()
                 }
-                // `d` downloads the highlighted result; a multi-selection goes behind the
-                // "Download N songs?" confirm popup, like the Library's range download.
                 Some(Action::Download) => match self.multi_selected_search_songs() {
                     Some(songs) => self.open_confirm_download(songs),
                     None => match self.selected_search_song() {
@@ -384,9 +341,6 @@ impl App {
                         None => Vec::new(),
                     },
                 },
-                // `p` opens the add-to-playlist picker for the highlighted result or the
-                // multi-selection. A playlist row instead imports it as a local playlist;
-                // an artist row imports the artist's songs playlist.
                 Some(Action::AddToPlaylist) => {
                     if let Some(songs) = self.multi_selected_search_songs() {
                         self.open_playlist_picker(songs);
@@ -449,10 +403,6 @@ impl App {
         }
     }
 
-    /// Play (or fetch-and-play, for a playlist row) the result at `idx`, landing the main
-    /// cursor on it. The one activation path shared by Enter on the results list, Enter /
-    /// double-click in the filter popup, and a results-row double-click — so a playlist
-    /// row behaves the same everywhere.
     pub(in crate::app) fn activate_search_index(&mut self, idx: usize) -> Vec<Cmd> {
         let Some(song) = self.search.results.get(idx).cloned() else {
             return Vec::new();
@@ -470,11 +420,6 @@ impl App {
         }
     }
 
-    /// The filter popup's rows: `(original results index, row)` pairs whose title or
-    /// artist matches the popup query — the Library filter's semantics exactly. Reads the
-    /// cached [`SearchFilterPopup::matches`] (kept fresh by [`Self::refresh_search_filter_matches`]),
-    /// so this is a cheap index map, not a re-filter. `.get` guards a hypothetically stale
-    /// index by dropping the row rather than panicking.
     pub fn search_filter_rows(&self) -> Vec<(usize, &Song)> {
         self.search_filter
             .matches
@@ -483,10 +428,6 @@ impl App {
             .collect()
     }
 
-    /// Recompute the cached match indices for the current query against the current results.
-    /// The only moments the (query, results) pair changes while the popup is open are opening
-    /// it and editing the query, so refreshing at exactly those two call sites keeps the cache
-    /// exact without a per-frame re-filter. An empty query matches every row.
     fn refresh_search_filter_matches(&mut self) {
         let needle = self.search_filter.query.trim().to_lowercase();
         let matches: Vec<usize> = self
@@ -500,8 +441,6 @@ impl App {
         self.search_filter.matches = matches;
     }
 
-    /// Open the results-filter popup (`/` on the results focus, or the `⌕ Filter` button).
-    /// No-op without results — there is nothing to narrow.
     pub(in crate::app) fn open_search_filter(&mut self) -> Vec<Cmd> {
         if self.search.results.is_empty() {
             return Vec::new();
@@ -515,9 +454,6 @@ impl App {
         Vec::new()
     }
 
-    /// Activate filter-popup row `display_idx` (Enter / double-click): close the popup
-    /// and play that result via the shared activation path. No-op with no matches, so an
-    /// Enter on an empty narrowed list doesn't dismiss the query being refined.
     pub(in crate::app) fn search_filter_activate(&mut self, display_idx: usize) -> Vec<Cmd> {
         let Some(&idx) = self.search_filter.matches.get(display_idx) else {
             return Vec::new();
@@ -527,9 +463,6 @@ impl App {
         self.activate_search_index(idx)
     }
 
-    /// After the popup query changes, refresh the match cache and snap the cursor/scroll back
-    /// to the first match so the narrowed list reads from the top (fzf-style, like the
-    /// Library filter).
     fn after_search_filter_change(&mut self) {
         self.refresh_search_filter_matches();
         self.search_filter.cursor = 0;
@@ -537,10 +470,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Keystrokes while the filter popup is open: typed chars always edit the query (the
-    /// list narrows live), the arrows/paging keys move within the filtered rows, Enter
-    /// plays the highlighted match (closing the popup), Esc closes. Raw keycodes, like
-    /// the picker/create popups, so a user rebind can never break text entry.
     pub(in crate::app) fn on_key_search_filter(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let len = self.search_filter.matches.len();
         let clamp_last = len.saturating_sub(1);
@@ -594,8 +523,6 @@ impl App {
                 self.search_filter.cursor = clamp_last;
                 self.dirty = true;
             }
-            // Plain typed characters extend the query; ignore Ctrl/Alt combos (matching
-            // the Library filter's gate so chords can't smuggle text in).
             KeyCode::Char(c)
                 if !k
                     .modifiers
@@ -629,12 +556,9 @@ impl App {
         };
         self.search.searching = true;
         self.search.failed = false;
-        // A fresh submit gets a new id; results/errors stamped with an older id are dropped.
         self.search.request_id = self.search.request_id.wrapping_add(1);
         let request_id = self.search.request_id;
         self.status.text.clear();
-        // Playlist/artist kinds are YouTube-only (no other provider has those catalogs),
-        // so they bypass the source selection entirely.
         if self.search.kind == SearchKind::Playlists && !self.radio_dedicated_mode {
             return vec![Cmd::Search(SearchCmd::Playlists {
                 request_id,
@@ -689,8 +613,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// `Ctrl+P`: cycle the search box between tracks, public YouTube playlists, and
-    /// YouTube Music artists.
     pub(in crate::app) fn toggle_search_kind(&mut self) -> Vec<Cmd> {
         self.search.kind = match self.search.kind {
             SearchKind::Songs => SearchKind::Playlists,
@@ -717,8 +639,6 @@ impl App {
         Vec::new()
     }
 
-    /// Kick the track fetch for a playlist row; `intent` decides what happens when the
-    /// tracks arrive ([`SearchMsg::PlaylistTracks`] → [`Self::on_playlist_tracks`]).
     pub(in crate::app) fn fetch_playlist_tracks(
         &mut self,
         row: &Song,
@@ -742,9 +662,6 @@ impl App {
         })]
     }
 
-    /// Kick the page fetch for an artist row; `intent` decides what happens when it
-    /// arrives (`Open` → the artist detail screen, `Enqueue`/`Import` → the artist's
-    /// songs playlist through [`SearchMsg::PlaylistTracks`] → [`Self::on_playlist_tracks`]).
     pub(in crate::app) fn fetch_artist(
         &mut self,
         row: &Song,
@@ -768,7 +685,6 @@ impl App {
         })]
     }
 
-    /// Status hint for per-track actions that don't apply to an artist row.
     fn artist_row_hint(&mut self) -> Vec<Cmd> {
         self.status.kind = StatusKind::Info;
         self.status.text = t!(
@@ -781,7 +697,6 @@ impl App {
         Vec::new()
     }
 
-    /// Status hint for per-track actions that don't apply to a playlist row.
     pub(in crate::app) fn playlist_row_hint(&mut self) -> Vec<Cmd> {
         self.status.kind = StatusKind::Info;
         self.status.text = t!(
@@ -794,8 +709,6 @@ impl App {
         Vec::new()
     }
 
-    /// A remote playlist's tracks arrived: play, enqueue, or import per the intent the
-    /// user picked on the row.
     pub(in crate::app) fn on_playlist_tracks(
         &mut self,
         title: String,
@@ -815,7 +728,6 @@ impl App {
         }
         match intent {
             PlaylistIntent::Play => {
-                // Mirror `AiMsg::PlayTracks`: replace the queue and start at the top.
                 let requested_len = songs.len();
                 let status = match crate::i18n::current() {
                     crate::i18n::Language::Korean => {

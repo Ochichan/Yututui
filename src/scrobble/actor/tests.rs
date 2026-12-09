@@ -130,8 +130,6 @@ fn active_settings() -> ScrobbleSettings {
 
 fn durable_only_settings() -> ScrobbleSettings {
     ScrobbleSettings {
-        // A connected service makes threshold crossings durable, while the absent app
-        // credentials deliberately leave no network client for the final test flush.
         lastfm_app: None,
         lastfm: Some(LastfmSession {
             session_key: "unused-test-session".to_owned(),
@@ -569,9 +567,6 @@ async fn immediate_shutdown_applies_latest_terminal_observation_rejected_as_busy
     let (_events, emit) = captured_events();
     let mut actor = test_actor(durable_only_settings(), Some(queue), emit);
 
-    // Accumulate 20 seconds against a long-duration snapshot. The accepted terminal backlog
-    // below keeps that listen paused but ineligible; only the rejected latest metadata snapshot
-    // lowers the threshold enough to produce the durable scrobble asserted at the end.
     let started_at = Instant::now()
         .checked_sub(Duration::from_secs(20))
         .expect("test monotonic clock can represent a short prior listen");
@@ -612,8 +607,6 @@ async fn immediate_shutdown_applies_latest_terminal_observation_rejected_as_busy
     );
     {
         let mut state = super::super::lock_pending(&pending.state);
-        // Hold the synthetic drainer flag while filling the terminal lane so `observe` reaches
-        // its deterministic full-FIFO rejection before a real delivery thread can make room.
         state.drainer_running = true;
         for epoch in 10..10 + super::super::PENDING_TERMINAL_CAPACITY as u64 {
             state
@@ -787,8 +780,6 @@ async fn blocked_durable_append_keeps_runtime_responsive_and_drop_joins_owner() 
         .await
         .expect("append reaches deterministic blocking point");
 
-    // The durable owner is blocked on another OS thread. The application's current-thread
-    // runtime can still run signal/quit timers and publish its shutdown request.
     tokio::time::timeout(
         Duration::from_millis(100),
         tokio::time::sleep(Duration::from_millis(10)),
@@ -802,8 +793,6 @@ async fn blocked_durable_append_keeps_runtime_responsive_and_drop_joins_owner() 
         "the caller's shutdown budget fires instead of waiting on blocked durable I/O"
     );
 
-    // Cancelling that receipt must not detach the actor. Drop is the final process-lifetime
-    // owner and therefore waits until a separately released fsync finishes and the actor exits.
     let delayed_release = append_block.clone();
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));

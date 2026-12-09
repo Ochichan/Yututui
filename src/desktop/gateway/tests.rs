@@ -27,14 +27,12 @@ async fn serve_hello(listener: Listener, ack: HelloAck) {
     let mut reader = BufReader::new(&conn);
     let mut hello_line = String::new();
     reader.read_line(&mut hello_line).await.unwrap();
-    // The client greeted us with a v8 Hello carrying the shared token.
     assert!(hello_line.contains("\"hello\""));
     let mut w = &conn;
     let mut buf = serde_json::to_vec(&ack).unwrap();
     buf.push(b'\n');
     w.write_all(&buf).await.unwrap();
     w.flush().await.unwrap();
-    // Hold the connection briefly so the client sees an established session.
     let _ = tokio::time::timeout(
         Duration::from_millis(50),
         reader.read_line(&mut String::new()),
@@ -95,7 +93,6 @@ async fn missing_core_is_reported() {
     assert_eq!(err, "connect_failed");
 }
 
-/// Accept one connection and return the first line the client writes.
 async fn accept_one_line(listener: Listener) -> String {
     let conn = listener.accept().await.unwrap();
     let mut reader = BufReader::new(&conn);
@@ -116,8 +113,6 @@ async fn forward_cmd_translates_and_rewrites_the_id() {
     let server = tokio::spawn(accept_one_line(listener));
     let conn = connect(&endpoint).await;
 
-    // The frontend's id is not the wire correlation id; its stable retry identity is bound to
-    // the page lifetime while the session allocates its own monotonically increasing id.
     let env = OutEnvelope {
         v: 1,
         id: Some(99),
@@ -202,7 +197,6 @@ async fn forward_req_records_the_reply_correlation() {
     assert_eq!(frame.id, 1);
     assert_eq!(frame.request_id.as_deref(), Some("test-gateway:client:77"));
     assert_eq!(frame.op, ClientOp::Command(RemoteCommand::Status));
-    // Session id 1 maps back to the frontend's request id 77 so its reply can be routed.
     assert_eq!(
         pending.get(&1),
         Some(&FrontendCorrelation {

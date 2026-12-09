@@ -1,5 +1,3 @@
-//! Durable reconciliation between exact scrobble rows and aggregate play counters.
-
 use super::{
     BridgeMutationError, HistoryDedupeCredits, ItemId, MAX_HISTORY_DEDUPE_CREDITS,
     OpenSubsonicBridgeState,
@@ -14,8 +12,7 @@ impl OpenSubsonicBridgeState {
         &self.history_dedupe_credits
     }
 
-    /// Record one exact event. `true` means it is new evidence that should be imported; `false`
-    /// means an earlier aggregate fallback in the same counter generation already represented it.
+    /// Returns false if an earlier aggregate fallback in the same generation already covered it.
     pub(crate) fn record_exact_history_evidence(
         &mut self,
         item_id: ItemId,
@@ -45,11 +42,7 @@ impl OpenSubsonicBridgeState {
         Ok(should_import)
     }
 
-    /// Reserve one future aggregate increment for an outbound local event already present in the
-    /// personal-state ledger.
-    ///
-    /// Unlike an imported exact history row, this must never pair with older aggregate evidence:
-    /// doing so would silently relabel an unrelated mobile play as the local outbound report.
+    /// Reserves a future aggregate increment; never pairs with older aggregate plays.
     pub(crate) fn reserve_outbound_exact_history_credit(
         &mut self,
         item_id: ItemId,
@@ -72,7 +65,6 @@ impl OpenSubsonicBridgeState {
         Ok(())
     }
 
-    /// Discard one speculative exact credit in the generation where it was registered.
     pub(crate) fn discard_exact_history_evidence(&mut self, item_id: &ItemId, counter_epoch: u64) {
         if let Some(credits) = self
             .history_dedupe_credits
@@ -91,8 +83,6 @@ impl OpenSubsonicBridgeState {
             .map_or(0, |credits| credits.exact_unmatched)
     }
 
-    /// Reconcile aggregate counter growth against exact events. The returned suffix length is the
-    /// number of aggregate operations that still need importing.
     pub(crate) fn record_aggregate_history_evidence(
         &mut self,
         item_id: ItemId,
@@ -123,8 +113,6 @@ impl OpenSubsonicBridgeState {
         Ok(remaining)
     }
 
-    /// Advance an aggregate baseline observed alongside exact rows without creating fallback
-    /// operations. This consumes only exact credits from the matching counter generation.
     pub(crate) fn reconcile_native_aggregate_baseline(
         &mut self,
         item_id: ItemId,

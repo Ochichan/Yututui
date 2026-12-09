@@ -1,9 +1,4 @@
-//! Windows-only off-screen ConPTY launcher for the performance harness.
-//!
-//! The child receives an exact terminal geometry and a private, empty input pipe. A Job Object
-//! with `KILL_ON_JOB_CLOSE` contains the complete child tree, while the ConPTY output is drained
-//! so a chatty TUI cannot block on pipe backpressure. The launcher emits an atomic proof record
-//! that the PowerShell orchestrator can bind to the measured owner PID.
+//! Windows-only off-screen ConPTY launcher with a kill-on-close Job Object for the perf harness.
 
 #[cfg(not(windows))]
 fn main() {
@@ -206,7 +201,6 @@ mod windows_launcher {
         let (input_read, input_write) = create_pipe("ConPTY input pipe")?;
         let (output_read, output_write) = create_pipe("ConPTY output pipe")?;
 
-        // Only the launcher owns these two endpoints. The ConPTY owns their peers.
         set_not_inheritable(input_write.raw(), "ConPTY input writer")?;
         set_not_inheritable(output_read.raw(), "ConPTY output reader")?;
 
@@ -273,7 +267,7 @@ mod windows_launcher {
             }
         });
 
-        // Keep the private input writer open but never write a byte: controlled empty input.
+        // Keep input_write open with zero bytes for controlled empty input.
         // SAFETY: process_handle remains live for the call and timeout_ms is a valid wait bound.
         let wait_result = unsafe { WaitForSingleObject(process_handle.raw(), args.timeout_ms) };
         let timed_out = match wait_result {
@@ -302,8 +296,7 @@ mod windows_launcher {
         drop(input_write);
         drop(thread_handle);
         drop(process_handle);
-        // Close the kill-on-close job before waiting for pipe EOF so a stray descendant cannot
-        // retain the pseudoconsole and deadlock the output drain after the sampler has exited.
+        // Drop job before draining pipe EOF so stray descendants cannot keep the ConPTY open.
         drop(job);
         drop(pseudo_console);
         let output_bytes = drain

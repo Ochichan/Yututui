@@ -1,5 +1,3 @@
-//! Playlist access evidence and combined remote/recovery pagination.
-
 use std::collections::BTreeSet;
 
 use age::secrecy::ExposeSecret as _;
@@ -177,7 +175,6 @@ fn has_exact_playlist_write_access(
             .is_some_and(|username| summary.owner_evidence() == Some(username.expose_secret()))
 }
 
-/// Translate a combined recovery/remote cursor into the remote catalog window.
 pub(super) fn playlist_catalog_window(
     request: ServerLibraryRequest,
     bridge_state: &OpenSubsonicBridgeState,
@@ -191,12 +188,8 @@ pub(super) fn playlist_catalog_window(
     (request.offset.saturating_sub(missing), remote_slots.max(1))
 }
 
-/// Prepend the requested slice of local recovery rows without dropping remote rows.
-///
-/// `page` must have been fetched with [`playlist_catalog_window`]. Its remote cursor is translated
-/// back into the combined cursor returned to the caller. A one-row remote probe is used when a
-/// page is entirely occupied by recovery rows, so more than one page of missing links remains
-/// reachable without falsely hiding a following remote page.
+/// Uses a 1-row remote probe when recovery rows fill the page so later
+/// remote pages stay reachable.
 pub(super) fn merge_missing_playlist_recovery_rows(
     page: &mut ServerLibraryPage,
     bridge_state: &OpenSubsonicBridgeState,

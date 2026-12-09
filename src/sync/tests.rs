@@ -576,7 +576,6 @@ fn file_transport_is_conditional_idempotent_and_ciphertext_only() {
             .err(),
         Some(VaultError::PreconditionFailed)
     );
-    // A retry after a lost response resolves the ambiguity with a GET/hash readback.
     assert_eq!(
         transport
             .get(&key, MAX_VAULT_PAYLOAD_BYTES)

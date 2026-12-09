@@ -1,22 +1,16 @@
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-/// Build the terminal image picker, querying the terminal for its graphics protocol and
-/// font size. Falls back to a halfblocks-only picker if the query fails (e.g. a terminal
-/// that doesn't answer the control sequences), so album art still renders — just blocky.
 pub fn build_art_picker() -> ratatui_image::picker::Picker {
     build_art_picker_with_access(&crate::persist::persistence_access())
 }
 
-/// Variant used by startup to carry its already-decided writer capability explicitly.
 pub fn build_art_picker_with_access(
     persistence_access: &crate::persist::PersistenceAccess,
 ) -> ratatui_image::picker::Picker {
     build_art_picker_with_access_deadline(persistence_access, None)
 }
 
-/// Startup variant that shares one absolute terminal-negotiation deadline with keyboard and zoom
-/// probes. An expired deadline falls back without writing a query.
 pub fn build_art_picker_with_access_until(
     persistence_access: &crate::persist::PersistenceAccess,
     deadline: Instant,
@@ -30,9 +24,7 @@ enum GraphicsProbeCleanupRequest {
     Disarm,
 }
 
-/// Run the pre-TUI termios/query/restore transaction off the async owner and enforce the shared
-/// startup deadline from outside the vendored call. On Unix, a stuck restore cannot pin signal
-/// handling or let startup proceed while a detached worker still owns raw mode.
+/// Run termios query/restore off the async owner under the shared deadline so a stuck restore cannot block signals.
 pub async fn build_art_picker_with_access_until_bounded(
     persistence_access: &crate::persist::PersistenceAccess,
     deadline: Instant,
@@ -45,8 +37,6 @@ pub async fn build_art_picker_with_access_until_bounded(
         use std::io::IsTerminal as _;
         use std::os::fd::AsFd as _;
 
-        // Fast-path cases that never touch termios or write to the terminal: resolve inline
-        // without cloning stdin or spawning the two graphics-probe helper threads.
         if query_cancellation.is_cancelled() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -70,9 +60,7 @@ pub async fn build_art_picker_with_access_until_bounded(
                 .map(|termios| (input, termios))
         });
 
-        // Start the cleanup coordinator before the query worker can touch termios. Unlike a
-        // timeout-time `spawn_blocking`, this cannot sit behind a saturated Tokio blocking pool.
-        // If it is scheduled late, the original absolute deadline prevents late restoration.
+        // Spawn cleanup thread before touching termios so it cannot queue behind a saturated blocking pool.
         let (cleanup_request_tx, cleanup_request_rx) = std::sync::mpsc::sync_channel(1);
         let (cleanup_result_tx, mut cleanup_result_rx) = tokio::sync::oneshot::channel();
         let cleanup_cancellation = query_cancellation.clone();
@@ -131,9 +119,7 @@ pub async fn build_art_picker_with_access_until_bounded(
                 .await;
             }
         };
-        // Reserve enough of the original startup transaction for cancellation fencing and exact
-        // termios restoration. The worker keeps the same absolute deadline, so none of these
-        // phases can silently rebase another full budget after the caller's three-second bound.
+        // Reserve part of the original deadline for cancellation fencing and termios restore.
         let cleanup_reserve = crate::terminal_policy::HARD_EXIT_QUERY_QUIESCE_TIMEOUT
             + crate::terminal_policy::EMERGENCY_RESTORE_TIMEOUT;
         let cleanup_at = deadline.checked_sub(cleanup_reserve).unwrap_or(deadline);
@@ -343,11 +329,7 @@ fn try_build_art_picker_with_access_deadline_controlled(
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Ok(Picker::halfblocks());
     }
-    // Now that this runs for every launch (not just album-art-on), skip the probe entirely when
-    // stdout isn't a terminal (`ytt > file`, a pipe, CI): the query bytes would otherwise be
-    // written into the redirect target and the poll would stall the full timeout waiting for a
-    // reply that can't come. Stdin-not-a-tty is already handled inside the probe (its
-    // `tcgetattr` errors out to halfblocks); this closes the stdout-redirected-but-stdin-tty gap.
+    // Skip probing when stdout is redirected so query escape sequences are not written to pipes/files.
     if !std::io::stdout().is_terminal() {
         return Ok(Picker::halfblocks());
     }
@@ -408,7 +390,6 @@ fn cached_halfblocks_art_picker() -> Option<ratatui_image::picker::Picker> {
         return None;
     }
     let path = art_picker_cache_path()?;
-    // No-symlink, size-bounded read (the cache is one short line); bypasses raw std::fs.
     let bytes = crate::util::safe_fs::read_no_symlink_limited(&path, 64 * 1024).ok()?;
     let contents = String::from_utf8(bytes).ok()?;
     let mut parts = contents.trim().split('\t');
@@ -438,7 +419,6 @@ fn store_halfblocks_art_picker_cache(persistence_access: &crate::persist::Persis
         return;
     };
     let contents = format!("v1\t{}\thalfblocks\t{now}\n", terminal_probe_cache_key());
-    // Atomic, private (0600), no-symlink write; also creates the cache dir (0700) if needed.
     let _ = crate::util::safe_fs::write_private_atomic(&path, contents.as_bytes());
 }
 

@@ -20,13 +20,11 @@ use crate::personal_state::DeviceRecord;
 
 use super::error::VaultError;
 
-/// Maximum authenticated plaintext accepted from an encrypted state object.
 pub const MAX_PROTECTED_PAYLOAD_BYTES: usize = 192 * 1024 * 1024;
 
-/// Maximum binary age object accepted before parsing its header.
 pub const MAX_ENCRYPTED_OBJECT_BYTES: usize = MAX_PROTECTED_PAYLOAD_BYTES + 4 * 1024 * 1024;
 
-/// At most 256 active devices plus the offline recovery recipient.
+/// 256 active devices plus 1 offline recovery recipient.
 pub const MAX_AGE_RECIPIENTS: usize = 257;
 
 const MAX_DEVICE_ID_BYTES: usize = 128;
@@ -46,7 +44,6 @@ const PAIRING_PROOF_DOMAIN: &[u8] = b"yututui/pairing-proof/v1";
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// A device identifier bound to its exact public keys and display fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicePublicRecord {
     pub device_id: String,
@@ -65,10 +62,7 @@ impl DevicePublicRecord {
     }
 }
 
-/// Owner-only encryption and signing material for one device.
-///
-/// Secret fields intentionally implement neither `Serialize` nor `Clone`, and its
-/// custom `Debug` representation never renders key material.
+/// Secret key material; must not implement Serialize or Clone, and Debug is redacted.
 pub struct DeviceSecretMaterial {
     device_id: String,
     age_identity: age::x25519::Identity,
@@ -86,7 +80,6 @@ impl fmt::Debug for DeviceSecretMaterial {
 }
 
 impl DeviceSecretMaterial {
-    /// Generates independent age and Ed25519 keys for a canonical device identifier.
     pub fn generate_for(device_id: impl Into<String>) -> Result<Self, VaultError> {
         let device_id = device_id.into();
         validate_device_id(&device_id)?;
@@ -105,7 +98,6 @@ impl DeviceSecretMaterial {
         })
     }
 
-    /// Rehydrates owner-only key material while enforcing canonical encodings.
     pub fn from_encoded(
         device_id: impl Into<String>,
         age_identity: SecretString,
@@ -159,12 +151,10 @@ impl DeviceSecretMaterial {
         }
     }
 
-    /// Uses exact canonical strings so aliases cannot silently replace approved keys.
     pub fn matches_public_record(&self, record: &DevicePublicRecord) -> bool {
         self.public_record() == *record
     }
 
-    /// Matches canonical ledger keys exactly without considering the display name.
     pub fn matches_record(&self, record: &DeviceRecord) -> bool {
         record.device_id.as_str() == self.device_id
             && !record.revoked
@@ -199,7 +189,7 @@ impl DeviceSecretMaterial {
     }
 }
 
-/// A 128-bit pairing secret that stays out of serde and ordinary formatting.
+/// 128-bit pairing secret; excluded from serde and ordinary formatting.
 #[derive(Clone)]
 pub struct PairingCode(SecretString);
 
@@ -216,7 +206,6 @@ impl PairingCode {
         )))
     }
 
-    /// Explicit access for a user-facing copy or reveal action.
     pub fn expose_secret(&self) -> &str {
         self.0.expose_secret()
     }
@@ -228,10 +217,7 @@ impl fmt::Debug for PairingCode {
     }
 }
 
-/// Opaque binary age ciphertext.
-///
-/// It is deliberately not serde-serializable, avoiding accidental JSON byte arrays or
-/// inclusion in status snapshots. WebDAV and file transports use the raw bytes.
+/// Raw age ciphertext; omits serde to prevent JSON serialization or status leakage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CiphertextProvenance {
     ProducedLocally,
@@ -245,10 +231,7 @@ pub struct EncryptedObject {
 }
 
 impl EncryptedObject {
-    /// Parse size-bounded, age-shaped bytes received from storage.
-    ///
-    /// The result remains untrusted and cannot be uploaded by a vault transport. Only a full
-    /// decrypt-and-verify operation authenticates its payload.
+    /// Size-bounded structural parse only; untrusted until decrypted and verified.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, VaultError> {
         Self::from_bytes_with_provenance(bytes, CiphertextProvenance::UntrustedInput)
     }
@@ -264,8 +247,7 @@ impl EncryptedObject {
         if bytes.is_empty() || bytes.len() > MAX_ENCRYPTED_OBJECT_BYTES {
             return Err(VaultError::InvalidEncryptedObject);
         }
-        // This is structural admission only. The header and payload are authenticated later,
-        // when a recipient identity decrypts the complete stream through EOF.
+        // Structural header check only; stream authentication completes at EOF during decryption.
         age::Decryptor::new_buffered(bytes.as_slice())
             .map_err(|_| VaultError::InvalidEncryptedObject)?;
         Ok(Self { bytes, provenance })
@@ -283,10 +265,7 @@ impl EncryptedObject {
         self.provenance == CiphertextProvenance::ProducedLocally
     }
 
-    /// Promote bytes only after their complete authenticated payload was verified locally.
-    ///
-    /// This is used for restart-safe pairing requests: the code AEAD and device signature are
-    /// checked again before the exact staged ciphertext is allowed back onto the transport.
+    /// Re-marks staged ciphertext uploadable only after re-verifying AEAD and device signature.
     pub(crate) fn authenticated_after_verification(mut self) -> Self {
         self.provenance = CiphertextProvenance::ProducedLocally;
         self
@@ -315,7 +294,6 @@ impl fmt::Debug for EncryptedObject {
     }
 }
 
-/// Returns a bounded, zeroizing buffer filled directly by the operating system RNG.
 pub fn secure_random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, VaultError> {
     if N == 0 || N > MAX_RANDOM_BYTES {
         return Err(VaultError::InvalidRandomLength);
@@ -325,18 +303,15 @@ pub fn secure_random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, Vault
     Ok(bytes)
 }
 
-/// Generates a lowercase hexadecimal identifier from OS randomness.
 pub fn random_id_hex<const N: usize>() -> Result<String, VaultError> {
     let bytes = secure_random_bytes::<N>()?;
     Ok(HEXLOWER.encode(bytes.as_ref()))
 }
 
-/// URL-safe, unpadded Base64 used for public keys, signatures, and proofs.
 pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Decodes only canonical URL-safe, unpadded Base64.
 pub fn base64url_decode(encoded: &str) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let max_encoded_len = MAX_PROTECTED_PAYLOAD_BYTES
         .saturating_add(2)
@@ -354,12 +329,10 @@ pub fn base64url_decode(encoded: &str) -> Result<Zeroizing<Vec<u8>>, VaultError>
     Ok(Zeroizing::new(decoded))
 }
 
-/// Human-readable, no-padding Base32 with visual-error correction on decode.
 pub fn base32_visual_encode(bytes: &[u8]) -> String {
     BASE32_NOPAD_VISUAL.encode(bytes)
 }
 
-/// Decodes a visual Base32 value after removing ASCII whitespace and hyphens.
 pub fn base32_visual_decode(encoded: &str) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let normalized = normalize_visual_base32(encoded)?;
     let decoded = BASE32_NOPAD_VISUAL
@@ -368,7 +341,6 @@ pub fn base32_visual_decode(encoded: &str) -> Result<Zeroizing<Vec<u8>>, VaultEr
     Ok(Zeroizing::new(decoded))
 }
 
-/// Generates a 128-bit, grouped pairing code. Its `Debug` output is redacted.
 pub fn generate_pairing_code() -> Result<PairingCode, VaultError> {
     let bytes = secure_random_bytes::<PAIRING_CODE_BYTES>()?;
     let encoded = base32_visual_encode(bytes.as_ref());
@@ -388,7 +360,6 @@ fn group_pairing_code(encoded: &str) -> SecretString {
     SecretString::from(std::mem::take(&mut *grouped))
 }
 
-/// Creates a constant-time-verifiable proof that the joining device knows the code.
 pub fn pairing_proof_b64(
     pairing_code: &PairingCode,
     challenge: &[u8],
@@ -423,7 +394,6 @@ pub fn verify_pairing_proof(
         .map_err(|_| VaultError::PairingProofFailed)
 }
 
-/// Hashes unambiguous length-delimited parts below a protocol-specific domain.
 pub fn sha256_domain_hex(domain: &[u8], parts: &[&[u8]]) -> String {
     let mut digest = Sha256::new();
     Digest::update(&mut digest, HASH_PREFIX);
@@ -434,7 +404,6 @@ pub fn sha256_domain_hex(domain: &[u8], parts: &[&[u8]]) -> String {
     HEXLOWER.encode(&digest.finalize())
 }
 
-/// Signs canonical JSON below an explicit protocol domain.
 pub fn sign_serializable<T: Serialize + ?Sized>(
     domain: &'static [u8],
     key: &SigningKey,
@@ -446,7 +415,6 @@ pub fn sign_serializable<T: Serialize + ?Sized>(
     Ok(base64url_encode(&signature.to_bytes()))
 }
 
-/// Verifies canonical JSON with Ed25519 strict verification and canonical encodings.
 pub fn verify_serializable<T: Serialize + ?Sized>(
     domain: &'static [u8],
     public_key_b64: &str,
@@ -463,7 +431,6 @@ pub fn verify_serializable<T: Serialize + ?Sized>(
         .map_err(|_| VaultError::SignatureVerificationFailed)
 }
 
-/// Encrypts canonical JSON to every active device and recovery age recipient.
 pub fn encrypt_json_to_recipients<T: Serialize + ?Sized>(
     value: &T,
     recipient_strings: &[String],
@@ -473,7 +440,6 @@ pub fn encrypt_json_to_recipients<T: Serialize + ?Sized>(
     encrypt_bytes_to_recipients(&plaintext, &recipients)
 }
 
-/// Authenticates the complete age stream before attempting to parse its JSON payload.
 pub fn decrypt_json_with_identity<T: DeserializeOwned>(
     object: &EncryptedObject,
     identity: &age::x25519::Identity,
@@ -482,7 +448,6 @@ pub fn decrypt_json_with_identity<T: DeserializeOwned>(
     serde_json::from_slice(&plaintext).map_err(|_| VaultError::SerializationFailed)
 }
 
-/// Seals a short-lived pairing payload with age's standard scrypt recipient format.
 pub fn seal_pairing_json<T: Serialize + ?Sized>(
     pairing_code: &PairingCode,
     value: &T,
@@ -497,7 +462,6 @@ pub fn seal_pairing_json<T: Serialize + ?Sized>(
     encrypt_with_encryptor(encryptor, &plaintext)
 }
 
-/// Opens a pairing payload while refusing attacker-selected expensive scrypt work.
 pub fn open_pairing_json<T: DeserializeOwned>(
     pairing_code: &PairingCode,
     object: &EncryptedObject,
@@ -509,8 +473,6 @@ pub fn open_pairing_json<T: DeserializeOwned>(
     serde_json::from_slice(&plaintext).map_err(|_| VaultError::SerializationFailed)
 }
 
-/// Deterministically derives the recovery signer from the canonical recovery age key
-/// and dataset identity. Temporary secret material is zeroized on every return path.
 pub fn derive_recovery_signing_key(
     recovery_identity: &age::x25519::Identity,
     dataset_id: &str,
@@ -817,7 +779,7 @@ fn decrypt_bytes_with_dyn_identity(
     if plaintext.len() > MAX_PROTECTED_PAYLOAD_BYTES {
         return Err(VaultError::PayloadTooLarge);
     }
-    // `read_to_end` reached the stream EOF here, so age has verified the final chunk tag.
+    // read_to_end reached EOF, so age verified the final chunk authentication tag.
     Ok(plaintext)
 }
 

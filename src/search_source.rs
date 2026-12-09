@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Search/playback source selected from the Search screen and persisted in config.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchSource {
@@ -70,28 +69,21 @@ impl SearchSource {
     }
 }
 
-/// Persisted search-source preferences and provider identifiers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SearchConfig {
-    /// The source selected by default in the search box.
     pub source: SearchSource,
-    /// The source used to fetch autoplay/DJ Gem streaming candidates.
-    ///
-    /// Radio Browser entries are live streams rather than tracks, so normalization keeps
-    /// `RadioBrowser` out of this setting even if it is enabled for the Search screen.
     pub streaming_source: SearchSource,
     pub youtube: bool,
     pub soundcloud: bool,
     pub audius: bool,
     pub jamendo: bool,
     pub internet_archive: bool,
-    /// Enabled only while a complete OpenSubsonic profile is active.
     pub open_subsonic: bool,
     pub radio_browser: bool,
-    /// Audius requires an app identifier on public API calls. Not a secret.
+    /// Public Audius app identifier (not a secret).
     pub audius_app_name: Option<String>,
-    /// Jamendo requires a client_id for its public API. Not treated as a secret.
+    /// Public Jamendo client ID (not a secret).
     pub jamendo_client_id: Option<String>,
 }
 
@@ -149,10 +141,7 @@ impl SearchConfig {
             .collect()
     }
 
-    /// Sources handled by the existing public-provider search client.
-    ///
-    /// OpenSubsonic owns credentials and origin policy in a separate actor, so it must never
-    /// reach the public-provider fan-out even when it participates in the app-level `All` view.
+    /// Excludes OpenSubsonic because its credentials and origin policy stay in a separate actor.
     pub fn enabled_public_sources(&self) -> Vec<SearchSource> {
         self.enabled_sources()
             .into_iter()

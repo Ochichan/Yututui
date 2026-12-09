@@ -1,15 +1,10 @@
-//! Pure standard aggregate-history planning and timestamp normalization.
-
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::model::{OpenSubsonicItemRef, ServerSong};
 
-/// Maximum number of low-confidence plays expanded by the pure planner.
-///
-/// The complete logical ordinal range remains in [`AggregatePlan::range`]. Durable bridge
-/// bookkeeping expands the rest incrementally instead of allocating an unbounded event vector.
+/// Per-call expansion cap; AggregatePlan::range keeps the full ordinal range.
 pub const MAX_AGGREGATE_DELTA: u64 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,11 +14,7 @@ pub struct AggregateHistoryShadow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub played_at_unix: Option<i64>,
     pub observed_at_unix: i64,
-    /// Monotonic local generation for a server counter that moved backwards.
-    ///
-    /// This is local bookkeeping for exact-versus-aggregate reconciliation only. It must
-    /// never participate in a portable event ID because devices can observe resets at
-    /// different times.
+    /// Local reset generation for exact-vs-aggregate reconciliation; never enters portable event IDs.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub counter_epoch: u64,
 }
@@ -77,23 +68,14 @@ impl AggregatePlayRange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AggregatePlan {
     pub next_shadow: AggregateHistoryShadow,
-    /// Complete compact logical range, including ordinals not expanded in `plays`.
     pub(crate) range: Option<AggregatePlayRange>,
-    /// Bounded first chunk for callers that only need a preview.
     pub plays: Vec<AggregatePlay>,
     pub baseline_reset: bool,
-    /// Counter growth deliberately consumed as baseline-only evidence.
-    ///
-    /// Once a server counter has reset, a count-only ordinal can be indistinguishable from an
-    /// ordinal emitted before the reset. The caller still consumes matching exact credits, but
-    /// conservatively avoids creating a duplicate aggregate event.
+    /// Post-reset count-only growth consumed as baseline only so reused ordinals do not duplicate plays.
     pub baseline_only_delta: u64,
 }
 
-/// First observation and counter decreases establish a baseline only. Increases use the exact
-/// item and each server counter ordinal as a deterministic dedupe identity. A valid server
-/// `playedAt` strengthens that identity and supplies the event time. Without one, the local
-/// observation time is display/retention metadata only and never participates in the event ID.
+/// First observation and counter drops only set a baseline; local time never enters the event ID.
 pub fn plan_aggregate_history(
     previous: Option<&AggregateHistoryShadow>,
     song: &ServerSong,
@@ -127,9 +109,7 @@ pub fn plan_aggregate_history(
                 .is_none_or(|prior| played_at > prior)
         }) =>
         {
-            // A changed last-played timestamp is the only standard evidence available.
-            // Advance a synthetic ordinal so a later playCount readback of the same play
-            // does not create a second event.
+            // Advance a synthetic ordinal on timestamp-only change so a later playCount does not double-count.
             (previous.play_count.saturating_add(1), false)
         }
         None => (previous.play_count, false),
@@ -223,8 +203,6 @@ fn update_hash(digest: &mut Sha256, value: &str) {
     digest.update(value.as_bytes());
 }
 
-/// Strict RFC3339 parser for display/retention timestamps. It accepts UTC `Z` and numeric
-/// offsets with optional fractional seconds. Malformed timestamps simply provide no evidence.
 pub fn parse_rfc3339_unix(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() < 20

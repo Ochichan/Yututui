@@ -1,13 +1,10 @@
-//! Lazy mpv startup and idle-after-stop retirement helpers for [`RuntimeHandles`].
-
 use crate::app::{App, PlayerIntent};
 use crate::player::PlayerCmd;
 
 use super::RuntimeHandles;
 use super::player_delivery::RuntimePlayerLifecycle;
 
-/// Intents whose commands only mirror persistent/session audio state that `handle_player_ready`
-/// already reapplies whenever mpv starts (or a redundant `Stop` when no player process exists).
+/// Intents whose state `handle_player_ready` reapplies on spawn (or a no-op Stop while dormant).
 pub(super) fn is_dormant_state_only_intent(intent: &PlayerIntent) -> bool {
     !intent.commands.is_empty()
         && intent.commands.iter().all(|cmd| {
@@ -64,8 +61,6 @@ impl RuntimeHandles {
         !self.pending_player_intents.is_empty()
     }
 
-    /// Cleanly stop an idle mpv process and return the lifecycle to dormant initial state so the
-    /// next playback or audio-device intent starts a fresh player on demand.
     pub fn retire_idle_player(&mut self, app: &App) -> bool {
         let _ = app;
         if self.player.retire_for_idle() {

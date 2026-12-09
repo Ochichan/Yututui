@@ -1,9 +1,3 @@
-//! ListenBrainz client: `submit-listens` (playing_now / import) + `validate-token`.
-//!
-//! Token auth only — the user copies their token from listenbrainz.org/settings. Love
-//! sync is deliberately not implemented: LB feedback wants a MusicBrainz recording
-//! MBID/MSID, which YouTube Music metadata doesn't carry.
-
 use std::time::Duration;
 
 use serde_json::json;
@@ -12,12 +6,9 @@ use super::service::{ScrobbleError, ScrobbleService, ScrobbleTrack, ServiceKind}
 use crate::util::http::json_limited;
 use crate::util::sanitize::sanitize_error_text;
 
-/// Public instance; `config.scrobble.listenbrainz.api_url` overrides for self-hosted setups.
 pub const DEFAULT_API_URL: &str = "https://api.listenbrainz.org";
 const BODY_MAX: usize = 512 * 1024;
 
-/// One-shot token check for the auth CLI / settings validation. `Ok(Some(name))` when
-/// the instance reports the account name.
 pub async fn validate_token(api_url: &str, token: &str) -> Result<Option<String>, ScrobbleError> {
     let http = reqwest::Client::builder()
         .user_agent(format!("yututui/{}", env!("CARGO_PKG_VERSION")))
@@ -74,7 +65,7 @@ fn classify_status(
     }
 }
 
-// No `Debug`: holds the user token.
+// Omit Debug: holds the user token.
 #[derive(Clone)]
 pub struct ListenBrainzClient {
     http: reqwest::Client,
@@ -125,7 +116,6 @@ impl ListenBrainzClient {
             .await
             .map_err(|e| ScrobbleError::Network(sanitize_error_text(format!("{e}"))))?;
         let status = resp.status();
-        // LB rate-limit hints live in X-RateLimit-Reset-In (seconds) or Retry-After.
         let retry_after = ["retry-after", "x-ratelimit-reset-in"]
             .iter()
             .find_map(|h| resp.headers().get(*h))
@@ -170,7 +160,7 @@ impl ScrobbleService for ListenBrainzClient {
             .await
     }
 
-    /// LB feedback needs a MusicBrainz recording id we don't have — documented no-op.
+    /// No-op: ListenBrainz feedback requires a MusicBrainz recording MBID/MSID.
     async fn love(&self, _artist: &str, _title: &str, _love: bool) -> Result<(), ScrobbleError> {
         Ok(())
     }

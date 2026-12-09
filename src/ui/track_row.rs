@@ -1,21 +1,14 @@
-//! The body of a track row shared by Search, the filter popup, Artist, Library, and the queue:
-//! the title, the artist in a quieter color, and the duration in its own right-aligned column.
-//! Keeping the duration apart means a long title clips (with `…`) before the length does.
-
 use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_width::UnicodeWidthStr;
 
 use crate::ui::text::{pad_to_width, spaces, truncate_str_to_width, truncate_to_width};
 
-/// Separator between the title and the artist.
 pub const ARTIST_SEPARATOR: &str = " — ";
-/// Cells kept between the body and the duration column.
 const DURATION_GAP: usize = 2;
-/// Below this many body cells the duration column is dropped, so the title stays readable.
+/// Duration column is dropped if fewer than this many body cells remain.
 const MIN_BODY: usize = 12;
 
-/// `title — artist`, or the bare title when there is no artist (artist and playlist rows).
 pub fn body_text(title: &str, artist: &str) -> String {
     if artist.is_empty() {
         title.to_owned()
@@ -24,8 +17,6 @@ pub fn body_text(title: &str, artist: &str) -> String {
     }
 }
 
-/// Cells the title/artist body gets in a row `width` cells wide, after the duration column.
-/// Callers that marquee the cursor row pass this as the marquee width.
 pub fn body_width(duration: &str, width: usize) -> usize {
     let column = duration_column(duration, width);
     width.saturating_sub(column)
@@ -39,9 +30,7 @@ fn duration_column(duration: &str, width: usize) -> usize {
     if width < column + MIN_BODY { 0 } else { column }
 }
 
-/// Render one track-row body directly into `buf` at `(x, y)` filling `width` cells without
-/// allocating a `Vec<Span>` or intermediate `String`s on the common non-marquee path.
-/// Caller should have already filled the row background with `base`.
+/// Direct buffer write filling `width` cells; caller must pre-fill the row background with `base`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_to_buf(
     buf: &mut ratatui::buffer::Buffer,
@@ -160,8 +149,6 @@ pub fn render_to_buf(
     }
 }
 
-/// Push spans filling exactly `width` cells into `out`, borrowing `title`, `artist`, and
-/// `duration` directly so non-marquee rows perform zero heap allocations.
 #[allow(clippy::too_many_arguments)]
 pub fn push_spans<'a>(
     out: &mut Vec<Span<'a>>,
@@ -206,7 +193,7 @@ pub fn push_spans<'a>(
                 let budget = body - 1;
                 if title_w > budget {
                     let (head, head_w) = truncate_str_to_width(title, budget);
-                    // Preserve the legacy style boundary when `…` falls past `title.len()`.
+                    // Switch ellipsis to muted style when it falls past `title.len()`.
                     let ellipsis_style = if head.len() + '…'.len_utf8() <= title.len() {
                         title_style
                     } else {
@@ -253,10 +240,6 @@ pub fn push_spans<'a>(
     }
 }
 
-/// Spans filling exactly `width` cells: the body, padding, then the duration. `marquee` is the
-/// already-scrolled body text for a clipped cursor row; it replaces the title/artist split
-/// because its visible window can start anywhere. `title_style` colors the title (and the
-/// marquee), `muted` the artist and duration; pass the same style twice on a highlighted row.
 #[cfg(test)]
 pub fn spans(
     title: &str,

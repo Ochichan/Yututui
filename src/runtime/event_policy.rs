@@ -224,7 +224,6 @@ pub(super) fn video_event_policy(event: &crate::player::video::VideoEvent) -> Ev
             lane: Lane::Telemetry,
             key: Key::VideoOverlayPaused,
         },
-        // EOF and connection terminal events independently drive ownership cleanup.
         crate::player::video::VideoEvent::Failed(_)
         | crate::player::video::VideoEvent::Eof
         | crate::player::video::VideoEvent::Quit

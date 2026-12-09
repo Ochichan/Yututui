@@ -346,11 +346,7 @@ pub(crate) fn load_ledger_with_projection(
     read_installed_ledger_with_projection(paths)
 }
 
-/// Read the installed ledger without repairing or deleting transaction artifacts.
-///
-/// Observational commands can run beside the primary writer, so they must not perform recovery.
-/// Any in-flight or interrupted transaction makes the preview temporarily unavailable instead of
-/// exposing a mixed ledger/projection frontier.
+/// Read-only load; rejects in-flight transactions instead of repairing or exposing mixed state.
 pub(crate) fn load_ledger_read_only(
     paths: &PersonalStatePaths,
 ) -> Result<Option<PersonalStateV2>, PersonalStateError> {
@@ -424,7 +420,7 @@ fn install_transaction(
                     ensure_real_directory(parent)?;
                 }
             }
-            // `write_private_atomic` already syncs both the temp file and the parent directory.
+            // write_private_atomic syncs both the temp file and parent directory.
             crate::util::safe_fs::write_private_atomic(target_path, &staged)?;
         }
         after_install(file.target)?;

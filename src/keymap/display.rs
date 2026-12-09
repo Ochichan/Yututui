@@ -20,8 +20,6 @@ pub fn format_chord_for_display(chord: Chord, retro: bool) -> String {
     }
 }
 
-/// Render a chord as a compact human-readable label for footers / cheat-sheet:
-/// `␣`, `←/→/↑/↓`, `Enter`, `Esc`, `Tab`, `^r`, `M-x`, etc.
 pub fn format_chord(chord: Chord) -> String {
     let mut s = String::with_capacity(8);
     write_chord(chord, &mut s);
@@ -133,8 +131,7 @@ fn write_chord(chord: Chord, out: &mut impl std::fmt::Write) {
     }
 }
 
-/// Retro-mode key labels avoid glyphs outside the 256-cell console set. This keeps the
-/// key editor and help sheet readable after the final retro frame scrubber runs.
+/// Restricts key labels to CP437 glyphs so the retro frame scrubber does not mangle them.
 pub fn format_chord_retro(chord: Chord) -> String {
     let mut parts = Vec::new();
     if chord.mods.contains(KeyModifiers::CONTROL) {

@@ -42,7 +42,6 @@ fn a_conflict_reports_that_nothing_was_replaced() {
         "{}",
         app.status.text
     );
-    // A conflict says nothing about scanning, because nothing was published to scan for.
     assert!(
         !app.status.text.contains("rescanning"),
         "{}",
@@ -65,8 +64,6 @@ fn every_scan_outcome_keeps_a_successful_copy_successful() {
 
         app.finish_track_published(Ok(outcome(TrackPublishReport::Published, scan)));
 
-        // The bytes are in the music folder before the scan is asked for, so no scan outcome may
-        // demote a completed publication into an error.
         assert_eq!(app.status.kind, StatusKind::Info, "{scan:?}");
         assert!(
             app.status.text.contains("Copied to the music server"),

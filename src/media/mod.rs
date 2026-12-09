@@ -1,18 +1,3 @@
-//! OS media-session integration: macOS Now Playing, Windows SMTC, Linux MPRIS.
-//!
-//! This is the platform-independent layer. The core (TUI reducer or headless daemon
-//! engine) stays the single source of truth: it builds a [`MediaSnapshot`] after projected
-//! state changes and hands it to [`MediaSession::publish`], which diffs against the last
-//! published snapshot and forwards only the changed facets to the platform backend. Ordinary
-//! playback progress uses [`MediaSession::rebase_position`] so platform clocks retain the exact
-//! pre-optimization correction cadence without rebuilding metadata-bearing snapshots.
-//! Inbound OS events (media keys, widget buttons, scrubber drags, AirPods gestures)
-//! arrive as [`MediaCommand`]s through the sink given at construction and flow through
-//! the normal reducer/engine paths — the backend never mutates state optimistically.
-//!
-//! Backend init failure (no session bus, WinRT unavailable, …) is non-fatal: the app
-//! keeps running with media controls disabled and one warning line in the log.
-
 pub mod artwork;
 pub mod identity;
 
@@ -23,7 +8,7 @@ mod delivery;
 mod macos;
 #[cfg(target_os = "linux")]
 mod mpris;
-// Named `smtc` (not `windows`) so paths inside never shadow the `windows` crate.
+// Named `smtc` (not `windows`) so paths inside do not shadow the `windows` crate.
 #[cfg(windows)]
 mod smtc;
 #[cfg(any(windows, test))]
@@ -43,11 +28,7 @@ use std::time::{Duration, Instant};
 use crate::queue::Repeat;
 use crate::util::delivery::{CallbackCancellation, DeliveryResult};
 
-/// A control command originating from the OS media session, normalized across
-/// platforms. Applied through the same reducer/engine paths a keypress or `ytt -r`
-/// command uses, so it works regardless of the TUI's input mode.
-// Each backend constructs its own subset (e.g. only MPRIS emits SetVolume/OpenUri,
-// only macOS emits Like/Dislike), so per-platform builds see "unused" variants.
+// Platform backends construct disjoint variant subsets.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MediaCommand {
@@ -57,27 +38,18 @@ pub enum MediaCommand {
     Stop,
     Next,
     Previous,
-    /// Relative seek in seconds (negative = backward).
     SeekBy(f64),
-    /// Absolute seek to a position in seconds (scrubber drag / `SetPosition`).
     SeekTo(f64),
     SetShuffle(bool),
     SetRepeat(Repeat),
-    /// App volume, `0.0..=1.0` (Linux MPRIS `Volume` writes only).
     SetVolume(f64),
-    /// Playback-rate change (MPRIS `Rate` writes). `0.0` means pause per the MPRIS spec.
     SetRate(f64),
-    /// Open a YouTube / YouTube Music URL (MPRIS `OpenUri`).
     OpenUri(String),
-    /// Toggle the current track's like (favorite) state (macOS `likeCommand`).
     Like,
-    /// Toggle the current track's dislike state (macOS `dislikeCommand`).
     Dislike,
-    /// Quit the player (MPRIS `Quit`).
     Quit,
 }
 
-/// The coarse transport state reported to the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaPlaybackStatus {
     Playing,
@@ -85,8 +57,6 @@ pub enum MediaPlaybackStatus {
     Stopped,
 }
 
-/// Which transport actions are currently possible; drives button enablement
-/// (SMTC `Is*Enabled`, MPRIS `Can*`, macOS `isEnabled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MediaCaps {
     pub can_next: bool,
@@ -96,63 +66,39 @@ pub struct MediaCaps {
     pub can_pause: bool,
 }
 
-/// The current track's metadata, as shown by OS media surfaces.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaTrack {
-    /// Stable per-track key (the queue `video_id`; also keys the artwork cache).
     pub key: String,
-    /// Exact credential-owning server identity, when this queue entry came from OpenSubsonic.
-    /// It contains no URL or secret and lets the shared playback observer submit exact scrobbles.
     pub open_subsonic_item: Option<crate::open_subsonic::OpenSubsonicItemRef>,
     pub title: String,
-    /// Display artist; empty when unknown (adapters omit the field then).
     pub artist: String,
-    /// Album name when the catalog knows it (`xesam:album`; scrobble metadata).
     pub album: Option<String>,
-    /// Track length in seconds; `None` for live streams (radio).
     pub duration: Option<f64>,
     pub is_live: bool,
-    /// Shareable `https://` URL (`xesam:url`), when the track has a YouTube origin.
     pub url: Option<String>,
-    /// Remote artwork URL fallback (MPRIS clients accept `https://` art URLs).
     pub art_remote_url: Option<String>,
-    /// Cache-resolved local artwork file, once the async fetch has landed.
     pub art_file: Option<PathBuf>,
-    /// Where the artwork cache should fetch this track's art from.
     pub art_query: Option<artwork::ArtQuery>,
-    /// Current like/dislike state (drives macOS feedback-command `isActive`).
     pub liked: bool,
     pub disliked: bool,
 }
 
-/// A point-in-time copy of everything the OS media session cares about.
 #[derive(Debug, Clone)]
 pub struct MediaSnapshot {
-    /// `None` = idle (empty queue): metadata cleared, status `Stopped`.
     pub track: Option<MediaTrack>,
     pub status: MediaPlaybackStatus,
-    /// Playback position in seconds, valid as of `captured_at`.
     pub position: f64,
-    /// When `position` was sampled; backends interpolate `position +
-    /// elapsed × rate` while `status == Playing` (the spec's position clock).
     pub captured_at: Instant,
-    /// Playback speed multiplier (mpv `speed`; interpolation + MPRIS `Rate`).
     pub rate: f64,
     pub shuffle: bool,
     pub repeat: Repeat,
-    /// App volume `0.0..=1.0` (MPRIS `Volume`).
     pub volume: f64,
     pub caps: MediaCaps,
-    /// Bumped by the core on every position discontinuity (seek, track (re)start),
-    /// so backends know to re-announce the position (`Seeked` signal, timeline
-    /// reset, `ElapsedPlaybackTime` update) — per the spec, playback progress
-    /// itself never triggers an update.
+    /// Incremented on position discontinuities (seek, track start) so steady playback skips OS updates.
     pub position_epoch: u64,
 }
 
 impl MediaSnapshot {
-    /// An idle snapshot (empty queue, nothing loaded). Seeds the Linux/Windows
-    /// backends' local state, so it reads as dead code on macOS builds.
     #[allow(dead_code)]
     pub fn idle() -> Self {
         Self {
@@ -169,8 +115,6 @@ impl MediaSnapshot {
         }
     }
 
-    /// The interpolated position "now": frozen while paused/stopped, advancing at
-    /// `rate` while playing, clamped to the track length when known.
     pub fn position_now(&self) -> f64 {
         let mut pos = self.position;
         if self.status == MediaPlaybackStatus::Playing {
@@ -182,30 +126,20 @@ impl MediaSnapshot {
         pos.max(0.0)
     }
 
-    /// Copy the core-authored discontinuity token into a backend's retained
-    /// position clock. This never advances the epoch; App/daemon bump helpers
-    /// remain the only writers that create a new discontinuity.
     #[cfg(any(target_os = "linux", windows, test))]
     pub(super) fn copy_delivery_clock_from_core(&mut self, core_position_epoch: u64) {
         self.position_epoch = core_position_epoch;
     }
 }
 
-/// Which facets of the snapshot changed since the last publish. Backends apply only
-/// what changed (diff-based: no `PropertiesChanged` spam, no `Update()` churn).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MediaChanges {
-    /// Track identity or its displayed metadata changed → full metadata rebuild.
     pub track: bool,
-    /// Artwork became available / changed for the *same* track → art-only refresh.
     pub artwork: bool,
     pub status: bool,
-    /// Position discontinuity (seek / track restart) → re-announce position.
     pub position: bool,
-    /// Shuffle / repeat / rate / volume changed.
     pub options: bool,
     pub caps: bool,
-    /// Like/dislike state changed (macOS feedback-button highlight).
     pub feedback: bool,
 }
 
@@ -222,10 +156,7 @@ impl MediaChanges {
         }
     }
 
-    /// Preserve every changed facet when several snapshots collapse into one
-    /// platform update. The newest snapshot supplies values; this union says which
-    /// values must be re-announced so an intermediate edge is never forgotten.
-    #[allow(dead_code)] // used by Linux MPRIS and Windows SMTC, not the macOS build
+    #[allow(dead_code)]
     pub(crate) fn merge(&mut self, newer: Self) {
         self.track |= newer.track;
         self.artwork |= newer.artwork;
@@ -237,9 +168,7 @@ impl MediaChanges {
     }
 }
 
-/// Compute which facets differ between two snapshots. Position *values* are
-/// deliberately ignored — only an epoch bump (a discontinuity) counts, so ordinary
-/// playback progress never causes an OS update.
+/// Ignores raw position values; only `position_epoch` bumps trigger position updates.
 pub fn diff(old: &MediaSnapshot, new: &MediaSnapshot) -> MediaChanges {
     let track = match (&old.track, &new.track) {
         (None, None) => false,
@@ -278,25 +207,18 @@ pub fn diff(old: &MediaSnapshot, new: &MediaSnapshot) -> MediaChanges {
     }
 }
 
-/// Shared type for the command sink handed to backends.
 pub type CommandSink = Arc<dyn Fn(MediaCommand) -> DeliveryResult + Send + Sync>;
 type CancellableCommandSink =
     Arc<dyn Fn(MediaCommand, &CallbackCancellation) -> DeliveryResult + Send + Sync>;
 
-/// Extract a YouTube video id from a watch/share URL for MPRIS `OpenUri` and the search-box
-/// paste shortcut. Recognizes `…/watch?v=…`, `youtu.be/…`, `…/shorts/…`, `…/embed/…`,
-/// `…/live/…`, and `youtube-nocookie.com/embed/…`. Host is matched case-insensitively with a
-/// trailing dot stripped. A `watch?v=X&list=Y` link resolves to the *video* X (a pasted watch
-/// link means that track, not the playlist it was opened from).
+/// Extracts a YouTube video id from watch, short, embed, live, or youtu.be URLs.
 pub fn parse_youtube_video_id(uri: &str) -> Option<String> {
     let uri = uri.trim();
-    // Scheme is case-insensitive (RFC 3986).
     let rest = strip_prefix_ci(uri, "https://").or_else(|| strip_prefix_ci(uri, "http://"))?;
     let id = if let Some(after_host) = rest.strip_prefix("youtu.be/") {
         after_host
     } else {
         let (host, path) = rest.split_once('/')?;
-        // Normalize the host: strip a trailing dot (`youtube.com.`) and lowercase it.
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         match host.as_str() {
             "music.youtube.com" | "www.youtube.com" | "youtube.com" | "m.youtube.com" => {
@@ -310,27 +232,20 @@ pub fn parse_youtube_video_id(uri: &str) -> Option<String> {
                         .or_else(|| path.strip_prefix("live/"))?
                 }
             }
-            // Privacy-enhanced player only carries ids via /embed/.
             "www.youtube-nocookie.com" | "youtube-nocookie.com" => path.strip_prefix("embed/")?,
             _ => return None,
         }
     };
-    // YouTube ids are 11 chars today; accept a small range to stay future-proof while rejecting
-    // obviously-truncated fragments. `leading_id` also rejects a concatenated second-URL paste.
     leading_id(id, 8, 16)
 }
 
-/// Case-insensitive `strip_prefix`, char-boundary-safe (`prefix` is ASCII here).
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &s[prefix.len()..])
 }
 
-/// Take the leading id-charset run off `raw`, requiring it to end at a real URL
-/// boundary (`?`, `&`, `#`, `/`, or the end of the string). A run stopped by anything
-/// else — e.g. the `:` of a second URL pasted right behind the first — is a mangled
-/// paste, not an id.
+/// Take leading id chars and require a URL delimiter (`?`, `&`, `#`, `/`, or EOF) to reject concatenated pastes.
 fn leading_id(raw: &str, min: usize, max: usize) -> Option<String> {
     let end = raw
         .char_indices()
@@ -343,10 +258,7 @@ fn leading_id(raw: &str, min: usize, max: usize) -> Option<String> {
     (id.len() >= min && id.len() <= max).then(|| id.to_owned())
 }
 
-/// Extract a YouTube playlist id from a playlist URL
-/// (`{music,www,m,}.youtube.com/playlist?list=…`). Watch URLs carrying a `list=` param
-/// are deliberately *not* matched — a pasted watch link means that video, not the
-/// playlist it was opened from.
+/// Matches `/playlist?list=` URLs only; watch URLs carrying `list=` resolve as videos.
 pub fn parse_youtube_playlist_id(uri: &str) -> Option<String> {
     let uri = uri.trim();
     let rest = uri
@@ -363,34 +275,21 @@ pub fn parse_youtube_playlist_id(uri: &str) -> Option<String> {
         .strip_prefix("playlist?")?
         .split('&')
         .find_map(|param| param.strip_prefix("list="))?;
-    // Playlist ids vary by kind ("PL…" 34, "OLAK5uy_…" 41, mixes longer); bound loosely.
     leading_id(id, 8, 64)
 }
 
-/// The facade owned by the run loop (TUI or daemon). Construction never fails: a
-/// backend that can't initialize just leaves the session inert (A-2 in the spec).
 const BACKEND_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 pub struct MediaSession {
     enabled: bool,
-    /// Backend init failed (no session bus, WinRT unavailable, …). Latched so the
-    /// one warning isn't retried/re-logged on every message; an explicit off→on
-    /// toggle in Settings clears it and allows one fresh attempt.
     failed: bool,
-    /// Whether the session has claimed the OS media surface yet. On macOS/Windows we
-    /// wait for the first *playing* snapshot so merely launching the app never steals
-    /// the system Now Playing slot from another player; MPRIS registers eagerly so
-    /// desktop widgets can offer "resume" right away.
     activated: bool,
     backend: Option<platform_backend::Backend>,
     last: Option<MediaSnapshot>,
     cmd_sink: CancellableCommandSink,
     callback_cancellation: CallbackCancellation,
-    /// A prior Windows initialization worker timed out and is still retiring. Retry at a bounded
-    /// cadence without latching a permanent failure or spawning a concurrent SMTC worker.
     backend_retry_after: Option<Instant>,
     artwork: artwork::ArtworkCache,
-    /// Last artwork key requested, so a track change requests its art exactly once.
     art_requested: Option<String>,
 }
 
@@ -407,9 +306,6 @@ impl MediaSession {
         )
     }
 
-    /// Construct a media session whose platform callback can release bounded backpressure when
-    /// that backend generation is retired. Kept crate-private so the public constructor retains
-    /// its existing source-compatible callback contract.
     pub(crate) fn new_cancellable(
         enabled: bool,
         cmd_sink: impl Fn(MediaCommand, &CallbackCancellation) -> DeliveryResult + Send + Sync + 'static,
@@ -430,8 +326,6 @@ impl MediaSession {
         }
     }
 
-    /// Live enable/disable (the Settings toggle). Disabling tears the OS session down
-    /// (no ghost entry); re-enabling brings it back with the next published snapshot.
     pub fn set_enabled(&mut self, enabled: bool) -> bool {
         if enabled == self.enabled {
             return false;
@@ -440,29 +334,22 @@ impl MediaSession {
         self.activated = false;
         self.last = None;
         self.backend_retry_after = None;
-        // An explicit user toggle gets a fresh init attempt even after a failure.
         self.failed = false;
         if !enabled {
-            // Release a callback retaining an exact command before the platform backend joins
-            // its producer thread. The application-wide owner ingress intentionally stays open.
+            // Cancel pending callbacks before the backend destructor joins its worker thread.
             self.callback_cancellation.cancel();
-            self.backend = None; // Drop tears down the platform session.
+            self.backend = None;
         } else {
-            // A retired producer must never poison a newly enabled backend generation.
+            // Fresh token so a retiring producer cannot cancel the next enabled generation.
             self.callback_cancellation = CallbackCancellation::new();
         }
         true
     }
 
-    /// Whether the run loop should drive [`Self::pump`] on a short interval.
-    /// Only macOS needs it (main-thread run-loop delivery of remote commands).
     pub fn wants_pump(&self) -> bool {
         cfg!(target_os = "macos") && self.backend.is_some()
     }
 
-    /// Whether a transient platform failure is due for another publish attempt. Owners that
-    /// fingerprint snapshots use this to bypass their usual no-change fast path at a bounded
-    /// cadence.
     pub(crate) fn retry_due(&self) -> bool {
         self.retry_deadline()
             .is_some_and(|retry_after| Instant::now() >= retry_after)
@@ -476,7 +363,6 @@ impl MediaSession {
         }
     }
 
-    /// Service the platform event loop, if this platform needs manual pumping.
     pub fn pump(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(backend) = self.backend.as_mut() {
@@ -484,16 +370,8 @@ impl MediaSession {
         }
     }
 
-    /// Publish the core's current state. Diffs against the previous snapshot and
-    /// forwards only the changed facets; a no-change publish costs one comparison.
     pub fn publish(&mut self, snapshot: MediaSnapshot) {
-        // The artwork cache is owner state, not platform-session state: its resolved
-        // file also rides the remote player snapshot (`CoreView::artwork` →
-        // `TrackModel.artwork`), so art must resolve ahead of every platform gate
-        // below — a disabled/failed/backing-off/not-yet-activated session (headless
-        // daemon, paused-at-rest restore) still wants the current track's art. The
-        // request is per-track deduplicated, so running it first costs nothing extra
-        // on the platform path.
+        // Resolve artwork ahead of platform gates because remote snapshots also read the cache.
         self.request_artwork(&snapshot);
         if !self.enabled || self.failed {
             return;
@@ -505,8 +383,6 @@ impl MediaSession {
             self.backend_retry_after = None;
         }
 
-        // Hold back until the first actually-playing snapshot on platforms where a
-        // single Now Playing slot exists (macOS) or a blank session would show (SMTC).
         if !self.activated {
             if snapshot.status != MediaPlaybackStatus::Playing && !platform_backend::EAGER {
                 return;
@@ -532,8 +408,7 @@ impl MediaSession {
                             );
                             return;
                         }
-                        // A timed-out platform constructor may still be retiring off-thread.
-                        // Fence any late callback before allowing a future off→on retry.
+                        // Fence any late callback from a timed-out constructor before future retries.
                         self.callback_cancellation.cancel();
                         tracing::warn!(error = %e, "media controls disabled: platform session init failed");
                         self.failed = true;
@@ -548,8 +423,6 @@ impl MediaSession {
             None => MediaChanges::all(),
         };
         if let Some(backend) = self.backend.as_mut() {
-            // Always hand the backend the fresh snapshot (it re-bases its position
-            // clock from it), but only make OS calls for the changed facets.
             match backend.apply(&snapshot, changes) {
                 Ok(receipt) => {
                     tracing::trace!(?receipt, "media snapshot accepted");
@@ -581,14 +454,7 @@ impl MediaSession {
         self.arm_backend_retry();
     }
 
-    /// Rebase only the scalar playback clock after a `time-pos` update.
-    ///
-    /// Every progress sample must still reach the platform backend even when no snapshot facet
-    /// changed: Linux and Windows interpolate their own clocks and use these calls to correct
-    /// them. Reusing the retained metadata keeps that cadence while a progress turn neither
-    /// rebuilds nor clones track strings, paths, artwork, or capabilities.
-    /// Returns `true` only when the platform has not activated yet and the caller must publish one
-    /// full current snapshot. This preserves lazy first-play activation on macOS/Windows.
+    /// Updates the scalar clock without rebuilding metadata; returns `true` if lazy activation is still pending.
     pub fn rebase_position(&mut self, position: f64, captured_at: Instant) -> bool {
         if !self.enabled || self.failed {
             return false;
@@ -617,8 +483,6 @@ impl MediaSession {
         false
     }
 
-    /// Kick the async artwork fetch when a new track appears; the result comes back
-    /// through the core (as a message) and lands in a later snapshot's `art_file`.
     fn request_artwork(&mut self, snapshot: &MediaSnapshot) {
         let Some(track) = &snapshot.track else {
             self.art_requested = None;
@@ -656,14 +520,12 @@ fn retryable_backend_init_error(error: &anyhow::Error) -> bool {
 
 impl Drop for MediaSession {
     fn drop(&mut self) {
-        // Rust drops fields after `Drop::drop`; take the backend explicitly so cancellation is
-        // always visible before a platform destructor performs a synchronous worker join.
+        // Drop backend explicitly after cancel so cancellation is visible before synchronous worker join.
         self.callback_cancellation.cancel();
         self.backend.take();
     }
 }
 
-/// Fallback backend for platforms without a media-session integration.
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod fallback {
     use super::{CommandSink, MediaChanges, MediaSnapshot};
@@ -710,8 +572,6 @@ mod tests {
         assert!(!media.callback_cancellation.is_cancelled());
     }
 
-    /// A snapshot whose art query is a (nonexistent) local file: the artwork actor
-    /// touches no network, and `art_requested` records the accepted request.
     #[cfg(target_os = "macos")]
     fn art_snapshot(key: &str) -> MediaSnapshot {
         MediaSnapshot {
@@ -750,8 +610,6 @@ mod tests {
         }
     }
 
-    /// macOS holds the platform session back until the first Playing snapshot; the
-    /// artwork request must fire ahead of that hold-back (paused-at-rest restore).
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn not_yet_activated_session_still_requests_artwork() {

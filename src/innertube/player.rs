@@ -1,8 +1,5 @@
-//! InnerTube `player` endpoint audio stream resolution using the `VISIONOS` client.
-//!
-//! `VISIONOS` returns direct, unthrottled HTTPS adaptive audio streams (typically Opus `itag=251`
-//! or AAC `itag=140`) without requiring a JS signature decipherer or PO token. Any gated, private,
-//! age-restricted, or unsupported video cleanly returns `None` so callers fall back to `yt-dlp`.
+//! InnerTube `player` resolution via the `VISIONOS` client, which returns direct HTTPS adaptive
+//! audio (Opus `itag=251` / AAC `itag=140`) without a JS signature decipherer or PO token.
 
 use std::time::Duration;
 
@@ -19,8 +16,6 @@ const VISIONOS_CLIENT_VERSION: &str = "1.02";
 const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-/// Extract a canonical 11-character YouTube video ID from a watch, shorts, embed, live, or
-/// `youtu.be` URL. Returns `None` for already-resolved CDN URLs, local paths, or other hosts.
 pub fn extract_youtube_watch_id(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {

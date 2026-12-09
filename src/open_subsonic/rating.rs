@@ -1,13 +1,8 @@
-//! Pure mapping between exact OpenSubsonic rating observations and YuTuTui ratings.
-
 use serde::{Deserialize, Serialize};
 
 use crate::personal_state::Rating;
 
-/// Exact values observed from an OpenSubsonic `Child`.
-///
-/// `user_rating` deliberately remains an `i64`: malformed values must survive a read/write
-/// round-trip in the server shadow instead of being silently normalized.
+/// user_rating stays i64 so malformed server values survive shadow round-trips unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawServerRating {
@@ -15,10 +10,7 @@ pub struct RawServerRating {
     pub starred: bool,
 }
 
-/// Map a server observation into YuTuTui's tri-state rating.
-///
-/// Ratings `1` and `5` are authoritative even when the star flag contradicts them. Ratings
-/// `2..=4`, missing/zero ratings, and malformed values use the star flag.
+/// Ratings 1 and 5 override star; 2..=4, 0, missing, and malformed values fall back to star.
 pub fn map_server_rating(raw: RawServerRating) -> Rating {
     match raw.user_rating {
         Some(1) => Rating::Disliked,
@@ -28,10 +20,7 @@ pub fn map_server_rating(raw: RawServerRating) -> Rating {
     }
 }
 
-/// Return the normalized server values written after an explicit YuTuTui rating change.
-///
-/// Callers still have to perform the two server mutations in order (`setRating`, then
-/// `star`/`unstar`) and verify the result with a readback.
+/// Callers must issue setRating then star/unstar in order and verify via readback.
 pub fn canonical_server_rating(rating: Rating) -> RawServerRating {
     match rating {
         Rating::Liked => RawServerRating {

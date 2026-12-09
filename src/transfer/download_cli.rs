@@ -1,5 +1,3 @@
-//! CLI surface for import download planning.
-
 use super::cli::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 use super::download_plan::{
     ImportDownloadDecision, ImportDownloadDedupeIndex, ImportDownloadPlan,

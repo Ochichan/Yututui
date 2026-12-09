@@ -1,5 +1,3 @@
-//! Test-only fixtures and command contracts shared by App↔daemon parity tests.
-
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
@@ -22,23 +20,12 @@ use super::super::engine::{DaemonEngine, EngineState};
 
 pub(super) const RNG_SEED: u64 = 20260703;
 
-/// The owner boundary a command exercises in the parity suite.
-///
-/// This classifier is intentionally exhaustive. Adding a wire command therefore requires an
-/// explicit decision about whether it is shared, rejected by the standalone owner, intercepted
-/// before either reducer, or intentionally owner-specific.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommandParityClass {
-    /// Both reducers implement the command and must leave `position_epoch` unchanged.
     SharedStableEpoch,
-    /// Both reducers implement the command, but an accepted transport transition may rebase
-    /// position and advance `position_epoch`.
     SharedMayRebase,
-    /// The standalone App deliberately rejects this daemon-hosted command.
     StandaloneRejected,
-    /// Both owner loops intercept this command before their playback reducers.
     BothOwnerLoopIntercepted,
-    /// The two owners intentionally have different lifecycle or mode semantics.
     OwnerSpecific,
 }
 
@@ -131,25 +118,11 @@ pub(super) fn seed_snapshot() -> QueueSnapshot {
     queue.snapshot()
 }
 
-/// Stop the parity engine writing through real stores.
-///
-/// Under `#[cfg(test)]` every store resolves inside one process-wide sandbox, so the engine's
-/// `save_session` — which `queue_remove` ends in — targets one `<cache dir>/session.json` shared by
-/// the whole suite. On Windows a concurrent replace there can fail, and a daemon command whose save
-/// fails does not merely lose a write: `finish_remote_persistence` replaces its success-shaped
-/// response with `durability_unconfirmed`. The App owner has no such gate and still reports
-/// success, so the parity assertion reads it as the two owners disagreeing about a queue edit when
-/// nothing about playback diverged.
-///
-/// These tests compare projections and responses, never durability; the persistence gate has its
-/// own coverage in `engine/persistence_gate_tests.rs`. Same reason and same mechanism as
-/// `engine/accounts.rs`, which sets this flag so "saves become no-ops in tests".
+/// Silence test-sandbox saves so concurrent store writes do not trigger `durability_unconfirmed`.
 fn silence_engine_persistence(engine: &mut DaemonEngine) {
     engine.silence_remote_persistence_for_test();
 }
 
-/// Both owners on identical default config + the same restored queue, with the known baseline
-/// differences aligned.
 pub(super) fn hermetic_pair() -> (App, DaemonEngine) {
     let snap = seed_snapshot();
 
@@ -174,7 +147,6 @@ pub(super) fn hermetic_pair() -> (App, DaemonEngine) {
     (app, engine)
 }
 
-/// Construct both owners as a fresh process from one persisted config + queue snapshot.
 pub(super) fn hermetic_pair_from_config(
     config: Config,
     snap: QueueSnapshot,
@@ -201,14 +173,10 @@ pub(super) fn hermetic_pair_from_config(
     (app, engine)
 }
 
-/// Admit every two-phase player intent emitted by a reducer turn, including intents emitted by
-/// an accepted commit. Other side effects remain outside this state-projection parity harness.
 pub(super) fn admit_app_player_intents(app: &mut App, commands: Vec<Cmd>) {
     let _ = admit_app_player_intents_collect(app, commands);
 }
 
-/// Admit a complete player-intent chain and retain every non-player effect emitted by its
-/// accepted commits.
 pub(super) fn admit_app_player_intents_collect(app: &mut App, commands: Vec<Cmd>) -> Vec<Cmd> {
     let mut pending = std::collections::VecDeque::from(commands);
     let mut effects = Vec::new();
@@ -227,8 +195,6 @@ pub(super) fn admit_app_player_intents_collect(app: &mut App, commands: Vec<Cmd>
     effects
 }
 
-/// Apply one command to the App through its real path (`Msg::Remote` → `apply_remote`) and
-/// deterministically model a player lane that accepts every typed intent.
 pub(super) fn app_apply(app: &mut App, command: RemoteCommand) -> RemoteResponse {
     app_apply_with_cmds(app, command).0
 }
@@ -251,25 +217,14 @@ fn models_of(view: &publish::CoreView<'_>) -> (PlayerModel, QueueModel) {
     (publish::player_model(view), publish::queue_model(view))
 }
 
-/// Strip fields that legitimately differ across owners in a hermetic harness.
 fn normalize(player: &mut PlayerModel, queue: &mut QueueModel) {
     player.owner_mode = InstanceMode::StandaloneTui;
     player.position_epoch = 0;
     player.elapsed_ms = None;
-    // Owner-global rev counters are process-wide; two live queues in one test process never
-    // share values. Contents equality is the contract here.
+    // Rev counters are process-wide and differ across two live queues in one test.
     queue.rev = 0;
 }
 
-/// Asserts both owners accepted, naming the side that refused and why.
-///
-/// `assert!(app_resp.ok && engine_resp.ok)` says nothing about which owner rejected the command
-/// or on what grounds, which is exactly the question when it fires on CI and not on any machine
-/// you can attach to. The revision-guarded cases have exactly two ways to refuse — `stale_rev`
-/// when the guard saw a queue revision other than the one handed to it, and `queue_index` when
-/// the queue was shorter than the position — so the reason alone separates them. The live queue
-/// revision and length are printed too, because a mismatch says whether the queue moved under
-/// the test between reading the revision and issuing the command.
 pub(super) fn assert_accepted(
     step: &str,
     app: &App,
@@ -329,14 +284,6 @@ pub(super) async fn engine_with_modes(repeat: Repeat, streaming: bool) -> Daemon
 mod persistence_isolation_tests {
     use super::*;
 
-    /// `queue_remove` ends in `save_session`, and under `#[cfg(test)]` that targets the one
-    /// `<cache dir>/session.json` the whole suite shares. On Windows a concurrent replace there can
-    /// fail, and `finish_remote_persistence` then answers `durability_unconfirmed` instead of the
-    /// command's success — which the parity assertion reads as the two owners disagreeing.
-    ///
-    /// Injecting the failure proves the seam rather than inferring it: with saves silenced the
-    /// engine never attempts one, so a failure that would otherwise rewrite the response cannot.
-    /// Asserting on the shared file itself would measure whatever else the suite is writing.
     #[tokio::test]
     async fn a_silenced_engine_survives_a_session_save_failure() {
         let _fail =

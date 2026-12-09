@@ -1,9 +1,3 @@
-//! Detached-signature verification for managed yt-dlp releases.
-//!
-//! GPG is an external dependency and can stall while reading its keyring or waiting on a helper.
-//! Keep both the key import and signature check asynchronous, wall-clock bounded, and owned by
-//! the same cancellation-safe process-tree guard as yt-dlp itself.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,9 +9,8 @@ use crate::util::safe_fs;
 const GPG_VERIFY_TIMEOUT: Duration = Duration::from_secs(30);
 const VERIFIER_STDOUT_MAX: usize = 8 * 1024;
 
-/// Pinned from https://github.com/yt-dlp/yt-dlp/blob/master/public.key.
-/// The current signing identity is:
-/// Simon Sawicki (yt-dlp signing key) <contact@grub4k.xyz>
+/// Pinned from https://github.com/yt-dlp/yt-dlp/blob/master/public.key
+/// (Simon Sawicki <contact@grub4k.xyz>).
 const YTDLP_PUBLIC_KEY: &str = r#"-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mQINBGP78C4BEAD0rF9zjGPAt0thlt5C1ebzccAVX7Nb1v+eqQjk+WEZdTETVCg3
@@ -64,10 +57,6 @@ fn resolve_gpg_tools() -> Result<GpgTools, String> {
     })
 }
 
-/// Owns the verifier directory from creation through the final awaited process.
-///
-/// In particular, aborting a maintainer future first drops the nested process-tree guard and then
-/// this guard, so no partial keyring or fetched signature is left behind.
 struct SignatureWorkDir {
     path: PathBuf,
 }
@@ -134,8 +123,7 @@ fn remove_work_dir(path: &Path) -> std::io::Result<()> {
             Err(error) => {
                 last_error = Some(error);
                 if attempt < 4 {
-                    // Closing a kill-on-drop Job Object terminates the verifier synchronously,
-                    // but Windows can retain its file handles for a short scheduling interval.
+                    // Windows can retain terminated verifier file handles briefly after Job Object close.
                     std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
                 }
             }
@@ -283,9 +271,6 @@ async fn run_verifier(
     label: &str,
     deadline: Duration,
 ) -> Result<(), String> {
-    // The outer timeout caps the complete helper lifecycle. The inner runner has the same
-    // deadline for its pipe/read and wait phases, and its RAII tree guard kills synchronously if
-    // the outer timeout or owner cancellation drops this future.
     let output = match tokio::time::timeout(
         deadline,
         process::tokio_output_limited(cmd, ProcessProfile::YtDlp, deadline, VERIFIER_STDOUT_MAX),
@@ -403,12 +388,7 @@ mod tests {
             verify_sha256sums_signature_in(&tools, b"manifest\n", b"signature", work.path()).await
         });
 
-        // On a current-thread runtime this waiter can only run if verifier polling is async.
-        // The fixture publishes both PIDs with an atomic rename: observing mere creation of a
-        // redirected file is not sufficient because the shell creates it before `printf` writes.
-        // The full workspace suite launches many process fixtures in parallel. Give the shell
-        // enough wall time to be scheduled under that load; this does not weaken the async
-        // liveness assertion because a blocked current-thread runtime cannot drive this timer.
+        // Atomic rename ensures both PIDs are flushed before read; 15s tolerates parallel suite load.
         tokio::time::timeout(Duration::from_secs(15), async {
             while !pid_file.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

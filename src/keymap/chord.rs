@@ -2,13 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MediaKeyCode, ModifierKe
 
 use super::Action;
 
-/// A normalized key combination: a [`KeyCode`] plus the ctrl/alt/shift modifiers.
-///
-/// Equality is normalized so terminal quirks don't cause misses: 2-beolsik Korean IME
-/// jamo are mapped back to their physical QWERTY keys, plain shifted `Char` keys are
-/// represented by the produced character (an uppercase `'L'` already encodes shift), while
-/// Ctrl/Alt character chords keep `SHIFT` so `Ctrl+X` and `Ctrl+Shift+X` remain distinct.
-/// Ctrl/Alt letters ignore case, and `Shift+Tab` collapses to `BackTab`.
+/// Normalized key chord: 2-beolsik jamo map to QWERTY, Shift+Tab collapses to BackTab,
+/// plain `Char` strips `SHIFT`, and Ctrl/Alt `Char` keeps `SHIFT` with lowercase ASCII.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
     pub code: KeyCode,
@@ -18,7 +13,6 @@ pub struct Chord {
 impl Chord {
     pub fn new(code: KeyCode, mods: KeyModifiers) -> Self {
         let mut mods = mods & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
-        // Normalize Shift+Tab → BackTab (terminals report either).
         let mut code = if code == KeyCode::Tab && mods.contains(KeyModifiers::SHIFT) {
             KeyCode::BackTab
         } else {
@@ -51,14 +45,11 @@ impl Chord {
         {
             code = KeyCode::Char(c.to_ascii_uppercase());
         }
-        // Plain char case already encodes shift; BackTab is inherently shifted. Preserve
-        // Shift on Ctrl/Alt chars so enhanced terminals can bind Ctrl+Shift+letter separately.
         if matches!(code, KeyCode::BackTab) || (matches!(code, KeyCode::Char(_)) && !modified_char)
         {
             mods.remove(KeyModifiers::SHIFT);
         }
-        // Terminals can report Ctrl+Q as either Char('q') or Char('Q'); persisted chord
-        // labels use lowercase modifiers, so normalize modified ASCII letters.
+        // Terminals report Ctrl+Q as 'q' or 'Q'; normalize modified ASCII letters to lowercase.
         if let KeyCode::Char(c) = code
             && mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && c.is_ascii_alphabetic()
@@ -68,8 +59,6 @@ impl Chord {
         Chord { code, mods }
     }
 
-    /// Whether this chord would normally produce a typed character (so it must not be
-    /// swallowed as a command while a text field is focused).
     pub fn is_typeable(self) -> bool {
         matches!(self.code, KeyCode::Char(_))
             && !self.mods.contains(KeyModifiers::CONTROL)
@@ -122,7 +111,6 @@ impl From<KeyEvent> for Chord {
     }
 }
 
-/// Parse a config chord string like `"space"`, `"ctrl+n"`, `"L"`, `">"` into a [`Chord`].
 pub fn parse_chord(s: &str) -> Option<Chord> {
     let mut rest = s.trim();
     let mut mods = KeyModifiers::empty();
@@ -219,7 +207,7 @@ fn parse_code(t: &str) -> Option<KeyCode> {
             {
                 KeyCode::F(n)
             } else {
-                // A single literal character, taking the *original* case (so `L` ≠ `l`).
+                // Preserve original case for single literal chars (L != l).
                 let mut chars = t.chars();
                 let c = chars.next()?;
                 if chars.next().is_some() {
@@ -232,7 +220,6 @@ fn parse_code(t: &str) -> Option<KeyCode> {
     Some(code)
 }
 
-/// The canonical persisted form of a chord (inverse of [`parse_chord`]).
 pub fn chord_to_config(chord: Chord) -> String {
     let mut s = String::new();
     if chord.mods.contains(KeyModifiers::CONTROL) {
@@ -253,8 +240,7 @@ pub fn chord_to_config(chord: Chord) -> String {
     s
 }
 
-/// Convert a TUI chord into mpv `input.conf` key-name syntax for the video overlay.
-/// Unsupported terminal-only keys return `None` so Settings can reject them up front.
+/// Converts to mpv `input.conf` syntax; returns `None` for terminal-only keys.
 pub fn chord_to_mpv_input(chord: Chord) -> Option<String> {
     let (base, inherent_shift) = match chord.code {
         KeyCode::Char(' ') => ("SPACE".to_owned(), false),
@@ -290,8 +276,6 @@ pub fn chord_to_mpv_input(chord: Chord) -> Option<String> {
     Some(out)
 }
 
-/// Fixed mpv-compatibility aliases that remain active in the overlay even though the
-/// primary displayed bindings are the remappable YuTuTui defaults.
 pub fn mpv_overlay_fixed_alias(chord: Chord) -> Option<Action> {
     let ch = |c| Chord::new(KeyCode::Char(c), KeyModifiers::empty());
     if chord == ch('p') {

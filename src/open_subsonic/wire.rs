@@ -1,7 +1,4 @@
-//! Tolerant, allocation-bounded OpenSubsonic JSON wire models.
-//!
-//! Unknown server fields are intentionally ignored. Every server-controlled sequence is rejected
-//! at its first excess item while serde is consuming it, before a large `Vec` can be allocated.
+//! Rejects oversized server sequences during serde deserialization before allocation.
 
 use std::fmt;
 use std::marker::PhantomData;

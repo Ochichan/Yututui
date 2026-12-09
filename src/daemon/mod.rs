@@ -1,8 +1,3 @@
-//! Headless daemon mode.
-//!
-//! The daemon owns the primary remote descriptor and a headless mpv playback engine, so tray and
-//! `ytt -r` clients can control playback without a terminal UI.
-
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
@@ -143,8 +138,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     };
 
-    // Callback actors apply bounded backpressure when both owner-delivery lanes are full.
-    // Keep the owner schedulable while Tokio replaces a `block_in_place` producer worker.
+    // Multi-thread runtime keeps the owner schedulable while `block_in_place` handles callback backpressure.
     let rt = transport_or_return!(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -189,9 +183,7 @@ async fn start_cli(resume: bool) -> i32 {
     }
 }
 
-/// Poll shutdown before an owner handler on every wake, and discard a result if the latch won
-/// immediately after the handler completed. Callers must still check the latch before applying
-/// synchronous follow-up effects because shutdown can arrive between any two owner operations.
+/// Poll shutdown before the handler and discard its result if shutdown won concurrently.
 async fn await_owner_handler<T>(
     shutdown: &crate::player::lifetime::ShutdownLatch,
     handler: impl Future<Output = T>,
@@ -205,9 +197,7 @@ async fn await_owner_handler<T>(
 
 async fn serve(_from_tray: bool, resume: bool) -> i32 {
     crate::player::lifetime::install_panic_hook();
-    // Own the public endpoint first, then the complete persistence root set, before any loader,
-    // orphan reaper, logger, or actor can touch disk. An early lease/recovery failure drops the
-    // unstarted server and removes its endpoint through RemoteServer's identity-safe cleanup.
+    // Bind endpoint and acquire persistence lease before any loader, reaper, or logger touches disk.
     let server = match serve_setup::bind_endpoint().await {
         Ok(server) => server,
         Err(exit) => return exit,
@@ -218,9 +208,7 @@ async fn serve(_from_tray: bool, resume: bool) -> i32 {
     );
     let event_tx = DaemonEventSender::new(raw_event_tx);
     let player_event_tx = event_tx.clone();
-    // Arm external shutdown before `Engine::start`: `--resume` may spawn mpv while restoring
-    // the saved queue, so there must be no startup interval in which SIGTERM/SIGHUP can arrive
-    // before the out-of-band latch and guardian revocation path exist.
+    // Arm shutdown latch before `Engine::start` because `--resume` may spawn mpv.
     let shutdown = crate::player::lifetime::ShutdownLatch::new();
     let signal_handlers = transport_or_return!(
         serve_setup::spawn_signals(&event_tx, &shutdown),
@@ -234,8 +222,7 @@ async fn serve(_from_tray: bool, resume: bool) -> i32 {
         eprintln!("ytt daemon: resume rejected: session_empty");
         return EXIT_USAGE;
     }
-    // Logging creates cache artifacts, so it begins only after every durable store has passed
-    // the engine's coherent recovery load. Invalid recovery must abort byte-for-byte fail-closed.
+    // Start logging only after recovery loads succeed so failed recovery writes no cache artifacts.
     let _log_guard = init_daemon_logging();
 
     let api_event_tx = event_tx.clone();
@@ -249,13 +236,8 @@ async fn serve(_from_tray: bool, resume: bool) -> i32 {
     });
     let publisher = crate::remote::publish::Publisher::new(session_hub);
 
-    // OS media session: the headless daemon publishes Now Playing / SMTC / MPRIS too,
-    // so media keys and OS widgets control background playback without a terminal.
-    //
-    // `YTM_NO_MEDIA_SESSION` force-disables it. Escape hatch for GUI-less contexts —
-    // CI smoke tests, `ssh`, a launchd daemon — where macOS has no login/Aqua session
-    // to attach MPNowPlayingInfoCenter/MPRemoteCommandCenter to; there the activation
-    // wedges the daemon's event loop (Linux MPRIS degrades gracefully, macOS does not).
+    // `YTM_NO_MEDIA_SESSION` disables OS media in headless contexts (CI, ssh, launchd) where
+    // macOS has no Aqua session and activating MPNowPlayingInfoCenter wedges the event loop.
     let media_cmd_tx = event_tx.clone();
     let media_art_tx = event_tx.clone();
     let media_session_allowed = std::env::var_os("YTM_NO_MEDIA_SESSION").is_none();
@@ -266,9 +248,7 @@ async fn serve(_from_tray: bool, resume: bool) -> i32 {
             let event = DaemonEvent::Media(cmd);
             #[cfg(windows)]
             {
-                // SMTC callbacks run on a dedicated thread and cannot report a busy result.
-                // Preserve the exact command until owner admission or retirement of this
-                // backend generation during a live media-controls toggle.
+                // SMTC callbacks run on a dedicated thread without a busy-return path; block until admitted or retired.
                 emit_daemon_callback_result_until(&media_cmd_tx, event, callback_cancellation)
             }
             #[cfg(not(windows))]
@@ -283,9 +263,6 @@ async fn serve(_from_tray: bool, resume: bool) -> i32 {
             record_daemon_event(&media_art_tx, DaemonEvent::MediaArt(ready));
         },
     );
-    // Scrobbler: same snapshot feed as the TUI loop, headless-safe (log-only events).
-    // Config is read at daemon start — reconnecting via `ytt auth lastfm` needs a daemon
-    // restart, which the CLI prints as a hint.
     let scrobble_event_tx = event_tx.clone();
     let scrobble = crate::scrobble::spawn(engine.scrobble_settings(), move |event| {
         record_daemon_event(&scrobble_event_tx, DaemonEvent::Scrobble(event));
@@ -315,9 +292,7 @@ async fn run_owner_loop(
     shutdown: crate::player::lifetime::ShutdownLatch,
     mut signal_handlers: crate::util::background_task::BackgroundTask,
     mut engine: engine::DaemonEngine,
-    // Dropped between `api` and `engine` (params drop in reverse declaration order), matching
-    // the pre-extraction local declaration order so destructor-time tracing still races the
-    // log writer shutdown identically.
+    // Keep drop order between `api` and `engine` so destructor tracing finishes before log writer shutdown.
     _log_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
     api: crate::api::ApiHandle,
     mut remote_guard: crate::remote::server::InstanceGuard,
@@ -341,13 +316,11 @@ async fn run_owner_loop(
             media.publish(startup_snapshot);
         }
     }
-    // macOS delivers remote-command callbacks through the main run loop; pump it on a
-    // short interval while the session is live (the guard parks the timer elsewhere).
+    // macOS delivers remote-command callbacks via the main run loop; pump while active.
     let mut media_pump = tokio::time::interval(Duration::from_millis(100));
     media_pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut scrobble_retry_tick = tokio::time::interval(Duration::from_millis(250));
     scrobble_retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // 1 Hz while a sleep timer is armed (parked otherwise); drives the fade and the fire.
     let mut sleep_pump = tokio::time::interval(Duration::from_secs(1));
     sleep_pump.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -423,8 +396,6 @@ async fn run_owner_loop(
                 },
             }
         };
-        // A queued TransportClosed/Signal may have won the same scheduler turn. The monotonic
-        // latch still takes precedence before the event can mutate the engine or spawn mpv.
         if shutdown.is_triggered() {
             break 'owner;
         }
@@ -475,8 +446,6 @@ async fn run_owner_loop(
                     dispatch_effects!(effects);
                 }
             },
-            // Owner lane: initial snapshots + reply from current
-            // engine state, in order, into this session's queue.
             DaemonEvent::Remote(RemoteEvent::SessionSubscribe {
                 session,
                 frame_id,
@@ -603,9 +572,7 @@ async fn run_owner_loop(
         }
         engine.maintain_open_subsonic_bridge();
         personal_sync.observe(&mut engine, &event_tx, &shutdown);
-        // Queue/session/settings mutations can invalidate an in-flight autoplay request even
-        // when the seed id still exists. Settle that owner generation before publishing this
-        // turn so a later pool/preflight result cannot mutate the replacement session.
+        // Reconcile before publishing so an in-flight autoplay request cannot mutate a replacement session.
         engine.reconcile_pending_streaming_request();
         if let Some(watch_url) = engine.next_prefetch_watch_url() {
             if crate::innertube::peek_cached_watch_url(&watch_url).is_some() {
@@ -624,19 +591,14 @@ async fn run_owner_loop(
         } else {
             last_prefetch_attempt = None;
         }
-        // Reconcile the persisted live setting on every owner turn so GUI/remote changes tear
-        // down or create the platform generation before this turn's snapshot is published.
         let media_enabled = daemon_media_enabled(&engine, media_session_allowed);
         let media_enabled_changed = media.set_enabled(media_enabled);
         if shutdown.is_triggered() {
             break 'owner;
         }
 
-        // Progress turns only rebase the platform clock: Linux/Windows backends interpolate their
-        // own position and need every time-pos sample to correct it, while rebuilding the owned
-        // media projection for a scalar update would allocate on the hottest turn. When a
-        // progress turn applies a seek (e.g. SponsorBlock skip), skip the stale-epoch rebase and
-        // publish the fresh snapshot with the updated `position_epoch` below instead.
+        // Progress turns only rebase the platform clock to avoid allocating a full media snapshot;
+        // if progress triggered a seek (e.g. SponsorBlock), publish the new snapshot and epoch instead.
         let position_epoch_changed = observer.position_epoch_changed(&engine);
         let media_progress_publish_due = observer.position_turn
             && !position_epoch_changed
@@ -649,9 +611,6 @@ async fn run_owner_loop(
             break 'owner;
         }
 
-        // Build the owned OS/scrobble projection only when a projected facet changed or the
-        // active scrobble clock needs its ~1 Hz heartbeat. Ordinary API/remote events and
-        // high-rate telemetry otherwise stay allocation-free here.
         let media_changed = observer.media_changed(&engine);
         let scrobble_due = observer.plan.drive_scrobble_heartbeat
             && engine.media_scrobble_heartbeat_active()
@@ -675,35 +634,23 @@ async fn run_owner_loop(
                 break 'owner;
             }
         }
-        // Observe after every dispatched event, in dispatch order, so remote subscribers see
-        // baseline refreshes and events in the sequence the engine applied them. The view is
-        // borrowed and unchanged topics do not allocate or serialize models.
         let view = engine.core_view();
         publisher.observe(&view);
         lyrics_host.observe(&mut publisher, view.queue.current());
         if let Some(request) = engine.take_sponsorblock_request() {
-            // A rejected fetch only means no segments for this track.
             let _ = sponsorblock.fetch(request);
         }
     }
-    // Every loop exit arrives here with the latch already set and no await in between, so
-    // retiring the player once here is enough: a queued TransportClosed cannot recreate mpv
-    // during the drain below.
+    // Latch is set with no await before retiring the player, so queued TransportClosed cannot respawn mpv.
     shutdown.trigger();
     engine.suppress_transport_recovery_for_shutdown();
-    // Token creation and this monotonic transition share the hub registry lock. Close remote
-    // admission before the generic owner ingress so no accepted request can appear without a
-    // wire-settlement token beyond the drain frontier.
+    // Close remote admission before owner ingress so every accepted request holds a wire-settlement token.
     publisher.quiesce_owner_admission();
-    // Seal playback time while the projection and credential owner are still live.
     shutdown_drain::seal_final_playback_observation(&mut scrobble, &engine);
     engine.shutdown_media_owners();
-    // Remove the OS media surface before the slower task barrier. Its callbacks now see a closed
-    // ingress, and a fast successor must not compete with a stale Now Playing/MPRIS/SMTC target.
+    // Unregister OS media before slow drains so a fast successor does not race a stale target.
     let _ = media.set_enabled(false);
-    // The scrobble actor may discover a final threshold while draining observations which were
-    // accepted before shutdown. Keep pumping its owner events until the actor joins; closing the
-    // ingress first would reject the exact OpenSubsonic submission before bridge persistence.
+    // Keep pumping owner events until scrobble joins so a final OpenSubsonic threshold persists to the bridge.
     let (scrobble_outcome, open_subsonic_outcome, drain) = drain_playback_report_frontier(
         &mut scrobble,
         &event_tx,
@@ -714,18 +661,13 @@ async fn run_owner_loop(
         &mut engine,
     )
     .await;
-    // A worker that completed before the admission frontier was settled by the drain above.
-    // Anything still retained cannot re-enter now, so release its wire settlement explicitly.
     personal_export.shutdown();
     personal_sync.shutdown();
     drain.log_summary();
     if !publisher.wait_for_wire_settlements().await {
-        // Only a last scheduler margin after the structural writer budget timed out (and logged).
         crate::remote::await_shutdown_reply_grace().await;
     }
-    // Keep the endpoint lease through settlement so a retry cannot reach a successor and bypass
-    // this process-local dedupe frontier. Release while the old listener still owns the path;
-    // every later cleanup is then inert toward the successor socket.
+    // Hold endpoint lease through settlement so retries cannot hit a successor; unlink before stopping listener.
     remote_guard.release_endpoint();
     publisher.shutting_down();
     remote_guard.shutdown().await;
@@ -743,7 +685,6 @@ fn daemon_media_enabled(engine: &engine::DaemonEngine, media_session_allowed: bo
     media_session_allowed && engine.media_controls_enabled()
 }
 
-/// The daemon's stand-in for the TUI's status toasts: scrobble notices go to the log.
 fn log_scrobble_event(event: crate::scrobble::ScrobbleEvent) {
     use crate::scrobble::ScrobbleEvent;
     match event {
@@ -766,7 +707,6 @@ fn log_scrobble_event(event: crate::scrobble::ScrobbleEvent) {
         ScrobbleEvent::QueueDropped { dropped } => {
             tracing::warn!(dropped, "scrobble queue over cap; dropped oldest entries");
         }
-        // The daemon never starts the interactive flow, so these are unexpected.
         ScrobbleEvent::AuthUrl(_) | ScrobbleEvent::AuthDone { .. } => {
             tracing::info!("unexpected scrobble auth event in daemon");
         }
@@ -911,8 +851,7 @@ fn spawn_daemon_process(options: &StartOptions) -> Result<(), DaemonError> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Become a real background daemon on Unix/macOS too. Without a new session, the child
-        // stays tied to the launching shell and can receive SIGHUP when that shell exits.
+        // Detach into a new session so SIGHUP from the launching shell does not kill the daemon.
         // SAFETY: `pre_exec` runs in the child after fork and before exec; `setsid` is
         // an async-signal-safe syscall and reports failure through errno.
         unsafe {
@@ -931,14 +870,8 @@ fn spawn_daemon_process(options: &StartOptions) -> Result<(), DaemonError> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        // The Stdio::null() above only sets the daemon's OWN std handles; the spawn
-        // still runs with bInheritHandles=TRUE (std needs it to pass those NULs), which
-        // leaks every *inheritable* handle in this client into the daemon — including
-        // the write end of whatever pipe captures `ytt daemon start`'s output. A shell
-        // reading that pipe then never sees EOF while the daemon lives (`$out = ytt
-        // daemon start | Out-String` hung forever; the CI smoke's Invoke-Checked hit
-        // the same). The client is about to exit and spawns nothing else, so stripping
-        // the inherit flag from its std handles closes the leak at the source.
+        // `Stdio::null()` spawns with `bInheritHandles=TRUE`, leaking inherited stdout/stderr pipes
+        // into the daemon and hanging callers reading them; clear inherit flags before spawning.
         // SAFETY: `GetStdHandle` returns process-owned pseudo/real handles; invalid or
         // null handles are skipped, and clearing HANDLE_FLAG_INHERIT is best-effort.
         unsafe {

@@ -1,5 +1,3 @@
-//! Remote-command admission and dispatch for the daemon playback owner.
-
 use super::*;
 
 impl DaemonEngine {
@@ -28,9 +26,7 @@ impl DaemonEngine {
             RemoteCommand::Status => RemoteResponse::status(self.status()),
             RemoteCommand::Quit => {
                 self.stop_playback();
-                // `stop_playback` rearms normal transport recovery for future loads. Process
-                // teardown is terminal, so close that gate again before the stopped actor can
-                // enqueue its final TransportClosed event.
+                // `stop_playback` rearms recovery; suppress it again before the stopped actor emits TransportClosed.
                 self.suppress_transport_recovery_for_shutdown();
                 self.save_session();
                 RemoteResponse::ok("stopping daemon".to_string())
@@ -134,9 +130,6 @@ impl DaemonEngine {
                 }
                 response
             }
-            // Queue order surgery never touches the current track or playback position
-            // (no position_epoch interaction); the shared Queue methods keep both
-            // owners byte-identical for the parity harness.
             RemoteCommand::QueueMove { from, to, .. } => {
                 if self.queue.move_item(from, to).is_none() {
                     RemoteResponse::err("queue_index")

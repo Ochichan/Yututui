@@ -1,21 +1,4 @@
-//! The v8 Publisher: turns owner-state changes into session push events without ever
-//! touching the reducer.
-//!
-//! Both owner hosts call [`Publisher::observe`] after turns that can change a projected
-//! facet, on the owner-loop thread next to their existing `media.publish(..)` observers,
-//! passing a [`CoreView`] borrow of current state. Ordinary position/cache clocks bypass
-//! the view entirely because elapsed is deliberately not pushed. Change detection is
-//! fingerprint-based; models are built and serialized only when something changed AND
-//! someone is subscribed, and the serialized payload fans out by `Arc` (the per-session
-//! envelope is spliced at write time by the session writer).
-//!
-//! Frozen rule: the 1 Hz `PlayerTimePos` tick while
-//! playing changes only `elapsed_ms`, which is deliberately **outside** the player
-//! fingerprint — a time-tick turn emits nothing, ever. Clients interpolate.
-//!
-//! Architecture rule: this module reads core state only through [`CoreView`] — reducer
-//! message types stay out of `src/remote` entirely (`scripts/check-architecture.sh`
-//! enforces that boundary).
+//! Owner-lane v8 publisher: reads core state via `CoreView` and omits `elapsed_ms` from player diffs.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -30,9 +13,6 @@ use super::proto::{
 };
 use super::sessions::{RemoteSessionHub, RemoteSessionRef};
 
-/// A read-only borrow of the owner's core state, constructed fresh by each host per
-/// turn. `elapsed_ms` is host-interpolated to "now" (the same math the OS media
-/// session uses) so a snapshot's position is fresh at emit time.
 pub struct CoreView<'a> {
     pub queue: &'a Queue,
     pub paused: bool,
@@ -44,32 +24,20 @@ pub struct CoreView<'a> {
     pub streaming: bool,
     pub radio_mode: bool,
     pub stream_now_playing: Option<Cow<'a, str>>,
-    /// The chapter at the playhead, already gated on a loaded track by the host.
     pub chapter: Option<CoreChapter<'a>>,
-    /// Active track-scoped A–B loop bounds, `None` when off.
     pub ab_loop: Option<AbLoopModel>,
     pub owner_mode: InstanceMode,
     pub eq_preset: &'a str,
     pub eq_bands: [f64; 10],
     pub eq_normalize: bool,
-    /// The live config, projected into the `settings` topic model.
     pub config: &'a crate::config::Config,
-    /// Daemon-only live controller state. The requested setting is projected from `config` so an
-    /// admitted Apply can be confirmed immediately; effective state and reason come from this
-    /// actor-owned snapshot. Standalone owners do not advertise the capability and pass `None`.
+    /// Requested mode comes from `config`; effective state and reason come from this actor snapshot (daemon-only).
     pub long_form_seek_status: Option<crate::player::long_form_seek::CacheStatus>,
-    /// The media-art cache's resolved file for the CURRENT track (already gated by the
-    /// host — stale art from a previous track never appears here). Rides the player
-    /// snapshot so clients can read the cached file directly.
     pub artwork: Option<CoreArtwork<'a>>,
-    /// Library favorite membership and dislike signals — the two halves the rating
-    /// cycle is synthesized from, projected into every [`TrackModel`].
-    /// Both owners hold these stores natively.
     pub library: &'a crate::library::Library,
     pub signals: &'a crate::signals::Signals,
 }
 
-/// Borrowed current-chapter projection with a one-based `index`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CoreChapter<'a> {
     pub title: &'a str,
@@ -78,7 +46,6 @@ pub struct CoreChapter<'a> {
 }
 
 impl<'a> CoreChapter<'a> {
-    /// The chapter containing `position_secs`, from the owner's chapter list.
     pub fn at(chapters: &'a [crate::player::Chapter], position_secs: Option<f64>) -> Option<Self> {
         let index = yututui_core::chapters::current_index(
             chapters.iter().map(|chapter| chapter.start_secs),
@@ -100,8 +67,6 @@ impl<'a> CoreChapter<'a> {
     }
 }
 
-/// Borrowed current-art projection. It is converted to the owned wire type only when a player
-/// snapshot is actually emitted, rather than cloning the key/path on every observer turn.
 pub struct CoreArtwork<'a> {
     pub key: &'a str,
     pub path: Option<&'a Path>,
@@ -118,8 +83,7 @@ impl CoreArtwork<'_> {
     }
 }
 
-/// The player-topic change fingerprint. **`elapsed_ms` is deliberately absent** — see
-/// the module docs. `duration_ms` is included (it changes on track load, not per tick).
+/// Excludes `elapsed_ms` so 1 Hz ticks never emit pushes; includes `duration_ms`.
 struct PlayerFingerprint {
     video_id: Option<String>,
     paused: bool,
@@ -139,12 +103,8 @@ struct PlayerFingerprint {
     eq_normalize: bool,
     queue_pos: usize,
     queue_len: usize,
-    /// Art resolves ~1–2 s after track start, so its arrival must produce its own push.
     artwork_key: Option<String>,
-    /// The CURRENT track's rating halves: a `rate` mutation changes neither the queue
-    /// revision nor any other player facet, so the flags themselves must re-push.
-    /// (Other rows' flags refresh with the next queue snapshot — the GUI's rating
-    /// affordance binds the player model's current track.)
+    /// Current track's rating flags; rating mutations do not bump queue rev.
     favorite: bool,
     disliked: bool,
 }
@@ -185,9 +145,6 @@ impl PlayerFingerprint {
         }
     }
 
-    /// Compare the current borrowed projection against the retained exact snapshot. Owned strings
-    /// are allocated only after a real change; unchanged observer turns stay allocation-free
-    /// without relying on a lossy hash that could suppress a required remote update.
     fn matches(&self, view: &CoreView<'_>) -> bool {
         let (pos, len) = view.queue.position();
         self.video_id.as_deref() == view.queue.current().map(|song| song.video_id.as_str())
@@ -228,26 +185,19 @@ impl PlayerFingerprint {
     }
 }
 
-/// Post-turn diffing observer hosted by both owner loops.
 pub struct Publisher {
     hub: Arc<RemoteSessionHub>,
     last_player: Option<PlayerFingerprint>,
     last_queue_rev: Option<u64>,
-    /// Serialized settings model (rev 0) from the last turn — the settings fingerprint.
-    /// Byte comparison over a ~2 KB projection per event turn is comfortably cheap and
-    /// immune to forgotten-field drift, unlike a hand-listed fingerprint struct.
+    /// Last serialized settings payload (with `rev: 0`) used for exact byte-diffing.
     last_settings: Option<Vec<u8>>,
     settings_rev: u64,
-    /// Retained serialized `lyrics_snapshot` payload — the event-driven lyrics lane's
-    /// initial-snapshot source for `handle_subscribe`. Unlike player/queue/settings,
-    /// lyrics never ride `observe`: the host publishes explicitly on track change and
-    /// fetch completion.
+    /// Retained serialized `lyrics_snapshot` served as the initial snapshot on subscribe.
     last_lyrics: Option<Arc<Vec<u8>>>,
     #[cfg(test)]
     last_projection_work: ProjectionWork,
 }
 
-/// Test-only record of the concrete projection work performed by [`Publisher::observe`].
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ProjectionWork {
@@ -270,10 +220,7 @@ impl Publisher {
         }
     }
 
-    /// Called after owner-loop turns selected by each host. Player and queue retain their historical
-    /// cheap baseline comparisons even without subscribers, so a later subscription cannot perturb
-    /// the established event sequence. Owned models are still built only for changed subscribed
-    /// topics, and the substantially more expensive Settings projection remains subscriber-gated.
+    /// Update player/queue baselines even without subscribers; settings stay subscriber-gated.
     pub(crate) fn observe(&mut self, view: &CoreView<'_>) {
         #[cfg(test)]
         let mut work = ProjectionWork::default();
@@ -313,15 +260,8 @@ impl Publisher {
             }
         }
 
-        // Building + serializing the settings model is the most expensive part of a turn
-        // (the theme role/preset maps dominate), and it previously ran on *every* observe —
-        // i.e. every keypress/mouse/worker event — even with zero Settings subscribers, which
-        // is the default standalone config. Gate it on an actual subscriber. `last_settings
-        // .is_none()` still primes the baseline exactly once (the first observe, long before
-        // any subscriber), so the first real diff is correct. While unsubscribed the rev
-        // freezes and no bytes are produced; `handle_subscribe` sends a full *current* snapshot
-        // on connect, so a subscriber that joins after a change never misses it (test:
-        // `late_settings_subscriber_still_sees_changes`).
+        // Prime `last_settings` once, then gate serialization on active Settings subscribers;
+        // `handle_subscribe` sends the full current snapshot.
         let settings_subscribed = self.hub.any_subscribed(Topic::Settings);
         if settings_subscribed || self.last_settings.is_none() {
             #[cfg(test)]
@@ -334,8 +274,6 @@ impl Publisher {
                 let primed = self.last_settings.is_some();
                 self.last_settings = Some(settings_bytes);
                 self.settings_rev += 1;
-                // The very first observe primes the baseline (nothing changed yet) —
-                // matching how the player/queue baselines behave before any subscriber.
                 if primed && settings_subscribed {
                     settings_now.rev = self.settings_rev;
                     let payload = event_payload(&PushEvent::SettingsSnapshot {
@@ -362,9 +300,7 @@ impl Publisher {
             || self.hub.any_subscribed(Topic::Settings)
     }
 
-    /// Owner-lane handler for [`super::server::RemoteEvent::SessionSubscribe`]: record
-    /// the subscriptions, emit one initial snapshot per **newly** subscribed topic, then
-    /// the `Reply{ok}` — all into this session's queue, in that order.
+    /// Enqueue initial snapshots for newly subscribed topics before `Reply`.
     pub fn handle_subscribe(
         &mut self,
         view: &CoreView<'_>,
@@ -417,16 +353,13 @@ impl Publisher {
                         Topic::Settings => Some(event_payload(&PushEvent::SettingsSnapshot {
                             model: Box::new(settings_model(view, self.settings_rev)),
                         })),
-                        // Event-driven lane: serve the retained payload (None before the
-                        // host's first publish — the client's empty default covers that).
                         Topic::Lyrics => self.last_lyrics.clone(),
-                        // The system topic is event-only: no initial snapshot.
                         Topic::System => None,
                     };
                     if let Some(payload) = payload
                         && !self.hub.send_event_to(session, topic, &payload)
                     {
-                        return false; // evicted mid-subscribe; the reply would go nowhere
+                        return false;
                     }
                 }
                 let reply = ServerFrame::Reply {
@@ -441,9 +374,7 @@ impl Publisher {
             .unwrap_or(false)
     }
 
-    /// Settle a subscribe event that was accepted before owner shutdown. Applying an empty topic
-    /// set advances only the already-admitted page generation, then emits the correlated failure
-    /// reply while the session writer is still live. A superseded page is explicitly retired.
+    /// Advance page generation with empty topics and emit a failure reply while writer is live.
     pub(crate) fn reject_subscribe_for_shutdown(
         &self,
         session: &RemoteSessionRef,
@@ -465,15 +396,10 @@ impl Publisher {
             .unwrap_or(false)
     }
 
-    /// Whether any session wants lyrics right now — the host gates its lrclib fetches
-    /// on this so a headless daemon with no subscriber never talks to the network.
     pub fn lyrics_subscribed(&self) -> bool {
         self.hub.any_subscribed(Topic::Lyrics)
     }
 
-    /// Publish the current track's lyrics (`lines` empty = cleared / none found). The
-    /// payload is retained as the topic's initial snapshot for later subscribers, and
-    /// broadcast only when someone is subscribed.
     pub fn publish_lyrics(
         &mut self,
         video_id: Option<String>,
@@ -486,14 +412,10 @@ impl Publisher {
         }
     }
 
-    /// The owner is exiting: `shutting_down` on the `system` topic for subscribers,
-    /// then a `Goodbye` to every session.
     pub(crate) fn quiesce_owner_admission(&self) {
         self.hub.quiesce_owner_admission();
     }
 
-    /// Wait until every request accepted before quiesce has either flushed its response or hit
-    /// the socket writer's bounded failure path. Returns `false` only on the outer safety budget.
     pub(crate) async fn wait_for_wire_settlements(&self) -> bool {
         self.hub.wait_for_wire_settlements().await
     }
@@ -511,8 +433,6 @@ fn event_payload(event: &PushEvent) -> Arc<Vec<u8>> {
     Arc::new(serde_json::to_vec(event).unwrap_or_else(|_| b"{\"kind\":\"shutting_down\"}".to_vec()))
 }
 
-/// Build the wire player model from a view. `pub(crate)` for the App↔Daemon parity
-/// harness, which compares exactly these projections across hosts.
 pub(crate) fn player_model(view: &CoreView<'_>) -> PlayerModel {
     let (pos, len) = view.queue.position();
     PlayerModel {
@@ -556,8 +476,6 @@ pub(crate) fn queue_model(view: &CoreView<'_>) -> QueueModel {
     }
 }
 
-/// Project the live [`Config`](crate::config::Config) into the `settings` wire model.
-/// Option defaults mirror the documented config semantics (`gapless: None → on`, …).
 pub(crate) fn settings_model(view: &CoreView<'_>, rev: u64) -> super::proto::SettingsModelV8 {
     use super::proto::{
         AnimationsModel, AudioSettingsModel, KeymapSettingsModel, LongFormSeekEffective,
@@ -720,8 +638,6 @@ pub(crate) fn settings_model(view: &CoreView<'_>, rev: u64) -> super::proto::Set
                 .collect(),
         },
         keymap: {
-            // The wire carries the FULL effective map ("" = unbound), not just the
-            // config overrides — the Hotkeys tab renders every row from it.
             let keymap = crate::keymap::KeyMap::from_config(c);
             KeymapSettingsModel {
                 bindings: keymap.wire_bindings(),
@@ -799,8 +715,6 @@ pub(crate) fn long_form_seek_reason(
     }
 }
 
-/// Project a [`Song`] to the wire track shape, with the rating halves resolved from the
-/// owner's library/signals stores.
 pub(crate) fn track_model(
     song: &Song,
     library: &crate::library::Library,
@@ -825,9 +739,6 @@ pub(crate) fn track_model(
     }
 }
 
-/// `duration_secs` when known, else parse the required display string
-/// (`"3:45"`, `"1:02:03"`) — old persisted rows lack the numeric field
-///.
 fn song_duration_ms(song: &Song) -> Option<u64> {
     if let Some(secs) = song.duration_secs {
         return Some(u64::from(secs) * 1000);
@@ -840,19 +751,14 @@ fn song_duration_ms(song: &Song) -> Option<u64> {
         any = true;
     }
     if any && !song.duration.trim().is_empty() {
-        // Guard the final seconds→ms scale too: a colon-free garbage duration string parses
-        // into a huge `total` that would overflow `* 1000` (debug panic in the owner loop /
-        // wrong value in release). Overflow → treat the duration as unknown.
+        // Reject overflow on garbage duration strings instead of wrapping or panicking.
         total.checked_mul(1000)
     } else {
         None
     }
 }
 
-/// Test-only view over a bare queue with fixed transport values — shared with the
-/// server's session socket tests, which need an owner-lane stand-in. The config is a
-/// leaked default: `CoreView` borrows, tests want a one-liner, and a handful of leaked
-/// defaults per test process is free.
+/// Test-only helper; leaks a default `Config` so callers can borrow a `CoreView` in one line.
 #[cfg(test)]
 pub(crate) fn test_view(queue: &Queue) -> CoreView<'_> {
     CoreView {

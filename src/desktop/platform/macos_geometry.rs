@@ -1,25 +1,14 @@
-//! AppKit-to-tao screen geometry conversion for the macOS desktop shell.
-
 use crate::desktop::window_state::MonitorRect;
 
-/// Physical work area of the macOS screen containing (or nearest to) a tao
-/// physical-pixel point. AppKit reports global screen rectangles in Cocoa's
-/// bottom-left, point-based coordinate space, while tao exposes a top-left
-/// physical-pixel space. Keeping this conversion here gives both desktop
-/// windows the same menu-bar/Dock exclusion without depending on private tao
-/// implementation details.
-///
-/// This is called from tao's main event loop. `NSScreen` is main-thread-only,
-/// so a call from any other thread safely declines to provide a result.
+/// Physical work area for the screen nearest `point`, flipping AppKit bottom-left points to
+/// tao top-left physical pixels. Main-thread-only (`NSScreen`).
 pub(crate) fn work_area_for_point(point: (f64, f64)) -> Option<MonitorRect> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
 
     let mtm = MainThreadMarker::new()?;
     let screens = NSScreen::screens(mtm);
-    // Per AppKit, the first screen is the one containing the menu bar. Its
-    // upper edge is the global axis needed to flip Cocoa Y into Quartz/tao Y;
-    // `mainScreen` is intentionally not used because it follows keyboard focus.
+    // AppKit's first screen holds the menu bar and defines the Cocoa-Y flip axis (not mainScreen).
     let primary_frame = screens.firstObject()?.frame();
     let desktop_top = primary_frame.origin.y + primary_frame.size.height;
     let candidates = screens
@@ -117,9 +106,7 @@ fn valid_cocoa_rect(rect: CocoaRect) -> bool {
         && rect.h > 0.0
 }
 
-/// Flip a global Cocoa rectangle around the menu-bar screen's upper edge, then
-/// apply this screen's backing scale. Scaling each screen independently mirrors
-/// tao's mixed-DPI monitor positions instead of assuming one desktop-wide DPI.
+/// Flip Cocoa Y around the menu-bar screen's top edge and scale per-screen to match tao.
 fn cocoa_to_tao(rect: CocoaRect, desktop_top: f64, scale: f64) -> PhysicalRect {
     PhysicalRect {
         x: rect.x * scale,
@@ -153,7 +140,6 @@ mod tests {
                 w: 1440.0,
                 h: 900.0,
             },
-            // 24pt menu bar at the top and 50pt Dock at the bottom.
             CocoaRect {
                 x: 0.0,
                 y: 50.0,
@@ -186,9 +172,6 @@ mod tests {
 
     #[test]
     fn cocoa_geometry_handles_negative_and_mixed_dpi_monitor_origins() {
-        // A taller 1x screen is bottom-aligned to the right of a 900pt 2x
-        // menu-bar screen. Cocoa therefore gives it a negative bottom origin;
-        // its top maps to tao y=0 without borrowing the primary's 2x scale.
         let external = ScreenGeometry::from_cocoa(
             CocoaRect {
                 x: 1440.0,
@@ -270,7 +253,6 @@ mod tests {
         };
         assert_eq!(nearest_screen((-500.0, 400.0), &[left, right]), Some(left));
         assert_eq!(nearest_screen((500.0, 400.0), &[left, right]), Some(right));
-        // A point in a topology gap still gets a deterministic nearest screen.
         assert_eq!(
             nearest_screen((-100.0, 2_000.0), &[left, right]),
             Some(left)
@@ -280,11 +262,6 @@ mod tests {
 
     #[test]
     fn center_matching_disambiguates_overlapping_mixed_dpi_spaces() {
-        // tao applies each monitor's own scale to its global origin. A 2x
-        // primary followed by a 1x external screen can therefore overlap in
-        // tao's physical coordinate space. Their center points remain exact,
-        // so center matching (rather than first-containing-frame matching)
-        // selects the intended NSScreen.
         let primary = ScreenGeometry::from_cocoa(
             CocoaRect {
                 x: 0.0,

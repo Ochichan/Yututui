@@ -1,8 +1,3 @@
-//! Terminal-runtime support for the `ytt` binaries.
-//!
-//! The binary entrypoint stays thin (`src/main.rs`, also included by `ytt-dev`) while this
-//! module owns startup tracing, terminal image probing, and the TUI owner loop.
-
 mod art;
 mod persistence_shutdown;
 mod persistent_startup;

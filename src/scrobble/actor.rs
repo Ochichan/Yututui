@@ -1,8 +1,3 @@
-//! The scrobble network actor: owns the monitor, the durable queue, one `reqwest`
-//! client, per-service health/backoff, and the Last.fm auth flow. Fed by
-//! [`super::ScrobbleHandle::observe`]; talks back only for auth results and rare
-//! service-health notices (scrobbling itself is fire-and-forget from the app's view).
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 #[cfg(test)]
@@ -33,27 +28,19 @@ pub use open_subsonic_ack::OpenSubsonicSubmissionAck;
 use open_subsonic_ack::{MARKER_ACK_IDLE, MARKER_ACK_QUEUED, OpenSubsonicMarkerAckStage};
 use open_subsonic_ack::{OpenSubsonicMarkerAckRequest, PendingOpenSubsonicMarkerAcks};
 
-/// Debounce between a queue append and the flush that delivers it.
 const FLUSH_DEBOUNCE: Duration = Duration::from_secs(2);
-/// Poll cadence while entries remain pending (also the backoff floor).
 const FLUSH_RETRY: Duration = Duration::from_secs(30);
-/// First flush after spawn — delivers leftovers from the previous run.
 const FLUSH_ON_START: Duration = Duration::from_secs(10);
-/// Network-error backoff ladder (exponential, capped).
 const BACKOFF_STEPS: [Duration; 3] = [
     Duration::from_secs(60),
     Duration::from_secs(300),
     Duration::from_secs(900),
 ];
-/// Browser-approval polling: every 5s, give up after 5 minutes.
 const AUTH_POLL: Duration = Duration::from_secs(5);
 const AUTH_BUDGET: Duration = Duration::from_secs(300);
-/// "Queue is stuck" notices are emitted at most this often.
 const STALL_NOTICE_EVERY: Duration = Duration::from_secs(3600);
-/// Fallback backoff when a `Retry-After` is so large that `Instant + Duration` would overflow.
-/// A well-behaved server never asks for this long; a hostile/misconfigured one can't crash us.
+/// Cap backoff when a large `Retry-After` would overflow `Instant + Duration`.
 const MAX_SANE_BACKOFF: Duration = Duration::from_secs(3600);
-/// Leave room inside the run loop's outer 1.5s quit budget for scheduling and acknowledgement.
 const SHUTDOWN_FLUSH_BUDGET: Duration = Duration::from_secs(1);
 
 pub enum ScrobbleCmd {
@@ -62,50 +49,35 @@ pub enum ScrobbleCmd {
     AuthStart,
 }
 
-/// Events back to the app. No `Debug`: `AuthDone` carries the session key.
+// Omit Debug: `AuthDone` carries the session key.
 #[allow(
     clippy::large_enum_variant,
     reason = "submission events cross a bounded channel and retaining the full track avoids a second allocation"
 )]
 pub enum ScrobbleEvent {
-    /// Open this URL for the user (and show it, in case the browser can't launch).
     AuthUrl(String),
     AuthDone {
         username: String,
         session_key: String,
     },
     AuthFailed(String),
-    /// The stored session key / token was rejected. Latched: emitted once per
-    /// invalidation, cleared by a `Reconfigure` with fresh credentials.
     SessionInvalid(ServiceKind),
-    /// Scrobbles are piling up undelivered (emitted at most once an hour), or a durable
-    /// append failed. `pending == 0` is the one-shot recovery signal after append storage
-    /// becomes writable again; it does not claim that network delivery is complete.
     QueueStalled {
         pending: usize,
     },
-    /// A queue retention category exceeded its cap and eligible delivery markers were dropped.
-    /// `dropped` is the actor-lifetime cumulative total, so a latest-value event transport
-    /// may coalesce repeated notifications without understating permanent data loss.
     QueueDropped {
         dropped: usize,
     },
-    /// An exact OpenSubsonic item crossed a playback threshold. Delivery to the server
-    /// bridge stays on the playback owner's durable work lane; the scrobble actor never
-    /// owns server credentials or mutates the bridge store directly.
     OpenSubsonic {
         event_id: String,
         kind: crate::open_subsonic::OpenSubsonicScrobbleKind,
         track: ScrobbleTrack,
-        /// Present only for durable submissions. Now-playing remains an ephemeral notification.
         confirmation: Option<OpenSubsonicSubmissionAck>,
     },
 }
 
 type EventSink = Arc<dyn Fn(ScrobbleEvent) + Send + Sync>;
 
-/// Spawn the actor; returns the run loop's handle. The default queue path is used —
-/// tests drive [`Actor`] pieces directly instead.
 pub fn spawn(
     mut settings: ScrobbleSettings,
     emit: impl Fn(ScrobbleEvent) + Send + Sync + 'static,
@@ -114,8 +86,7 @@ pub fn spawn(
     let (shutdown_tx, shutdown_rx) = bounded_channel(SCROBBLE_CONTROL_QUEUE);
     let pending = Arc::new(PendingCommands::default());
     let queue = if crate::persist::persistence_access().is_read_only() {
-        // Keep a live inert owner so shutdown remains coherent, but do not read, deliver, append,
-        // compact, authenticate, or refresh any durable scrobble state in a secondary process.
+        // Secondary read-only process keeps an inert actor so shutdown works without touching durable state.
         settings.lastfm_app = None;
         settings.lastfm = None;
         settings.listenbrainz = None;
@@ -141,10 +112,7 @@ pub fn spawn(
     ScrobbleHandle::with_pending(tx, shutdown_tx, pending, actor_thread)
 }
 
-/// Keep durable append/fsync and queue compaction off the application's Tokio workers. A stuck
-/// filesystem cannot prevent the main runtime's signal timers from running. The returned join
-/// handle stays owned by [`ScrobbleHandle`], so a diagnostic shutdown deadline never turns this
-/// isolated worker into a detached process-exit race.
+/// Dedicated OS thread keeps blocking fsync/compaction off the main Tokio runtime.
 fn spawn_actor_thread(
     rx: Receiver<ScrobbleCmd>,
     shutdown_rx: Receiver<ShutdownRequest>,
@@ -171,8 +139,6 @@ fn spawn_actor_thread(
         })
 }
 
-/// Per-service delivery health: auth failures latch (no retry until reconfigured);
-/// network trouble backs off exponentially; success resets everything.
 #[derive(Default)]
 struct Health {
     auth_latched: bool,
@@ -191,7 +157,6 @@ impl Health {
         self.backoff_step = 0;
     }
 
-    /// Classify a delivery error; returns an event to emit (once) for auth latches.
     fn note_error(
         &mut self,
         kind: ServiceKind,
@@ -208,9 +173,6 @@ impl Health {
                 None
             }
             ScrobbleError::RateLimited(after) => {
-                // A hostile/misconfigured `Retry-After` can be enormous; `Instant + Duration`
-                // panics on overflow, so add checked and fall back to a bounded max instead of
-                // crashing the actor. The normal (representable) delay is used unchanged.
                 let delay = after.unwrap_or(FLUSH_RETRY).max(Duration::from_secs(10));
                 self.backoff_until = Some(
                     now.checked_add(delay)
@@ -224,7 +186,6 @@ impl Health {
                 self.backoff_until = Some(now + step);
                 None
             }
-            // Content rejections are "delivered" — the flusher already treats them so.
             ScrobbleError::Invalid(_) => None,
         }
     }
@@ -242,9 +203,7 @@ struct CompactionAck {
 
 struct PendingCompaction {
     acknowledgements: Vec<CompactionAck>,
-    /// The acknowledgement and its queue ownership are one recovery unit. Keeping the kernel
-    /// lock across rewrite uncertainty prevents another process from reloading and resubmitting
-    /// the acknowledged entry before this actor establishes the durable replacement.
+    /// Holds the queue lock across rewrite retries so another process cannot resubmit acknowledged entries.
     lock: QueueFlushLock,
 }
 
@@ -261,41 +220,18 @@ struct Actor {
     auth_task: Option<tokio::task::JoinHandle<()>>,
     next_flush: Option<Instant>,
     last_stall_notice: Option<Instant>,
-    /// Threshold crossings whose durable append failed. Either retention category may briefly
-    /// exceed its cap while the redacted loss audit is unavailable; command ingress pauses until
-    /// retry resolves that durable boundary.
     pending_appends: VecDeque<QueueEntry>,
     pending_generic_appends: usize,
     pending_open_subsonic_appends: usize,
-    /// Queue ownership retained across an ambiguous append result. A retry uses `append_locked`
-    /// with this exact guard, avoiding self-deadlock and excluding cross-process resubmission.
     pending_append_lock: Option<QueueFlushLock>,
-    /// Network acknowledgements whose atomic queue rewrite did not reach a confirmed durability
-    /// boundary. The guard stays attached until the replacement is durably confirmed.
     pending_compaction: Option<PendingCompaction>,
-    /// Latches append-health notifications so a full disk produces one failure and one recovery
-    /// event instead of a toast on every observation/retry.
     append_failure_active: bool,
-    /// A malformed/unreadable queue is fail-closed and surfaces one needs-attention event until a
-    /// later strict load succeeds.
     queue_read_failure_active: bool,
-    /// Actor-lifetime cumulative permanent loss. Events publish this total rather than a delta,
-    /// which makes replacement/coalescing safe under event-channel pressure.
     dropped_total: usize,
-    /// A cap replacement whose write acknowledgement was ambiguous. The next strict queue load
-    /// decides whether the audited removal was installed before publishing its loss notification.
     pending_queue_drop_outcome: Option<QueueDropSummary>,
-    /// Separate from the observation inbox so a bridge durability acknowledgement never waits
-    /// behind heartbeat coalescing or participates in its shutdown admission barrier.
     open_subsonic_ack_tx: tokio::sync::mpsc::Sender<OpenSubsonicMarkerAckRequest>,
-    /// Owner-confirmed markers waiting for one successful atomic queue rewrite.
     pending_open_subsonic_acks: HashMap<String, PendingOpenSubsonicMarkerAcks>,
-    /// Durable submissions are announced once per actor lifetime unless the credential owner's
-    /// bounded queue explicitly defers them. The shared flag permits a same-process retry while
-    /// the map remains bounded by the exact durable queue cap.
     announced_open_subsonic: HashMap<String, Arc<AtomicBool>>,
-    /// In-flight love/unlove sub-tasks keyed by `(artist, title)`. A newer toggle for the same
-    /// track aborts the prior one (last-writer-wins) so rapid liking can't settle the wrong way.
     love_tasks: HashMap<(String, String), tokio::task::JoinHandle<()>>,
 }
 
@@ -350,9 +286,7 @@ async fn run_actor(
         announced_open_subsonic: HashMap::new(),
         love_tasks: HashMap::new(),
     };
-    // Leftovers from the previous run include durable OpenSubsonic submissions even when no
-    // external scrobble service is active, so every writable queue gets an early replay pass
-    // when a queue file actually exists (or metadata lookup fails non-ENOENT).
+    // Replay any existing queue file on start even without external services (may hold OpenSubsonic entries).
     if actor.queue.as_ref().is_some_and(|queue| {
         !matches!(
             std::fs::symlink_metadata(queue.path()),
@@ -384,9 +318,7 @@ async fn run_actor(
             cmd = rx.recv(), if actor.accepts_command_ingress() => match cmd {
                 None => break,
                 Some(ScrobbleCmd::Observe(obs)) => {
-                    // Commit durable actions before polling any ephemeral network work. If
-                    // shutdown becomes ready below, this observation has already crossed the
-                    // persistence boundary and only its NowPlaying request is cancelled.
+                    // Commit durable scrobbles before awaiting ephemeral NowPlaying so shutdown only cancels NowPlaying.
                     let now_playing = actor.record_observation_batch(*obs);
                     let mut interrupted = None;
                     for track in now_playing {
@@ -451,10 +383,6 @@ async fn finish_shutdown(
     pending: &PendingCommands,
     request: Option<ShutdownRequest>,
 ) {
-    // Refuse new work and drain everything that crossed the bounded inbox boundary before the
-    // final network flush. Durable file appends are synchronous and deliberately non-cancellable:
-    // a slow fsync may extend the nominal budget, but accepted threshold observations are never
-    // abandoned merely to make the timer fire.
     let shutdown_started = Instant::now();
     let done = request.map(|request| request.done);
     loop {
@@ -477,14 +405,9 @@ async fn finish_shutdown(
         record_shutdown_command(actor, cmd);
     }
     if let Some(observation) = take_terminal_retry(pending) {
-        // This snapshot was explicitly rejected with `Busy`, so it must not overtake admitted
-        // FIFO work. Shutdown is its sole actor-side owner after sealing admission above: apply
-        // the latest terminal tail only after the inbox is closed and fully drained.
         record_shutdown_command(actor, ScrobbleCmd::Observe(observation));
     }
 
-    // Spend only the remainder of the internal quit budget. `flush` distinguishes queue-lock
-    // contention from an I/O durability failure, and neither is acknowledged as a clean exit.
     let remaining = SHUTDOWN_FLUSH_BUDGET.saturating_sub(shutdown_started.elapsed());
     let mut outcome = if remaining.is_zero() {
         Err(DeliveryError::Busy)
@@ -626,8 +549,6 @@ fn prune_announced_open_subsonic(
 
 impl Actor {
     fn accepts_command_ingress(&self) -> bool {
-        // Stop polling the bounded inbox after an accepted batch crosses either cap. Flush,
-        // acknowledgement, and shutdown lanes remain live while its loss audit is retried.
         self.pending_generic_appends <= QUEUE_CAP
             && self.pending_open_subsonic_appends <= OPEN_SUBSONIC_QUEUE_CAP
     }
@@ -649,10 +570,6 @@ impl Actor {
         let mut now_playing = Vec::new();
         for action in actions {
             match action {
-                // Persist threshold-crossing scrobbles before awaiting any ephemeral
-                // now-playing request. Shutdown is allowed to cancel those network
-                // awaits, but it must never cancel the durable queue append that was
-                // produced by the same observation.
                 ScrobbleAction::NowPlaying(track) => {
                     self.emit_open_subsonic_now_playing(&track);
                     now_playing.push(track);
@@ -686,8 +603,6 @@ impl Actor {
         if !self.pending_open_subsonic_acks.contains_key(&event_id)
             && self.pending_open_subsonic_acks.len() >= OPEN_SUBSONIC_QUEUE_CAP
         {
-            // The durable JSONL marker remains untouched and will replay on restart. Never evict
-            // an already accepted acknowledgement merely to make room for another one.
             tracing::warn!(
                 capacity = OPEN_SUBSONIC_QUEUE_CAP,
                 "music server acknowledgement hand-off is full; durable marker remains queued"
@@ -702,7 +617,6 @@ impl Actor {
         self.schedule_flush(Duration::ZERO);
     }
 
-    /// Now-playing is ephemeral: one attempt per service, never queued.
     async fn send_now_playing(&mut self, track: ScrobbleTrack) {
         let now = Instant::now();
         if let Some(client) = &self.lastfm
@@ -728,8 +642,6 @@ impl Actor {
         }
     }
 
-    /// Durability first: the entry hits the JSONL queue before any network attempt. A failed
-    /// append retains this exact entry (and therefore its dedupe id) for bounded retry.
     fn enqueue_scrobble(&mut self, mut track: ScrobbleTrack) {
         let mut pending = Vec::new();
         if self.settings.lastfm.is_some() {
@@ -742,7 +654,7 @@ impl Actor {
         if pending.is_empty() && track.open_subsonic_item.is_none() {
             return;
         }
-        // Clock-skew guard: Last.fm rejects future timestamps.
+        // Last.fm rejects future timestamps.
         let now_unix = crate::signals::unix_now();
         if track.started_unix > now_unix + 60 {
             track.started_unix = now_unix - 1;
@@ -759,11 +671,6 @@ impl Actor {
         }
     }
 
-    /// Retry retained appends in listen order. An append error can be ambiguous (the line may
-    /// have reached the file before a later sync failed), so the same `QueueEntry::id` is reused;
-    /// `QueueFile::load` deduplicates that id and exposes the listen exactly once. Queue ownership
-    /// stays held from the first uncertain result through its successful retry so another process
-    /// cannot observe, submit, and remove that id between attempts.
     fn retry_pending_appends(&mut self) -> Result<(), DeliveryError> {
         let generic_excess = self.pending_generic_appends.saturating_sub(QUEUE_CAP);
         let exact_excess = self
@@ -905,8 +812,6 @@ impl Actor {
                     self.pending_open_subsonic_appends = self
                         .pending_open_subsonic_appends
                         .saturating_sub(usize::from(appended_entry.open_subsonic_pending));
-                    // A confirmed append ends this ownership interval. A later pending entry
-                    // obtains a fresh guard so other processes are not excluded unnecessarily.
                     self.pending_append_lock = None;
                     appended += 1;
                 }
@@ -951,8 +856,6 @@ impl Actor {
         self.schedule_flush(FLUSH_RETRY);
     }
 
-    /// Love/unlove is ephemeral like now-playing, but worth a couple of retries; runs in
-    /// a sub-task so a slow call never delays queue flushes or observations.
     fn send_love(&mut self, artist: String, title: String, love: bool) {
         let Some(session) = &self.settings.lastfm else {
             return;
@@ -963,9 +866,6 @@ impl Actor {
         let Some(client) = self.lastfm.clone() else {
             return;
         };
-        // Last-writer-wins: abort any in-flight love for this same track so a slow older toggle
-        // can't land after a newer one. Prune finished handles first so the map can't grow
-        // without bound across a long session.
         self.love_tasks.retain(|_, h| !h.is_finished());
         let key = (artist.clone(), title.clone());
         if let Some(prev) = self.love_tasks.remove(&key) {
@@ -994,7 +894,6 @@ impl Actor {
         self.settings = settings;
         self.lastfm = lastfm_client(&mut self.http, &self.settings);
         self.listenbrainz = listenbrainz_client(&mut self.http, &self.settings);
-        // Fresh credentials mean a fresh start: clear latches and retry soon.
         self.lastfm_health.reset();
         self.listenbrainz_health.reset();
         if self.settings.any_active() || !self.pending_appends.is_empty() {
@@ -1004,7 +903,7 @@ impl Actor {
 
     fn start_auth(&mut self) {
         if self.auth_task.as_ref().is_some_and(|t| !t.is_finished()) {
-            return; // one flow at a time; the browser tab is already open
+            return;
         }
         let Some(app) = self.settings.lastfm_app.clone() else {
             (self.emit)(ScrobbleEvent::AuthFailed(
@@ -1046,7 +945,6 @@ impl Actor {
                         });
                         return;
                     }
-                    // Transient trouble mid-poll: keep waiting out the budget.
                     Err(ScrobbleError::Network(_) | ScrobbleError::RateLimited(_)) => {}
                     Err(e) => {
                         emit(ScrobbleEvent::AuthFailed(e.to_string()));
@@ -1068,9 +966,6 @@ impl Actor {
             || self.pending_compaction.is_some()
     }
 
-    /// Drain the queue: compact, deliver per healthy service in chunks of at most
-    /// [`SCROBBLE_BATCH_MAX`] (compacting after every successful chunk), and reschedule while
-    /// anything stays pending.
     async fn flush(&mut self) -> Result<(), DeliveryError> {
         self.next_flush = None;
         if self.pending_compaction.is_some() {
@@ -1090,13 +985,10 @@ impl Actor {
                 self.schedule_flush(FLUSH_RETRY);
                 return Err(DeliveryError::Saturated);
             }
-            // Release the recovery guard as soon as the acknowledged replacement is durable.
             self.pending_compaction = None;
         }
 
-        // A retained compaction owns the same kernel lock that new appends need. Recover and
-        // release it first; otherwise a newly queued listen can make this actor contend with its
-        // own guard forever.
+        // Release any retained compaction lock above first; `retry_pending_appends` acquires the same lock.
         self.retry_pending_appends()?;
         debug_assert!(self.pending_appends.is_empty());
         debug_assert!(self.pending_append_lock.is_none());
@@ -1122,8 +1014,6 @@ impl Actor {
         };
         let loaded = queue.load();
         if loaded.read_failed {
-            // Present but unreadable: skip the whole round so we never compact-to-empty and
-            // delete a queue we simply couldn't read. Retried on the next natural flush.
             if !self.queue_read_failure_active {
                 self.queue_read_failure_active = true;
                 (self.emit)(ScrobbleEvent::QueueStalled { pending: 1 });
@@ -1231,9 +1121,7 @@ impl Actor {
             }
         }
         if applying_open_subsonic_acks || !capped.is_empty() || started_handoffs {
-            // Commit every source-journal decision before exposing a surviving exact event to
-            // the credential owner. After this boundary, compaction protects the marker even if
-            // the bridge accepts it and the process crashes before its acknowledgement returns.
+            // Persist handoff state before emitting to the bridge so crashes keep compaction protection.
             if let Err(error) = queue.rewrite_locked(&entries, &lock) {
                 if !capped.is_empty() {
                     self.pending_queue_drop_outcome = Some(capped.clone());
@@ -1320,8 +1208,6 @@ impl Actor {
             let notice_due = self
                 .last_stall_notice
                 .is_none_or(|t| t.elapsed() >= STALL_NOTICE_EVERY);
-            // Only nag when nothing can move (auth latch), not while a routine retry is
-            // seconds away from clearing the queue.
             let all_latched = (self.lastfm.is_none() || self.lastfm_health.auth_latched)
                 && (self.listenbrainz.is_none() || self.listenbrainz_health.auth_latched);
             if notice_due && all_latched {
@@ -1333,9 +1219,6 @@ impl Actor {
     }
 }
 
-/// Deliver everything `kind` still owes, oldest first, in chunks of [`SCROBBLE_BATCH_MAX`]
-/// until nothing is pending; strip the marker (and rewrite the file) after each successful
-/// chunk so a crash re-sends at most one chunk. Content rejections count as delivered.
 async fn flush_service<S: ScrobbleService>(
     service: &S,
     entries: &mut Vec<QueueEntry>,

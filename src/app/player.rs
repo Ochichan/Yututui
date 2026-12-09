@@ -1,79 +1,44 @@
-//! Player/playback reducer methods.
-
 use super::*;
 use crate::tools::PlaybackFailureClass;
 use yututui_core::chapters::{self, ChapterDirection, ChapterJumpRefusal};
 
-/// A player/playback runtime message: mpv property changes, EOF, playback errors, and
-/// video-overlay IPC events. Bucketed under [`Msg::Player`] to keep the flat `Msg` lean.
-/// Constructed in `runtime.rs` from the leaf `PlayerEvent`/`VideoEvent`; never imported by a
-/// leaf actor (see `scripts/check-architecture.sh`).
 pub enum PlayerMsg {
-    /// mpv playback position, in seconds.
     TimePos(f64),
-    /// Current track duration, in seconds; `None` when mpv reported the property as
-    /// unavailable after it had a value (live edge / teardown) — clears the stored length.
     Duration(Option<f64>),
-    /// mpv pause state changed.
     Paused(bool),
-    /// Confirmed seekability for the current file (`None` remains unknown).
     Seekable(Option<bool>),
-    /// mpv is paused for cache rather than by user transport intent.
     Buffering(bool),
-    /// mpv volume changed (0-100, but mpv can report fractional/over-100 values).
     Volume(f64),
-    /// mpv stream metadata changed. Live radio streams often expose ICY now-playing titles here.
     Metadata(serde_json::Value),
-    /// mpv `demuxer-cache-time`: the newest demuxed timestamp (≈ the live edge on a radio
-    /// stream), or `None` when the property became unavailable.
     CacheTime(Option<f64>),
-    /// mpv `audio-codec-name` for the active stream (radio recorder container hint).
     AudioCodec(Option<String>),
-    /// mpv `file-format` (container) for the active stream (radio recorder container hint).
     FileFormat(Option<String>),
-    /// mpv `chapter-list` for the current file: title + start time per boundary, empty when
-    /// the media has none. Replaces (never merges) the stored list — mpv re-emits per file.
     Chapters(Vec<crate::player::Chapter>),
-    /// SponsorBlock segments for a YouTube track (empty = none found or fetch failed).
     SponsorBlock(crate::sponsorblock::SponsorBlockEvent),
-    /// Latest cross-platform audio endpoint inventory reported by mpv.
     AudioDeviceList(Vec<crate::player::AudioDevice>),
-    /// A manual device-list refresh failed without affecting playback.
     AudioDeviceRefreshFailed(String),
-    /// The configured mpv `audio-device` value (`None` means system/default auto routing).
     AudioDeviceChanged(Option<String>),
-    /// The active audio output driver, or `None` while no real output is open.
     CurrentAudioOutput(Option<String>),
-    /// Correlated acknowledgement for a Settings audio-output selection request.
     AudioDeviceSelectionResult {
         correlation_id: u64,
         device: Option<String>,
         result: Result<(), String>,
     },
-    /// The current track reached its end.
     Eof,
-    /// mpv reported a playback error.
     Error(String),
-    /// The mpv IPC transport ended unexpectedly. This is a runtime-lifetime failure, not
-    /// a bad track, so recovery must not advance the queue or record skip/play signals.
+    /// mpv IPC transport died; recovery must not advance the queue or record skip/play signals.
     TransportClosed(String),
-    /// Managed disk-cache safety recycle with an exact, one-shot RAM-only resume contract.
     CacheEmergency {
         position_secs: f64,
         paused: bool,
         reason: crate::player::long_form_seek::CacheReason,
     },
-    /// Cache safety recycle for an already-admitted replacement destination.
     CacheReplacementEmergency {
         reason: crate::player::long_form_seek::CacheReason,
     },
-    /// Dual-deck overlap was refused. Sticky: later transitions stay Cut.
+    /// Sticky: once dual-deck overlap is refused, later transitions stay Cut.
     OverlapUnavailable(crate::crossfade::OverlapBlocker),
-    /// The runtime accepted an admission-sensitive command batch; apply its projected state.
     IntentAdmitted(PlayerCommit),
-    /// An event from the video-overlay mpv's IPC client, tagged with the spawn
-    /// generation it was connected for — the reducer drops events from a window it
-    /// already closed (`v`) or respawned (`Shift+V`).
     VideoOverlay {
         generation: u64,
         event: crate::player::video::VideoEvent,
@@ -86,21 +51,15 @@ impl From<PlayerMsg> for Msg {
     }
 }
 
-/// How far behind mpv's newest demuxed sample still counts as "in sync". A practical
-/// at-edge radio stream can sit around 17s behind `demuxer-cache-time`; 20s covers that
-/// normal forward buffer plus jitter while still catching real timeshift drift.
+/// At-edge radio streams can lag ~17s behind mpv `demuxer-cache-time`; 20s covers buffer jitter.
 pub(in crate::app) const LIVE_SYNC_THRESHOLD_SECS: f64 = 20.0;
-/// Re-sync seeks this far short of the newest demuxed data, never into the undemuxed tail.
+/// Margin short of `demuxer-cache-time` so re-sync never seeks into the undemuxed tail.
 pub(in crate::app) const LIVE_EDGE_SEEK_MARGIN_SECS: f64 = 2.0;
-/// A `demuxer-cache-time` older than this (while playing) no longer proves we're at the
-/// edge — mpv stops updating it once the forward buffer saturates.
+/// mpv stops updating `demuxer-cache-time` once the forward buffer saturates.
 pub(in crate::app) const CACHE_TIME_STALE_SECS: f64 = 5.0;
-/// A second re-sync inside this window while still behind means the seek didn't take
-/// (an unseekable live cache), so re-sync escalates to a stream reconnect.
+/// Second re-sync within this window while still behind escalates to reconnect.
 pub(in crate::app) const RESYNC_RETRY_WINDOW_SECS: f64 = 10.0;
 
-/// Memoized result of [`App::recover_youtube_id`]'s library title scan, keyed on the
-/// track and the same rev/length fingerprint the library row cache uses.
 pub(in crate::app) struct YidMemo {
     pub(in crate::app) video_id: String,
     pub(in crate::app) state_key: (u64, u64, usize, usize, usize),
@@ -108,9 +67,6 @@ pub(in crate::app) struct YidMemo {
 }
 
 impl App {
-    /// Jump to the previous/next chapter boundary of the current track. The seek rides the
-    /// canonical `player_intent` path, so `position_epoch` bumps centrally. A track without
-    /// chapters (or already at the first/last boundary) explains itself instead of seeking.
     pub(in crate::app) fn jump_chapter(&mut self, next: bool) -> Vec<Cmd> {
         let direction = if next {
             ChapterDirection::Next
@@ -120,7 +76,6 @@ impl App {
         self.try_jump_chapter(direction).unwrap_or_default()
     }
 
-    /// [`Self::jump_chapter`] that reports the refusal, for the remote reply.
     pub(in crate::app) fn try_jump_chapter(
         &mut self,
         direction: ChapterDirection,
@@ -170,8 +125,6 @@ impl App {
         )
     }
 
-    /// The chapter the playhead currently sits in, when the loaded media has chapters and a
-    /// known position.
     pub(crate) fn current_chapter(&self) -> Option<(usize, &crate::player::Chapter)> {
         let position = self.playback.time_pos()?;
         let list = self.loaded_chapters();
@@ -180,14 +133,11 @@ impl App {
         Some((index, &list[index]))
     }
 
-    /// The title of the chapter the playhead currently sits in, when the loaded media has
-    /// chapters and a known position. Drives the title-line suffix and the status-line tag.
     pub fn current_chapter_name(&self) -> Option<&str> {
         let title = self.current_chapter()?.1.title.trim();
         (!title.is_empty()).then_some(title)
     }
 
-    /// The title of the chapter containing `position`, when the loaded media has chapters.
     pub(crate) fn chapter_name_at(&self, position: f64) -> Option<&str> {
         let list = self.loaded_chapters();
         let index =
@@ -196,9 +146,6 @@ impl App {
         (!title.is_empty()).then_some(title)
     }
 
-    /// Apply a repeat/autoplay request to the live modes through the core rule. A rejection
-    /// shows the matching conflict toast and changes nothing. Callers add their own status
-    /// text, persistence, and refill work.
     pub(in crate::app) fn apply_playback_mode(
         &mut self,
         action: PlaybackModeAction,
@@ -228,8 +175,6 @@ impl App {
         Some(transition)
     }
 
-    /// Show the shared music-mode rejection used when a local or media-session
-    /// control tries to enable repeat while autoplay streaming is active.
     pub(in crate::app) fn show_repeat_streaming_conflict(&mut self) {
         self.status.text = t!(
             "Can't use repeat while autoplay is on",
@@ -240,7 +185,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Show the inverse playback-mode rejection: autoplay cannot be enabled while repeat is on.
     pub(in crate::app) fn show_streaming_repeat_conflict(&mut self) {
         self.status.text = t!(
             "Can't use autoplay while repeat is on",
@@ -251,10 +195,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Handle an mpv playback error: self-heal a stale-yt-dlp extraction failure
-    /// once, otherwise skip the bad track (with a circuit breaker after too many in a
-    /// row). Extracted verbatim from the `PlayerMsg::Error` dispatch arm; the
-    /// `position_epoch` bump stays in `App::update`.
     pub(in crate::app) fn on_player_error(&mut self, e: String) -> Vec<Cmd> {
         let recoverable_source = crate::player::recovery::classify_source_failure(&e);
         let midtrack_recoverable = recoverable_source.is_some()
@@ -262,16 +202,12 @@ impl App {
                 .playback
                 .time_pos()
                 .is_some_and(|position| position.is_finite() && position > 0.0);
-        // Log *which* track failed and whether it came from a (possibly stale)
-        // prefetched URL. `e` already carries mpv's own reason (its `file_error`
-        // end-file field — the closest thing to a "why": HTTP 403, unsupported, …).
         let failed = self
             .queue
             .current()
             .map(|s| format!("{} — {}", s.title, s.artist));
         if let Some(failure) = recoverable_source {
-            // Source errors can contain the full signed URL. The typed family is enough to
-            // diagnose the bounded recovery decision without disclosing either source URL.
+            // Log only the typed failure family so signed source URLs are not leaked.
             tracing::warn!(
                 ?failure,
                 track = failed.as_deref().unwrap_or("?"),
@@ -300,11 +236,8 @@ impl App {
             let video_id = song.video_id.clone();
             return self.prefetch_watch_retry_intent(video_id, watch_url);
         }
-        // A watch-URL load that mpv reports only as `loading failed` is usually its ytdl_hook
-        // getting no playable format from one YouTube response, which a fresh extraction often
-        // does not repeat. Retry this track once through a resolver-resolved direct URL (whose
-        // last cookie stage also drops the client pin). Uses the self-heal in-flight latch so
-        // this retry and an update heal never run at once.
+        // Retry mpv generic loading failures once via resolver direct URL; shares the heal latch
+        // so this retry and an update-heal cannot overlap.
         if !midtrack_recoverable
             && !self.prefetch.last_load_prefetched
             && recoverable_source
@@ -335,12 +268,8 @@ impl App {
                 watch_url,
             }];
         }
-        // Self-heal: an extraction-shaped failure on a yt-dlp-resolved track is
-        // the stale-yt-dlp signature. Update it in the background and retry this
-        // track ONCE — via a resolver-resolved direct URL, because the session
-        // mpv keeps its spawn-time ytdl_path (see player::mpv::spawn docs).
-        // Deliberately does not touch `consecutive_play_errors`: the heal is an
-        // extra chance, not a substitute for the circuit breaker.
+        // Update yt-dlp and retry once via resolver direct URL because the running mpv keeps its
+        // spawn-time ytdl_path.
         if extraction
             && self.heal.pending_video_id.is_none()
             && let Some(song) = self.queue.current()
@@ -352,8 +281,6 @@ impl App {
                 .is_none_or(|at| at.elapsed() >= crate::tools::HEAL_COOLDOWN)
         {
             let video_id = song.video_id.clone();
-            // Bound the per-track guard set: after enough distinct healed tracks in one
-            // long session, reset it (a re-heal is at worst one wasted retry).
             if self.heal.attempted.len() >= crate::playback_policy::HEAL_ATTEMPTED_MAX {
                 self.heal.attempted.clear();
             }
@@ -361,8 +288,6 @@ impl App {
             self.heal.last_check = Some(Instant::now());
             self.heal.pending_video_id = Some(video_id.clone());
             self.heal.pending_is_load_retry = false;
-            // The failed load may itself have been a stale prefetched URL —
-            // drop it so the retry resolves fresh with the updated binary.
             self.prefetch.resolved.remove(&video_id);
             self.status.kind = StatusKind::Info;
             self.status.text = t!(
@@ -378,13 +303,9 @@ impl App {
             }];
         }
         self.consecutive_play_errors = self.consecutive_play_errors.saturating_add(1);
-        // A single bad track shouldn't strand the user: skip it and play on. The
-        // cursor moves, so the title refreshes to the next track. Bail out once too
-        // many fail in a row (offline / bad cookie) so we don't skip-storm.
         if self.consecutive_play_errors <= MAX_CONSECUTIVE_PLAY_ERRORS
             && self.queue.peek_next().is_some()
         {
-            // `advance(false)` always moves on (ignores repeat-one), unlike an EOF.
             let mut cmds = self.advance(false);
             self.status.text = playback_error::skipped_status_for_failure(failure_class);
             Self::attach_track_commit_status(
@@ -404,14 +325,10 @@ impl App {
         Vec::new()
     }
 
-    /// The mpv `af` filter chain for the current EQ + normalization state, or `None` when
-    /// nothing is active (the caller then clears `af`).
     pub(in crate::app) fn current_af(&self) -> Option<String> {
         eq::build_af_string(&self.audio.bands, self.audio.normalize)
     }
 
-    /// Whether an mpv video overlay is currently open. Reaps the handle if the user closed mpv
-    /// themselves, so a stale exited child reads as closed.
     pub(in crate::app) fn video_open(&mut self) -> bool {
         match self.video.proc.as_mut() {
             Some(child) => match child.try_wait() {
@@ -425,10 +342,6 @@ impl App {
         }
     }
 
-    /// Kill the video overlay if one is open (no-op otherwise). Called from the main loop's
-    /// clean-exit path so the overlay never outlives the app, regardless of how we quit.
-    /// Also unlinks the overlay's IPC socket; its client task ends on its own when mpv
-    /// closes the connection (Windows named pipes self-clean).
     pub fn close_video(&mut self) {
         if let Some(mut child) = self.video.proc.take() {
             child.terminate_and_wait();
@@ -443,11 +356,6 @@ impl App {
         }
     }
 
-    /// Recover a YouTube video id for `song` even when `share_url()`/`youtube_id()` is `None`:
-    /// (1) parse an `[id]` tag from its local filename (our downloader embeds it), then (2) match
-    /// its normalized title against a remote favorite/history/downloaded entry that has a YouTube
-    /// origin. Returns the id (not a URL) so callers can build a share URL or a video URL. `None`
-    /// only when the track is genuinely local-only.
     pub(in crate::app) fn recover_youtube_id(&self, song: &Song) -> Option<String> {
         if let Some(id) = song.youtube_id() {
             return Some(id.to_owned());
@@ -461,8 +369,6 @@ impl App {
         {
             return Some(id.to_owned());
         }
-        // The title scan lowercases every favorites/history/downloads entry — memoize per
-        // (track, library state) since media_snapshot re-asks this at ~1 Hz for local tracks.
         let memo_key = (
             self.library.rev,
             self.library_ui.downloaded_rev,
@@ -493,7 +399,6 @@ impl App {
         result
     }
 
-    /// Convert the current remappable overlay keymap into mpv keybind commands.
     pub(in crate::app) fn video_overlay_bindings(
         &self,
     ) -> Vec<crate::player::video::VideoKeyBinding> {
@@ -529,9 +434,6 @@ impl App {
         .collect()
     }
 
-    /// An event from the overlay window's IPC client ([`PlayerMsg::VideoOverlay`]). Events carry
-    /// the spawn generation they were connected for; anything from a window we already
-    /// closed (`v`) or respawned (`Shift+V`) is stale and ignored.
     pub(in crate::app) fn on_video_overlay_event(
         &mut self,
         generation: u64,
@@ -546,8 +448,6 @@ impl App {
                 if self.config.effective_auto_continue_videos() {
                     self.video_continue_next()
                 } else {
-                    // Pre-IPC, an ended video meant audio stayed stranded paused until the
-                    // user pressed `v` twice; with EOF observable it reads as a close.
                     self.finish_video_overlay(
                         t!("Video ended", "영상이 끝났어요", "動画が終了しました"),
                         StatusKind::Info,
@@ -618,8 +518,7 @@ impl App {
                 vec![Cmd::VideoToggleMute]
             }
             VideoEvent::Closed => {
-                // Act only when the process is genuinely gone: an IPC hiccup with a live
-                // window degrades to the pre-IPC behavior instead of yanking the overlay.
+                // Ignore transient IPC disconnects while the overlay process is still alive.
                 if self.video_open() {
                     return Vec::new();
                 }
@@ -631,28 +530,18 @@ impl App {
         }
     }
 
-    /// Auto-continue (Settings › Playback): the overlay reached the current video's end —
-    /// advance the queue exactly like an audio EOF, keep the audio engine paused
-    /// underneath, and load the next track's video into the same window.
     pub(in crate::app) fn video_continue_next(&mut self) -> Vec<Cmd> {
-        // Identical bookkeeping to the audio EOF path (`PlayerMsg::Eof`): full-play
-        // signal, repeat/shuffle-aware advance, streaming top-up — so queue semantics
-        // never diverge between audio and video continuation.
         let cmds = self.advance_with_outgoing(true, true);
         self.video_follow_queue(cmds, t!("Next video…", "다음 영상…", "次の動画…"))
     }
 
-    /// The `>`/`<` keys pressed inside the overlay window: move the queue like the
-    /// player's own next/prev actions, then show the landed track's video.
     pub(in crate::app) fn video_skip(&mut self, forward: bool) -> Vec<Cmd> {
         let (cmds, status) = if forward {
-            // Mirror `Action::NextTrack`: a manual skip (ignores repeat-one).
             (
                 self.advance_with_outgoing(false, false),
                 t!("Next video…", "다음 영상…", "次の動画…"),
             )
         } else {
-            // Mirror `Action::PrevTrack`.
             (
                 self.previous_track(),
                 t!("Previous video…", "이전 영상…", "前の動画…"),
@@ -661,16 +550,10 @@ impl App {
         self.video_follow_queue(cmds, status)
     }
 
-    /// After a queue move with the overlay open: keep the audio engine pinned paused
-    /// under the video and load the landed track's video into the same window (or wind
-    /// the overlay down when the queue ended / the track is local-only).
     fn video_follow_queue(&mut self, mut cmds: Vec<Cmd>, status: &str) -> Vec<Cmd> {
         if self.attach_video_track_follow_up(&mut cmds, status) {
             return cmds;
         }
-        // Next/previous always produces a typed Track intent, including an empty/end queue.
-        // If a future caller violates that contract, fail closed through the typed video-finish
-        // path instead of projecting pause ownership around an unadmitted raw player command.
         tracing::error!("video queue move did not produce a Track intent");
         cmds.extend(self.finish_video_overlay(
             t!(
@@ -683,8 +566,6 @@ impl App {
         cmds
     }
 
-    /// Apply an EQ preset chosen from the dropdown and close it. Mirrors the `e`-key cycle
-    /// ([`Action::CycleEq`]) — applied live to mpv, session-scoped (persisted via Settings).
     pub(in crate::app) fn select_eq_preset(&mut self, preset: EqPreset) -> Vec<Cmd> {
         self.eq_preset_intent(preset, false)
     }
@@ -731,8 +612,7 @@ impl App {
                     return self.stay_on_current_track();
                 }
                 let paused = !self.playback.paused;
-                // Absolute pause is idempotent when rapid inputs are coalesced/retried. Commit
-                // only after admission; manual control then takes ownership from the overlay.
+                // Use absolute pause rather than toggle so coalesced or retried inputs stay idempotent.
                 self.player_intent(
                     "set_pause",
                     PlayerCmd::SetProperty {
@@ -774,9 +654,6 @@ impl App {
                     },
                 )
             }
-            // mpv-style mute: remember the level and drop to 0; toggling restores it. The
-            // volume readout naturally shows 0 while muted, and the change rides the existing
-            // SetVolume path so the daemon / OS media session stay in sync.
             Action::ToggleMute => {
                 let (volume, pre_mute_volume) = match self.playback.pre_mute_volume {
                     Some(previous) => (previous, None),
@@ -791,16 +668,8 @@ impl App {
                     },
                 )
             }
-            // Manual next: always moves on, even under repeat-one. A manual skip of the
-            // current track is a (position-discounted) negative signal before advancing.
             Action::NextTrack => self.advance_with_outgoing(false, false),
             Action::PrevTrack => self.previous_track(),
-            // Cycle the current track's rating through one tri-state control: neutral → 👍 like
-            // → 👎 dislike → neutral. `like` is favorite membership (library); `dislike` is the
-            // persistent flag the streaming engine treats as a hard block. The two are mutually
-            // exclusive, so a single 🤔/👍/👎 glyph (and the `f` key / its click) covers both,
-            // replacing the old separate ♥ favorite + ✗ dislike controls. Each leg nudges the
-            // artist affinity the engine learns from, and a full cycle nets back to zero.
             Action::CycleRating => {
                 if let Some(song) = self.queue.current().cloned() {
                     if song.is_radio_station() {
@@ -839,9 +708,6 @@ impl App {
                 if !self.library_tab_available(self.library_ui.tab) {
                     self.library_ui.tab = self.library_tabs()[0];
                 }
-                // Start each library visit with a clean, unfiltered list (also resets the
-                // cursor, the multi-select anchor, the scroll offset, and any playlist
-                // drill-down or popup left from the previous visit).
                 self.reset_playlist_ui_state();
                 self.clear_library_filter();
                 if self.effective_library_tab() == LibraryTab::Playlists {
@@ -876,7 +742,6 @@ impl App {
                 }
                 Vec::new()
             }
-            // Toggle the lyrics panel; fetch on first open for the current track.
             Action::ToggleLyrics => {
                 self.lyrics.visible = !self.lyrics.visible;
                 self.dirty = true;
@@ -893,10 +758,6 @@ impl App {
                 Some(song) => self.start_download(song),
                 None => Vec::new(),
             },
-            // On a live radio stream the shuffle/repeat slots are reinterpreted as the
-            // live-transport controls: sync indicator (read-only note) and re-sync. The
-            // queue's shuffle/repeat state stays untouched so leaving radio restores the
-            // music-mode toggles exactly as they were.
             Action::ToggleShuffle if self.current_is_radio_stream() => {
                 self.radio_sync_status_note()
             }
@@ -916,12 +777,10 @@ impl App {
                 self.dirty = true;
                 vec![self.save_playback_modes_cmd()]
             }
-            // Cycle the EQ preset and apply it immediately.
             Action::CycleEq => self.eq_preset_intent(self.audio.preset.cycled(), true),
             Action::ToggleNormalize => self.normalize_intent(!self.audio.normalize, false),
             Action::SpeedUp => self.adjust_speed(SPEED_STEP),
             Action::SpeedDown => self.adjust_speed(-SPEED_STEP),
-            // `Shift+S` (sleep timer popup) and mpv-style `!`/`@` (chapter jumps).
             Action::SleepTimer => {
                 self.open_sleep_popup();
                 Vec::new()
@@ -975,7 +834,6 @@ impl App {
                 self.dirty = true;
                 Vec::new()
             }
-            // `P` opens the add-to-playlist picker for the track that's playing.
             Action::AddToPlaylist => {
                 if let Some(song) = self.queue.current().cloned() {
                     self.open_playlist_picker(vec![song]);
@@ -983,11 +841,6 @@ impl App {
                 Vec::new()
             }
             Action::CopyLink => {
-                // Compute the (owned) URL before touching `self.status` to avoid borrowing
-                // `self` both immutably (queue) and mutably (status) at once. `recover_youtube_id`
-                // covers the cases plain `share_url()` misses — a downloaded track whose id lives
-                // in its `[id]` filename, or a bare `local:` history/queue entry whose twin is in
-                // favorites/history — so copying works regardless of which list the song came from.
                 let had_track = self.queue.current().is_some();
                 let url = self.queue.current().and_then(|s| {
                     s.share_url().or_else(|| {
@@ -1008,7 +861,6 @@ impl App {
                         self.dirty = true;
                     }
                     None if had_track => {
-                        // Current track is genuinely local-only — no YouTube origin to share.
                         self.status.text = t!(
                             "This track is local-only — no YouTube link",
                             "로컬 전용 트랙이라 유튜브 링크가 없어요",
@@ -1027,10 +879,6 @@ impl App {
         }
     }
 
-    /// Play `song` right now **without wiping the queue**: insert it immediately after the
-    /// current track, jump to it, and load it, so whatever was queued resumes after it ends.
-    /// Into an empty queue it just becomes the sole track. This is the unified Enter / double-
-    /// click "play" gesture in both the Library and the Search results.
     pub(in crate::app) fn play_now(&mut self, song: Song) -> Vec<Cmd> {
         let requested_song = song.clone();
         let (plan, outcome) = self.queue.prepare_play_now_many(vec![song]);
@@ -1046,8 +894,6 @@ impl App {
         self.load_prepared_queue_mutation(plan, vec![requested_song], outcome.added())
     }
 
-    /// Play several tracks now without wiping the queue: insert them immediately after the
-    /// current track, jump to the first inserted track, and let the rest follow in order.
     pub(in crate::app) fn play_now_many(&mut self, songs: Vec<Song>) -> Vec<Cmd> {
         if songs.is_empty() {
             return Vec::new();
@@ -1066,17 +912,10 @@ impl App {
         self.load_prepared_queue_mutation(plan, requested_songs, outcome.added())
     }
 
-    /// Add `song` to the queue without interrupting playback — the unified `\` / right-click
-    /// gesture in the Library and Search results. By default this appends to the end; when the
-    /// "enqueue as next" setting is on, it inserts immediately after the current track.
-    /// If nothing is currently playing we jump to it and start.
     pub(in crate::app) fn enqueue(&mut self, song: Song) -> Vec<Cmd> {
         self.enqueue_many(vec![song])
     }
 
-    /// Add several tracks to the queue without interrupting playback. If idle, start the first
-    /// added track; otherwise append to the end or insert after the current track according to
-    /// the user's enqueue policy.
     pub(in crate::app) fn enqueue_many(&mut self, songs: Vec<Song>) -> Vec<Cmd> {
         if songs.is_empty() {
             return Vec::new();
@@ -1119,7 +958,6 @@ impl App {
         );
         let cmds = self.request_romanization_for_songs(&queued_songs);
         let first_title = self.display_title(&queued_songs[0]).into_owned();
-        // A track is already playing → queue it by policy, with no interruption.
         self.status.kind = StatusKind::Info;
         self.status.text = if requested == 1 && added == 1 {
             let prefix = if enqueue_next {
@@ -1153,11 +991,7 @@ impl App {
         cmds
     }
 
-    /// Feed the outgoing current track into the preference signals. `full` = it played to
-    /// its end (EOF) → a full-play signal; otherwise it's a user skip and the completion is
-    /// derived from the last reported position (a weak negative when position is unknown).
-    /// Call this *before* [`Self::advance`] (it reads `queue.current()`). Playback *errors*
-    /// must not call it — a track that failed to play isn't a dislike. Returns the persist cmd.
+    /// Call before `advance` (reads `queue.current()`); do not call on playback errors.
     pub(in crate::app) fn record_outgoing(&mut self, full: bool) -> Vec<Cmd> {
         let Some(song) = self.queue.current().cloned() else {
             return Vec::new();
@@ -1177,8 +1011,6 @@ impl App {
             let scale = self.skip_feedback_scale();
             self.signals_mut()
                 .record_skip(&song.video_id, &artist_key, completion, now, scale);
-            // A skip below the strong threshold is a near-instant bail — a louder "wrong way"
-            // cue for the reranker than an ordinary skip.
             let outcome = if completion < signals::STRONG_SKIP_FRAC {
                 Outcome::QuickSkip
             } else {
@@ -1187,17 +1019,13 @@ impl App {
             self.record_session_event(&artist_key, outcome, completion);
         }
         cmds.push(Cmd::Persist(PersistCmd::Signals));
-        // A skip just landed in the session log — if the listener is rejecting the active
-        // station's direction, this may kick off an off-path feedback summary (self-gated).
         if let Some(feedback) = self.maybe_summarize_feedback() {
             cmds.push(feedback);
         }
         cmds
     }
 
-    /// Current track completion ratio in [0,1]. Unknown position (no progress reported yet) →
-    /// `0.5`, a weak negative: the user may have skipped before playback even started, so it
-    /// mustn't read as a strong dislike.
+    /// Returns 0.5 when position is unknown so pre-start skips do not register as strong dislikes.
     pub(in crate::app) fn playback_completion(&self) -> f32 {
         match (self.playback.time_pos(), self.playback.duration) {
             (Some(t), Some(d)) if d > 0.0 => (t / d).clamp(0.0, 1.0) as f32,
@@ -1205,8 +1033,6 @@ impl App {
         }
     }
 
-    /// Push one ordered session outcome (newest at the back), bounded to the last
-    /// [`SESSION_EVENTS_CAP`]. Feeds the DJ Gem reranker's recovery context.
     pub(in crate::app) fn record_session_event(
         &mut self,
         artist_key: &str,
@@ -1243,19 +1069,15 @@ impl App {
         );
     }
 
-    /// How much to trust a skip as a dislike signal: lower early in / in short sessions
-    /// (sampling, settling in, inattention), full once the user is clearly engaged. The
-    /// skip itself is always counted; this only scales the learned artist penalty.
+    /// Scales learned artist skip penalty by session length so early sampling carries less weight.
     pub(in crate::app) fn skip_feedback_scale(&self) -> f32 {
         match self.session.plays {
-            0..=4 => 0.3,  // short / early session — barely trust
-            5..=10 => 0.6, // warming up
-            _ => 1.0,      // deeply engaged
+            0..=4 => 0.3,
+            5..=10 => 0.6,
+            _ => 1.0,
         }
     }
 
-    /// Update session bookkeeping on a track start: a long idle gap begins a fresh session,
-    /// otherwise this is the next track in the current one. Feeds [`Self::skip_feedback_scale`].
     pub(in crate::app) fn note_session_activity(&mut self) {
         let now = signals::unix_now();
         if self
@@ -1275,19 +1097,10 @@ impl App {
         })
     }
 
-    /// Whether the current queue item is a live radio stream. A property of the *track*,
-    /// not the dedicated-radio UI mode — a station playing in normal mode gets the same
-    /// live-transport rules (sync indicator, re-sync, timeshift seekbar).
     pub fn current_is_radio_stream(&self) -> bool {
         self.queue.current().is_some_and(Song::is_radio_station)
     }
 
-    /// Whether autoplay streaming is *effectively* active right now. The stored
-    /// [`Self::autoplay_streaming`] preference is left untouched by dedicated modes; this getter
-    /// reports off whenever streaming would be meaningless — in Radio or Local Deck mode, or
-    /// while a live station is the current track — so the engine skips top-ups and the status
-    /// line hides the `streaming:` indicator, yet the user's saved preference survives the
-    /// dedicated-mode round-trip.
     pub fn streaming_active(&self) -> bool {
         self.autoplay_streaming
             && !self.radio_dedicated_mode
@@ -1295,12 +1108,8 @@ impl App {
             && !self.current_is_radio_stream()
     }
 
-    /// Seconds the playhead sits behind the live edge (`demuxer-cache-time − time-pos`),
-    /// or `None` when it can't be known. A stale report while playing proves nothing
-    /// about being *at* the edge, but a stale edge is still a lower bound — so a clearly
-    /// behind verdict survives staleness, while a "synced" one degrades to unknown.
-    /// While paused the last report is kept (the buffer saturates and freezes; being
-    /// behind only grows).
+    /// A stale `cache_time` is still a lower bound, so a clearly behind verdict survives staleness
+    /// while an at-edge verdict degrades to `None`.
     pub fn radio_behind_secs(&self) -> Option<f64> {
         if !self.current_is_radio_stream() {
             return None;
@@ -1315,15 +1124,11 @@ impl App {
         Some(behind)
     }
 
-    /// The live-sync verdict for the current radio stream: `Some(true)` at the live edge,
-    /// `Some(false)` behind (timeshifted), `None` unknown (no usable cache info).
     pub fn radio_live_synced(&self) -> Option<bool> {
         self.radio_behind_secs()
             .map(|behind| behind <= LIVE_SYNC_THRESHOLD_SECS)
     }
 
-    /// The shuffle slot's radio behavior: report the live-sync state as an Info toast.
-    /// Deliberately read-only — an accidental press must never seek or mutate the queue.
     pub(in crate::app) fn radio_sync_status_note(&mut self) -> Vec<Cmd> {
         self.status.kind = StatusKind::Info;
         self.status.text = match self.radio_behind_secs() {
@@ -1360,9 +1165,6 @@ impl App {
         Vec::new()
     }
 
-    /// The repeat slot's radio behavior: return to the live edge. Seeks to the newest
-    /// demuxed data when a usable edge is known; reconnects the stream when it isn't, or
-    /// when a recent seek demonstrably didn't take. Resumes playback either way.
     pub(in crate::app) fn resync_radio_to_live(&mut self) -> Vec<Cmd> {
         if self.queue.current().is_none() {
             return Vec::new();
@@ -1391,13 +1193,9 @@ impl App {
         {
             return self.radio_live_seek_intent((edge - LIVE_EDGE_SEEK_MARGIN_SECS).max(0.0));
         }
-        // No usable edge (cache-less stream) or the seek didn't take → reconnect. A fresh
-        // connection starts at the live edge by construction. The typed Stay transition owns
-        // recorder teardown, reload bookkeeping, and the success toast.
         self.reconnect_radio_to_live()
     }
 
-    /// Whether we lack lyrics for the current track (so a fetch is warranted).
     pub(in crate::app) fn lyrics_stale(&self) -> bool {
         match (&self.lyrics.track, self.queue.current()) {
             (Some(l), Some(cur)) => l.video_id.as_ref() != cur.video_id.as_str(),
@@ -1406,11 +1204,7 @@ impl App {
         }
     }
 
-    /// Clear per-track playback state before loading a new track.
     pub(in crate::app) fn reset_progress(&mut self) {
-        // A track (re)start is a position discontinuity — the media session must
-        // re-announce position 0 (repeat-one restarts included, where the track key
-        // alone wouldn't change).
         self.playback
             .clock
             .jump(Discontinuity::TrackRestart, None, None);

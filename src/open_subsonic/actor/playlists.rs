@@ -1,10 +1,3 @@
-//! Preview-only preparation for explicit server-playlist imports and links.
-//!
-//! Nothing in this module persists or performs a mutation. The credential-owning actor first
-//! fetches a strict full remote snapshot, prepares one bounded entry-occurrence plan here, shows
-//! only the redacted counts to the App, then re-fetches and compares the fingerprint before
-//! committing the prepared bridge-store records.
-
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -66,7 +59,6 @@ pub struct PlaylistMergePreview {
 }
 
 impl OpenSubsonicHandle {
-    /// Prepare a bounded, deletion-free preview without changing either side.
     pub async fn prepare_playlist(
         &self,
         server_playlist_id: ServerPlaylistId,
@@ -82,7 +74,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Apply one single-use preview after the actor revalidates both snapshots.
     pub async fn apply_playlist_preview(
         &self,
         preview_id: String,
@@ -100,7 +91,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Queue current local playlist winners for durable linked-server projection.
     pub fn reconcile_playlists(
         &self,
         snapshots: Vec<PersonalPlaylistSnapshot>,
@@ -113,7 +103,6 @@ impl OpenSubsonicHandle {
         Ok(receipt)
     }
 
-    /// Create a server-owned copy of one exact local playlist and link it after readback.
     pub async fn create_linked_playlist(
         &self,
         snapshot: PersonalPlaylistSnapshot,
@@ -129,7 +118,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Re-create the missing server side of an existing durable link.
     pub async fn restore_linked_playlist(
         &self,
         server_playlist_id: ServerPlaylistId,
@@ -146,7 +134,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Stop synchronization while preserving both local and server playlists.
     pub async fn unlink_playlist(
         &self,
         server_playlist_id: ServerPlaylistId,
@@ -160,7 +147,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Delete both sides of one explicitly linked playlist.
     pub async fn delete_linked_playlist(
         &self,
         server_playlist_id: ServerPlaylistId,
@@ -174,10 +160,8 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Delete only the local side of a link already known to be missing on the server.
-    ///
-    /// This path deliberately performs no server request. A server copy may have reappeared since
-    /// the missing observation; deleting it would require the separate `DeleteBoth` confirmation.
+    /// Deletes only the local side without a server call; a reappeared server
+    /// copy requires DeleteBoth.
     pub async fn delete_missing_local_playlist(
         &self,
         server_playlist_id: ServerPlaylistId,
@@ -191,8 +175,6 @@ impl OpenSubsonicHandle {
         .await
     }
 
-    /// Forget an unresolved create intent after an explicit user decision to keep only the local
-    /// side. The server may still contain a playlist when the original response was lost.
     pub async fn abandon_playlist_create(
         &self,
         local_playlist_id: PlaylistId,
@@ -326,9 +308,8 @@ pub(super) async fn handle_command(
             expected_missing_server_id,
             reply,
         } => {
-            // A create request is replay-unsafe. Once its durable intent exists, finish the
-            // operation even if the caller disappears so receiver cancellation cannot strand an
-            // avoidable unknown outcome.
+            // Finish the replay-unsafe create even if the caller drops so cancellation
+            // cannot strand an unknown outcome.
             let result = create_linked(
                 store_set,
                 client,
@@ -566,9 +547,8 @@ async fn delete_both(
             Err(error) => return Err(error),
         }
     }
-    // Each accepted lifecycle deletion is a distinct causal operation. Reusing a hash of the
-    // local/server pair would make delete -> restore/re-link -> delete collapse into the first
-    // ledger envelope.
+    // Random op ID prevents delete -> restore -> delete from colliding with
+    // the prior ledger envelope.
     let operation_id = random_opaque_id("playlist-delete")?;
     bridge
         .commit_deleted_playlist(store_set, &link, operation_id)

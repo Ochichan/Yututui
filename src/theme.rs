@@ -1,8 +1,3 @@
-//! Theme presets and user-editable color roles.
-//!
-//! The UI should not hard-code terminal colors. Views ask for semantic roles here, while
-//! config stores a preset plus per-role `#RRGGBB` overrides.
-
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -11,10 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::t;
 
-/// Fully resolved role→color/style tables so the per-frame `color()`/`style()` calls are
-/// plain array reads instead of hex parsing. Indexed by `ThemeRole as usize` (declaration
-/// order matches `ThemeRole::ALL` — asserted in tests). Boxed so a `ThemeConfig` stays
-/// pointer-sized until someone actually renders with it.
+/// Indexed by `ThemeRole as usize`; declaration order must match `ThemeRole::ALL`.
 #[derive(Debug)]
 struct ResolvedPalette {
     colors: [Color; ThemeRole::ALL.len()],
@@ -24,23 +16,19 @@ struct ResolvedPalette {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
-    /// Mutate via the methods below (or whole-value assignment) — writing this field
-    /// directly leaves the resolved palette cache stale.
+    /// Mutate via methods below; writing directly leaves the palette cache stale.
     pub preset: String,
-    /// Same caveat as `preset`: go through `set_override`/`reset_role`/`override_value_mut`.
+    /// Mutate via methods below; writing directly leaves the palette cache stale.
     pub overrides: BTreeMap<String, String>,
-    /// Persistent overrides for the Custom preset. Unlike built-in preset overrides, these
-    /// survive switching to another preset and back.
+    /// Persisted overrides for the Custom preset; survive preset switches.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_overrides: BTreeMap<String, String>,
-    /// Lazily resolved palette; every mutating method resets it.
     #[serde(skip)]
     palette: OnceLock<Box<ResolvedPalette>>,
 }
 
 impl Clone for ThemeConfig {
     fn clone(&self) -> Self {
-        // Fresh cache: cheaper than cloning the tables and immune to cloning stale state.
         Self {
             preset: self.preset.clone(),
             overrides: self.overrides.clone(),
@@ -106,7 +94,6 @@ impl ThemeConfig {
         self.preset = preset.id().to_owned();
     }
 
-    /// Overrides that apply to the currently selected preset.
     pub fn active_overrides(&self) -> &BTreeMap<String, String> {
         if self.preset_enum() == ThemePreset::Custom {
             &self.custom_overrides
@@ -130,8 +117,6 @@ impl ThemeConfig {
             .unwrap_or_else(|| role.default_hex(self.preset_enum()).to_owned())
     }
 
-    /// Whether `role` resolves to "no color" — i.e. [`Color::Reset`], letting the terminal's
-    /// own background/foreground show through. Used to render a transparent swatch.
     pub fn is_role_transparent(&self, role: ThemeRole) -> bool {
         is_transparent(&self.effective_hex(role))
     }
@@ -149,7 +134,6 @@ impl ThemeConfig {
             .get_or_init(|| Box::new(self.resolve_palette()))
     }
 
-    /// The old per-call `color()` body, now only run when (re)building the palette.
     fn resolve_color(&self, role: ThemeRole) -> Color {
         if self.preset_enum() == ThemePreset::Retro
             && !self.active_overrides().contains_key(role.id())
@@ -212,8 +196,6 @@ impl ThemeConfig {
             .or_insert(value);
     }
 
-    /// Mutable access to an existing override's raw value (live hex editing in Settings).
-    /// Routed through a method so handing out the `&mut` invalidates the palette first.
     pub fn override_value_mut(&mut self, role: ThemeRole) -> Option<&mut String> {
         self.palette = OnceLock::new();
         self.active_overrides_mut().get_mut(role.id())
@@ -726,16 +708,11 @@ impl ThemeRole {
     }
 
     fn default_dark(self) -> &'static str {
-        // Soft pastel dark palette (Catppuccin Mocha) — low-saturation accents on a
-        // muted base so nothing glares; replaces the old pure-neon defaults.
         match self {
-            // Transparent by default: inherit the terminal's own background so the app blends
-            // with the user's color scheme / wallpaper / opacity. Other roles still carry the
-            // Mocha base (`#1E1E2E`) where a concrete dark is needed (e.g. text on accents).
+            // Inherit terminal background by default; TextInverse still uses #1E1E2E.
             ThemeRole::Background => "none",
             ThemeRole::TextPrimary => "#CDD6F4",
-            // Overlay1, nudged lighter to 4.6:1 on the Mocha base so quiet hints, empty states,
-            // and dimmed metadata meet the 4.5:1 text minimum.
+            // Lightened to 4.6:1 on #1E1E2E to meet WCAG 4.5:1.
             ThemeRole::TextMuted => "#82879E",
             ThemeRole::TextSubtle => "#A6ADC8",
             ThemeRole::TextInverse => "#1E1E2E",
@@ -873,7 +850,6 @@ impl ThemeRole {
         match self {
             ThemeRole::Background => "#0B1020",
             ThemeRole::TextPrimary => "#E6EDF7",
-            // Nudged brighter so muted hints don't disappear against the very dark base.
             ThemeRole::TextMuted => "#7689A3",
             ThemeRole::TextSubtle => "#94A3B8",
             ThemeRole::TextInverse => "#07111F",
@@ -908,8 +884,7 @@ impl ThemeRole {
         match self {
             ThemeRole::Background => "#F7F7F2",
             ThemeRole::TextPrimary => "#16181D",
-            // Each text-bearing color below is darkened just enough (same hue) to reach 4.6:1 on
-            // the paper background, or on the gauge track for the seek-bar time.
+            // Text colors darkened to >= 4.6:1 on #F7F7F2.
             ThemeRole::TextMuted => "#69707E",
             ThemeRole::TextSubtle => "#4B5563",
             ThemeRole::TextInverse => "#FFFFFF",
@@ -1009,7 +984,6 @@ impl ThemeRole {
     }
 
     fn gruvbox(self) -> &'static str {
-        // Retro warm palette: soft cream text on a dark roast base, earthy accents.
         match self {
             ThemeRole::Background => "#282828",
             ThemeRole::TextPrimary => "#EBDBB2",
@@ -1044,7 +1018,6 @@ impl ThemeRole {
     }
 
     fn nord(self) -> &'static str {
-        // Arctic palette: cool desaturated frost accents on a slate base.
         match self {
             ThemeRole::Background => "#2E3440",
             ThemeRole::TextPrimary => "#ECEFF4",
@@ -1079,7 +1052,6 @@ impl ThemeRole {
     }
 
     fn dracula(self) -> &'static str {
-        // High-energy dark: pink, cyan, and green pops on a deep grey-violet base.
         match self {
             ThemeRole::Background => "#282A36",
             ThemeRole::TextPrimary => "#F8F8F2",
@@ -1114,7 +1086,6 @@ impl ThemeRole {
     }
 
     fn tokyo_night(self) -> &'static str {
-        // Calm modern dark: blue-leaning text and a violet accent on near-black indigo.
         match self {
             ThemeRole::Background => "#1A1B26",
             ThemeRole::TextPrimary => "#C0CAF5",
@@ -1149,7 +1120,6 @@ impl ThemeRole {
     }
 
     fn solarized(self) -> &'static str {
-        // Precision-tuned classic: low-glare teal/blue base with muted ANSI accents.
         match self {
             ThemeRole::Background => "#002B36",
             ThemeRole::TextPrimary => "#93A1A1",
@@ -1184,7 +1154,6 @@ impl ThemeRole {
     }
 
     fn rose_pine(self) -> &'static str {
-        // Soho-vibe muted palette: iris/foam/gold pastels on a dusky plum base.
         match self {
             ThemeRole::Background => "#191724",
             ThemeRole::TextPrimary => "#E0DEF4",
@@ -1219,13 +1188,8 @@ impl ThemeRole {
     }
 }
 
-/// Canonical spelling of the "no color" value: the role resolves to [`Color::Reset`] so the
-/// terminal's own background/foreground shows through. Mainly used for a transparent base
-/// background that inherits the terminal's wallpaper/opacity.
 pub const TRANSPARENT: &str = "none";
 
-/// Whether `value` means "no color" (transparent). Accepts a few friendly spellings so the
-/// Colors tab can take `none`, `transparent`, or `-` interchangeably.
 pub fn is_transparent(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -1233,8 +1197,6 @@ pub fn is_transparent(value: &str) -> bool {
     )
 }
 
-/// Normalize a user-entered color value: either the transparent sentinel (`none`) or a
-/// `#RRGGBB` hex. Returns `None` for anything else.
 pub fn normalize_value(value: &str) -> Option<String> {
     if is_transparent(value) {
         Some(TRANSPARENT.to_owned())
@@ -1319,7 +1281,7 @@ mod tests {
     #[test]
     fn every_mutator_invalidates_the_palette() {
         let mut cfg = ThemeConfig::default();
-        let before = cfg.color(ThemeRole::BorderPrimary); // primes the cache
+        let before = cfg.color(ThemeRole::BorderPrimary);
 
         cfg.set_preset(ThemePreset::Light);
         assert_ne!(cfg.color(ThemeRole::BorderPrimary), before);
@@ -1352,7 +1314,6 @@ mod tests {
         cfg.ensure_override_for_edit(ThemeRole::Accent);
         assert!(cfg.overrides.contains_key("accent"));
 
-        // Clones and retro fall back to the uncached resolve path correctly.
         let clone = cfg.clone();
         assert_eq!(
             clone.color(ThemeRole::BorderPrimary),

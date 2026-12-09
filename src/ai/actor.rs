@@ -1,21 +1,3 @@
-//! Gemini actor execution and request orchestration.
-//!
-//! Mirrors `youtube-music-cli`'s LLM service, adapted to the dual-owner architecture: the
-//! actor cannot touch either owner, so tool side-effects flow back as [`AiEvent`]s for the
-//! active owner to reduce. The model invokes tools (search, play, queue, streaming, playlists);
-//! resolves run inside the actor via yt-dlp; mutations are reported back as intents.
-//!
-//! The loop (`converse`):
-//! 1. Send the conversation + tool schemas to Gemini.
-//! 2. If the reply has `functionCall` parts, **echo the model turn verbatim** (preserving
-//!    `thoughtSignature`), execute each tool, append the results as a new `user` turn, and
-//!    loop — up to [`MAX_ROUNDS`].
-//! 3. Otherwise emit the reply text and stop.
-//!
-//! Safety rails: a client-side rate limiter; an RAII guard that always clears the
-//! thinking spinner; and model fallback that is **disabled once a side-effecting tool has
-//! run** (so a retry on another model can't double-apply a playback change).
-
 use super::client::{
     self, Content, GeminiClient, GeminiError, GenerateContentRequest, GenerationConfig, Part, Tool,
 };
@@ -42,16 +24,9 @@ use crate::api::Song;
 use crate::romanize::{RomanizeItem, RomanizedResult};
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 
-/// Max tool-calling rounds before we give up (matches youtube-music-cli's cap).
 const MAX_ROUNDS: usize = 5;
-/// Rolling chat memory: finalized turns re-sent with every prompt so follow-ups keep
-/// context ("tell me more about that album"). Ten turns = five user+model exchanges —
-/// music Q&A rarely references further back, and history tokens are re-billed per
-/// prompt, so small is right.
 pub(super) const HISTORY_MAX_TURNS: usize = 10;
-/// Char backstop (~4k tokens) so a few huge answers can't balloon every later prompt.
 pub(super) const HISTORY_MAX_CHARS: usize = 16_000;
-/// Client-side rate limit: at most this many requests per [`RATE_WINDOW`].
 const RATE_LIMIT: usize = 15;
 pub(super) const RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -81,7 +56,6 @@ from current radio stream metadata if present; if absent, say the station has no
 current song metadata yet. Do not guess. \
 Never fabricate tool results or videoIds you haven't seen.";
 
-/// Handle for issuing Gemini-backed requests; results return as [`AiEvent`]s.
 pub struct AiHandle {
     pub(super) tx: Sender<AiCmd>,
     pub(super) model_updates: ModelUpdateSender,
@@ -101,7 +75,6 @@ impl AiHandle {
         self.send(AiCmd::Ask { prompt, context })
     }
 
-    /// Kick off a one-shot streaming rerank; the result returns as [`AiEvent::StreamingPicks`].
     pub fn rerank(&self, request_id: u64, seed_video_id: String, prompt: String) -> DeliveryResult {
         self.send(AiCmd::Rerank {
             request_id,
@@ -110,25 +83,19 @@ impl AiHandle {
         })
     }
 
-    /// Kick off an off-path feedback summary; the result returns as [`AiEvent::StationPatch`].
     pub fn summarize_feedback(&self, digest: String) -> DeliveryResult {
         self.send(AiCmd::SummarizeFeedback { digest })
     }
 
-    /// Kick off a batch title/artist romanization upgrade.
     pub fn romanize(&self, request_id: u64, items: Vec<RomanizeItem>) -> DeliveryResult {
         self.send(AiCmd::Romanize { request_id, items })
     }
 
-    /// Hot-swap the model for future requests through a latest-value control slot.
-    /// The actor prioritizes this slot before dequeuing the next request, so a full
-    /// work inbox cannot leave the persisted/UI model ahead of the live client.
     pub fn set_model(&self, model: GeminiModel) -> DeliveryResult {
         self.model_updates.send(model)
     }
 }
 
-/// Spawn the Gemini actor. Returns `None` if the key can't form a valid header.
 pub fn spawn<F>(api_key: &str, model: GeminiModel, emit: F) -> Option<AiHandle>
 where
     F: Fn(AiEvent) + Send + Sync + 'static,
@@ -151,13 +118,8 @@ pub(super) struct AiActor {
     pub(super) client: GeminiClient,
     pub(super) model: GeminiModel,
     pub(super) emit: EventSink,
-    /// Timestamps of recent Gemini calls, for the rate limiter.
     pub(super) call_times: VecDeque<Instant>,
-    /// Rolling chat memory: finalized user/model TEXT turns only (tool-call rounds and
-    /// their `thoughtSignature`s are per-prompt and never persisted; failed prompts
-    /// record nothing so they can't poison later context). Always whole pairs, so the
-    /// assembled `contents` opens with a user turn as Gemini requires. Survives
-    /// `SetModel` (plain text is model-agnostic); a `ReloadAi` rebuild resets it.
+    /// Whole user/model text pairs so `contents` always starts with a user turn as Gemini requires.
     pub(super) history: Vec<HistoryTurn>,
 }
 
@@ -172,8 +134,6 @@ pub(super) struct HistoryTurn {
     pub(super) text: String,
 }
 
-/// Clears the thinking spinner whenever a turn ends — including any `?`/early return,
-/// since Rust has no `defer`.
 pub(super) struct ThinkingGuard(pub(super) EventSink);
 
 impl Drop for ThinkingGuard {
@@ -196,9 +156,7 @@ impl AiActor {
                     if changed.is_ok() {
                         self.model = model_rx.take_latest();
                     } else {
-                        // The handle owns both senders. Once it is dropped, drain any work that
-                        // was already accepted instead of abandoning it merely because the
-                        // control slot closed first.
+                        // Keep draining accepted work even if the model-update channel closes first.
                         model_updates_open = false;
                     }
                 }
@@ -222,7 +180,6 @@ impl AiActor {
         }
     }
 
-    /// Throttle to the client-side rate limit, then record the call.
     pub(super) async fn throttle(&mut self) {
         let now = Instant::now();
         while let Some(&front) = self.call_times.front() {
@@ -244,8 +201,7 @@ impl AiActor {
         self.call_times.push_back(Instant::now());
     }
 
-    /// One Gemini call, falling back to a cheaper/older model on a fallbackable error —
-    /// but only while no side effect has happened yet.
+    /// Model fallback is disabled once a side-effecting tool runs to avoid re-applying mutations.
     async fn generate(
         &mut self,
         req: &GenerateContentRequest,
@@ -274,10 +230,6 @@ impl AiActor {
     async fn converse(&mut self, prompt: String, ctx: AiContext) {
         let _guard = ThinkingGuard(self.emit.clone());
 
-        // Steer the reply language to the user's DJ Gem choice (Settings → DJ Gem), resolved
-        // independently of the UI language. `Auto` yields no directive, leaving the base prompt's
-        // "reply in the user's language" in charge (a bare English prompt then stays ambiguous by
-        // design); retro mode has already been folded to English upstream.
         let system_text = match crate::i18n::dj_gem_language().reply_directive() {
             Some(directive) => format!("{SYSTEM_PROMPT}\n\n{directive}"),
             None => SYSTEM_PROMPT.to_owned(),
@@ -293,9 +245,6 @@ impl AiActor {
             ..Default::default()
         };
         let first = format!("{}\nUser request: {prompt}", context_summary(&ctx));
-        // Recent finished exchanges lead, verbatim; the live context block rides only
-        // the CURRENT user turn (history turns carry the raw prompts/answers — stale
-        // snapshots must not compete with the fresh one).
         let mut contents = chat_contents(&self.history, first);
 
         let mut cache: HashMap<String, Song> = HashMap::new();
@@ -316,7 +265,6 @@ impl AiActor {
             let resp = match self.generate(&req, &mut model, side_effected).await {
                 Ok(r) => r,
                 Err(e) => {
-                    // The transcript gets the short human line; the log keeps the body.
                     tracing::warn!(error = %e, "DJ Gem chat request failed");
                     self.emit(AiEvent::Error(e.user_message()));
                     return;
@@ -359,9 +307,6 @@ impl AiActor {
                 content.function_calls().into_iter().cloned().collect();
             let text = content.joined_text();
 
-            // No tool calls → this is the final answer. Only now does the exchange enter
-            // the rolling history — the raw prompt (no context block) and the final text
-            // (no truncation suffix); tool rounds stay per-prompt.
             if calls.is_empty() {
                 self.history.push(HistoryTurn {
                     role: HistoryRole::User,
@@ -384,14 +329,12 @@ impl AiActor {
                 return;
             }
 
-            // Surface any interim narration, then echo the model turn verbatim (this keeps
-            // `thoughtSignature`, without which the follow-up turn 400s).
+            // Echo the model turn verbatim to preserve `thoughtSignature` for Gemini follow-ups.
             if !text.trim().is_empty() {
                 self.emit(AiEvent::Chat(text));
             }
             contents.push(content);
 
-            // Execute the tools and feed results back as a new user turn.
             let mut response_parts = Vec::with_capacity(calls.len());
             for call in &calls {
                 let result = {
@@ -418,10 +361,6 @@ impl AiActor {
         ));
     }
 
-    /// One-shot streaming rerank. Always emits [`AiEvent::StreamingPicks`]; the picks are empty on any
-    /// failure (timeout, error, block, unparseable JSON), and the reducer then degrades to the
-    /// local pick. The model can never invent a track — it picks opaque `cid`s, and the reducer
-    /// resolves each one against the candidate pack this call was built from.
     async fn rerank(&mut self, request_id: u64, seed_video_id: String, prompt: String) {
         let _guard = ThinkingGuard(self.emit.clone());
         let req = build_rerank_request(&prompt);
@@ -434,10 +373,6 @@ impl AiActor {
         });
     }
 
-    /// Run the reranker model chain (Flash-Lite → Flash), each under a hard timeout. Returns the
-    /// parsed picks (and overall confidence), or `None` ("use the local fallback") on a timeout, a
-    /// transient error once the chain is exhausted, a block/early-stop finish, or unparseable JSON
-    /// — none of which we retry (the local pick is already a good answer).
     async fn rerank_call(
         &mut self,
         req: &GenerateContentRequest,
@@ -478,7 +413,6 @@ impl AiActor {
                 tracing::warn!(reason, "rerank blocked → local fallback");
                 return None;
             }
-            // A truncated/safety stop yields no usable JSON — fall back rather than retry.
             if matches!(
                 resp.finish_reason(),
                 Some("MAX_TOKENS" | "SAFETY" | "RECITATION")
@@ -514,10 +448,7 @@ impl AiActor {
         None
     }
 
-    /// One-shot, off-the-hot-path feedback summary. Turns the recent session log into a small
-    /// avoid/boost patch for the active station. Always emits [`AiEvent::StationPatch`] (empty on any
-    /// failure) so the reducer's in-flight guard always clears. No [`ThinkingGuard`]: this never
-    /// runs while the user is waiting on a pick, so it must not flip the "DJ Gem is thinking" spinner.
+    /// Off-path summary; omits `ThinkingGuard` so it does not toggle the chat spinner.
     async fn summarize_feedback(&mut self, digest: String) {
         let req = build_feedback_request(&digest);
         let (down_artists, boost_artists) = self.feedback_call(&req).await.unwrap_or_default();
@@ -527,10 +458,6 @@ impl AiActor {
         });
     }
 
-    /// Run the feedback model chain (Flash-Lite → Flash) under a hard timeout. Mirrors
-    /// [`Self::rerank_call`]: returns `None` (→ empty patch, a no-op) on timeout, exhausted error,
-    /// block/early-stop, or unparseable JSON. None of these retry — a missed summary just means the
-    /// station learns nothing this round, which is harmless.
     async fn feedback_call(
         &mut self,
         req: &GenerateContentRequest,
@@ -606,8 +533,6 @@ impl AiActor {
         None
     }
 
-    /// One-shot title romanization upgrade. Always emits [`AiEvent::RomanizedTitles`]; empty entries
-    /// mean the local fallback remains in use.
     async fn romanize_titles(&mut self, request_id: u64, items: Vec<RomanizeItem>) {
         let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
         let req = build_romanize_request(&items);
@@ -619,8 +544,6 @@ impl AiActor {
         });
     }
 
-    /// Run the romanizer model chain (Flash-Lite → Flash) under a hard timeout. A failure returns
-    /// `None`, leaving the already-visible local romanizer result untouched.
     async fn romanize_call(
         &mut self,
         req: &GenerateContentRequest,
@@ -695,10 +618,6 @@ impl AiActor {
     }
 }
 
-/// The chat `contents`: rolling history first (verbatim finished exchanges), then the
-/// current user turn (which alone carries the live context block). History is stored in
-/// whole user+model pairs, so the result always opens AND closes with a user turn —
-/// both of which Gemini requires.
 pub(super) fn chat_contents(history: &[HistoryTurn], current_user_turn: String) -> Vec<Content> {
     let mut contents: Vec<Content> = history
         .iter()
@@ -717,9 +636,7 @@ pub(super) fn chat_contents(history: &[HistoryTurn], current_user_turn: String) 
     contents
 }
 
-/// Trim the rolling history oldest-first in whole user+model pairs (never leaving a
-/// leading model turn), enforcing both the turn cap and the char backstop. A single
-/// oversized pair is dropped outright rather than half-trimmed.
+/// Trims oldest whole user/model pairs so history never starts with a model turn.
 pub(super) fn trim_history(history: &mut Vec<HistoryTurn>) {
     let chars = |h: &[HistoryTurn]| h.iter().map(|t| t.text.len()).sum::<usize>();
     while history.len() > HISTORY_MAX_TURNS || chars(history) > HISTORY_MAX_CHARS {

@@ -795,31 +795,7 @@ kbd {
   .seek2__fill, .spinner, .qpop, .cur, .term__cue::before, .toast2 { animation: none !important; }
   .btn:hover, .btn--ghost:hover, .btn--primary:hover { transform: none; }
   *, *::before, *::after { transition-duration: .001ms !important; }
-  .reel-lb { animation: none !important; }
 }
-
-/* ============================================================
-   Promo reel lightbox
-   ============================================================ */
-.reel-lb {
-  position: fixed; inset: 0; z-index: 100;
-  display: grid; place-items: center;
-  padding: clamp(1rem, 4vw, 3rem);
-  background: rgba(0, 0, 0, .78);
-  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
-  animation: reel-in .25s ease;
-}
-.reel-lb__frame {
-  position: relative; width: min(1180px, 100%); aspect-ratio: 16 / 9;
-  border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
-  background: #191724; box-shadow: var(--shadow);
-}
-.reel-lb__frame iframe { width: 100%; height: 100%; border: 0; display: block; }
-.reel-lb__close {
-  position: absolute; top: clamp(.8rem, 2.5vw, 1.4rem); right: clamp(.8rem, 2.5vw, 1.4rem);
-  z-index: 1; width: 36px; height: 36px; font-size: 1rem;
-}
-@keyframes reel-in { from { opacity: 0; } to { opacity: 1; } }
 </style>
 </head>
 <body>
@@ -868,14 +844,13 @@ kbd {
     </h1>
   </div>
   <p class="hero__sub" data-i18n="hero.sub">
-    Stable enough for daily use, still moving fast. A keyboard-driven YouTube Music client
-    with DJ Gem streaming, live radio, terminal-aware album art fallbacks, synced lyrics, scrobbling,
-    and one-command Spotify import. No browser. No ads.
+    A keyboard-driven YouTube Music client for your terminal — with DJ Gem streaming, live radio,
+    terminal-aware album art fallbacks, synced lyrics, scrobbling, and one-command Spotify import.
+    No browser. No ads.
   </p>
   <div class="hero__cta">
     <a class="btn btn--primary" href="#install"><span aria-hidden="true">▸</span> <span data-i18n="hero.cta1">Install YuTuTui!</span></a>
     <a class="btn btn--ghost" href="https://github.com/Ochichan/Yututui" target="_blank" rel="noopener"><span aria-hidden="true">★</span> <span data-i18n="hero.cta2">Star it on GitHub</span></a>
-    <button class="btn btn--ghost" type="button" data-reel-open aria-haspopup="dialog"><span aria-hidden="true">▶</span> <span data-i18n="hero.reel">Watch the reel</span></button>
   </div>
   <div class="oneliner">
     <code><span class="prompt">$</span> <span id="brewcmd">brew install Ochichan/tap/yututui</span></code>
@@ -888,7 +863,7 @@ kbd {
     <span data-i18n="trust.themes">🎨 14 themes, recolorable to the last hex</span><span class="pipe">│</span>
     <span data-i18n="trust.keys">⌨ App actions rebindable</span><span class="pipe">│</span>
     <span data-i18n="trust.mit">⚖ MIT</span>
-    <p class="trust__ram" data-i18n-html="hero.ram">ytt ~21–51 MiB RSS; with guardian + mpv while streaming ~91–313 MiB (macOS, Debian, Windows; <a href="https://github.com/Ochichan/Yututui/blob/main/README.md#resource-use" target="_blank" rel="noopener">measured 2026-09-30, v1.7.7</a>).</p>
+    <p class="trust__ram" data-i18n-html="hero.ram">~4.7–5.7 MiB dirty idle (0.10–0.15% CPU), ~24.8–39.3 MiB dirty with guardian + mpv during local playback (macOS &amp; NixOS; <a href="https://github.com/Ochichan/Yututui/blob/main/README.md#resource-use" target="_blank" rel="noopener">measured 2026-12-05, post-1.8.1</a>).</p>
   </div>
 
   <!-- ===== the living terminal (signature) — a faithful YuTuTui! Player ===== -->
@@ -1108,7 +1083,7 @@ kbd {
     <article class="feature lov">
       <div class="feature__top"><kbd>Alt ⇧ R</kbd> <kbd>i</kbd></div>
       <h3 class="display" data-i18n="f.radio.h">Live radio that knows the song</h3>
-      <p data-i18n-html="f.radio.p"><code>Alt+Shift+R</code> turns the whole app into an internet-radio tuner — true live streams that re-sync themselves to the live edge, with radio-only favorites, history, even its own theme. Press <code>i</code> and Gemini names what's playing right now; <code>f</code> favorites it. Press <code>a</code> for Atlas — a rotatable globe of live stations drawn in Braille dots, no image protocol needed.</p>
+      <p data-i18n-html="f.radio.p"><code>Alt+Shift+R</code> turns the whole app into an internet-radio tuner — true live streams that re-sync themselves to the live edge, with radio-only favorites, history, even its own theme. Press <code>i</code> to see the song metadata supplied by the station (no Gemini key needed); <code>f</code> favorites it. Press <code>a</code> for Atlas — a rotatable globe of live stations drawn in Braille dots, no image protocol needed.</p>
     </article>
 
     <article class="feature foa">
@@ -1136,7 +1111,7 @@ kbd {
     </article>
 
     <article class="feature ros">
-      <div class="feature__top"><kbd>,</kbd></div>
+      <div class="feature__top"><kbd>o</kbd></div>
       <h3 class="display" data-i18n="f.custom.h">Unmistakably yours</h3>
       <p data-i18n-html="f.custom.p">14 themes, all 34 color roles hex-editable, a 10-band EQ with presets, and your pick of audio-output device — plus 40 animations, from a spinning ASCII donut to full-canvas showpieces (fireworks, Game of Life, pipes, plasma), and a retro mode for a bare Linux console.</p>
     </article>
@@ -1167,7 +1142,7 @@ kbd {
       <p data-i18n-html="why.sub">YuTuTui!'s streaming plans a <em>set</em> — a core, a bridge, a discovery — and keeps the music flowing as the queue runs dry. Press <code>w</code> and it shows its work, in plain language.</p>
       <ul class="facts">
         <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="why.f1">Three moods: Focused, Balanced, Discovery.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="why.f2">DJ Gem remembers the conversation now — follow-up questions just work.</span></li>
+        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="why.f2">DJ Gem keeps conversation context across turns, so follow-up requests work naturally.</span></li>
         <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="why.f3">Ask in plain words — “make me a rainy-day playlist” — and it builds it right in your Library.</span></li>
       </ul>
     </div>
@@ -1202,7 +1177,7 @@ kbd {
       <ul class="facts">
         <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="rad.f1">True live streams — drift is detected and re-synced to the live edge on its own.</span></li>
         <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="rad.f2">Radio keeps its own favorites, history and theme, separate from the player's.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="rad.f3">Press <code>i</code> — Gemini reads the live stream and names the song, right on the player.</span></li>
+        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="rad.f3">Press <code>i</code> to inspect the song metadata supplied by the live stream — no Gemini key needed.</span></li>
         <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="rad.f4"><code>f</code> favorites the identified track; <code>g</code> hands it to DJ Gem for more like it.</span></li>
       </ul>
     </div>
@@ -1383,7 +1358,7 @@ $ ytt</span>
     </div>
     <div class="os-card lin">
       <h3><span aria-hidden="true">◆</span> MPRIS <span class="os">Linux</span></h3>
-      <p data-i18n-html="os.lin">A first-class <code>org.mpris.MediaPlayer2</code> citizen: playerctl, GNOME and KDE widgets, waybar — they all just see a music player, because it is one.</p>
+      <p data-i18n-html="os.lin">Publishes <code>org.mpris.MediaPlayer2</code> over D-Bus, so playerctl, GNOME and KDE media widgets, and waybar control it directly.</p>
     </div>
   </div>
 
@@ -1488,7 +1463,6 @@ scoop install yututui" data-i18n="copy">copy</button>
       <a href="https://github.com/Ochichan/Yututui/blob/main/README.ja.md" target="_blank" rel="noopener">日本語</a>
       <a href="https://github.com/Ochichan/Yututui/releases" target="_blank" rel="noopener" data-i18n="foot.releases">Releases</a>
       <a href="https://github.com/Ochichan/Yututui/blob/main/MANUAL.md" target="_blank" rel="noopener" data-i18n="foot.manual">Manual</a>
-      <a href="reel.html" data-i18n="foot.reel">Promo reel</a>
       <a href="https://github.com/Ochichan/Yututui#troubleshooting" target="_blank" rel="noopener" data-i18n="foot.trouble">Troubleshooting</a>
     </div>
     <div class="foot__meta">
@@ -1498,23 +1472,15 @@ scoop install yututui" data-i18n="copy">copy</button>
   </div>
 
   <p class="disclaimer" data-i18n="foot.disclaimer">
-    Not affiliated with YouTube, Google, Spotify, Last.fm or ListenBrainz. Plays public songs anonymously; bring your own accounts if and when you want them. Gemini-powered features (DJ Gem, radio song ID) are optional and need a free Gemini API key — everything else works without them.
+    Not affiliated with YouTube, Google, Spotify, Last.fm or ListenBrainz. Plays public songs anonymously; bring your own accounts if and when you want them. Gemini-powered features (DJ Gem chat and AI queue reranking) are optional and need a Gemini API key — everything else works without them.
   </p>
 </footer>
-
-<!-- ===== Promo reel lightbox (iframe loaded on demand) ===== -->
-<div class="reel-lb" id="reel-lb" role="dialog" aria-modal="true" aria-label="YuTuTui! promo reel" hidden>
-  <button class="icon-btn reel-lb__close" type="button" id="reel-close" aria-label="Close reel">✕</button>
-  <div class="reel-lb__frame">
-    <iframe id="reel-iframe" title="YuTuTui! promo reel" allow="autoplay; fullscreen"></iframe>
-  </div>
-</div>
 
 <script>
 /* ============================================================
    i18n — English lives in the HTML (also works with JS off).
    Korean + Japanese live here; toggling back to EN restores the
-   captured baseline. The app itself ships an English/한국어 UI.
+   captured baseline. The app itself ships an English/한국어/日本語 UI.
    ============================================================ */
 var KO = {
   "skip": "본문으로 건너뛰기",
@@ -1524,15 +1490,13 @@ var KO = {
   "hero.eyebrow": "~/yututui — Rust · ratatui · MIT",
   "hero.h1a": "지금 재생 중 —",
   "hero.h1b": "터미널 안에서.",
-  "hero.sub": "매일 쓰기엔 충분히 안정적이지만, 아직 빠르게 움직이는 중입니다. DJ Gem 스트리밍, 라이브 라디오, 터미널 기능에 맞춘 앨범 아트 fallback, 싱크 가사, 스크로블, 명령 한 줄 Spotify 이사까지. 브라우저도, 광고도 없이.",
+  "hero.sub": "키보드 중심의 터미널 YouTube Music 클라이언트입니다. DJ Gem 스트리밍, 라이브 라디오, 터미널 기능에 맞춘 앨범 아트 fallback, 싱크 가사, 스크로블, 명령 한 줄 Spotify 이사까지. 브라우저도, 광고도 없이.",
   "hero.cta1": "YuTuTui! 설치하기",
   "hero.cta2": "GitHub에서 별 주기",
-  "hero.reel": "데모 영상 보기",
-  "foot.reel": "데모 영상",
   "copy": "복사",
   "trust.ram": "🪶 작은 바이너리 하나", "trust.ads": "🚫 광고 없음", "trust.themes": "🎨 테마 14종, 마지막 hex까지 내 마음대로",
   "trust.keys": "⌨ 앱 동작 키 재설정 가능", "trust.mit": "⚖ MIT",
-  "hero.ram": "ytt RSS 약 21–51 MiB. 스트리밍 중 guardian + mpv까지 약 91–313 MiB (macOS, Debian, Windows. <a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ko.md#%EB%A6%AC%EC%86%8C%EC%8A%A4-%EC%82%AC%EC%9A%A9%EB%9F%89\" target=\"_blank\" rel=\"noopener\">2026-09-30 측정, v1.7.7</a>).",
+  "hero.ram": "대기 시 dirty 메모리 약 4.7–5.7 MiB(CPU 0.10–0.15%), 로컬 재생 중 guardian + mpv 포함 약 24.8–39.3 MiB (macOS·NixOS, <a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ko.md#%EB%A6%AC%EC%86%8C%EC%8A%A4-%EC%82%AC%EC%9A%A9%EB%9F%89\" target=\"_blank\" rel=\"noopener\">2026-12-05 측정, 1.8.1 이후</a>).",
 
   "demo.empty": "재생 중인 곡 없음 — s 를 눌러 검색하세요",
   "demo.upnext": "다음 곡",
@@ -1567,7 +1531,7 @@ var KO = {
   "f.sources.h": "카탈로그 일곱, 검색창 하나",
   "f.sources.p": "본진은 YouTube Music이지만, 같은 검색창이 SoundCloud, Audius, Jamendo, Internet Archive, Radio Browser, 여러분의 OpenSubsonic 음악 서버까지 뒤집니다. <code>Tab</code> 으로 전환하거나 전부 한꺼번에 — 결과마다 <code>[SRC]</code> 태그.",
   "f.radio.h": "지금 나오는 곡까지 아는 라이브 라디오",
-  "f.radio.p": "<code>Alt+Shift+R</code> 로 앱 전체가 인터넷 라디오 튜너로 — 라이브 엣지에 스스로 재동기화되는 진짜 생방송 스트림에, 라디오 전용 즐겨찾기·기록·테마까지. <code>i</code> 를 누르면 Gemini가 지금 나오는 곡의 이름을 알려주고, <code>f</code> 로 바로 즐겨찾기. <code>a</code> 를 누르면 아틀라스 — 점자 도트로 그린, 돌려 보는 라이브 방송국 지구본. 이미지 프로토콜 없이도 됩니다.",
+  "f.radio.p": "<code>Alt+Shift+R</code> 로 앱 전체가 인터넷 라디오 튜너로 — 라이브 엣지에 스스로 재동기화되는 진짜 생방송 스트림에, 라디오 전용 즐겨찾기·기록·테마까지. <code>i</code> 를 누르면 방송국이 보내는 곡 정보를 보여주고(Gemini 키 불필요), <code>f</code> 로 바로 즐겨찾기. <code>a</code> 를 누르면 아틀라스 — 점자 도트로 그린, 돌려 보는 라이브 방송국 지구본. 이미지 프로토콜 없이도 됩니다.",
   "f.scrobble.h": "모든 감상을 기록으로",
   "f.scrobble.p": "Last.fm과 ListenBrainz를 제대로: Now Playing 갱신, 하프트랙 규칙, 좋아요는 love로 — 오프라인 감상은 디스크에 줄 섰다가 돌아오면 배달됩니다.",
   "f.spotify.h": "Spotify에서 이사 오기",
@@ -1592,7 +1556,7 @@ var KO = {
   "why.h2": "그냥 자동 재생이 아니에요. 왜 골랐는지도 말해주죠.",
   "why.sub": "YuTuTui!의 스트리밍은 <em>한 세트</em>를 설계합니다 — 중심 곡, 연결 곡, 발견 곡 — 그리고 대기열이 비어갈 때마다 음악을 채워줘요. <code>w</code> 를 누르면 그 과정을 쉬운 말로 보여줍니다.",
   "why.f1": "무드는 셋: Focused, Balanced, Discovery.",
-  "why.f2": "이제 DJ Gem이 대화를 기억해요 — 이어지는 질문도 그냥 통합니다.",
+  "why.f2": "DJ Gem이 대화 맥락을 유지해 이어지는 요청도 자연스럽게 처리합니다.",
   "why.f3": "말로 시켜보세요 — “비 오는 날 플레이리스트 만들어줘” — 라이브러리에 바로 만들어 줍니다.",
 
   "rad.eyebrow": "인터넷 라디오 · Alt+Shift+R",
@@ -1600,7 +1564,7 @@ var KO = {
   "rad.sub": "<code>Alt+Shift+R</code> 이면 앱 전체가 인터넷 라디오 튜너가 됩니다 — LIVE에 고정된 진짜 생방송으로. 그리고 좋은 곡이 걸리면, 키 하나로 무슨 곡인지 알 수 있어요.",
   "rad.f1": "진짜 라이브 스트림 — 밀림이 감지되면 라이브 엣지로 알아서 재동기화.",
   "rad.f2": "라디오만의 즐겨찾기·기록·테마 — 플레이어와는 따로 갑니다.",
-  "rad.f3": "<code>i</code> 를 누르면 Gemini가 방송을 듣고 지금 나오는 곡을 플레이어 위에 바로 알려줍니다 — 이른바 지듣노.",
+  "rad.f3": "<code>i</code> 를 누르면 방송국이 스트림으로 보내는 곡 정보를 플레이어 위에 바로 보여줍니다 (Gemini 키 불필요).",
   "rad.f4": "<code>f</code> 는 식별된 곡을 즐겨찾기로, <code>g</code> 는 DJ Gem에게 비슷한 곡을 부탁합니다.",
   "rad.m.q": "지금 듣는 노래?", "rad.m.src": "라이브 스트림에서", "rad.m.fav": "즐겨찾기", "rad.m.ask": "비슷한 곡은 DJ Gem에게",
 
@@ -1653,7 +1617,7 @@ var KO = {
   "os.mac": "진짜 Now Playing 카드: 앨범 아트, 실제로 움직이는 시크바, 좋아요 버튼까지 — 같은 미니 플레이어가 메뉴 바에도, macOS 빌드에 동봉된 <code>yututray</code> 로.",
   "os.win.tray": "트레이 미니 플레이어",
   "os.win": "앨범 아트·시크 지원 미디어 오버레이에, 트레이 동반자까지: 왼쪽 클릭은 미니 플레이어, 오른쪽 클릭은 전체 메뉴. 로그인 시 자동 실행은 <code>yututray --install-startup</code>.",
-  "os.lin": "당당한 <code>org.mpris.MediaPlayer2</code> 시민: playerctl, GNOME·KDE 위젯, waybar — 전부 평범한 음악 플레이어로 인식해요. 실제로 그러니까요.",
+  "os.lin": "D-Bus로 <code>org.mpris.MediaPlayer2</code>를 공개해 playerctl, GNOME·KDE 미디어 위젯, waybar에서 바로 제어할 수 있습니다.",
 
   "rely.1h": "owner 수명에 묶인 mpv",
   "rely.1p": "heartbeat guardian이 ytt의 mpv 실행을 보호합니다. POSIX는 상속 mpv fd lease를, Linux는 PDEATHSIG를 더하고, Windows는 대신 Job Object를 사용합니다. 인식 가능한 Unix 터미널/multiplexer 클라이언트 상실과 일반 Windows console event는 안전하게 종료됩니다. 유지된 ConPTY broker와 반복 중첩된 Screen/Zellij은 daemon이나 호스트 측 수명 supervisor/lease가 필요합니다.",
@@ -1683,7 +1647,7 @@ var KO = {
   "foot.manual": "사용 설명서",
   "foot.trouble": "문제 해결",
   "foot.made": "Rust · ratatui",
-  "foot.disclaimer": "YouTube, Google, Spotify, Last.fm, ListenBrainz와 무관합니다. 공개된 곡을 익명으로 재생하며, 계정 연결은 전부 선택 사항입니다. Gemini 기반 기능(DJ Gem, 라디오 곡 식별)은 무료 Gemini API 키가 필요한 선택 기능이고, 나머지는 키 없이도 전부 동작합니다."
+  "foot.disclaimer": "YouTube, Google, Spotify, Last.fm, ListenBrainz와 무관합니다. 공개된 곡을 익명으로 재생하며, 계정 연결은 전부 선택 사항입니다. Gemini 기반 기능(DJ Gem 채팅과 AI 큐 재정렬)은 Gemini API 키가 필요한 선택 기능이고, 나머지는 키 없이도 전부 동작합니다."
 };
 
 var JA = {
@@ -1694,15 +1658,13 @@ var JA = {
   "hero.eyebrow": "~/yututui — Rust · ratatui · MIT",
   "hero.h1a": "再生中 —",
   "hero.h1b": "ターミナルの中で。",
-  "hero.sub": "毎日使えるくらいには安定していますが、まだ速く動いている最中です。DJ Gem ストリーミング、ライブラジオ、ターミナル機能に合わせたアルバムアート fallback、同期歌詞、スクロブル、コマンド一行の Spotify 引っ越しまで。ブラウザも広告もなし。",
+  "hero.sub": "キーボード中心のターミナル向け YouTube Music クライアント。DJ Gem ストリーミング、ライブラジオ、ターミナル機能に合わせたアルバムアート fallback、同期歌詞、スクロブル、コマンド一行の Spotify 引っ越しまで。ブラウザも広告もなし。",
   "hero.cta1": "YuTuTui! をインストール",
   "hero.cta2": "GitHub でスターを付ける",
-  "hero.reel": "デモを見る",
-  "foot.reel": "デモ",
   "copy": "コピー",
   "trust.ram": "🪶 小さなバイナリ一つ", "trust.ads": "🚫 広告ゼロ", "trust.themes": "🎨 テーマ14種、最後の hex まで自分色",
   "trust.keys": "⌨ アプリ操作を再設定可能", "trust.mit": "⚖ MIT",
-  "hero.ram": "ytt の RSS は約 21–51 MiB。ストリーミング中は guardian と mpv を含めて約 91–313 MiB（macOS・Debian・Windows、<a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ja.md#%E3%83%AA%E3%82%BD%E3%83%BC%E3%82%B9%E4%BD%BF%E7%94%A8%E9%87%8F\" target=\"_blank\" rel=\"noopener\">2026-09-30 測定、v1.7.7</a>）。",
+  "hero.ram": "待機時ダーティメモリ約 4.7–5.7 MiB（CPU 0.10–0.15%）、ローカル再生時は guardian と mpv を含め約 24.8–39.3 MiB（macOS・NixOS、<a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ja.md#%E3%83%AA%E3%82%BD%E3%83%BC%E3%82%B9%E4%BD%BF%E7%94%A8%E9%87%8F\" target=\"_blank\" rel=\"noopener\">2026-12-05 測定、1.8.1 以降</a>）。",
 
   "demo.empty": "再生中の曲なし — s を押して検索",
   "demo.upnext": "次の曲",
@@ -1737,7 +1699,7 @@ var JA = {
   "f.sources.h": "カタログは七つ、検索窓は一つ",
   "f.sources.p": "ホームは YouTube Music。でも同じ検索窓で SoundCloud、Audius、Jamendo、Internet Archive、Radio Browser、あなたの OpenSubsonic 音楽サーバーも探せます。<code>Tab</code> で切り替え、まとめて全部でも — 結果には <code>[SRC]</code> タグ付き。",
   "f.radio.h": "いま流れている曲まで分かるライブラジオ",
-  "f.radio.p": "<code>Alt+Shift+R</code> でアプリ全体がインターネットラジオのチューナーに — ライブエッジへ自動で再同期する本物の生放送ストリームに、ラジオ専用のお気に入り・履歴・テーマまで。<code>i</code> を押せば Gemini がいま流れている曲名を教えてくれて、<code>f</code> でそのままお気に入りに。<code>a</code> でアトラス — 点字ドットで描いた、回せるライブ局の地球儀。画像プロトコルは不要です。",
+  "f.radio.p": "<code>Alt+Shift+R</code> でアプリ全体がインターネットラジオのチューナーに — ライブエッジへ自動で再同期する本物の生放送ストリームに、ラジオ専用のお気に入り・履歴・テーマまで。<code>i</code> を押せば局が配信する曲情報を表示でき（Gemini キー不要）、<code>f</code> でそのままお気に入りに。<code>a</code> でアトラス — 点字ドットで描いた、回せるライブ局の地球儀。画像プロトコルは不要です。",
   "f.scrobble.h": "すべての再生を、記録に",
   "f.scrobble.p": "Last.fm と ListenBrainz をきちんと: Now Playing の更新、ハーフトラックルール、いいねは love として同期 — オフラインの再生はディスクに並び、戻れば配達されます。",
   "f.spotify.h": "Spotify から引っ越す",
@@ -1762,7 +1724,7 @@ var JA = {
   "why.h2": "ただ自動再生するだけじゃない。なぜ選んだかも教えてくれる。",
   "why.sub": "YuTuTui! のストリーミングは<em>ワンセット</em>を設計します — 軸、つなぎ、発見 — そしてキューが空きそうになるたびに音楽を満たし続けます。<code>w</code> を押せば、その過程をやさしい言葉で。",
   "why.f1": "ムードは三つ: Focused、Balanced、Discovery。",
-  "why.f2": "DJ Gem は会話を覚えています — 続きの質問もそのまま通じます。",
+  "why.f2": "DJ Gem は会話の文脈を保つので、続けて依頼してもそのまま通じます。",
   "why.f3": "言葉で頼めます — 「雨の日のプレイリストを作って」 — ライブラリにそのまま作ってくれます。",
 
   "rad.eyebrow": "インターネットラジオ · Alt+Shift+R",
@@ -1770,7 +1732,7 @@ var JA = {
   "rad.sub": "<code>Alt+Shift+R</code> でアプリ全体がインターネットラジオのチューナーに — LIVE に張り付いた本物の生放送です。いい曲に出会ったら、キー一つで曲名が分かります。",
   "rad.f1": "本物のライブストリーム — 遅れを検知したらライブエッジへ自動で再同期。",
   "rad.f2": "ラジオ専用のお気に入り・履歴・テーマ — プレイヤーとは別持ち。",
-  "rad.f3": "<code>i</code> を押せば Gemini が放送を読んで、いま流れている曲名をプレイヤーの上に表示します。",
+  "rad.f3": "<code>i</code> を押せば局がストリームで送る曲情報をプレイヤーの上に表示します（Gemini キー不要）。",
   "rad.f4": "<code>f</code> で識別した曲をお気に入りに、<code>g</code> で似た曲を DJ Gem に。",
   "rad.m.q": "いま流れている曲は？", "rad.m.src": "ライブストリームから", "rad.m.fav": "お気に入り", "rad.m.ask": "似た曲を DJ Gem に",
 
@@ -1823,7 +1785,7 @@ var JA = {
   "os.mac": "本物の Now Playing カード: アートワーク、ちゃんと動くシークバー、Like ボタンまで — 同じミニプレイヤーはメニューバーにも、macOS ビルド同梱の <code>yututray</code> で。",
   "os.win.tray": "トレイ・ミニプレイヤー",
   "os.win": "アートワークとシーク付きのメディアオーバーレイに、トレイの相棒も: 左クリックでミニプレイヤー、右クリックでフルメニュー。ログイン時起動は <code>yututray --install-startup</code>。",
-  "os.lin": "堂々たる <code>org.mpris.MediaPlayer2</code> の市民: playerctl、GNOME・KDE のウィジェット、waybar — どれも普通の音楽プレイヤーとして認識します。実際そうですから。",
+  "os.lin": "D-Bus で <code>org.mpris.MediaPlayer2</code> を公開し、playerctl や GNOME・KDE のメディアウィジェット、waybar からそのまま操作できます。",
 
   "rely.1h": "owner の寿命に結び付く mpv",
   "rely.1p": "heartbeat guardian が ytt の mpv 起動を保護します。POSIX は継承 mpv fd lease、Linux は PDEATHSIG を追加し、Windows は代わりに Job Object を使います。識別できる Unix ターミナル/multiplexer の喪失と通常の Windows console event は安全側に終了します。維持された ConPTY broker と繰り返しネストした Screen/Zellij には daemon またはホスト側の寿命 supervisor/lease が必要です。",
@@ -1853,7 +1815,7 @@ var JA = {
   "foot.manual": "マニュアル",
   "foot.trouble": "トラブルシューティング",
   "foot.made": "Rust · ratatui",
-  "foot.disclaimer": "YouTube、Google、Spotify、Last.fm、ListenBrainz とは無関係です。公開曲を匿名で再生し、アカウント接続はすべて任意です。Gemini を使う機能（DJ Gem、ラジオの曲識別）は無料の Gemini API キーが必要なオプションで、それ以外はキーなしで全部動きます。"
+  "foot.disclaimer": "YouTube、Google、Spotify、Last.fm、ListenBrainz とは無関係です。公開曲を匿名で再生し、アカウント接続はすべて任意です。Gemini を使う機能（DJ Gem チャットと AI キュー並べ替え）は Gemini API キーが必要なオプションで、それ以外はキーなしで全部動きます。"
 };
 
 var DICTS = { ko: KO, ja: JA };
@@ -1921,38 +1883,6 @@ document.querySelectorAll(".copy-btn").forEach(function (btn) {
     }
   });
 });
-
-/* ---- Promo reel lightbox ---- */
-(function () {
-  var lb = document.getElementById("reel-lb");
-  var frame = document.getElementById("reel-iframe");
-  var closeBtn = document.getElementById("reel-close");
-  if (!lb || !frame || !closeBtn) return;
-  var REEL_SRC = "reel.html";
-  var lastFocus = null;
-  function open(e) {
-    if (e) e.preventDefault();
-    lastFocus = document.activeElement;
-    frame.setAttribute("src", REEL_SRC);   // load on demand
-    lb.hidden = false;
-    document.body.style.overflow = "hidden";
-    closeBtn.focus();
-  }
-  function close() {
-    lb.hidden = true;
-    frame.setAttribute("src", "about:blank"); // stop the reel fully
-    document.body.style.overflow = "";
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
-  }
-  document.querySelectorAll("[data-reel-open]").forEach(function (o) {
-    o.addEventListener("click", open);
-  });
-  closeBtn.addEventListener("click", close);
-  lb.addEventListener("click", function (e) { if (e.target === lb) close(); });
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && !lb.hidden) close();
-  });
-})();
 
 /* ---- Install tabs ---- */
 var HOSTS = { mac: "ytt@macos ~ ", win: "PS C:\\Users\\ytt> ", lin: "ytt@linux ~ ", src: "ytt@src ~/yututui " };

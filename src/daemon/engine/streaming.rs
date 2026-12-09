@@ -1,8 +1,3 @@
-//! Daemon autoplay extension, local candidate planning, and session-bias policy.
-//!
-//! This remains an implementation block on [`DaemonEngine`]: ownership and orchestration stay
-//! in the engine while the coherent streaming policy is kept out of the main command surface.
-
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -88,9 +83,7 @@ impl DaemonEngine {
         }
     }
 
-    /// Effective autoplay state. `streaming` remains the user's saved normal-mode preference;
-    /// Local Deck (and the existing dedicated Radio boundary) suppresses network top-ups without
-    /// rewriting it.
+    /// Effective autoplay state; Local Deck and Radio suppress top-ups without mutating `streaming`.
     pub(super) fn streaming_active(&self) -> bool {
         self.streaming
             && !matches!(
@@ -184,8 +177,7 @@ impl DaemonEngine {
             && (pending.detached_seed || self.queue.contains_video_id(&pending.seed_video_id))
     }
 
-    /// Owner-turn reconciliation makes queue/mode/session mutations cancel an in-flight result
-    /// even when the replacement queue happens to contain the same seed id.
+    /// Cancel in-flight streaming requests on queue/mode/session mutations even if the seed ID matches.
     pub(in crate::daemon) fn reconcile_pending_streaming_request(&mut self) {
         let stale = self
             .pending_streaming_request
@@ -247,8 +239,6 @@ impl DaemonEngine {
     }
 
     pub(crate) fn streaming_exclude_ids(&self, seed_video_id: &str) -> Vec<String> {
-        // Shared with the TUI App reducer — one implementation, so the two owners can never
-        // drift on which already-heard/queued tracks an autoplay top-up excludes.
         let mut ids: HashSet<String> = crate::streaming::exclude_ids(
             &self.config.streaming,
             &self.queue,
@@ -320,7 +310,6 @@ impl DaemonEngine {
         self.extend_queue_from_picks(sanitized).await
     }
 
-    /// Queue extension for autoplay picks. Queue capacity decides the accepted prefix.
     pub(super) async fn extend_queue_from_picks(&mut self, songs: Vec<Song>) -> Vec<EngineEffect> {
         let old_len = self.queue.len();
         let was_idle = self.loaded_video_id.is_none();
@@ -331,10 +320,8 @@ impl DaemonEngine {
             return Vec::new();
         }
 
-        // An idle queue must admit the first newly appended track to the player before any
-        // success bookkeeping becomes observable. In particular, an empty queue already
-        // selects its first appended row; calling `next` would either skip that row or
-        // (for a single pick) fail to load anything at all.
+        // Admit the first appended track on an idle queue before success bookkeeping; an empty queue
+        // already selects row 0, so calling `next` would skip it or load nothing for a single pick.
         if was_idle {
             self.queue
                 .goto(old_len.min(self.queue.len().saturating_sub(1)));
@@ -437,7 +424,6 @@ impl DaemonEngine {
 
     fn build_station_state(&self, seed_video_id: &str) -> StationState {
         let profile = self.config.streaming.mode.profile(&self.config.streaming);
-        // Single-sourced with the App reducer so the two owners can't drift.
         let (recent_track_ids, recent_artist_keys) =
             streaming::station_recent_context(&self.queue, &self.library, &profile);
 

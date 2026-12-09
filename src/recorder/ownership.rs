@@ -1,5 +1,3 @@
-//! Stable recorder storage layout and per-process namespace leases.
-
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,9 +27,7 @@ struct OwnerLease {
     _lock: safe_fs::AdvisoryFileLock,
 }
 
-/// A lock-proven stale namespace held by both its lease file and directory object. No caller may
-/// turn this into pathname-recursive deletion; the claim exists so inventory can stay fenced
-/// while preserving an uncertain generation for manual recovery.
+/// Lock-proven stale namespace; never pass to recursive pathname deletion.
 pub(super) struct StaleOwnerClaim {
     namespace: PathBuf,
     pinned: safe_fs::PinnedDir,
@@ -196,8 +192,7 @@ pub(super) fn owner_namespaces(temp_root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// `None` means a live process still holds the namespace. `Some` proves it stale for as long as
-/// the returned lease remains held.
+/// Returns `None` if a live process still holds the lease.
 pub(super) fn try_claim_stale_owner(namespace: &Path) -> io::Result<Option<StaleOwnerClaim>> {
     if active_owners()
         .lock()

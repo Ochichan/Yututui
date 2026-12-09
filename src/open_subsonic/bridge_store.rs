@@ -1,5 +1,3 @@
-//! Owner-only durable observations and work queues for server bridges.
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -57,17 +55,14 @@ pub(crate) enum BridgeMutationError {
     ConflictingEntry,
 }
 
-/// Exact last rating observation for one server item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RatingShadow {
     pub raw: RawServerRating,
     pub observed_at_unix: i64,
-    /// The local operation whose server echo produced this observation, when known.
     pub confirmed_operation_id: Option<String>,
 }
 
-/// Durable two-call projection state. A projection is complete only after `Readback`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PendingRatingProjectionStage {
@@ -82,25 +77,21 @@ pub(crate) struct PendingRatingProjection {
     pub operation_id: String,
     pub target: Rating,
     pub stage: PendingRatingProjectionStage,
-    /// First non-canonical readback candidate. A consecutive identical readback is treated as a
-    /// stable external observation; a changing value replaces this candidate without another write.
+    /// First non-canonical readback; a second identical readback confirms an external change.
     pub last_readback: Option<RawServerRating>,
     pub queued_at_unix: i64,
 }
 
-/// A server observation waiting to become one external personal-state operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingRatingImport {
     pub item_id: ItemId,
-    /// Sanitized portable metadata makes a committed observation replayable while offline.
     pub track: PortableTrack,
     pub raw: RawServerRating,
     pub mapped: Rating,
     pub observed_at_unix: i64,
 }
 
-/// Exact or aggregate server evidence waiting to become one engagement operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingEngagementImport {
@@ -112,20 +103,17 @@ pub(crate) struct PendingEngagementImport {
     pub observed_at_unix: i64,
 }
 
-/// Standard OpenSubsonic aggregate history evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AggregatePlayShadow {
     pub play_count: u64,
     pub played_at: Option<String>,
     pub observed_at_unix: i64,
-    /// Local generation used to keep counter ordinals unique after a server reset.
+    /// Local generation keeping counter ordinals unique after a server reset.
     #[serde(default)]
     pub counter_epoch: u64,
 }
 
-/// Durable two-way evidence credits prevent exact and aggregate history from counting one play
-/// twice regardless of which source arrives first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryDedupeCredits {
@@ -145,14 +133,10 @@ pub(crate) enum OutboundScrobbleKind {
 pub(crate) enum OutboundScrobbleDelivery {
     #[default]
     Queued,
-    /// The request may have reached the server and must never be blindly resent.
     Uncertain,
-    /// Bounded readback could not prove delivery. Only an exact echo or an explicit user
-    /// resolution may release this report.
     NeedsAttention,
 }
 
-/// One exact local event waiting for standard OpenSubsonic scrobble acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PendingOutboundScrobble {
@@ -170,22 +154,15 @@ pub(crate) struct PendingOutboundScrobble {
     pub baseline_played_at: Option<String>,
     #[serde(default)]
     pub exact_credit_recorded: bool,
-    /// Counter generation in which `exact_credit_recorded` was registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_credit_epoch: Option<u64>,
-    /// Successful, unchanged aggregate readbacks after an ambiguous response.
     #[serde(default)]
     pub uncertain_readbacks: u8,
-    /// The source journal durably entered `AwaitingSourceAck` and the bridge accepted that proof.
-    ///
-    /// The intermediate marker may still exist, but restart will replay only this acknowledgement,
-    /// never the server submission. Until this bit crosses the bridge-store durability boundary, a
-    /// successful submission must retain a completion receipt.
+    /// Source journal reached AwaitingSourceAck; until persisted here, completions keep a replay receipt.
     #[serde(default)]
     pub source_marker_acknowledged: bool,
 }
 
-/// Successful local submission retained until the native-history importer observes its echo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutboundScrobbleEcho {
@@ -194,7 +171,6 @@ pub(crate) struct OutboundScrobbleEcho {
     pub played_at_unix: i64,
 }
 
-/// A bounded completion receipt makes owner-event replay a durable no-op after acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompletedOutboundScrobble {
@@ -387,10 +363,8 @@ impl OpenSubsonicBridgeState {
         if !replaces_same_item && self.pending_rating_imports.len() >= MAX_PENDING_RATING_IMPORTS {
             return Err(BridgeMutationError::CapacityExceeded);
         }
-        // A rating is a register, not an event stream. Only the most recently observed value for
-        // one exact server item needs to cross the owner boundary. Coalescing here also preserves
-        // that order across a crash: replay must not depend on the lexical order of hashed
-        // observation IDs in the map.
+        // Coalesce to the latest rating per item so crash replay does not depend on
+        // hashed BTree key order.
         self.pending_rating_imports
             .retain(|_, existing| existing.item_id != pending.item_id);
         self.pending_rating_imports.insert(observation_id, pending);
@@ -539,12 +513,7 @@ impl OpenSubsonicBridgeState {
         Ok(())
     }
 
-    /// Accept a durable `AwaitingSourceAck` marker from the source JSONL journal.
-    ///
-    /// A pending report carries the acknowledgement into completion. A completed report no longer
-    /// needs its replay tombstone and can release that bounded slot immediately. Missing entries
-    /// are an idempotent success: either the acknowledgement was already applied or the source had
-    /// no durable marker (for example, an ephemeral now-playing report).
+    /// Missing entries succeed idempotently (already applied or ephemeral now-playing report).
     pub(crate) fn acknowledge_outbound_source(
         &mut self,
         event_id: &str,
@@ -625,9 +594,7 @@ impl OpenSubsonicBridgeState {
         if retain_completion
             && self.completed_outbound_scrobbles.len() >= MAX_COMPLETED_OUTBOUND_SCROBBLES
         {
-            // Every retained receipt protects a source marker whose durable removal has not been
-            // observed. Evicting one would permit a duplicate after restart, so apply backpressure
-            // and leave the uncertain/pending report intact.
+            // Never evict unacknowledged receipts; doing so would allow duplicates after restart.
             return Err(BridgeMutationError::CapacityExceeded);
         }
         let pending = self

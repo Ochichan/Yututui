@@ -1,5 +1,3 @@
-//! Long-lived credential owner plus setup/status lifecycle facade.
-
 mod playlist_catalog;
 mod playlist_ownership;
 mod playlists;
@@ -93,7 +91,7 @@ impl From<ServerError> for ServiceError {
     }
 }
 
-/// Secret-bearing setup input. Deliberately lacks `Debug` and `Clone`.
+/// Secret-bearing; must not implement Debug or Clone.
 pub struct SetupInput {
     display_name: String,
     origin: String,
@@ -139,7 +137,7 @@ impl Drop for SetupInput {
     }
 }
 
-/// Tested candidate with no durable side effects. Deliberately lacks `Debug`.
+/// Secret-bearing candidate; must not implement Debug.
 pub struct PreparedSetup {
     expected: StoreRevisions,
     store_set: Option<OpenSubsonicStoreSet>,
@@ -167,26 +165,14 @@ pub struct OpenSubsonicStatus {
     pub account_scope_id: Option<AccountScopeId>,
     pub credential_kind: Option<CredentialKind>,
     pub uses_lan_http: bool,
-    /// Whether a user-provided certificate authority is configured.
-    ///
-    /// This deliberately exposes only the redacted presence bit, never certificate bytes,
-    /// fingerprints, paths, or the configured origin.
     pub uses_custom_ca: bool,
-    /// Experimental exact Navidrome history is enabled. No username/password is exposed.
     pub native_history_enabled: bool,
-    /// Actual redacted native-history capability/health; standard play-count history is separate.
     pub native_history_health: NativeHistoryHealth,
-    /// Bounded count of opaque outbound reports requiring an explicit delivery decision.
     pub outbound_scrobbles_needing_attention: usize,
-    /// Replay-unsafe playlist creates requiring an explicit keep/abandon decision.
     pub playlist_creates_needing_attention: usize,
-    /// Redacted local identities and recovery states for replay-unsafe playlist creates.
     pub playlist_create_attention: Vec<PlaylistCreateAttention>,
-    /// Linked playlists deleted on the server and awaiting an explicit keep/restore decision.
     pub playlist_links_needing_decision: usize,
-    /// Linked playlist writes that exhausted bounded verification and require reconnection.
     pub playlist_projections_needing_attention: usize,
-    /// Linked local playlists containing tracks outside this exact server/account.
     pub playlist_contents_needing_attention: usize,
 }
 
@@ -324,8 +310,7 @@ pub async fn test_and_prepare_setup(
         } else {
             OpenSubsonicBridgeState::new(backend_id, account_scope_id)
         };
-    // Candidates are identity-coherent at revision zero; commit assigns the next shared store
-    // revision after its optimistic check.
+    // Revision 0 marks an uncommitted candidate; commit assigns the next store revision.
     bridge_state.set_revision(0);
     let mut store_set = OpenSubsonicStoreSet::new(profile, private_state, bridge_state)?;
     let client = OpenSubsonicClient::connect(&store_set.profile).await?;
@@ -351,9 +336,8 @@ pub async fn test_and_prepare_setup(
                 )?;
             }
         } else if input.identity_intent == SetupIdentityIntent::UpdateSameServerAndAccount {
-            // An unbound API key cannot prove that a replacement credential still belongs to the
-            // same account. Preserve neither the account scope nor its linked-playlist authority.
-            // The caller must choose ReplaceServerOrAccount instead.
+            // Unbound API keys cannot prove same-account identity; callers must choose
+            // ReplaceServerOrAccount.
             return Err(ServiceError::InvalidSetup);
         }
     }
@@ -395,12 +379,8 @@ pub fn commit_setup(
         .store_set
         .take()
         .ok_or(ServiceError::InvalidSetup)?;
-    // A durable profile/credential change is an immediate trust-boundary change. The owner may
-    // keep the old guard while the replacement is only being tested, but once commit starts its
-    // catalog handle and every previously minted route must already be unusable. In particular,
-    // the store transaction can return an error after its commit marker is durable, so revoking
-    // after a successful return would leave the old credential owner alive on that ambiguous
-    // path.
+    // Revoke the live runtime before commit starts: the transaction can return Err
+    // after its commit marker is durable, which would leave the old owner active.
     clear_current_runtime();
     commit_store_set(paths, prepared.expected, &mut store_set)?;
     Ok(status_from_store_set(&store_set))
@@ -418,7 +398,6 @@ pub fn read_status(paths: &OpenSubsonicPaths) -> Result<OpenSubsonicStatus, Serv
     }
 }
 
-/// Verify the saved credential and exact-origin policy without changing durable state.
 pub async fn test_connection(
     paths: &OpenSubsonicPaths,
 ) -> Result<OpenSubsonicStatus, ServiceError> {
@@ -428,10 +407,6 @@ pub async fn test_connection(
     probe_store_set(&store_set).await
 }
 
-/// Read-only connection probe for one-shot status commands.
-///
-/// Unlike [`test_connection`], this never creates the store directory, takes the mutation lock,
-/// or rolls a pending transaction forward.
 pub async fn test_connection_read_only(
     paths: &OpenSubsonicPaths,
 ) -> Result<OpenSubsonicStatus, ServiceError> {
@@ -460,10 +435,7 @@ pub fn remove_profile(paths: &OpenSubsonicPaths) -> Result<OpenSubsonicStatus, S
     Ok(OpenSubsonicStatus::off())
 }
 
-/// Disable the experimental native-history credential as one coherent private/bridge commit.
-///
-/// The caller must retire any live credential owner before invoking this mutation, then load a
-/// fresh actor from the returned durable state. Standard OpenSubsonic credentials are retained.
+/// Retire any live credential owner first, then reload from the returned state.
 pub fn disable_native_history(
     paths: &OpenSubsonicPaths,
 ) -> Result<OpenSubsonicStatus, ServiceError> {
@@ -584,10 +556,6 @@ impl OpenSubsonicHandle {
             .await
     }
 
-    /// Queue the current personal-state winners for canonical server projection.
-    ///
-    /// This never contains a credential and does not wait for the network. The credential owner
-    /// persists each projection before attempting it and retries partial writes.
     pub fn reconcile_ratings(
         &self,
         winners: Vec<OpenSubsonicRatingWinner>,
@@ -597,7 +565,6 @@ impl OpenSubsonicHandle {
         Ok(receipt)
     }
 
-    /// Confirm that the personal-state owner durably committed one bridge import.
     pub fn acknowledge_bridge_import(
         &self,
         operation_id: impl Into<String>,
@@ -607,10 +574,6 @@ impl OpenSubsonicHandle {
         })
     }
 
-    /// Queue an exact OpenSubsonic playback action without exposing upstream authentication.
-    ///
-    /// The returned receipt resolves only after the credential owner has committed the report to
-    /// its bridge store. Channel admission alone is not a durability acknowledgement.
     pub fn queue_scrobble(
         &self,
         event_id: String,
@@ -627,11 +590,7 @@ impl OpenSubsonicHandle {
         Ok(receipt)
     }
 
-    /// Confirm that the exact source journal durably entered its non-submitting acknowledgement
-    /// state.
-    ///
-    /// This second receipt closes the cross-store crash window: the bridge retains its replay
-    /// receipt until this command itself has crossed the bridge-store durability boundary.
+    /// Bridge retains its replay receipt until this ack is durable in the bridge store.
     pub fn acknowledge_scrobble_source(
         &self,
         event_id: String,
@@ -646,16 +605,11 @@ impl OpenSubsonicHandle {
         Ok(receipt)
     }
 
-    /// Return only opaque event IDs for reports requiring an explicit delivery decision.
     pub async fn scrobble_attention_ids(&self) -> Result<Vec<String>, ServerError> {
         self.request(|reply| ActorCommand::ScrobbleAttentionIds { reply })
             .await
     }
 
-    /// Explicitly retry or mark one ambiguously delivered report as sent.
-    ///
-    /// The command accepts only its opaque event ID; track metadata, server addresses, and
-    /// credentials never cross this API.
     pub fn resolve_scrobble(
         &self,
         event_id: String,
@@ -756,11 +710,8 @@ impl OpenSubsonicRuntime {
         self.proxy_handle.route_provider()
     }
 
-    /// Publish this fully constructed runtime to read-only catalog consumers.
-    ///
-    /// Loading and activation are deliberately separate: multiple setup generations may finish
-    /// out of order, and only the owner lane may decide which result is current. A discarded
-    /// candidate therefore never replaces or revokes the active profile.
+    /// Separate from loading so out-of-order setup generations cannot replace or
+    /// revoke the active profile.
     pub(crate) fn activate(&self) {
         if !self.bridge_activation.activate() {
             return;
@@ -803,7 +754,6 @@ pub async fn load_actor(
     load_actor_with_bridge_sink(paths, None).await
 }
 
-/// Load the primary credential owner and deliver durable server observations to its state owner.
 pub async fn load_actor_with_bridge_sink(
     paths: &OpenSubsonicPaths,
     sink: Option<OpenSubsonicBridgeSink>,
@@ -816,8 +766,6 @@ pub async fn load_actor_with_bridge_sink(
         .map(Some)
 }
 
-/// Start a credential owner from a coherent snapshot without creating storage, locking for
-/// mutation, or rolling a transaction forward. Read-only secondary processes use this path.
 pub async fn load_actor_read_only(
     paths: &OpenSubsonicPaths,
 ) -> Result<Option<OpenSubsonicRuntime>, ServiceError> {
@@ -932,8 +880,7 @@ async fn run_actor(
                 let Some(command) = command else {
                     break;
                 };
-                // Activation and the first owner command can become ready on the same scheduler
-                // turn. Rebase in this branch too so that command cannot mutate a stale revision.
+                // Activation and the first command can race on the same tick; rebase before mutating.
                 if let Err(error) = activate_bridge_if_needed(
                     &bridge,
                     &bridge_activation,
@@ -1416,13 +1363,10 @@ enum ActorCommand {
     },
 }
 
-/// Correlated proof that an outbound playback report crossed the bridge-store fsync boundary.
 pub type OpenSubsonicScrobbleReceipt = oneshot::Receiver<Result<(), ServiceError>>;
 
-/// Correlated proof that a rating projection crossed the bridge-store fsync boundary.
 pub type OpenSubsonicRatingReceipt = oneshot::Receiver<Result<(), ServiceError>>;
 
-/// Correlated proof that linked playlist projection crossed the bridge-store fsync boundary.
 pub type OpenSubsonicPlaylistReceipt = oneshot::Receiver<Result<(), ServiceError>>;
 
 fn proxy_error(error: ServerError) -> ProxyUpstreamError {

@@ -1,5 +1,3 @@
-//! Daemon ownership for the OpenSubsonic actor and loopback playback proxy.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,9 +45,7 @@ impl OpenSubsonicOwner {
             async move {
                 let mut retry = RETRY_MIN;
                 loop {
-                    // The loader already runs off the daemon owner path, and every DNS/API step
-                    // inside `load_actor` has its own bound. Do not impose a shorter aggregate
-                    // deadline that can permanently reject a valid but slower server.
+                    // `load_actor` bounds each DNS/API step; avoid a shorter aggregate timeout for slow servers.
                     match crate::open_subsonic::load_actor_with_bridge_sink(
                         &paths,
                         Some(sink.clone()),
@@ -60,7 +56,7 @@ impl OpenSubsonicOwner {
                             runtime.activate();
                             routes.install(runtime.route_provider());
                             ready();
-                            // This task owns the actor and proxy until daemon shutdown.
+                            // Hold actor and proxy ownership until daemon shutdown.
                             std::future::pending::<()>().await;
                             drop(runtime);
                         }

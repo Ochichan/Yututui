@@ -1,23 +1,16 @@
-//! Top-level TEA reducer wrapper and message dispatcher.
-
 use std::time::Instant;
 
 use super::*;
 
 impl App {
-    /// Reducer entry point. Wraps [`Self::dispatch`] to centrally track when a transient
-    /// `status` notification is set or cleared (any of the ~40 `self.status.text = …` sites), so
-    /// the main loop can expire it after [`STATUS_TTL`] and bring the song title back —
-    /// without each call site having to remember to arm a timer. See [`Self::status_visible`].
     pub fn update(&mut self, msg: impl Into<Msg>) -> Vec<Cmd> {
         let msg = msg.into();
         if matches!(&msg, Msg::AnimTick) {
             self.update_animation_tick();
             return Vec::new();
         }
-        // Rendering is the only place that knows the real cell grid (text zoom can change it
-        // without a terminal resize). Apply the bridged tier before routing this event so a
-        // hidden Search/DJ input cannot consume the first global key after entering Mini.
+        // Apply render-bridged UI tier before dispatch so zoom-triggered Mini mode cannot route
+        // keys to hidden inputs.
         self.sync_ui_tier();
         let beginner_before = self.onboarding_observation();
         let admitted_seek = matches!(
@@ -31,28 +24,17 @@ impl App {
         let quitting_before = self.should_quit;
         let paused_before = self.playback.paused;
         let animations_were_on = self.animations().master;
-        // Default this turn's status to the error styling; the few positive handlers override
-        // it to `Info` while they run. This keeps the kind in lock-step with the status text:
-        // an error set by one of the ~40 plain `self.status.text = …` sites can never inherit a
-        // leftover `Info` color from a previous green toast.
+        // Default status to Error each turn so plain error writes never inherit a prior Info style.
         self.status.kind = StatusKind::Error;
         let mut cmds = self.dispatch(msg);
         if !quitting_before && self.should_quit {
             cmds.extend(self.snapshot_listening_progress());
         }
-        // A tuned station becomes `queue.current()` only once the player admits the batch,
-        // which lands as its own message; centre the globe on it then, not at tune time.
         if self.radio_mode.atlas.follow_uuid.is_some() {
             self.atlas_follow_playing_now();
         }
         cmds.extend(self.start_pending_sync_ui_refresh());
-        // A refill is scoped to the exact queue membership/order snapshot it started from.
-        // Observe revisions after every owner reduction so an admitted manual replacement cannot
-        // leave an old same-seed chain eligible merely because that video id is still present.
         self.reconcile_pending_streaming_recommendation();
-        // Local Find owns derived data from the index, downloaded fallback, playlists and search
-        // options. Observe those revisions centrally so changes made while Find stays open
-        // cannot leave a stale corpus visible until the user happens to type another key.
         if self.local_dedicated_mode
             && self.mode == Mode::Search
             && self.active_search_surface() == ActiveSearchSurface::Local
@@ -77,46 +59,31 @@ impl App {
                 Some(Instant::now())
             };
         } else {
-            // Text unchanged this turn — keep the color the still-showing message already had.
             self.status.kind = kind_before;
         }
-        // Any pause/resume flip this turn rebases the interpolation anchor so a long pause never
-        // reads as elapsed progress. Seek commits announce their own discontinuity.
+        // Rebase interpolation clock on pause/resume so paused time does not count as elapsed.
         if self.playback.paused != paused_before {
             self.playback.clock.rebase(Instant::now());
         }
-        // Reconcile after admission and navigation, but before animation diffing so the renderer
-        // and lyric flash observe the same stored row. This is also the first point where a real
-        // resize can synchronously promote Mini back to the full Player surface.
+        // Reconcile tier and lyrics before detect_fx so rendered row and lyric flash stay aligned.
         self.sync_ui_tier();
         if self.reconcile_lyrics_surface_at(Instant::now()) {
             self.dirty = true;
         }
-        // One-shot animation feedback, detected centrally for the same reason as the status
-        // TTL above: every input path (key, mouse, remote, DJ Gem) changes the same state, so
-        // diffing it here means no call site can forget to trigger the matching effect.
         self.detect_fx(status_changed, admitted_seek);
         if animations_were_on && !self.animations().master {
             self.fx.cancel();
         }
         self.cancel_stale_seekbar_scrub();
-        // Queue membership is the lifetime boundary for session-only WhyGem provenance. Run this
-        // after every non-animation owner turn so every mutation path (key, mouse, remote, AI,
-        // mode switch, admitted player transition) shares the same stale-entry cleanup.
         self.reconcile_why_gem();
         self.refresh_listening_dialog();
         self.sync_art_overlay_state();
         self.sync_art_geometry();
-        self.status_text_prev = status_before; // return the buffer's capacity for next turn
+        self.status_text_prev = status_before;
         cmds
     }
 
-    /// Advance one animation-clock turn without running the general reducer observers. An
-    /// animation tick cannot change status, onboarding, playback, seek, or art geometry; synced
-    /// lyrics are the one wall-clock projection that still needs reconciling before its FX diff.
     fn update_animation_tick(&mut self) {
-        // Preserve the general wrapper's pre-dispatch tier repair. `advance_animation` cannot
-        // change the tier, so the wrapper's second sync would be redundant on this path.
         self.sync_ui_tier();
         self.advance_animation();
         self.atlas_tick();
@@ -158,9 +125,7 @@ impl App {
         let deferred = Self::remote_reply_plan(&cmd);
         let skip_immediate_status = matches!(deferred, Some(RemoteReplyPlan::Status));
         let (resp, mut cmds) = self.apply_remote_inner(cmd, !skip_immediate_status);
-        // Admission-sensitive success snapshots wait for their player intent, while a
-        // command rejected during validation (for example an empty resume session) must
-        // preserve its explicit error instead of being replaced by a fake status reply.
+        // Only defer replies on ok responses so validation errors are not replaced by status snapshots.
         let response = if resp.ok {
             deferred.unwrap_or(RemoteReplyPlan::Fixed(Box::new(resp)))
         } else {
@@ -188,9 +153,7 @@ impl App {
     }
 
     fn handle_status_tick(&mut self) -> Vec<Cmd> {
-        // Transient status expires back to the recorder's persistent recovery/
-        // backpressure condition. That condition clears only when its exact source is
-        // settled or explicitly discarded, never merely because three seconds elapsed.
+        // Expire transient status back to any persistent recorder health warning rather than clearing it.
         if matches!(self.status.set_at, Some(t) if t.elapsed() >= STATUS_TTL) {
             if let Some(warning) = self.recorder.health_warning.as_ref() {
                 if self.status.text != *warning {
@@ -214,14 +177,10 @@ impl App {
     fn handle_player(&mut self, pm: PlayerMsg) -> Vec<Cmd> {
         match pm {
             PlayerMsg::TimePos(t) => {
-                // Normalize at the mpv trust boundary: a NaN/inf/negative time-pos must not
-                // reach the interpolation clock, the OS media session, or the seekbar gauge.
                 let t = crate::playback_policy::norm_position(t);
                 self.playback
                     .clock
                     .observe_progress(t, Instant::now(), self.playback.ab_loop);
-                // Real progress means the current track opened and is playing, so the
-                // auto-skip streak is broken — clear it.
                 if t > 0.0 {
                     self.consecutive_play_errors = 0;
                     if !self.heal.load_retry_attempted.is_empty()
@@ -230,9 +189,6 @@ impl App {
                         self.heal.load_retry_attempted.remove(&song.video_id);
                     }
                 }
-                // Keep the whole-second anchor current in every mode, but only redraw when
-                // the Player view that renders the scalar is visible. Navigation back to the
-                // Player already requests a frame, which reads the latest stored position.
                 let sec = t as i64;
                 if sec != self.anim.last_shown_sec {
                     self.anim.last_shown_sec = sec;
@@ -256,8 +212,6 @@ impl App {
                 let had = self.playback.cache_time.is_some();
                 self.playback.cache_time = t;
                 self.playback.cache_time_at = t.map(|_| Instant::now());
-                // Track whole seconds and Some↔None transitions in every mode. Only the
-                // Player renders the live-sync state, and returning there requests a frame.
                 let sec = t.map_or(-1, |v| v as i64);
                 if sec != self.anim.last_shown_cache_sec || had != t.is_some() {
                     self.anim.last_shown_cache_sec = sec;
@@ -267,7 +221,6 @@ impl App {
                 }
             }
             PlayerMsg::AudioCodec(codec) => {
-                // Passthrough container hint for the recorder; no redraw needed.
                 self.playback.audio_codec = codec;
             }
             PlayerMsg::FileFormat(format) => {
@@ -310,8 +263,6 @@ impl App {
                 self.observe_listening_buffering(buffering);
             }
             PlayerMsg::Volume(v) => {
-                // A non-finite report is ignored (leave the current level) rather than
-                // muting (`NaN.round() as i64` == 0) or storing a garbage level.
                 if let Some(volume) = crate::playback_policy::norm_volume_event(v) {
                     self.playback.volume = volume;
                     self.dirty = true;
@@ -332,9 +283,7 @@ impl App {
                 if self.playback.stream_now_playing != parsed {
                     self.playback.stream_now_playing = parsed.clone();
                     self.dirty = true;
-                    // Rotate the recorder first (finalize the ended track, start the next),
-                    // then let the overlay re-populate from the fresh ICY title (a
-                    // favorite-resolve in flight for the old title is now stale).
+                    // Rotate recorder segments before refreshing the stream-title overlay.
                     let mut cmds = self.recorder_on_title(parsed.as_ref());
                     cmds.extend(self.on_stream_title_changed());
                     return cmds;
@@ -342,7 +291,6 @@ impl App {
             }
             PlayerMsg::Eof => {
                 tracing::info!("track ended (eof)");
-                // The just-finished track played to its end → a full-play signal, then advance.
                 let mut commands = self.complete_listening_track();
                 commands.extend(self.advance_with_outgoing(true, true));
                 return commands;
@@ -378,12 +326,10 @@ impl App {
 
     fn handle_ytdlp_heal_result(&mut self, video_id: String, updated: bool) -> Vec<Cmd> {
         if self.heal.pending_video_id.as_deref() != Some(video_id.as_str()) {
-            return Vec::new(); // stale: the user already moved on
+            return Vec::new();
         }
         let still_current = self.queue.current().is_some_and(|s| s.video_id == video_id);
         if updated && still_current {
-            // A fresh binary landed. Resolve a direct URL with it (StreamingMsg::Resolved
-            // below finishes the retry); Msg::ResolveFailed ends the heal.
             let watch_url = self.queue.current().and_then(Song::prefetch_target);
             if let Some(watch_url) = watch_url {
                 return vec![Cmd::ResolveForSelfHeal {
@@ -392,8 +338,6 @@ impl App {
                 }];
             }
         }
-        // No update available / track changed — give up on this heal and skip
-        // like the plain error path would have.
         self.heal.pending_video_id = None;
         if !still_current {
             return Vec::new();
@@ -417,8 +361,6 @@ impl App {
     }
 
     fn handle_resolve_failed(&mut self, video_id: String) -> Vec<Cmd> {
-        // Only meaningful while a self-heal retry waits on this exact resolve;
-        // ordinary prefetch failures were already logged by the resolver.
         if self.heal.pending_video_id.as_deref() != Some(video_id.as_str()) {
             return Vec::new();
         }
@@ -478,19 +420,11 @@ impl App {
         songs: Vec<Song>,
         timed_out: bool,
     ) -> Vec<Cmd> {
-        // Drop results from a superseded search: a slow older response must never
-        // overwrite a newer one, even after the newer one already cleared `searching`.
-        // The request id is authoritative — comparing the live `input`/`source` would
-        // wrongly reject the current search's results the moment the user types more
-        // (or changes the source) without submitting, since those change without a
-        // new request.
         if request_id != self.search.request_id {
             return Vec::new();
         }
         self.search.searching = false;
         self.search.failed = false;
-        // The filter popup indexes into the rows it opened over; a fresh result
-        // set makes those stale, so it closes rather than filtering the new list.
         self.search_filter.close();
         if songs.is_empty() {
             self.status.text = match crate::i18n::current() {
@@ -502,8 +436,6 @@ impl App {
             self.search.selected = 0;
             self.collapse_search_selection();
         } else {
-            // A partial result set (the operation deadline dropped a slow source) gets a
-            // subtle note so it doesn't read as the complete set; a full result clears it.
             self.status.text = if timed_out {
                 t!(
                     "Some sources timed out",
@@ -536,8 +468,6 @@ impl App {
     }
 
     fn handle_search_error(&mut self, request_id: u64, error: String) -> Vec<Cmd> {
-        // Same stale-guard as SearchResults: a failed older search must not clear the
-        // status or `searching` flag of a newer one still in flight.
         if request_id != self.search.request_id {
             return Vec::new();
         }
@@ -579,7 +509,6 @@ impl App {
         video_id: String,
         lines: std::sync::Arc<[LyricLine]>,
     ) -> Vec<Cmd> {
-        // Ignore stale results for a track we've already skipped past.
         if self.queue.current().is_some_and(|s| s.video_id == video_id) {
             self.lyrics.loading = false;
             self.lyrics.initial_osd_pending = !lines.is_empty();
@@ -601,8 +530,6 @@ impl App {
         quality: Option<crate::config::AlbumArtQuality>,
         image: Option<DynamicImage>,
     ) -> Vec<Cmd> {
-        // Drop results for a track we've already skipped past, and remote results that
-        // belong to the same track's previous quality selection.
         let current = self.queue.current().is_some_and(|s| s.video_id == video_id);
         let current_quality = quality.is_none_or(|q| q == self.config.album_art_quality);
         if current && current_quality {
@@ -694,18 +621,12 @@ impl App {
                     );
                     return Vec::new();
                 }
-                // Bounded prefetch cache; no redraw (purely a skip-latency optimization).
                 self.prefetch.resolved.insert(video_id.clone(), stream_url);
-                // A pending self-heal retry: the freshly-updated yt-dlp resolved the
-                // failed track — reload it now through the direct CDN URL just cached
-                // (bypassing the session mpv's stale spawn-time ytdl_hook).
                 if healing {
                     if self.queue.current().is_some_and(|s| s.video_id == video_id) {
                         let mut cmds = self.reload_healed_track(video_id);
-                        // CookiesRejected is emitted before this anonymous-client fallback.
-                        // The admitted reload clears status text, so pin the expiry notice
-                        // onto the commit. Leave the flag set until admission succeeds: a
-                        // rejected batch replaces the status and must attach it again.
+                        // Pin the cookie-expiry notice onto the reload commit because admission
+                        // clears status text; keep the flag set until admitted.
                         if self.heal.cookies_rejected_unshown {
                             Self::attach_track_commit_status(
                                 &mut cmds,
@@ -715,8 +636,6 @@ impl App {
                         }
                         return cmds;
                     }
-                    // The user moved on while resolution was in flight. No player command is
-                    // needed, so this stale background result can retire immediately.
                     self.heal.pending_video_id = None;
                 }
             }
@@ -725,9 +644,6 @@ impl App {
                 seed_video_id,
                 candidates,
             } => {
-                // A pool result cannot belong to a chain that has already advanced to rerank or
-                // metadata preflight. Dropping it without settling the live stage prevents an old
-                // same-seed response from reopening or overwriting newer work.
                 if !self.streaming.pending
                     || self.streaming.pending_pool_request_id != Some(request_id)
                     || self.streaming.pending_rerank.is_some()
@@ -738,9 +654,6 @@ impl App {
                 self.streaming.pending = false;
                 self.streaming.pending_pool_request_id = None;
                 if self.streaming_active() && self.streaming_seed_is_current(&seed_video_id) {
-                    // With a key + reranker enabled, hand the model a diverse local shortlist to
-                    // reorder (ids only); otherwise rank the pool purely locally. Either way the
-                    // pool went through scoring + MMR + cooldown — never taken verbatim.
                     if self.ai.available && self.config.streaming.ai.enabled {
                         return self.start_ai_rerank(request_id, &seed_video_id, candidates);
                     }
@@ -819,8 +732,6 @@ impl App {
                 seed_video_id,
                 error,
             } => {
-                // `Error` is a candidate-pool failure. Once a newer chain has advanced beyond
-                // that stage it is stale, even when the user is still on the same seed.
                 if !self.streaming.pending
                     || self.streaming.pending_pool_request_id != Some(request_id)
                     || self.streaming.pending_rerank.is_some()
@@ -846,9 +757,7 @@ impl App {
     fn handle_ai(&mut self, am: AiMsg) -> Vec<Cmd> {
         match am {
             AiMsg::Thinking(on) => {
-                // A canceled rerank still emits its guard's trailing `Thinking(false)`. If a newer
-                // generation already owns the rerank slot, that old telemetry must not hide the
-                // current spinner; the matching `AiPicks` path settles it explicitly.
+                // Ignore a canceled rerank's trailing Thinking(false) if a newer rerank owns the slot.
                 if !on && self.streaming.pending_rerank.is_some() {
                     return Vec::new();
                 }
@@ -857,7 +766,6 @@ impl App {
                 self.dirty = true;
             }
             AiMsg::Chat(text) => {
-                // Skip empty replies (e.g. a silent autoplay top-up that only ran tools).
                 if !text.trim().is_empty() {
                     self.push_ai_message(AiRole::Ai, text);
                     self.dirty = true;
@@ -906,9 +814,7 @@ impl App {
                     self.dirty = true;
                     return Vec::new();
                 }
-                // Revalidate the actor's context snapshot on the owner lane: repeat may have
-                // changed while the AI tool was resolving. Reject visibly and emit no
-                // persistence/refill work; never silently coerce the requested enable to off.
+                // Revalidate on the owner lane because repeat may have changed while the AI tool ran.
                 let Some(transition) =
                     self.apply_playback_mode(PlaybackModeAction::SetStreaming(on))
                 else {
@@ -918,7 +824,6 @@ impl App {
                 self.dirty = true;
                 let mut cmds = vec![self.save_playback_modes_cmd()];
                 if on {
-                    // Same proactive top-up as the manual toggle (see Action::ToggleStreaming).
                     cmds.extend(self.maybe_autoplay_extend());
                 }
                 return cmds;
@@ -928,9 +833,6 @@ impl App {
                 explore,
                 avoid_artists,
             } => {
-                // Distill the vibe into engine knobs the local streaming can actually act on:
-                // adventurousness (→ mode) and artists to keep out (→ banned_artist_keys, read
-                // live in `build_station_state`). Persist both so the station survives a restart.
                 let profile = crate::station::StationProfile::from_intent(
                     &query,
                     explore.as_deref(),
@@ -987,9 +889,6 @@ impl App {
                 down_artists,
                 boost_artists,
             } => {
-                // The off-path feedback summary landed (possibly empty on failure) — always clear
-                // the in-flight guard so the next streak can trigger again. Fold the avoid/boost
-                // into the active station and persist only when the avoid list actually changed.
                 self.streaming.feedback_in_flight = false;
                 if let Some(profile) = self.station.active.as_mut()
                     && profile.apply_feedback(&down_artists, &boost_artists)
@@ -1011,9 +910,6 @@ impl App {
 
     fn handle_update_checked(&mut self, status: crate::update::UpdateStatus) -> Vec<Cmd> {
         let mut cmds = Vec::new();
-        // One-time status toast + desktop notification the first time a newer
-        // release is accepted by the reducer. The persistent surfaces — About
-        // notice + brand dot — read `update_status` directly on every frame.
         if status.available && status.first_seen {
             self.status.kind = StatusKind::Info;
             self.status.text = match crate::i18n::current() {
@@ -1076,9 +972,6 @@ impl App {
                 self.dirty = true;
             }
             crate::tools::ToolsEvent::Failed { error } => {
-                // A failed background refresh of a *working* setup stays log-only
-                // (check_and_update already traced it); only an app with no usable
-                // yt-dlp at all needs the user's attention.
                 if crate::tools::ytdlp_selection().is_none() {
                     tracing::warn!(%error, "yt-dlp setup requires attention");
                     self.show_tool_setup(ToolSetupContext::Startup, vec!["yt-dlp"]);
@@ -1103,9 +996,6 @@ impl App {
         {
             return Vec::new();
         }
-        // The Settings-owned Sync wizard captures every pointer event. Ordinary clicks keep
-        // flowing through its hit-tested modal route. The paired double-click is consumed so the
-        // first press cannot both open and immediately confirm a destructive step.
         if self.personal_state.sync_ui.modal_open() {
             match &msg {
                 Msg::MouseDoubleClick { .. }
@@ -1128,17 +1018,13 @@ impl App {
                 _ => {}
             }
         }
-        // A picker-opening/applying press owns its paired double-click. Check this before the
-        // open-modal route: the second press of a swatch double-click arrives after the first has
-        // opened the picker and must not be reinterpreted against the newly rendered popup.
+        // Swallow the swatch double-click before modal routing so the second press does not hit the new popup.
         if let Msg::MouseDoubleClick { col, row } = &msg
             && self.interaction.color_picker_click.take() == Some((*col, *row))
         {
             self.dirty = true;
             return Vec::new();
         }
-        // The Settings-owned picker captures every pointer event at the dispatcher boundary so
-        // none of the many screen-specific mouse routes can see through the modal.
         if self.settings_color_picker_is_open() {
             match &msg {
                 Msg::MouseClick { col, row, .. } | Msg::MouseDoubleClick { col, row } => {
@@ -1172,8 +1058,6 @@ impl App {
                 return self.on_mouse_scroll(up, col, row, ctrl);
             }
             Msg::Resize => {
-                // A centered art band moves with the grid height; ratatui's diff can't
-                // repaint parked native-image bytes, so resync with one full clear.
                 if self.native_art_active() {
                     self.request_native_image_clear();
                 }
@@ -1218,7 +1102,6 @@ impl App {
             }
             Msg::Media(cmd) => return self.apply_media(cmd),
             Msg::MediaArtworkReady(ready) => {
-                // No redraw: this only feeds the OS media session, not the TUI.
                 self.media_art = Some(ready);
             }
             Msg::Autoplay => return self.autoplay_on_start_cmds(),
@@ -1234,10 +1117,6 @@ impl App {
             }
             Msg::AnimTick => unreachable!("animation ticks use the dedicated reducer fast path"),
             Msg::Focus(f) => {
-                // Terminal focus toggled. `animation_active()` reads `focused` to park the ~30 fps
-                // tick while we're hidden; one redraw repaints cleanly on the transition (freeze a
-                // tidy frame on blur, resume instantly on focus). The seekbar keeps advancing via
-                // `PlayerTimePos`, which is independent of this tick.
                 self.focused = f;
                 if !f {
                     self.atlas_focus_lost();

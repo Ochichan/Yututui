@@ -1,5 +1,3 @@
-//! Secret-free messages crossing from the server bridge into a playback owner.
-
 use std::sync::Arc;
 
 use crate::personal_state::{
@@ -18,12 +16,7 @@ pub enum OpenSubsonicScrobbleKind {
     Submission,
 }
 
-/// One durable server observation waiting for the App or daemon personal-state owner.
-///
-/// The bridge keeps this record on disk until the owner confirms its personal-state transaction.
-/// Re-delivery is therefore expected and safe: `operation_id` is the portable acknowledgement
-/// key. The personal-state owner derives a device-scoped ledger envelope from it, while an
-/// engagement keeps this value as its cross-device event dedupe key.
+/// Redelivery-safe via operation_id; engagements reuse it as cross-device dedupe key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpenSubsonicBridgeImport {
     Rating {
@@ -41,9 +34,7 @@ pub enum OpenSubsonicBridgeImport {
         artist_key: String,
         observed_at_unix: i64,
     },
-    /// One ordered playlist observation committed by the personal-state owner as a single
-    /// transaction. The outer ID acknowledges the durable bridge queue; every inner ID is the
-    /// stable, replay-safe acknowledgement key for one causal ledger operation.
+    /// Outer ID acks the bridge queue; inner IDs are replay-safe ledger op keys.
     Playlist {
         operation_id: String,
         backend_id: BackendId,
@@ -96,8 +87,7 @@ impl OpenSubsonicBridgeImport {
         })
     }
 
-    /// A later local deletion retires an older remote observation instead of letting event-loop
-    /// scheduling turn that stale observation into a causally newer playlist resurrection.
+    /// Retires older remote observations after a local deletion to prevent resurrection.
     pub(crate) fn remote_playlist_is_absent(
         &self,
         state: &PersonalStateV2,

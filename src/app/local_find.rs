@@ -1,5 +1,3 @@
-//! Collection-wide, offline-only Local Find reducer.
-
 use std::collections::BTreeMap;
 
 use super::*;
@@ -26,7 +24,6 @@ const LOCAL_FIND_ADD_FOLDER: usize = 8;
 const LOCAL_FIND_SCAN_ERRORS: usize = 9;
 
 impl App {
-    /// Enter the shared Search navigation slot without touching normal/Radio Search state.
     pub(in crate::app) fn open_local_find(&mut self) -> Vec<Cmd> {
         if !self.local_dedicated_mode {
             return Vec::new();
@@ -59,9 +56,7 @@ impl App {
         self.local_mode.find.pending_bulk_confirm = None;
         self.local_mode.find.pending_rebuild_confirm = false;
         self.mode = Mode::Library;
-        // Find is an overlay navigation surface: the underlying Local Deck section, drill,
-        // cursor, pane and scroll never moved while it was open. Restoring through
-        // `switch_local_section` would erase all of that state.
+        // Restore section directly; switch_local_section would erase drill, cursor, pane, and scroll.
         self.local_mode.ui.section = self.local_mode.find.return_section;
         self.dirty = true;
         Vec::new()
@@ -118,7 +113,6 @@ impl App {
         Vec::new()
     }
 
-    /// Rebuild only when an owned source revision changes; no corpus clone occurs per keypress.
     pub(in crate::app) fn ensure_local_find_corpus(&mut self) -> Vec<Cmd> {
         self.local_mode.find.selected = self
             .local_mode
@@ -230,8 +224,7 @@ impl App {
             .collect()
     }
 
-    /// Reuse the already-loaded Downloads snapshot before the scanner has produced an index.
-    /// This is deliberately a metadata projection only: opening Find never stats or reads files.
+    /// Metadata-only fallback before the scanner index exists; must not stat or read files.
     fn local_find_downloaded_fallback(&self) -> Vec<crate::local::LocalTrack> {
         let mut seen = std::collections::BTreeSet::new();
         let count = self.library_ui.downloaded.len();
@@ -245,7 +238,7 @@ impl App {
                 if !seen.insert(track.id.clone()) {
                     return None;
                 }
-                // Set ordering metadata after construction so it cannot perturb the stable ID.
+                // Assign ordering metadata after construction so it cannot perturb the stable ID.
                 track.modified_at = i64::try_from(count.saturating_sub(index)).unwrap_or(i64::MAX);
                 track.title = song.title.clone();
                 track.artist = downloaded_song_artists(song);
@@ -395,9 +388,7 @@ impl App {
 
     fn submit_local_find_query_inner(&mut self, preserve_drill: bool) -> Vec<Cmd> {
         let had_in_flight = self.local_mode.find.searching;
-        // Query identity advances for every edit, including blank and invalid text. Otherwise a
-        // result spawned for the previous valid query could arrive later and erase the parse
-        // error or replace the deliberately retained last-valid snapshot.
+        // Advance request_id on every edit (including blank/invalid) so stale worker replies are dropped.
         self.local_mode.find.request_id = self.local_mode.find.request_id.wrapping_add(1).max(1);
         self.local_mode.find.reset_selection_on_result = false;
         let request_id = self.local_mode.find.request_id;
@@ -455,8 +446,6 @@ impl App {
         })]
     }
 
-    /// Explicit Search-bar submission differs from live typing: it commits the current query to
-    /// the result pane and asks the accepted snapshot to start at its first row.
     pub(in crate::app) fn commit_local_find_query(&mut self) -> Vec<Cmd> {
         let commands = self.submit_local_find_query();
         if self.local_mode.find.parse_error.is_none() {
@@ -504,8 +493,7 @@ impl App {
         self.local_mode.find.snapshot.as_ref()?.hit_at(index)
     }
 
-    /// Stable row identity plus an optional drill owner. The owner prevents a delayed menu from
-    /// redirecting a shared track ID after the user moves between two collection drills.
+    /// Includes drill owner so a delayed menu cannot redirect a shared track ID across drills.
     pub(crate) fn local_find_stable_id_at(
         &self,
         index: usize,
@@ -725,9 +713,6 @@ impl App {
 
     fn set_local_find_scope(&mut self, scope: LocalFindScope) -> Vec<Cmd> {
         self.local_mode.find.scope = scope;
-        // A scope command is an action, not a persistent query. Clear it after activation so
-        // Enter cannot repeatedly execute the same command and the requested scope opens on its
-        // launchpad immediately.
         self.local_mode.find.query.clear();
         self.local_mode.find.input_cursor = TextCursor::default();
         self.local_mode.find.select_all = false;
@@ -1059,8 +1044,6 @@ impl App {
             }
             _ => return Vec::new(),
         };
-        // Smart launchpad rows describe track collections. Preserve the user's chosen scope for
-        // ordinary blank-query browsing, but normalize these actions to their track semantics.
         self.local_mode.find.scope = LocalFindScope::Tracks;
         self.local_mode.find.query = query.to_owned();
         self.local_mode.find.input_cursor = TextCursor::at_end(&self.local_mode.find.query);

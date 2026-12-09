@@ -1,5 +1,3 @@
-//! One-shot remote request validation, owner round-trip, and wire response lifecycle.
-
 use std::io;
 use std::time::Duration;
 
@@ -74,8 +72,6 @@ pub(super) async fn write_tracked_response<W: AsyncWrite + Unpin>(
         retained_replay,
     };
     let result = write_json_line_to(writer, &envelope, crate::remote::RESPONSE_WRITE_TIMEOUT).await;
-    // Success means the newline-delimited response was flushed. A write error/timeout also owns
-    // the terminal disposition: there is no live wire left for shutdown to preserve.
     drop(settlement);
     result
 }
@@ -117,7 +113,6 @@ async fn write_json_line_to<W: AsyncWrite + Unpin, T: serde::Serialize>(
     }
 }
 
-/// Validate one request and retain a lifecycle token only when its owner event was accepted.
 pub(super) async fn build_tracked_response(
     req: RemoteRequest,
     token: &str,
@@ -128,8 +123,7 @@ pub(super) async fn build_tracked_response(
     let untracked = |response| {
         TrackedRemoteResponse::untracked(response_for_one_shot_version(request_version, response))
     };
-    // Range, not equality: the v7 one-shot shapes are frozen, so a v8 server keeps serving
-    // shipped v7 clients (`ytt -r`, the tray) forever.
+    // Accept frozen v7 clients alongside v8.
     if !(PROTOCOL_VERSION_V7..=PROTOCOL_VERSION).contains(&req.version) {
         return untracked(RemoteResponse::err("bad_version"));
     }
@@ -151,8 +145,7 @@ pub(super) async fn build_tracked_response(
         let Some(request_key) = RequestKey::stable(request_id) else {
             return untracked(RemoteResponse::err("bad_request_id"));
         };
-        // Track every pre-quiesce caller, including a pending join or completed-cache replay. The
-        // first peer is not a reliable proxy for a retry's distinct socket write lifecycle.
+        // Track every pre-quiesce caller, including replays, since each owns its own socket write.
         let Some(settlement) = hub.admit_tracked(std::convert::identity) else {
             return untracked(RemoteResponse::err("shutting_down"));
         };
@@ -170,8 +163,7 @@ pub(super) async fn build_tracked_response(
         let mut retained_replay = outcome.retained_replay;
         if !hub.owner_admission_is_open() && response.reason.as_deref() == Some("server_busy") {
             response = RemoteResponse::err("shutting_down");
-            // The response is no longer the byte-for-byte retained outcome, so it cannot prove
-            // what the original caller's mutation did.
+            // Modified response is no longer the exact retained outcome.
             retained_replay = false;
         }
         return TrackedRemoteResponse {
@@ -181,8 +173,7 @@ pub(super) async fn build_tracked_response(
         };
     }
 
-    // Frozen v7 clients have no request identity. Preserve their original one-shot behavior;
-    // current clients always send an ID and therefore take the retry-safe path above.
+    // Legacy v7 requests omit `request_id` and use the direct one-shot path.
     let (reply_tx, reply_rx) = oneshot::channel();
     let Some(settlement) = hub.admit_tracked(std::convert::identity) else {
         return untracked(RemoteResponse::err("shutting_down"));

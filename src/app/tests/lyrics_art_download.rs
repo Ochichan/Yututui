@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn shift_l_toggles_lyrics_and_fetches_on_open() {
-    let mut app = app_playing(3, 0); // playing id0
+    let mut app = app_playing(3, 0);
     let cmds = app.update(Msg::Key(key(KeyCode::Char('L'))));
     assert!(app.lyrics.visible);
     assert!(app.lyrics.loading);
@@ -10,7 +10,6 @@ fn shift_l_toggles_lyrics_and_fetches_on_open() {
         [Cmd::Fetch(FetchCmd::Lyrics(request))] => assert_eq!(request.video_id, "id0"),
         _ => panic!("expected a FetchLyrics cmd"),
     }
-    // Toggling off issues no fetch.
     let cmds = app.update(Msg::Key(key(KeyCode::Char('L'))));
     assert!(!app.lyrics.visible);
     assert!(cmds.is_empty());
@@ -25,7 +24,7 @@ fn advancing_track_clears_lyrics_and_refetches_when_open() {
         lines: lyric_lines(),
     });
     assert!(app.lyrics.track.is_some());
-    let mut cmds = app.update(Msg::Key(key(KeyCode::Char('.')))); // -> id1
+    let mut cmds = app.update(Msg::Key(key(KeyCode::Char('.'))));
     admit_player_transition(&mut app, &mut cmds);
     assert!(app.lyrics.track.is_none());
     assert!(app.lyrics.loading);

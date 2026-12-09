@@ -16,10 +16,7 @@ fn child_tree_test_root(label: &str) -> std::path::PathBuf {
 
 #[cfg(unix)]
 fn read_fixture_pid(pid_file: &std::path::Path) -> libc::pid_t {
-    // Shell redirection creates the file before `echo` writes the pid. Under a busy parallel
-    // test run, observing pathname existence therefore does not yet prove the record is
-    // complete. Wait for one parseable record rather than turning that tiny publication
-    // window into a flaky process-lifetime failure.
+    // Shell redirection creates the file before `echo` flushes the pid; poll until parseable.
     for _ in 0..100 {
         if let Ok(contents) = std::fs::read_to_string(pid_file)
             && let Ok(pid) = contents.trim().parse()
@@ -62,8 +59,6 @@ fn required_runtime_keys_are_inherited() {
     assert!(should_inherit("HTTPS_PROXY", ProcessProfile::YtDlp));
     assert!(should_inherit("YTM_MPV_EXTRA", ProcessProfile::Daemon));
     assert!(should_inherit("RUST_LOG", ProcessProfile::Daemon));
-    // Reaches the spawned daemon child (env is otherwise cleared) so a headless
-    // launch can disable the OS media session; daemon-scoped like YTM_MPV_EXTRA.
     assert!(should_inherit(
         "YTM_NO_MEDIA_SESSION",
         ProcessProfile::Daemon
@@ -72,8 +67,6 @@ fn required_runtime_keys_are_inherited() {
         "YTM_NO_MEDIA_SESSION",
         ProcessProfile::YtDlp
     ));
-    // Tool-path overrides must survive into the daemon child (env is cleared),
-    // or `YTM_YTDLP`/`YTM_MPV` would silently stop applying in daemon mode.
     assert!(should_inherit("YTM_YTDLP", ProcessProfile::Daemon));
     assert!(should_inherit("YTM_MPV", ProcessProfile::Daemon));
     assert!(should_inherit(
@@ -193,9 +186,6 @@ async fn tokio_output_limited_cleans_tree_on_oversized_stdout() {
 
 #[test]
 fn desktop_open_inherits_xdg_browser_discovery_keys() {
-    // xdg-open needs these to find a Flatpak/Snap/native default browser
-    // handler (env is otherwise cleared). Regression guard for the Flatpak
-    // Firefox "browser never opens" bug.
     for key in [
         "XDG_DATA_DIRS",
         "XDG_CURRENT_DESKTOP",
@@ -206,7 +196,6 @@ fn desktop_open_inherits_xdg_browser_discovery_keys() {
             should_inherit(key, ProcessProfile::DesktopOpen),
             "{key} must reach xdg-open"
         );
-        // Scoped to DesktopOpen only — mpv/yt-dlp must not inherit them.
         assert!(!should_inherit(key, ProcessProfile::YtDlp));
         assert!(!should_inherit(key, ProcessProfile::Media));
     }

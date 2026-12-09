@@ -1,9 +1,6 @@
 use super::{Queue, QueueSnapshot, Repeat};
 use crate::api::Song;
 
-/// Typed input for an admission-atomic queue replacement. `shuffle_override` models the
-/// existing eager sequence `set(songs, start)` followed by an optional `set_shuffle(value)`;
-/// preparation computes that sequence without touching the live queue or global revision.
 #[derive(Clone)]
 pub(crate) struct QueueReplacementDraft {
     songs: Vec<Song>,
@@ -21,11 +18,7 @@ impl QueueReplacementDraft {
     }
 }
 
-/// The observable result of an insertion-style queue mutation.
-///
-/// `requested` deliberately includes tracks rejected by the hard cap, while `added` reports
-/// what the prepared state actually contains. `selected_cursor` is the play-order position the
-/// mutation selects before invalid-track filtering by the App transition layer.
+/// `requested` includes cap-rejected tracks; `selected_cursor` is play-order before invalid-track filtering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueMutationOutcome {
     requested: usize,
@@ -47,18 +40,13 @@ impl QueueMutationOutcome {
     }
 }
 
-/// Playback work required after a prepared removal is committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueRemovalPlayback {
-    /// The current song survives, so no player command is required.
     Unchanged,
-    /// The selected survivor must be loaded after admission.
     LoadSelected,
-    /// The removed range reached the effective end and playback must stop.
     Stop,
 }
 
-/// Observable facts calculated while preparing an inclusive range removal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueRemovalOutcome {
     removed: usize,
@@ -80,10 +68,7 @@ impl QueueRemovalOutcome {
     }
 }
 
-/// Fully prepared queue state plus the live-queue identity it was derived from.
-///
-/// The RNG is part of the plan: shuffled preparation advances only a clone, and successful
-/// commit installs that exact advanced state so subsequent shuffles remain deterministic.
+/// Prepared queue state and cloned RNG; commit installs the advanced RNG so shuffles stay deterministic.
 #[derive(Clone)]
 pub(crate) struct QueueMutationPlan {
     expected_rev: u64,
@@ -173,10 +158,7 @@ impl QueueMutationPlan {
 }
 
 impl Queue {
-    /// Clone the complete live queue for revision-free mutation preparation. Constructing the
-    /// scratch state directly (never through [`Default`]) leaves the owner-global revision
-    /// source untouched, while cloning the RNG makes shuffled preparation deterministic and
-    /// rollback-safe.
+    /// Clones live fields directly (not via `Default`) so the global revision counter is untouched.
     fn mutation_scratch(&self) -> Self {
         Self {
             songs: self.songs.clone(),
@@ -206,8 +188,6 @@ impl Queue {
         }
     }
 
-    /// Prepare the exact final state of `set` plus an optional shuffle override without
-    /// mutating the live queue, its revision, its RNG, or the global revision source.
     pub(crate) fn prepare_replacement(&self, draft: QueueReplacementDraft) -> QueueMutationPlan {
         let QueueReplacementDraft {
             songs,
@@ -222,9 +202,6 @@ impl Queue {
         self.mutation_plan(scratch)
     }
 
-    /// Prepare `play_now_many` without changing any live state. The accepted prefix is inserted
-    /// after the current play-order position and its first track becomes selected, exactly like
-    /// the eager operation.
     pub(crate) fn prepare_play_now_many(
         &self,
         more: Vec<Song>,
@@ -241,9 +218,6 @@ impl Queue {
         (self.mutation_plan(scratch), outcome)
     }
 
-    /// Prepare the idle-enqueue sequence `extend(more); goto(old_len)` without mutating the live
-    /// queue. With shuffle enabled, only the appended block consumes the cloned RNG and the
-    /// selected cursor remains the first play-order position in that shuffled block.
     pub(crate) fn prepare_idle_enqueue(
         &self,
         more: Vec<Song>,
@@ -267,9 +241,6 @@ impl Queue {
         (self.mutation_plan(scratch), outcome)
     }
 
-    /// Prepare one inclusive play-order range removal without changing live membership, cursor,
-    /// RNG, or revision state. A current-inclusive tail removal wraps only for repeat-all;
-    /// otherwise its prepared queue is retained but playback is stopped after admission.
     pub(crate) fn prepare_remove_range(
         &self,
         lo: usize,
@@ -365,17 +336,12 @@ impl Queue {
         ))
     }
 
-    /// Prepare snapshot validation/restoration as a pure queue mutation. Mode-switch callers can
-    /// inspect and admission-gate this plan later without advancing the live shuffle RNG or rev.
     pub(crate) fn prepare_snapshot_restore(&self, snapshot: QueueSnapshot) -> QueueMutationPlan {
         let mut scratch = self.mutation_scratch();
         scratch.restore_snapshot_without_revision(snapshot);
         self.mutation_plan(scratch)
     }
 
-    /// Validate a mutation against the exact queue identity captured during preparation.
-    /// Callers which have other pre-commit mutations can establish this guard before any of
-    /// them; [`commit_mutation`](Self::commit_mutation) validates it again defensively.
     pub(crate) fn validate_mutation(&self, plan: &QueueMutationPlan) {
         self.validate_planned_transition(
             plan.expected_rev,
@@ -389,9 +355,6 @@ impl Queue {
         );
     }
 
-    /// Check whether a prepared mutation still belongs to this live queue without panicking.
-    /// Runtime admission uses this before mpv sees the paired command batch; commit retains the
-    /// asserting validator above as a defensive owner-lane invariant.
     pub(crate) fn mutation_matches(&self, plan: &QueueMutationPlan) -> bool {
         self.planned_transition_matches(
             plan.expected_rev,
@@ -401,7 +364,6 @@ impl Queue {
         ) && self.repeat == plan.expected_repeat
     }
 
-    /// Atomically install a prepared queue state and mint exactly one membership/order revision.
     pub(crate) fn commit_mutation(&mut self, plan: QueueMutationPlan) {
         self.validate_mutation(&plan);
         let QueueMutationPlan {

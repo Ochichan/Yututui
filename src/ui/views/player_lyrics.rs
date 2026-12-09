@@ -1,5 +1,3 @@
-//! Synced-lyrics rendering and its frame-local mouse hit map.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -154,8 +152,7 @@ fn render_delay_osd(frame: &mut Frame, app: &App, area: Rect, video_id: &Arc<str
         }
     }
 
-    // Rows were registered first. This full blocker consumes the value and padding, and the
-    // two one-cell action targets are registered last so only the visible buttons win.
+    // Register blocker after lyric rows and the two 1-cell buttons last so only buttons win overlap.
     app.register_mouse_button(rect, MouseTarget::LyricsDelayBlock);
     app.register_mouse_button(
         Rect::new(rect.x + 2, rect.y, 1, 1),

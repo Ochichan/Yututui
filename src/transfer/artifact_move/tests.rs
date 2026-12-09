@@ -237,9 +237,7 @@ fn every_durable_phase_rolls_forward_to_exactly_one_pair_and_row() {
     ));
     let data_root_value = data_root.to_string_lossy().into_owned();
 
-    // Startup reconciliation deliberately inventories the entire durable registry. Give this
-    // test its own registry so it cannot recover a transaction which a parallel fixture is still
-    // shaping into a legacy/corruption scenario.
+    // Isolate YTM_DATA_DIR so startup reconciliation does not scan parallel test fixtures.
     crate::test_util::env::with_var("YTM_DATA_DIR", Some(&data_root_value), || {
         let cases = [
             (

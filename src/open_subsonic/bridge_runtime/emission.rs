@@ -1,5 +1,3 @@
-//! Replay durable imports to the current personal-state owner.
-
 use super::super::bridge_event::OpenSubsonicBridgeImport;
 use super::super::transaction::OpenSubsonicStoreSet;
 use super::BridgeRuntime;

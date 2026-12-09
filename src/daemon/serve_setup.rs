@@ -55,12 +55,10 @@ pub(super) fn spawn_signals(
     crate::player::lifetime::spawn_signal_handlers(
         shutdown.clone(),
         move |_| {
-            // Compatibility/observability event only: the owner loop waits on `shutdown`
-            // directly, so saturation here cannot delay teardown.
+            // Observability event only; the owner loop awaits `shutdown` directly.
             record_daemon_event(&signal_event_tx, DaemonEvent::Signal);
         },
-        // Second termination signal while the owner loop is wedged: mpv was already killed by
-        // the cooperative path; there is no terminal to restore, so just refuse to hang.
+        // Second signal while wedged: mpv is already dead and there is no terminal to restore.
         |code| {
             crate::player::lifetime::kill_mpv_now();
             std::process::exit(code);

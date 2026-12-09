@@ -278,8 +278,6 @@ fn cmd_names_and_payloads_map_to_remote_commands() {
     );
 }
 
-/// Pin the queue-order frontend names (with the exact payload their stores emit) to the
-/// enum variants, so a rename on either side fails here instead of as a runtime bad_command.
 #[test]
 fn queue_order_frontend_names_map_to_remote_commands() {
     let cases: Vec<(&str, serde_json::Value, RemoteCommand)> = vec![
@@ -292,7 +290,6 @@ fn queue_order_frontend_names_map_to_remote_commands() {
                 expected_rev: Some(9),
             },
         ),
-        // The keyboard path sends no revision; the guard is optional.
         (
             "queue_clear_upcoming",
             serde_json::json!({}),
@@ -314,12 +311,10 @@ fn unsupported_or_malformed_commands_are_none() {
         to_remote_command("not_a_command", &serde_json::Value::Null),
         None
     );
-    // Right name, wrong field type.
     assert_eq!(
         to_remote_command("seek_to", &serde_json::json!({ "ms": "soon" })),
         None
     );
-    // Non-object, non-null payloads can't carry command fields.
     assert_eq!(to_remote_command("next", &serde_json::json!(7)), None);
     assert_eq!(
         to_remote_command("set_volume", &serde_json::json!({ "percent": 101 })),
@@ -367,7 +362,6 @@ fn subscriptions_fold_into_the_desired_set_across_kinds() {
         &[Topic::Player, Topic::Queue],
         &mut desired
     ));
-    // Overlapping re-sub dedups instead of duplicating.
     assert!(apply_subscription_change(
         OutKind::Sub,
         &[Topic::Queue, Topic::Settings],
@@ -503,7 +497,6 @@ fn initial_subscribe_replays_desired_topics_after_system() {
         initial_topics(&[Topic::Player, Topic::Queue]),
         vec![Topic::System, Topic::Player, Topic::Queue]
     );
-    // A window that explicitly subscribed to system doesn't double it.
     assert_eq!(
         initial_topics(&[Topic::System, Topic::Player]),
         vec![Topic::System, Topic::Player]

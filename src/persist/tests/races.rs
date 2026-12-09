@@ -59,8 +59,7 @@ fn reader_retries_past_lock_timeout_and_loads_writer_commit() {
         held_tx.send(()).unwrap();
         reader_started_rx.recv().unwrap();
 
-        // Hold ownership beyond one complete lock-acquisition timeout. The reader must retry,
-        // not expose the old base snapshot while this writer is still in its critical section.
+        // Exceed one 5s lock-attempt timeout so the reader must retry instead of reading a stale base.
         std::thread::sleep(Duration::from_secs(6));
         let bytes = serde_json::to_vec(&Tiny { value: 9 }).unwrap();
         let intent = JournalIntent::Replace {

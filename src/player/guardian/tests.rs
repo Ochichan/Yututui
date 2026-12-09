@@ -13,7 +13,6 @@ fn request_frame_is_bounded_and_round_trips() {
             timeout_ms: 250,
             stdout_max: 1024,
         },
-        // The decoder enforces Windows' fail-closed contract; this token is only serialized.
         windows_inner_job: cfg!(windows).then_some(1),
     };
     let mut frame = Vec::new();

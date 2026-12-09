@@ -60,8 +60,7 @@ pub fn render_beginner_coach(frame: &mut Frame, app: &App, area: Rect) {
         .and_then(|target| app.hits.rect_of_target(target));
     let popup = place_coach(area, anchor, max_width, height);
 
-    // Skip confirmation is the one modal coach state: seal the whole frame. Otherwise only the
-    // card body blocks clicks and the instructed surface remains interactive around it.
+    // Skip confirmation seals the whole frame; other steps block clicks only over the card.
     app.register_mouse_button(
         if confirming { area } else { popup },
         MouseTarget::Onboarding(OnboardingAction::Noop),
@@ -136,8 +135,6 @@ pub fn render_beginner_coach(frame: &mut Frame, app: &App, area: Rect) {
             "F6: スキップ · 画面を広げると再開"
         )
     } else if app.onboarding.language_choices() {
-        // Language-step preview: the hint follows the highlighted option, not the process
-        // language (which stays untouched until the user confirms).
         let preview = preview_language(app);
         if focused {
             pick3(
@@ -233,7 +230,6 @@ fn coach_copy(app: &App, mini: bool, confirming: bool) -> CoachCopy {
     match app.onboarding.step() {
         BeginnerStep::Language => {
             if !app.onboarding.language_choices() {
-                // Retro variant: retro pins the UI to English, so there is nothing to pick.
                 return CoachCopy {
                     heading: t!(
                         "Choose your language",
@@ -250,8 +246,6 @@ fn coach_copy(app: &App, mini: bool, confirming: bool) -> CoachCopy {
                     primary: t!("Continue", "계속", "続行").to_owned(),
                 };
             }
-            // Card-local preview: the card renders in the HIGHLIGHTED language so each option
-            // presents itself in itself. The process-wide language is untouched until Enter.
             let preview = preview_language(app);
             CoachCopy {
                 heading: pick3(
@@ -404,8 +398,6 @@ fn coach_copy(app: &App, mini: bool, confirming: bool) -> CoachCopy {
     }
 }
 
-/// Primary button for a screen step: advance once the screen has been visited, otherwise
-/// offer to open it.
 fn continue_or_open(reached: bool, open: &str) -> String {
     if reached {
         t!("Continue", "계속", "続行").to_owned()
@@ -414,7 +406,6 @@ fn continue_or_open(reached: bool, open: &str) -> String {
     }
 }
 
-/// "Open <screen> with <key> or the top navigation." for a step whose screen is not open yet.
 fn open_with_hint(lead: &str, key: &str) -> String {
     format!(
         "{lead} {key} {}",
@@ -548,8 +539,6 @@ fn finish_copy(app: &App, key: &impl Fn(KeyContext, Action) -> String) -> CoachC
     }
 }
 
-/// The language the Language card previews: the highlighted option, or the active language
-/// while Skip (or nothing selectable) is highlighted.
 fn preview_language(app: &App) -> crate::i18n::Language {
     match app.onboarding.selected_action() {
         OnboardingAction::ChooseLanguage(lang) => lang,
@@ -557,8 +546,7 @@ fn preview_language(app: &App) -> crate::i18n::Language {
     }
 }
 
-/// Card-local language pick for the Language step's preview — deliberately NOT `t!`, which
-/// reads the process-wide language this card must leave untouched until the user confirms.
+/// Card-local language selector; avoids `t!` so previewing leaves the process language unchanged.
 fn pick3(
     lang: crate::i18n::Language,
     en: &'static str,
@@ -630,8 +618,7 @@ fn render_coach_buttons(
     let selected = app.onboarding.selected_action();
     let focused = app.onboarding.guide_focused_for(mini);
     let language_row = !confirming && !mini && app.onboarding.language_choices();
-    // The 4-button language row is wider than the standard 3-button row (≈46 cols with the
-    // Japanese Skip label), so it compacts earlier than the 44-col default.
+    // 4-button language row (~46 cols in Japanese) compacts earlier than the 44-col default.
     let compact = inner.width < if language_row { 48 } else { 44 };
     let mut owned: Vec<(OnboardingAction, String)> = if confirming {
         vec![
@@ -650,8 +637,6 @@ fn render_coach_buttons(
             t!("Skip", "건너뛰기", "スキップ").to_owned(),
         )]
     } else if language_row {
-        // One button per language, each labeled in itself (never translated); Skip follows
-        // the previewed language so the whole card reads consistently.
         let preview = preview_language(app);
         let mut row: Vec<(OnboardingAction, String)> = crate::i18n::Language::CYCLE
             .iter()
@@ -674,8 +659,6 @@ fn render_coach_buttons(
         ));
         row
     } else if app.onboarding.step() == BeginnerStep::Language {
-        // Retro variant: the first step has nothing before it, so no Back — just
-        // [Continue] [Skip], matching the keyboard action map (count 2, primary at 0).
         vec![
             (OnboardingAction::Primary, primary.to_owned()),
             (
@@ -746,7 +729,6 @@ fn render_coach_buttons(
 fn compact_primary_label(app: &App) -> &'static str {
     let next = t!("Next", "다음", "次へ");
     match app.onboarding.step() {
-        // Only the retro variant renders a Primary button on this step.
         BeginnerStep::Language => t!("Continue", "계속", "続行"),
         BeginnerStep::Welcome => t!("Start", "시작", "開始"),
         BeginnerStep::NavigationHelp => t!("Help", "도움말", "ヘルプ"),

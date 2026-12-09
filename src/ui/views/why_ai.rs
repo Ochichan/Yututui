@@ -1,6 +1,3 @@
-//! The per-track WhyGem overlay. It explains the recommendation provenance of the queue row
-//! selected by the reducer; model-owned codes cross a localized allow-list before rendering.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Modifier;
@@ -17,7 +14,6 @@ use crate::ui::text::truncate_to_width;
 
 const CARD_WIDTH: u16 = 68;
 
-/// Render the selected/current track's WhyGem card. Missing or stale targets fail closed.
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let Some((song, model)) = app.why_gem_target_song() else {
         return;
@@ -27,15 +23,13 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let popup_width = CARD_WIDTH.min(area.width);
-    // Borders plus one cell of padding on each side.
     let content_width = popup_width.saturating_sub(4).max(1);
     let title = app.display_title(song);
     let artist = app.display_artist(song);
     let safe_title = truncate_to_width(title.as_ref(), usize::from(content_width));
     let safe_artist = truncate_to_width(artist.as_ref(), usize::from(content_width));
     let role = why_gem::role(&model.slot);
-    // Lowercase role slots are DJ Gem model output. Streaming origins use unambiguous
-    // title-case slots, so `discovery` can never masquerade as the Discovery station here.
+    // Lowercase role slots are DJ Gem model output; streaming origins use title-case so `discovery` cannot spoof Discovery.
     let origin = if role.is_some() {
         why_gem::origin("dj_gem")
     } else {
@@ -49,7 +43,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         .map(|value| value.clamp(0.0, 1.0));
 
     let source_text = format!("{}: {}", why_gem::origin_label(), origin);
-    // Title, artist, and a blank row before the details.
     let mut body_rows = 3_u16.saturating_add(wrapped_rows(&source_text, content_width));
     if let Some(role) = role {
         let role_text = format!("{}: {role}", why_gem::role_label());
@@ -59,11 +52,10 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         body_rows = body_rows.saturating_add(wrapped_rows(reason, content_width.saturating_sub(2)));
     }
     if confidence.is_some() {
-        // Same width as the drawn row: label, ten-cell meter, and the percentage.
         let confidence_text = format!("{}: ■■■■■■■■■■ 100%", why_gem::confidence_label());
         body_rows = body_rows.saturating_add(wrapped_rows(&confidence_text, content_width));
     }
-    let popup_height = body_rows.saturating_add(3).min(area.height); // borders + close hint
+    let popup_height = body_rows.saturating_add(3).min(area.height);
     let popup = centered_fixed(area, popup_width, popup_height);
 
     crate::ui::render_modal_background(frame, app, popup);
@@ -107,8 +99,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 
     crate::ui::seal_popup_background(frame, app, popup);
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
-    // Published last, over the covered player/queue hit map, so clicks inside the modal are
-    // consumed while clicks outside can close it without activating anything underneath.
+    // Register last over player/queue targets so inside clicks are consumed and outside clicks close.
     app.register_mouse_button(popup, MouseTarget::WhyGemCard);
 }
 
@@ -143,7 +134,6 @@ fn draw_details(
     );
     if let Some(confidence) = confidence {
         let percent = format!("{:.0}%", (confidence * 100.0).round());
-        // A ten-cell meter beside the number, so confidence reads at a glance.
         let filled = (confidence * 10.0).round() as usize;
         let (full, empty) = if app.retro_mode() {
             ('#', '.')
@@ -174,9 +164,7 @@ fn labelled_line<'a>(
     ])
 }
 
-/// Bound and deduplicate the model list before allocating frame lines. Only the seven codes in
-/// the localization catalog can survive, and a short scan keeps corrupt remote data from making
-/// every render walk an arbitrarily large vector.
+/// Caps scan length and allow-lists the 7 catalog codes so untrusted remote lists cannot bloat rendering.
 fn safe_reasons(codes: &[String]) -> Vec<&'static str> {
     let mut reasons = Vec::with_capacity(7);
     for reason in codes
@@ -217,7 +205,6 @@ fn wrapped_rows(text: &str, width: u16) -> u16 {
     u16::try_from(cells.div_ceil(width).max(1)).unwrap_or(u16::MAX)
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);

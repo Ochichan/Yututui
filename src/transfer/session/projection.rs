@@ -5,7 +5,6 @@ impl ImportSession {
         Self::from_checkpoint_preserving(cp, None)
     }
 
-    /// Project checkpoint-owned fields without erasing durable download/organize state.
     fn from_checkpoint_preserving(cp: &Checkpoint, existing: Option<&Self>) -> Self {
         let searched_ytm = !matches!(
             cp.spec.dest,
@@ -74,8 +73,6 @@ impl ImportSession {
         }
     }
 
-    /// Save a checkpoint projection while preserving fields owned by the session/artifact path.
-    /// The caller must hold the import-record guard.
     pub(crate) fn save_checkpoint_projection_unlocked(cp: &Checkpoint) -> anyhow::Result<()> {
         let existing = session_path(&cp.job_id)
             .filter(|path| path.exists())

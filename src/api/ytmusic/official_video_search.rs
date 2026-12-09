@@ -8,9 +8,6 @@ use ytmapi_rs::query::{PostMethod, PostQuery, Query};
 
 use crate::api::Song;
 
-/// YouTube Music's internal presentation type for a video search result.
-///
-/// These values are useful provenance, not an independently documented public guarantee.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum YtmMusicVideoType {
@@ -59,8 +56,7 @@ pub struct TransferVideoSearchResult {
     pub music_video_type: YtmMusicVideoType,
 }
 
-/// A repository-local VideosFilter query. ytmapi-rs's public video result drops
-/// `musicVideoType`, so transfer matching parses the same response without changing the crate.
+/// Local VideosFilter query because ytmapi-rs drops `musicVideoType` from video search results.
 #[derive(Debug)]
 pub(super) struct OfficialVideoSearchQuery<'a> {
     query: Cow<'a, str>,
@@ -83,7 +79,7 @@ impl PostQuery for OfficialVideoSearchQuery<'_> {
     fn header(&self) -> Map<String, Value> {
         Map::from_iter([
             ("query".to_owned(), Value::String(self.query.to_string())),
-            // VideosFilter + exact spelling, matching ytmapi-rs 0.3.2.
+            // YTM InnerTube VideosFilter + exact-spelling params token.
             (
                 "params".to_owned(),
                 Value::String("EgWKAQIQAWoMEA4QChADEAQQCRAF".to_owned()),

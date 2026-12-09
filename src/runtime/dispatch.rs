@@ -1,5 +1,3 @@
-//! Dispatch reducer commands to runtime-owned actors and background jobs.
-
 use super::*;
 use crate::app::FetchCmd;
 
@@ -30,8 +28,7 @@ impl RuntimeHandles {
             Cmd::PlayerControl(PlayerControl::Intent(intent)) => {
                 self.dispatch_player_intent(app, intent);
             }
-            // dispatch runs synchronously right after each update, so the connect for a
-            // spawn generation is always installed before any VideoLoad that follows it.
+            // Runs synchronously after update, so `VideoConnect` is installed before any following `VideoLoad`.
             Cmd::VideoConnect {
                 ipc_path,
                 generation,
@@ -51,8 +48,7 @@ impl RuntimeHandles {
                 let result =
                     self.send_video_cmd(crate::player::video::VideoCmd::Load(url), "video_load");
                 if result.is_err() {
-                    // Drop the rejected generation before closing its process so no stale
-                    // pending load can later reach an overlay which no longer represents state.
+                    // Clear handle before closing the process so no stale load targets the discarded overlay.
                     self.video_handle = None;
                 }
                 for follow_up in settle_video_load_delivery(app, result) {
@@ -80,10 +76,6 @@ impl RuntimeHandles {
             Cmd::Search(search_cmd) => self.dispatch_search(app, search_cmd),
             Cmd::MusicServer(command) => self.dispatch_music_server(command),
             Cmd::ServerLibrary(command) => self.dispatch_server_library(command),
-            // Persist: hand the persistence actor an owned snapshot (or clear one). Cloning a
-            // store is a couple ms of memcpy at worst; the fsync it replaces on this task was
-            // 5-50ms. The marker variants clone the live snapshot from `app` here; `Config`
-            // carries its own owned snapshot.
             Cmd::Persist(PersistCmd::TransferPlaylistCommit(commit)) => {
                 self.dispatch_transfer_playlist_commit(app, commit);
             }
@@ -109,7 +101,6 @@ impl RuntimeHandles {
                 }
             }
             Cmd::Fetch(FetchCmd::SponsorBlock(request)) => {
-                // A rejected fetch only means no segments for this track.
                 let _ = report_actor_delivery(
                     app,
                     "sponsorblock",
@@ -146,9 +137,7 @@ impl RuntimeHandles {
                 }
             }
             Cmd::YtdlpSelfHeal { video_id, tools } => {
-                // Off-loop: an update check downloads up to ~40 MiB. Progress rides the
-                // same Tools status-line events as the maintainer; the verdict returns
-                // as Msg::YtdlpHealResult for the reducer's retry-or-skip decision.
+                // Off-loop: update check may download up to ~40 MiB.
                 let emitter = self.background_tasks.emitter(self.worker_tx.clone());
                 self.background_tasks
                     .spawn_cancellable("ytdlp_self_heal", async move {
@@ -228,8 +217,7 @@ impl RuntimeHandles {
             Cmd::Scrobble(scrobble) => self.dispatch_scrobble(app, scrobble),
             Cmd::Transfer(cmd) => self.dispatch_transfer(app, cmd),
             Cmd::Atlas(cmd) => self.dispatch_atlas(app, cmd),
-            // Handled in the main loop (the OSC path writes to the terminal this scope doesn't
-            // own); never reaches here. Listed for exhaustiveness.
+            // Handled in the runner loop where terminal stdout is owned.
             Cmd::DesktopNotify { .. } => {}
         }
     }
@@ -304,8 +292,7 @@ pub(super) fn resolve_music_server_remove(
     reload: Result<bool, crate::open_subsonic::ServiceError>,
 ) -> Result<(), crate::app::MusicServerFailure> {
     match reload {
-        // The coherent store is absent. This is also the proof that an error returned after the
-        // removal commit marker was an ambiguous success.
+        // Absent coherent store confirms a prior post-marker removal error succeeded.
         Ok(false) => Ok(()),
         Ok(true) => Err(removal_error
             .map(music_server_failure)

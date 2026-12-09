@@ -1,5 +1,3 @@
-//! Runtime dispatch for music-server library commands.
-
 use super::super::*;
 use super::{linked_playlists, server_library_failure};
 

@@ -31,16 +31,8 @@ pub struct ImportPlan {
     pub summary: ImportSummary,
 }
 
-/// Does not mutate either input.
-///
-/// Bundles from the same dataset use the ordinary causal merge. A foreign dataset or legacy
-/// export becomes one deterministic, deletion-free legacy baseline operation in the current
-/// dataset. The imported baseline observes prior baselines, but not later local edits; this keeps
-/// explicit local changes authoritative while retaining every positive item from both baselines.
-/// `local_device_id` is the device this installation syncs as, when personal sync is configured.
-/// A foreign baseline is owned by that device, so the vault's membership covers it; without a
-/// binding the single active device owns it, and an ambiguous registry is refused rather than
-/// authored by a synthetic device no membership can ever accept.
+/// Same-dataset bundles merge causally; foreign/legacy bundles become one baseline
+/// owned by local_device_id (or sole active device) so vault membership covers every dot.
 pub fn plan_import(
     current: &PersonalStateV2,
     imported: &PersonalStateV2,
@@ -97,12 +89,7 @@ pub fn plan_import(
     Ok(ImportPlan { candidate, summary })
 }
 
-/// Preview the deletion-free local contribution made while joining an authenticated dataset.
-///
-/// The authenticated checkpoint remains the causal source of truth. The existing device-local
-/// state is reduced to its portable projection and may contribute one new baseline owned by the
-/// newly approved device; none of the local ledger's foreign operation IDs, dots, or version
-/// vector are copied. Repeating the preview after its candidate is present is a no-op.
+/// Reduces local state to one baseline owned by the joining device without copying foreign dots.
 pub fn plan_join_import(
     authenticated_remote: &PersonalStateV2,
     existing_local: &PersonalStateV2,
@@ -142,8 +129,7 @@ pub fn plan_join_import(
         stamp: CausalStamp {
             dot: dot.clone(),
             observed: authenticated_remote.version_vector.clone(),
-            // A baseline import has no trustworthy wall-clock event time. Keeping this stable
-            // also makes two previews over identical inputs byte-for-byte deterministic.
+            // Zero timestamp keeps baseline previews deterministic when no event time exists.
             recorded_at_unix: 0,
         },
         origin: OperationOrigin::Imported,
@@ -181,10 +167,6 @@ pub fn plan_join_import(
     Ok(ImportPlan { candidate, summary })
 }
 
-/// Validate the narrow state extension accepted while a newly approved device is pending.
-///
-/// This is crate-private so the private key store can independently validate the committed
-/// candidate before making the device active.
 pub(crate) fn validate_join_import_extension(
     approved: &PersonalStateV2,
     candidate: &PersonalStateV2,
@@ -433,9 +415,7 @@ fn rewrite_foreign_projection(
 ) -> Result<(PersonalStateV2, usize, usize), PersonalStateError> {
     imported.validate()?;
     let import_device = import_author(current, local_device_id)?;
-    // The owning device belongs in the identity, exactly as the join path already does it. Two
-    // devices importing the same bundle then produce two content-equal baselines instead of one id
-    // carrying two different stamps, which the reducer rejects as a conflicting operation id.
+    // Include owning device in baseline ID so two devices importing the same bundle do not collide.
     let material = serde_json::to_string(&(import_device.as_str(), &imported))?;
     let operation_id = format!("imported-baseline-{}", stable_hash(&material));
     if current
@@ -500,12 +480,7 @@ fn rewrite_foreign_projection(
     Ok((candidate, 1, 0))
 }
 
-/// Which device owns an imported foreign baseline.
-///
-/// Every dot in a synced ledger must belong to a device the vault's membership knows: a version
-/// vector entry for anything else makes `ytt sync` reject the whole dataset. So the caller's
-/// binding wins, a single-device registry needs no binding, and anything else is an error the
-/// caller can act on.
+/// Every dot in a synced ledger must belong to a known vault member or sync rejects the dataset.
 fn import_author(
     current: &PersonalStateV2,
     local_device_id: Option<&DeviceId>,

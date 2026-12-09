@@ -1,12 +1,6 @@
-//! Process-lifetime ownership for the isolated scrobble actor.
-
 use super::*;
 
 impl ScrobbleHandle {
-    /// Admit every locally deferred command, then ask for a final queue flush. Lock contention,
-    /// an unconfirmed append/compaction, or a durability I/O failure is returned explicitly.
-    /// Production owners use [`Self::shutdown_and_join`] so their diagnostic deadline does not
-    /// cancel this correlated receipt or detach the actor thread.
     pub async fn shutdown_flush(&self) -> Result<(), DeliveryError> {
         {
             let mut state = lock_pending(&self.pending.state);
@@ -30,12 +24,7 @@ impl ScrobbleHandle {
         rx.await.map_err(|_| DeliveryError::Closed)?
     }
 
-    /// Seal admission, confirm the actor's final durability result, and join its OS thread.
-    ///
-    /// `diagnostic_budget` controls only when a slow-shutdown warning is emitted. The same
-    /// `shutdown_flush` future remains owned and is awaited after that deadline; cancelling and
-    /// recreating it would discard the correlated receipt while the actor is still committing
-    /// accepted work. Once the receipt settles, joining is synchronous and non-cancellable.
+    /// `diagnostic_budget` only logs a slow-shutdown warning; the same flush future stays awaited until thread join.
     pub async fn shutdown_and_join(
         &mut self,
         diagnostic_budget: std::time::Duration,
@@ -80,9 +69,6 @@ impl Drop for ScrobbleHandle {
             return;
         }
 
-        // Explicit shutdown normally sent the request already. If its future was cancelled, the
-        // request remains queued and the join below is still the owner. A handle dropped without
-        // an explicit finalizer seals admission and supplies that request here instead.
         let should_request_shutdown = {
             let mut state = lock_pending(&self.pending.state);
             let should_request = !state.shutting_down && !state.closed && !self.tx.is_closed();

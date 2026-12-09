@@ -69,8 +69,7 @@ impl DaemonCrossfade {
 }
 
 impl DaemonEngine {
-    /// Ordinary loads rearm transport recovery; recovery has a distinct intent so it cannot
-    /// replay a different queue item or duplicate history/signals.
+    /// Ordinary loads rearm transport recovery; recovery uses a separate path to avoid replaying side effects.
     pub(super) fn load_current_loaded(&mut self) -> Result<(), EngineError> {
         self.load_current_loaded_for(
             LoadCurrentIntent::Ordinary,
@@ -164,8 +163,7 @@ impl DaemonEngine {
             return (RemoteResponse::err("crossfade_range"), Vec::new());
         };
         let previous = self.crossfade.local_crossfade;
-        // Commit even when the live player refuses SetOverlap, as the App does: every spawn is
-        // seeded from this setting, so a replacement player picks it up.
+        // Commit even if the live player refuses SetOverlap so replacement spawns inherit it.
         if previous.is_off() != next.is_off()
             && let Err(error) = self
                 .send_player_command_if_active("set_overlap", PlayerCmd::SetOverlap(!next.is_off()))

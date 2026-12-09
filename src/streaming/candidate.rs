@@ -1,37 +1,19 @@
-//! A scored streaming candidate: a playable [`Song`] plus provenance and the metadata the pure
-//! ranking core needs. Candidates are built from whatever source produced them (today only
-//! the anonymous yt-dlp streaming search; authenticated sources land in a later stage).
-
 use crate::api::Song;
 use crate::signals;
 use crate::streaming::canonical;
 
-/// Where a candidate came from. Provenance is a ranking prior — the upstream YTM continuation
-/// is trusted most, a blind text search least.
-///
-/// `YtdlpStreaming` comes from the anonymous search, `HistoryCooc`/`LikedNeighbor` from the
-/// local signals (see `streaming_reducer`). The two authenticated sources are defined ahead
-/// of their producers because the `provenance_weight` table and the per-source config
-/// weights already rank them.
 #[allow(dead_code, reason = "ArtistTop/MoodPlaylist not yet sourced")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CandidateSource {
-    /// The upstream YTM continuation (`get_watch_playlist_from_video_id`). Strongest.
     WatchPlaylist,
-    /// An artist's top songs (rich metadata: plays/album/explicit).
     ArtistTop,
-    /// A mood/genre playlist (carries a tag).
     MoodPlaylist,
-    /// Anonymous yt-dlp related-track text search. Weakest.
     YtdlpStreaming,
-    /// A neighbor from the local co-occurrence graph.
     HistoryCooc,
-    /// A neighbor derived from favorites.
     LikedNeighbor,
 }
 
 impl CandidateSource {
-    /// A [0,1] prior on how much to trust this source's ordering.
     pub fn provenance_weight(self) -> f32 {
         match self {
             CandidateSource::WatchPlaylist => 1.00,
@@ -44,12 +26,7 @@ impl CandidateSource {
     }
 }
 
-/// Per-feature normalized scores retained from the scoring pass so the DJ Gem reranker can see
-/// the *evidence* behind a candidate (not just its collapsed `base_score`). Each field is in
-/// [0,1] (`music_tier` is the raw [0,1] signal; the rest are min-max normalized across the
-/// batch). Filled by [`super::score::filter_and_score`]; default-zero until then. Emitted as
-/// 0-100 integers in the compact candidate pack (the version qualifier is re-derived from the
-/// title there, not carried here).
+/// Per-feature [0, 1] scores; `music_tier` is raw, the rest are batch min-max normalized.
 #[derive(Debug, Clone, Default)]
 pub struct FeatureScores {
     pub cooc: f32,
@@ -58,36 +35,25 @@ pub struct FeatureScores {
     pub continuation: f32,
     pub completion: f32,
     pub music_tier: f32,
-    /// How naturally this candidate follows the *immediately-preceding* (seed) track —
-    /// distinct from `cooc`, which spans the whole recent window. Evidence-only: it does NOT
-    /// feed `base_score`.
+    /// Seed-to-candidate affinity only; excluded from `base_score`.
     pub transition: f32,
 }
 
-/// A ranking candidate. `base_score`/`novelty`/`features` are filled in by the scoring pass;
-/// the rest is set at construction.
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub song: Song,
     pub source: CandidateSource,
-    /// Position within its source's list (0 = first); drives the continuation prior.
     pub source_rank: usize,
-    /// Normalized artist key (matches [`signals::normalize_artist`]).
     pub artist_key: String,
-    /// Normalized `title+artist` key for dedup / similarity.
     pub canonical_key: String,
     pub album: Option<String>,
     pub duration_secs: Option<u32>,
     pub base_score: f32,
     pub novelty: f32,
-    /// Per-feature evidence for the DJ Gem reranker (see [`FeatureScores`]). Filled by the
-    /// scoring pass; default-zero until then.
     pub features: FeatureScores,
 }
 
 impl Candidate {
-    /// Build a candidate from a bare [`Song`] (the anonymous-search case: no album/plays/
-    /// explicit metadata available). Richer constructors land with the authenticated sources.
     pub fn from_song(song: Song, source: CandidateSource, source_rank: usize) -> Self {
         let artist_key = signals::normalize_artist(&song.artist);
         let canonical_key = canonical::canonical_key(&song.title, &song.artist);
@@ -111,8 +77,6 @@ impl Candidate {
     }
 }
 
-/// Parse a `"M:SS"` / `"H:MM:SS"` duration string into seconds. Returns `None` for empty or
-/// malformed input (e.g. a live "•").
 pub fn parse_duration_secs(s: &str) -> Option<u32> {
     let s = s.trim();
     if s.is_empty() {

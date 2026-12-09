@@ -1,5 +1,3 @@
-//! Deletion-free first-sync preview for explicit server-playlist imports and links.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;

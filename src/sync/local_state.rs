@@ -1,8 +1,3 @@
-//! Device-local health and redacted audit persistence for manual sync.
-//!
-//! These records are operational hints, not portable personal state. They never contain an
-//! endpoint, credential, filesystem path, pairing code, recovery secret, or upstream error text.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

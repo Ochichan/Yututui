@@ -86,23 +86,17 @@ impl AudioFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum FileFingerprint {
-    /// The only variant the scanner currently produces: stable for the same
-    /// path/mtime/size, but not intended to survive renames. The platform-id
-    /// variants below are reserved wire shapes for scanners that can read file
-    /// identity cheaply.
     PathMtimeSize {
         path_hash: u64,
         mtime: i64,
         size: u64,
     },
-    /// Reserved model shape for Unix scanners that can capture device/inode.
     UnixInode {
         dev: u64,
         ino: u64,
         mtime: i64,
         size: u64,
     },
-    /// Reserved model shape for Windows scanners that can capture file IDs.
     WindowsFileId {
         volume: u64,
         file_id: u128,

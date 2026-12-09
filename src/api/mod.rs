@@ -1,7 +1,3 @@
-//! YouTube Music data layer. Search is served by ytmapi-rs when authenticated and by
-//! yt-dlp (`ytsearch`) when anonymous — see [`ytmusic`]. A `MusicApi` trait + raw-Innertube
-//! fallback arrive when home/charts need endpoints ytmapi-rs lacks.
-
 mod actor;
 mod domain;
 mod protocol;

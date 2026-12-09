@@ -1,10 +1,3 @@
-//! Crash-safe commit boundary between personal-state projections and the private rollback anchor.
-//!
-//! The personal-state coordinator remains the sole installer of the ledger and its four runtime
-//! projections. This journal adds one outer decision marker and an owner-only staged next
-//! private-store revision. Once the marker is durable, recovery always rolls both stores forward;
-//! without it, staged bytes are discarded.
-
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -135,8 +128,7 @@ impl<'a> TransitionStore<'a> {
     }
 
     fn complete_locked(&self) -> Result<(), SyncServiceError> {
-        // Removing the decision marker first means an interrupted cleanup is observed only as
-        // harmless orphaned staging on the next recovery pass.
+        // Remove decision marker first so interrupted cleanup leaves only harmless orphaned staging.
         remove_owner_only_file_durable(self.paths.anchor_transition_commit())
             .map_err(|_| SyncServiceError::Storage)?;
         self.discard_uncommitted_locked()
@@ -222,7 +214,6 @@ impl<'a> TransitionStore<'a> {
             }
             installed
         } else {
-            // In particular, never install an older candidate over a newer visible ledger.
             return Err(SyncServiceError::LocalStateChanged);
         };
         checkpoint(AnchorCommitPoint::LedgerInstalled).map_err(|_| SyncServiceError::Storage)?;
@@ -236,9 +227,7 @@ impl<'a> TransitionStore<'a> {
         checkpoint(AnchorCommitPoint::PrivateInstalled).map_err(|_| SyncServiceError::Storage)?;
         let completed_pair_join = binding.activation_kind == AnchorActivationKind::PairJoin;
         if completed_pair_join {
-            // The signed join journal retains the one-time code. Keep the outer committed marker
-            // until every secret-bearing join artifact is durably gone, so a crash or deletion
-            // failure is retried by the same authenticated roll-forward on next startup.
+            // Keep commit marker until secret-bearing join artifacts are deleted so crashes retry cleanup.
             for path in [
                 self.paths.pending_join_checkpoint(),
                 self.paths.pending_join_state(),
@@ -252,7 +241,6 @@ impl<'a> TransitionStore<'a> {
     }
 }
 
-/// Recover a committed cross-store transition without creating sync state when none exists.
 pub(crate) fn recover_pending_anchor_transition(
     personal_paths: &PersonalStatePaths,
     sync_paths: &SyncPaths,

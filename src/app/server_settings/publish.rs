@@ -1,10 +1,3 @@
-//! Publishing one downloaded track into the music server's folder, from the Library.
-//!
-//! Deliberately without a confirmation step. Publication never overwrites and never deletes — an
-//! occupied name is reported, not replaced — so there is nothing here for a user to undo, and
-//! `ytt server publish` omits the prompt for the same reason. Adding one on this surface only
-//! would make the two disagree about how dangerous the same operation is.
-
 use super::*;
 use crate::api::Song;
 
@@ -63,11 +56,7 @@ impl App {
     }
 }
 
-/// Say what was established and nothing more.
-///
-/// A copy proves only that bytes reached the folder the user named. Whether the server can see
-/// them is a separate claim, and the configured path cannot be checked against the server at all —
-/// `getMusicFolders` returns ids and names, never paths.
+/// Copy only proves bytes reached the configured folder; getMusicFolders never returns paths.
 fn publish_status_text(outcome: &TrackPublishOutcome) -> String {
     use crate::open_subsonic::LibraryScanRequest as Scan;
 

@@ -1,5 +1,3 @@
-//! Owned lifetime for a synchronous child and every helper it launches.
-
 use std::process::{Child, ExitStatus};
 
 use super::process::ProcessProfile;
@@ -8,10 +6,8 @@ use super::process_guard::ChildTreeGuard;
 const REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 const REAP_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
-/// A synchronous child whose process group / Job Object is terminated on close or drop.
 pub struct OwnedProcessTree {
-    // Keep the guard before the child so its borrowed Windows process handle remains valid even
-    // during automatic field drop. `Drop` also terminates it explicitly before reaping `child`.
+    // Declare before `child` so automatic drop runs ChildTreeGuard while Windows process handle is live.
     tree: ChildTreeGuard,
     child: Option<Child>,
     guardian_lease: Option<crate::player::guardian::GuardianLease>,
@@ -32,7 +28,6 @@ impl OwnedProcessTree {
         }
     }
 
-    /// Own a same-binary mpv guardian while exposing the actual mpv pid to overlay reducers.
     pub(crate) fn new_guarded(guarded: crate::player::guardian::GuardedSpawn) -> Self {
         let (tree, child, lease, pid) = guarded.into_parts();
         Self {
@@ -53,7 +48,6 @@ impl OwnedProcessTree {
             return Ok(self.exit_status);
         }
         let Some(child) = self.child.as_ref() else {
-            // A bounded close may have handed a very slow child to the background reaper.
             return Ok(None);
         };
 
@@ -63,8 +57,7 @@ impl OwnedProcessTree {
         if let Some(lease) = self.guardian_lease.as_mut() {
             lease.disarm_after_guardian_exit(clean);
         }
-        // Disarm the pid-based group guard before wait releases the direct child's pid. This also
-        // cleans any detached helper while the process-group generation is still unambiguous.
+        // Terminate group before `wait()` releases the direct child's pid.
         self.tree.terminate();
         let status = self
             .child
@@ -76,15 +69,13 @@ impl OwnedProcessTree {
         Ok(Some(status))
     }
 
-    /// Terminate the whole tree and reap the direct child. Safe to call repeatedly.
     pub fn terminate_and_wait(&mut self) {
         if let Some(mut lease) = self.guardian_lease.take() {
             self.terminate_guarded(&mut lease);
             return;
         }
 
-        // Do this even after the direct child was reaped: a detached descendant may still own the
-        // process group / Job Object and must not escape when the wrapper is later dropped.
+        // Terminate even if child was already reaped so detached descendants cannot escape.
         self.tree.terminate();
         let Some(mut child) = self.child.take() else {
             return;
@@ -121,9 +112,7 @@ impl OwnedProcessTree {
             }
         }
 
-        // Never make overlay close or owner shutdown wait without a deadline. The process tree
-        // has already received a hard termination; retain the OS handle on a reaper thread so a
-        // late exit is still collected instead of becoming a zombie.
+        // Hand slow-exiting child to a reaper thread so close/shutdown never blocks unboundedly.
         tracing::warn!(
             pid = self.pid,
             "owned child exceeded the bounded reap deadline"

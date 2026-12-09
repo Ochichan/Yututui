@@ -1,22 +1,3 @@
-//! macOS Now Playing adapter: `MPNowPlayingInfoCenter` (state out) +
-//! `MPRemoteCommandCenter` (commands in), per the media-controls spec §5.
-//!
-//! macOS specifics honored here:
-//! - `playbackState` is set explicitly and always together with
-//!   `MPNowPlayingInfoPropertyPlaybackRate` (spec M-2) — macOS cannot infer playback
-//!   state from an audio session, and mismatched state/rate desyncs the Control
-//!   Center button and progress bar.
-//! - `ElapsedPlaybackTime` is only written on discontinuities (track change, seek,
-//!   pause/resume, rate change) — never periodically (spec M-3); the OS interpolates.
-//! - Only commands we actually support are registered; `skipForward`/`skipBackward`
-//!   stay disabled so Control Center keeps real Next/Previous buttons (spec §5.4).
-//! - Remote-command handlers land on the main dispatch queue, which a TUI never
-//!   drains by itself — the run loop calls [`Backend::pump`] on a short interval to
-//!   service it (spec M-6). Handlers only forward a [`MediaCommand`] and return.
-//!
-//! The backend lives on the main thread (the run loop's `block_on` future) and is
-//! deliberately not `Send`.
-
 use std::path::PathBuf;
 use std::ptr::NonNull;
 
@@ -44,16 +25,12 @@ use crate::queue::Repeat;
 use crate::t;
 use crate::util::delivery::{DeliveryReceipt, DeliveryResult};
 
-/// Claim the Now Playing slot lazily (first actual playback), never at launch —
-/// macOS has a single system-wide slot and merely opening the app must not steal it
-/// from whatever the user was listening to (spec M-7).
+/// Claim the single system-wide macOS Now Playing slot lazily on first playback.
 pub const EAGER: bool = false;
 
 pub struct Backend {
     center: Retained<MPNowPlayingInfoCenter>,
     commands: Retained<MPRemoteCommandCenter>,
-    /// The artwork object currently referenced from `nowPlayingInfo`, keyed by the
-    /// cache file it was loaded from so re-applies don't re-decode the image.
     artwork: Option<(PathBuf, Retained<MPMediaItemArtwork>)>,
 }
 
@@ -74,8 +51,7 @@ impl Backend {
         Ok(backend)
     }
 
-    /// Drain the main run loop / main dispatch queue once, non-blocking. Remote
-    /// command handlers registered below are delivered during this call.
+    /// Non-blocking pump of the main CFRunLoop so MediaPlayer remote-command blocks run in a TUI.
     pub fn pump(&mut self) {
         // SAFETY: called on the backend's main-thread owner; mode is the constant
         // default run-loop mode, duration is zero, so this only pumps pending work.
@@ -91,8 +67,7 @@ impl Backend {
         unsafe {
             register(&c.playCommand(), sink, |_| Some(MediaCommand::Play));
             register(&c.pauseCommand(), sink, |_| Some(MediaCommand::Pause));
-            // AirPods stem clicks / headphone buttons arrive as togglePlayPause —
-            // it must be registered separately from play/pause.
+            // AirPods and headphone buttons deliver togglePlayPause separately from play/pause.
             register(&c.togglePlayPauseCommand(), sink, |_| {
                 Some(MediaCommand::Toggle)
             });
@@ -101,7 +76,7 @@ impl Backend {
             register(&c.previousTrackCommand(), sink, |_| {
                 Some(MediaCommand::Previous)
             });
-            // Registering this is what makes Control Center show a scrubber.
+            // Registering changePlaybackPosition enables the Control Center scrubber.
             register(&c.changePlaybackPositionCommand(), sink, |event| {
                 let event = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()?;
                 Some(MediaCommand::SeekTo(event.positionTime()))
@@ -120,7 +95,6 @@ impl Backend {
                     _ => Repeat::Off,
                 }))
             });
-            // Like/dislike mirror the TUI's `f` rating cycle onto the OS surface.
             let like = c.likeCommand();
             like.setLocalizedTitle(&NSString::from_str(t!("Like", "좋아요", "高く評価")));
             register(&like, sink, |_| Some(MediaCommand::Like));
@@ -128,8 +102,7 @@ impl Backend {
             dislike.setLocalizedTitle(&NSString::from_str(t!("Dislike", "싫어요", "低く評価")));
             register(&dislike, sink, |_| Some(MediaCommand::Dislike));
 
-            // Explicitly unsupported (spec M-5): skip/seek-interval commands would
-            // replace Next/Previous in Control Center; rate/bookmark aren't offered.
+            // Disable skip/seek-interval commands so Control Center keeps Next/Previous buttons.
             c.skipForwardCommand().setEnabled(false);
             c.skipBackwardCommand().setEnabled(false);
             c.seekForwardCommand().setEnabled(false);
@@ -155,8 +128,7 @@ impl Backend {
                 }
                 Some(_) => {
                     if changes.track {
-                        // Track change: replace the dictionary wholesale so no key
-                        // from the previous track lingers (spec M-1).
+                        // Replace the dictionary wholesale on track change so prior keys do not linger.
                         let info = self.build_info(snapshot);
                         self.center.setNowPlayingInfo(Some(&info));
                     } else if changes.artwork
@@ -164,9 +136,7 @@ impl Backend {
                         || changes.status
                         || changes.options
                     {
-                        // Partial change: copy-modify-reassign the existing info.
-                        // Elapsed/rate are rewritten only on real discontinuities
-                        // (seek, pause/resume, rate change) per spec M-3.
+                        // Rewrite elapsed/rate only on discontinuities; macOS interpolates steady playback.
                         let info = match self.center.nowPlayingInfo() {
                             Some(current) => {
                                 objc2_foundation::NSMutableCopying::mutableCopy(&*current)
@@ -196,8 +166,7 @@ impl Backend {
                         self.center.setNowPlayingInfo(Some(&info));
                     }
                     if changes.track || changes.status {
-                        // Spec M-2: playbackState and PlaybackRate move as a pair —
-                        // the rate was written above whenever status changed.
+                        // Update playbackState alongside PlaybackRate so Control Center stays aligned.
                         self.center.setPlaybackState(match snapshot.status {
                             MediaPlaybackStatus::Playing => MPNowPlayingPlaybackState::Playing,
                             MediaPlaybackStatus::Paused => MPNowPlayingPlaybackState::Paused,
@@ -226,8 +195,6 @@ impl Backend {
                 c.changeRepeatModeCommand().setEnabled(true);
             }
             if changes.options || changes.track {
-                // Reflect shuffle/repeat back so the Control Center toggles match
-                // the app (the macOS analog of SMTC's W-2 requirement).
                 self.commands
                     .changeShuffleModeCommand()
                     .setCurrentShuffleType(if snapshot.shuffle {
@@ -256,8 +223,6 @@ impl Backend {
         Ok(DeliveryReceipt::Enqueued)
     }
 
-    /// Build a fresh now-playing dictionary for the current track.
-    ///
     /// # Safety
     /// Must be called on the backend's main-thread owner. Inserted values must match
     /// the Foundation object types expected by the MediaPlayer now-playing keys.
@@ -312,9 +277,6 @@ impl Backend {
         info
     }
 
-    /// Attach the cached artwork file (if any) to `info`, loading + wrapping it in
-    /// an `MPMediaItemArtwork` once per file.
-    ///
     /// # Safety
     /// `info` must be a mutable now-playing dictionary owned by this backend, and
     /// the retained artwork object must outlive its insertion into that dictionary.
@@ -344,7 +306,6 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // Tear the session down so quitting never leaves a ghost Now Playing entry.
         // SAFETY: `self` still owns the retained MediaPlayer objects; removing targets
         // and clearing now-playing info are valid shutdown calls for these commands.
         unsafe {
@@ -372,8 +333,6 @@ impl Drop for Backend {
     }
 }
 
-/// The rate the OS should interpolate with *right now*: the playback speed while
-/// playing, `0.0` while paused/stopped (spec M-2's pairing).
 fn effective_rate(snapshot: &MediaSnapshot) -> f64 {
     if snapshot.status == MediaPlaybackStatus::Playing {
         snapshot.rate
@@ -382,10 +341,6 @@ fn effective_rate(snapshot: &MediaSnapshot) -> f64 {
     }
 }
 
-/// Register a handler on `command` that maps the event to a [`MediaCommand`] and
-/// forwards it through the sink. Handlers must return immediately (spec C-1): the
-/// actual work happens on the app's reducer thread.
-///
 /// # Safety
 /// `command` must be a live `MPRemoteCommand` from the command center, and MediaPlayer
 /// must call the block with a non-null event pointer for the block's dynamic lifetime.
@@ -420,9 +375,6 @@ fn set_number(info: &NSMutableDictionary<NSString, AnyObject>, key: &'static NSS
     info.insert(key, &*NSNumber::numberWithDouble(value));
 }
 
-/// Load the cached artwork file into an `MPMediaItemArtwork`. The request handler
-/// returns the same decoded `NSImage` for any requested size — Now Playing surfaces
-/// scale it themselves, and the cache file is already display-sized (≤512²).
 fn load_artwork(path: &std::path::Path) -> Option<Retained<MPMediaItemArtwork>> {
     let ns_path = NSString::from_str(path.to_str()?);
     let image = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)?;
@@ -436,7 +388,7 @@ fn load_artwork(path: &std::path::Path) -> Option<Retained<MPMediaItemArtwork>> 
         },
     };
     let handler = RcBlock::new(move |_wanted: CGSize| -> NonNull<NSImage> {
-        // The captured `Retained` keeps the image alive for the block's lifetime.
+        // Captured Retained keeps the NSImage alive for the block's lifetime.
         NonNull::from(&*image)
     });
     // SAFETY: the request handler always returns a non-null NSImage retained by the

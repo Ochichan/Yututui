@@ -1,5 +1,3 @@
-//! Mouse actions for frame-validated synced-lyric targets.
-
 use super::*;
 
 impl App {

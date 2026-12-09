@@ -1,5 +1,3 @@
-//! Local Deck shell rendered under the Library mode.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
@@ -43,7 +41,7 @@ fn render_with_snapshot(frame: &mut Frame, app: &App, area: Rect, local_rows: &L
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
         Constraint::Length(1),
     ])
     .split(inner);
@@ -187,8 +185,6 @@ fn render_status(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, a
     } else if app.library_ui.downloaded.is_empty()
         && app.local_mode.ui.section == LocalSection::Home
     {
-        // Home's body already explains the empty index and the scan key; the strip only
-        // states the scan status so the two don't repeat each other.
         t!("Not indexed yet", "아직 인덱스 없음", "未インデックス").to_owned()
     } else if app.library_ui.downloaded.is_empty() {
         t!(
@@ -367,7 +363,7 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         };
         let buf = frame.buffer_mut();
         if max_w > 0 {
-            let prefix_w = 4usize; // marker (2) + key (1) + space (1)
+            let prefix_w = 4usize;
             let label_w = unicode_width::UnicodeWidthStr::width(label);
             let mut x = row.x;
             let (m_str, _) = crate::ui::text::truncate_str_to_width(marker, max_w);
@@ -495,7 +491,7 @@ fn render_rows(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, are
                 width: delete_width,
                 ..row
             };
-            // Same as the Library list: red on the selection background is nearly invisible.
+            // Use selection fg on highlighted rows; red on selection bg has poor contrast.
             let delete_style = if selected { sel_del_style } else { error_style };
             let buf = frame.buffer_mut();
             if let Some(cell) = buf.cell_mut((delete_rect.x, y)) {
@@ -833,8 +829,7 @@ pub fn render_local_accept_all_confirm(
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// Confirm removal of transfer/session history only. Imported tracks and destination playlists
-/// are deliberately outside this operation and remain available after the record disappears.
+/// Confirms removal of transfer/session history only; imported tracks and playlists are untouched.
 pub fn render_local_import_delete_confirm(
     frame: &mut Frame,
     app: &App,

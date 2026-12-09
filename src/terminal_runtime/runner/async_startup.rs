@@ -1,9 +1,3 @@
-//! Background post-first-draw startup work polled inside the interactive owner loop.
-//!
-//! Moving tool probing (`yt-dlp`, `mpv`, JS runtime), download directory scanning, and recorder
-//! crash recovery behind the owner loop's `tokio::select!` lets the TUI respond to keypresses
-//! immediately after `first_draw` + `terminal_liveness_ready`, even on a cold or fresh profile.
-
 use std::path::PathBuf;
 
 use crate::app::{self, App};
@@ -145,8 +139,7 @@ pub(super) fn apply_startup_outcome(
                 app.dirty = true;
             }
         } else {
-            // A deletion, completed download, or manual rescan updated `downloaded` while the
-            // startup scan was in flight. Preserve those newer edits and schedule a fresh scan.
+            // `downloaded` mutated while the startup scan ran; preserve newer edits and schedule a rescan.
             follow_up_cmds.push(app::Cmd::Data(app::DataCmd::ScanDownloads(
                 app.config.effective_download_dir(),
             )));

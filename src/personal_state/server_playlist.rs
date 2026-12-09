@@ -1,9 +1,3 @@
-//! Exact playlist snapshots derived from the canonical personal-state ledger.
-//!
-//! Runtime `playlists.json` intentionally remains a compatibility projection and does not carry
-//! permanent entry identifiers. Server bridges must use this view so duplicate occurrences,
-//! removals, and moves never fall back to title or runtime `video_id` matching.
-
 use super::{
     PersonalStateError, PersonalStateV2, PlaylistEntryId, PlaylistId, PortableTrack, project,
 };
@@ -32,10 +26,7 @@ pub fn personal_playlist_snapshots(
         .collect())
 }
 
-/// Resolves the compatibility playlist ID shown by the local Library back to its permanent ID.
-///
-/// Runtime `playlists.json` stores the projection slug in `Playlist::id`; it must not be parsed
-/// as a [`PlaylistId`] because a v2 playlist's permanent ID and compatibility slug are separate.
+/// Runtime Playlist::id is a compatibility slug, not a permanent PlaylistId.
 pub fn personal_playlist_snapshot_for_runtime_id(
     state: &PersonalStateV2,
     runtime_id: &str,

@@ -1,7 +1,3 @@
-//! Runtime event adapter between leaf actors and the app reducer.
-//!
-//! Leaf domain events cross this single orchestration boundary into reducer messages.
-
 use ratatui_image::thread::ResizeResponse;
 use std::sync::atomic::AtomicU64;
 
@@ -69,7 +65,6 @@ pub enum RuntimeEvent {
     Player(crate::player::PlayerEvent),
     Persist(crate::persist::PersistEvent),
     Remote(crate::remote::server::RemoteEvent),
-    /// From the video-overlay mpv's IPC client, tagged with its spawn generation.
     Video {
         generation: u64,
         event: crate::player::video::VideoEvent,
@@ -77,14 +72,10 @@ pub enum RuntimeEvent {
     Resolver(crate::resolver::ResolverEvent),
     Scrobble(crate::scrobble::ScrobbleEvent),
     Signal(crate::player::lifetime::SignalEvent),
-    /// Managed yt-dlp maintenance progress (download %, installed, failed).
     Tools(crate::tools::ToolsEvent),
-    /// Background app-update check result (newer release available + install method).
     Update(crate::update::UpdateEvent),
     Transfer(crate::transfer::actor::TransferEvent),
-    /// Owner-only completion carrying a newly constructed credential-owning server runtime.
-    /// The runner intercepts this before reducer conversion so no secret-bearing owner can enter
-    /// retained application state.
+    /// Intercepted by the runner before reducer conversion so secrets never enter `App`.
     OpenSubsonicReloaded {
         generation: u64,
         result: Result<
@@ -92,8 +83,6 @@ pub enum RuntimeEvent {
             crate::open_subsonic::ServiceError,
         >,
     },
-    /// A path/URL/credential-free server observation retained by the bridge until the owner
-    /// confirms its personal-state transaction.
     OpenSubsonicBridge(crate::open_subsonic::OpenSubsonicBridgeImport),
     TelemetryWake,
 }
@@ -107,8 +96,6 @@ impl RuntimeEvent {
                     lane: Lane::Telemetry,
                     key: Key::AiThinking,
                 },
-                // The interactive reducer owns one in-flight rerank seed and can reject an old
-                // result before it mutates the queue.
                 crate::ai::AiEvent::StreamingPicks { .. } => EventPolicy::DropIfStale {
                     stale_key: Key::StreamingSeed,
                 },
@@ -136,11 +123,9 @@ impl RuntimeEvent {
                 key: Key::ArtResize,
             },
             RuntimeEvent::Download(event) => download_event_policy(event),
-            // Interactive lyrics requests are keyed to the currently visible track.
             RuntimeEvent::Lyrics(_) => EventPolicy::DropIfStale {
                 stale_key: Key::LyricsVideo,
             },
-            // Generation-tagged; the reducer drops replies for a closed or reopened globe.
             RuntimeEvent::Atlas(_) => EventPolicy::MustDeliver {
                 lane: Lane::WorkResult,
             },
@@ -485,9 +470,6 @@ impl From<RuntimeEvent> for Msg {
             RuntimeEvent::Remote(crate::remote::server::RemoteEvent::SessionSubscribe {
                 ..
             }) => {
-                // Session ops are intercepted in the run loop (the Publisher's owner
-                // lane) before Msg conversion — the reducer never sees sessions.
-                // Reaching here means a host forgot the intercept.
                 unreachable!("SessionSubscribe must be handled in the owner loop, not the reducer")
             }
             RuntimeEvent::Resolver(crate::resolver::ResolverEvent::Resolved {
@@ -568,9 +550,7 @@ fn settle_resolver_admission(app: &mut App, video_id: String, result: DeliveryRe
         Ok(DeliveryReceipt::Enqueued | DeliveryReceipt::Deferred) => Vec::new(),
         Err(error) => {
             tracing::debug!(%video_id, %error, "resolver request was not accepted");
-            // Dispatch already owns `&mut App`, so reduce the failure directly. Sending it
-            // back through the bounded owner ingress could itself saturate or evict another
-            // keyed completion and leave a self-heal retry latch stuck forever.
+            // Reduce directly: re-enqueueing on bounded ingress could saturate and strand self-heal.
             app.update(Msg::ResolveFailed { video_id })
         }
     }
@@ -580,7 +560,7 @@ fn recover_download_admission(
     app: &mut App,
     error: crate::download::DownloadStartError,
 ) -> Vec<Cmd> {
-    // Reduce directly so saturated owner ingress cannot strand `downloads.dispatched`.
+    // Reduce directly so saturated ingress cannot strand `downloads.dispatched`.
     let message = "Download queue is full; try again in a moment.".to_owned();
     if let Some(context) = error.import_context
         && let Err(record_error) =
@@ -620,15 +600,10 @@ pub fn remote_sink(
 
 pub struct RuntimeHandles {
     worker_tx: RuntimeSender,
-    /// Typed owner lifecycle keeps handle/guard ownership, restart budget, and the ordered
-    /// restore batch in one reachable state.
     player: RuntimePlayerLifecycle<PlayerHandle, crate::player::Mpv>,
     pending_player_intents: PendingPlayerIntents,
     player_dormant: bool,
     initial_env_url_consumed: bool,
-    /// Command sender for the *current* video overlay's IPC client. Replaced wholesale
-    /// on every `Cmd::VideoConnect` (each spawn generation gets a fresh client); rejected
-    /// sends are surfaced through the common player-delivery status path.
     video_handle: Option<crate::player::video::VideoHandle>,
     api_handle: crate::api::ApiHandle,
     lyrics_handle: crate::lyrics::LyricsHandle,
@@ -638,42 +613,24 @@ pub struct RuntimeHandles {
     resolver_handle: crate::resolver::ResolverHandle,
     ai_handle: Option<crate::ai::AiHandle>,
     scrobble_handle: Option<crate::scrobble::ScrobbleHandle>,
-    /// Spawned on the first transfer command — costs nothing until the feature is used.
     transfer_handle: Option<crate::transfer::actor::TransferHandle>,
-    /// Spawned on the first Atlas command — the globe costs nothing until it is opened.
     atlas_handle: Option<crate::atlas::fetch::AtlasHandle>,
-    /// Debounced background store writes (the `Cmd::Persist` family).
     persist: crate::persist::PersistHandle,
-    /// Runtime-local blocking jobs and cancellable maintenance work.
     background_tasks: RuntimeTaskSet,
-    /// Latest admitted Local Find evaluation. Older blocking searches poll this epoch and retire
-    /// without publishing, so fast typing cannot build an unbounded tail of obsolete work.
     local_find_query_epoch: std::sync::Arc<AtomicU64>,
-    /// A deliberate secondary player may use playback/network actors, but every command capable
-    /// of durable mutation is rejected before it reaches an actor or blocking worker.
     persistence_read_only: Option<std::sync::Arc<str>>,
-    /// Stable forwarding provider retained by every player generation.
     open_subsonic_routes: crate::playback_target::PlaybackRouteProviderSlot,
-    /// Credential-owning actor/proxy guard; never projected into reducer state.
+    /// Credential-owning proxy guard; never projected into reducer state.
     open_subsonic_runtime: Option<crate::open_subsonic::OpenSubsonicRuntime>,
-    /// Latest reload generation requested by the owner. Out-of-order candidates are dropped.
     open_subsonic_reload_generation: u64,
-    /// Bridge acknowledgement IDs mapped to their device-scoped ledger envelopes while persistence
-    /// is outstanding. An empty list is a stale remote playlist observation retired by the current
-    /// local deletion; it still waits for that personal-state snapshot's durability boundary.
+    /// Pending ack IDs to envelope IDs; an empty vec marks a retired remote playlist awaiting flush.
     open_subsonic_pending_imports: std::collections::BTreeMap<String, Vec<String>>,
-    /// Imports known durable and waiting for bridge-store acknowledgement.
     open_subsonic_committed_imports: std::collections::BTreeSet<String>,
-    /// Ledger identity last admitted to the server rating projection.
     open_subsonic_rating_identity: Option<String>,
-    /// Ledger identity awaiting proof that its rating projection crossed the bridge-store fsync.
     open_subsonic_pending_rating: Option<open_subsonic_bridge::PendingOpenSubsonicRatingProjection>,
-    /// Ledger identity last admitted to linked server-playlist projection.
     open_subsonic_playlist_identity: Option<String>,
-    /// Ledger identity awaiting proof that playlist projection crossed the bridge-store fsync.
     open_subsonic_pending_playlist:
         Option<open_subsonic_bridge::PendingOpenSubsonicPlaylistProjection>,
-    /// Exact playback reports retained while a runtime generation is being replaced.
     open_subsonic_pending_scrobbles:
         std::collections::VecDeque<open_subsonic_bridge::PendingOpenSubsonicScrobble>,
 }
@@ -687,12 +644,8 @@ fn settle_video_load_delivery(app: &mut App, result: DeliveryResult) -> Vec<Cmd>
     }
 }
 
-/// Return the durable-mutation reason which is authoritative *now*.
-///
-/// `persistence_read_only` captures the writer-lease decision made at process startup. Recovery
-/// can still discover an unverifiable journal later (for example when the lazily-spawned transfer
-/// actor loads config), so every durable admission also consults the typed process latch. The
-/// lower-level `safe_fs` revoke remains the final race barrier if recovery fails after admission.
+/// Checks both the startup lease and the live recovery latch; lazy actors may fail journal
+/// verification after startup (`safe_fs` revoke remains the final barrier).
 fn durable_mutation_rejection_reason(
     persistence_read_only: Option<&std::sync::Arc<str>>,
 ) -> Option<String> {
@@ -715,7 +668,7 @@ fn shutdown_event_is_retired(event: &RuntimeEvent) -> bool {
 }
 
 impl RuntimeHandles {
-    #[allow(clippy::too_many_arguments)] // one-time construction in `run()`
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         worker_tx: RuntimeSender,
         api_handle: crate::api::ApiHandle,
@@ -766,9 +719,7 @@ impl RuntimeHandles {
         }
     }
 
-    /// Feed the scrobbler the same snapshot the loop is about to publish to the OS media
-    /// session. Deliberately independent of that session's enabled state — scrobbling
-    /// must survive `media_controls: false`.
+    /// Feeds the scrobbler independently of `media_controls` being enabled.
     pub fn scrobble_observe(
         &mut self,
         snapshot: &crate::media::MediaSnapshot,
@@ -779,7 +730,6 @@ impl RuntimeHandles {
             .observe(snapshot)
     }
 
-    /// Admit one fresh terminal observation while the player snapshot is still available.
     pub(crate) fn scrobble_observe_shutdown(
         &mut self,
         snapshot: &crate::media::MediaSnapshot,
@@ -802,7 +752,6 @@ impl RuntimeHandles {
             .is_some_and(crate::scrobble::ScrobbleHandle::retry_needed)
     }
 
-    /// Cancel and join every accepted yt-dlp task before the terminal runtime exits.
     pub async fn download_shutdown(&self, budget: std::time::Duration) {
         match tokio::time::timeout(budget, self.download_handle.shutdown()).await {
             Ok(true) => {}
@@ -811,7 +760,6 @@ impl RuntimeHandles {
         }
     }
 
-    /// Close resolver admission and join the actor which owns every active yt-dlp resolve.
     pub async fn resolver_shutdown(&mut self, budget: std::time::Duration) {
         match tokio::time::timeout(budget, self.resolver_handle.shutdown()).await {
             Ok(true) => {}
@@ -820,8 +768,7 @@ impl RuntimeHandles {
         }
     }
 
-    /// Close background admission, abort cancellable work, and wait boundedly for real blocking
-    /// jobs. A timeout keeps the blocking joins owned so a later call can observe their completion.
+    /// On timeout, keeps blocking joins owned for `finalize_background`.
     pub async fn background_shutdown(&mut self, budget: std::time::Duration) -> BackgroundShutdown {
         let outcome = self.background_tasks.shutdown(budget).await;
         match outcome {
@@ -840,8 +787,7 @@ impl RuntimeHandles {
         outcome
     }
 
-    /// Stop new owner-event producers without closing the receiver. This releases callback retry
-    /// loops while preserving every already accepted main/deferred/coalesced event for teardown.
+    /// Closes admission without dropping the receiver so already-queued events drain in teardown.
     pub fn close_event_ingress(&self) -> bool {
         self.worker_tx.close_admission()
     }
@@ -854,17 +800,12 @@ impl RuntimeHandles {
         self.worker_tx.drain_coalesced()
     }
 
-    /// Final ownership barrier for non-abortable runtime jobs. Unlike the diagnostic shutdown
-    /// windows, this deliberately has no timeout.
+    /// Unbounded barrier for non-abortable blocking jobs.
     pub async fn finalize_background(&mut self) -> Vec<RuntimeEvent> {
         self.background_tasks.finalize().await
     }
 
-    /// Apply one event accepted before producer shutdown (or retained in the shutdown outbox).
-    /// Remote request lifetimes are settled explicitly; state completions use the ordinary
-    /// reducer/dispatcher so persistence follow-ups cross the same durable actor boundary. Player
-    /// events are retired because teardown has already ended that generation and suppresses every
-    /// follow-up player command; applying a queued EOF here would corrupt the final queue/session.
+    /// Retires player events so a queued EOF cannot corrupt the final queue/session during teardown.
     pub fn reduce_shutdown_event(&mut self, app: &mut App, event: RuntimeEvent) {
         if shutdown_event_is_retired(&event) {
             return;
@@ -911,7 +852,6 @@ impl RuntimeHandles {
         self.maintain_open_subsonic_bridge(app);
     }
 
-    /// Abort and join any active transfer/auth/playlist work before the owner runtime exits.
     pub async fn transfer_shutdown(&mut self, budget: std::time::Duration) {
         let Some(handle) = self.transfer_handle.as_mut() else {
             return;
@@ -924,15 +864,11 @@ impl RuntimeHandles {
         self.transfer_handle = None;
     }
 
-    /// Move the scrobble owner into terminal teardown so its final threshold events can be pumped
-    /// through this runtime while the actor joins.
     pub(crate) fn take_scrobble_for_shutdown(&mut self) -> Option<crate::scrobble::ScrobbleHandle> {
         self.scrobble_handle.take()
     }
 
-    /// Settle a synchronous actor rejection on the owner which already holds `App`.
-    /// Re-enqueueing this terminal message through the same bounded ingress could reject it a
-    /// second time and leave request flags such as `searching` or `thinking` stuck forever.
+    /// Reduces directly so bounded ingress rejection cannot strand request flags.
     fn reduce_owner_msg(&mut self, app: &mut App, msg: Msg) {
         for follow_up in app.update(msg) {
             self.dispatch(app, follow_up);

@@ -1,5 +1,3 @@
-//! Child process construction with explicit environment inheritance and bounded output capture.
-
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -21,15 +19,10 @@ const STDERR_TAIL_MAX: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessProfile {
-    /// mpv/yt-dlp media playback and stream resolution.
     Media,
-    /// The background `ytt daemon serve` process.
     Daemon,
-    /// Networked yt-dlp commands.
     YtDlp,
-    /// OS browser opener (`open`, `xdg-open`, `cmd /C start`).
     DesktopOpen,
-    /// Clipboard helpers (`pbcopy`, `wl-copy`, `xclip`, ...).
     Clipboard,
 }
 
@@ -50,7 +43,6 @@ pub fn tokio_command(program: &str, profile: ProcessProfile) -> TokioCommand {
 pub struct LimitedOutput {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
-    /// Last bytes of child stderr, bounded; empty if none.
     pub stderr_tail: Vec<u8>,
 }
 
@@ -60,8 +52,7 @@ pub fn std_output_limited(
     timeout: Duration,
     stdout_max: usize,
 ) -> Result<LimitedOutput> {
-    // `profile` is part of this API's contract, so enforce tree isolation even when a caller
-    // supplied a raw Command instead of constructing it through `std_command`.
+    // Enforce tree isolation even if the caller passed a raw Command.
     configure_std_child(&mut cmd, profile);
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().context("spawn child process")?;
@@ -153,7 +144,7 @@ fn std_output_limited_unix(
     let deadline = std::time::Instant::now() + timeout;
     let mut chunk = [0u8; 4096];
 
-    // On Linux, also open a pidfd so exit wakes poll() even if a descendant inherited stdout.
+    // Linux pidfd wakes poll() on exit even if a descendant inherited stdout.
     #[cfg(target_os = "linux")]
     let pidfd: Option<std::os::fd::OwnedFd> = {
         use std::os::fd::FromRawFd;
@@ -167,7 +158,6 @@ fn std_output_limited_unix(
         }
     };
 
-    // On macOS, use a kqueue watching EVFILT_PROC(NOTE_EXIT) + stdout EVFILT_READ.
     #[cfg(target_os = "macos")]
     let kq: Option<std::os::fd::OwnedFd> = {
         use std::os::fd::FromRawFd;
@@ -339,7 +329,6 @@ fn std_output_limited_unix(
         }
     };
 
-    // Child is reaped; drain remaining buffered stdout non-blockingly and terminate any helper.
     child_tree.terminate();
     if !stdout_eof {
         loop {
@@ -349,7 +338,6 @@ fn std_output_limited_unix(
                     if stdout_eof || out.len() >= limit {
                         break;
                     }
-                    // Non-blocking drain hit WouldBlock or cap; stop if no more immediately ready.
                     let mut pfd = libc::pollfd {
                         fd: stdout_fd.unwrap_or(-1),
                         events: libc::POLLIN,
@@ -380,7 +368,6 @@ pub async fn tokio_output_limited(
     timeout: Duration,
     stdout_max: usize,
 ) -> Result<LimitedOutput> {
-    // As above, do not make cancellation safety depend on which command constructor was used.
     configure_tokio_child(&mut cmd, profile);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().context("spawn child process")?;
@@ -464,12 +451,9 @@ pub async fn tokio_output_limited(
             bail!("child process timed out");
         }
     };
-    // Close the Job Object / kill the process group before joining stderr: a helper that
-    // inherited the pipe would otherwise be able to hold this successful call open.
+    // Terminate descendants before joining stderr so a helper cannot hold the pipe open.
     child_tree.terminate();
-    // Short-bounded, not plain `.await`: a grandchild (JS runtime, ffmpeg) that inherited
-    // the stderr write end can hold the pipe open past the child's own exit, and this
-    // function must never outlive its timeout contract on the success path either.
+    // Bounded join in case a descendant still holds stderr open past child exit.
     let stderr_tail = match tokio::time::timeout(Duration::from_secs(2), &mut stderr_drain).await {
         Ok(joined) => joined.ok().and_then(|r| r.ok()).unwrap_or_default(),
         Err(_) => {
@@ -511,8 +495,7 @@ fn configure_std_child(_cmd: &mut StdCommand, _profile: ProcessProfile) {}
 
 fn configure_tokio_child(cmd: &mut TokioCommand, profile: ProcessProfile) {
     if matches!(profile, ProcessProfile::Media | ProcessProfile::YtDlp) {
-        // The tree guard owns descendants; this is the direct-child fallback if a future is
-        // dropped between spawn and its next poll or Windows cannot assign the child to a job.
+        // Direct-child fallback if dropped before ChildTreeGuard attaches or Windows Job assignment fails.
         cmd.kill_on_drop(true);
     }
 
@@ -531,11 +514,7 @@ fn configure_tokio_child(cmd: &mut TokioCommand, profile: ProcessProfile) {
     }
 }
 
-/// Arrange for an already-open Unix descriptor to survive `exec` in exactly this child.
-///
-/// Rust creates sockets with close-on-exec enabled. mpv's `fd://N` IPC transport needs the
-/// descriptor inherited, but clearing the flag in the guardian itself would leak it into any
-/// concurrently spawned helper. Doing it in `pre_exec` keeps the change child-local.
+/// Clears `FD_CLOEXEC` in `pre_exec` (child-local) so mpv can inherit its `fd://N` IPC socket without leaking it to other helpers.
 #[cfg(unix)]
 pub(crate) fn inherit_fd_in_child(cmd: &mut StdCommand, fd: std::os::fd::RawFd) {
     // SAFETY: `fcntl` is async-signal-safe. The descriptor stays owned by the caller until
@@ -554,14 +533,10 @@ pub(crate) fn inherit_fd_in_child(cmd: &mut StdCommand, fd: std::os::fd::RawFd) 
     }
 }
 
-/// Make a Linux media child die if its guardian disappears between heartbeat checks.
-///
-/// The guardian's private IPC socket is the portable primary lease. PDEATHSIG closes the tiny
-/// remaining window where the guardian itself is killed before it can terminate mpv's group.
+/// Sets Linux `PR_SET_PDEATHSIG(SIGKILL)` as a backup if the guardian dies before killing mpv's group.
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_parent_death_signal(cmd: &mut StdCommand) {
-    // Capture before fork so the child can detect the documented race where its parent exits
-    // before PR_SET_PDEATHSIG is installed.
+    // Capture parent pid before fork to detect parent exit before PR_SET_PDEATHSIG.
     let expected_parent = std::process::id() as libc::pid_t;
     // SAFETY: `prctl` and `getppid` are async-signal-safe syscalls. Error construction uses only
     // raw OS codes and the closure performs no allocation.
@@ -596,10 +571,7 @@ pub(crate) fn terminate_process_group(pgid: libc::pid_t) {
     }
 }
 
-/// Ask a same-binary guardian to terminate its media tree and reap it before exiting.
-///
-/// This intentionally targets only the stable direct-child pid and uses SIGTERM: SIGKILLing the
-/// guardian would destroy mpv's only reliable reaper in containers with a non-reaping PID 1.
+/// Sends `SIGTERM` (not `SIGKILL`) to the guardian pid so it can kill and reap mpv in containers with non-reaping PID 1.
 #[cfg(unix)]
 pub(crate) fn request_process_termination(pid: libc::pid_t) {
     if pid <= 0 {
@@ -612,10 +584,7 @@ pub(crate) fn request_process_termination(pid: libc::pid_t) {
     }
 }
 
-/// A process identity pinned by the kernel before a recovery path inspects its command line.
-///
-/// Raw numeric PIDs can be recycled between an identity check and a later signal. Linux pidfds
-/// and Windows process handles instead keep the signal target bound to the same process object.
+/// Kernel-pinned process handle (Linux pidfd / Windows handle) immune to PID reuse between check and signal.
 pub(crate) struct StableProcessTarget {
     #[cfg(target_os = "linux")]
     pidfd: std::os::fd::OwnedFd,
@@ -624,7 +593,6 @@ pub(crate) struct StableProcessTarget {
 }
 
 pub(crate) enum StableProcessOpen {
-    // Unsupported targets can only construct `Unavailable`; keep the shared result API intact.
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Pinned(StableProcessTarget),
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
@@ -633,7 +601,6 @@ pub(crate) enum StableProcessOpen {
 }
 
 pub(crate) enum StableProcessKill {
-    // Unsupported targets can only construct `Retry`; keep the shared result API intact.
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Killed,
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
@@ -641,7 +608,6 @@ pub(crate) enum StableProcessKill {
     Retry(std::io::Error),
 }
 
-/// Pin `pid` without ever falling back to a racy raw-PID recovery target.
 #[cfg(target_os = "linux")]
 pub(crate) fn open_stable_process(pid: u32) -> StableProcessOpen {
     use std::os::fd::FromRawFd;
@@ -705,8 +671,6 @@ pub(crate) fn open_stable_process(_pid: u32) -> StableProcessOpen {
 }
 
 impl StableProcessTarget {
-    /// Terminate the pinned media target (and its group where the kernel supports a pinned group
-    /// signal). A failure is returned for retry; this method never substitutes a numeric PID.
     #[cfg(target_os = "linux")]
     pub(crate) fn terminate_media(&self) -> StableProcessKill {
         use std::os::fd::AsRawFd;
@@ -726,8 +690,7 @@ impl StableProcessTarget {
         };
         let mut result = send(libc::PIDFD_SIGNAL_PROCESS_GROUP);
         if result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
-            // Linux 5.3-6.8 supports stable process signaling but not the 6.9 group flag. Killing
-            // the exact mpv remains collateral-safe; guardian ownership is the primary tree edge.
+            // Linux < 6.9 lacks PIDFD_SIGNAL_PROCESS_GROUP; fall back to signaling the pinned pidfd.
             result = send(0);
         }
         if result >= 0 {
@@ -777,12 +740,7 @@ impl StableProcessTarget {
     }
 }
 
-/// Observe a direct child's exit without reaping it.
-///
-/// `None` means the child is still running; `Some` contains whether it exited successfully. The
-/// guardian deliberately retains an exited mpv as a zombie until the guardian itself exits. That
-/// keeps the mpv pid unavailable for reuse throughout the interval in which the owner registry can
-/// still see a running guardian.
+/// Non-reaping `waitid(WNOWAIT)` probe; keeps exited mpv as a zombie until guardian exit so its PID cannot be reused.
 #[cfg(unix)]
 pub(crate) fn direct_child_exit_without_reap(pid: libc::pid_t) -> std::io::Result<Option<bool>> {
     if pid <= 0 {
@@ -824,9 +782,7 @@ pub(crate) fn direct_child_exit_without_reap(pid: libc::pid_t) -> std::io::Resul
     }
 }
 
-/// Observe a `std::process::Child` completion without releasing its pid/process object.
-///
-/// Guarded owners use this to remove every pid-based teardown hook before the final `wait()`.
+/// Non-reaping exit probe so callers can disarm PID hooks before `wait()` releases the PID.
 #[cfg(unix)]
 pub(crate) fn child_exit_without_reap(
     child: &std::process::Child,
@@ -940,12 +896,7 @@ pub(super) fn create_child_job(process: isize) -> Option<isize> {
     }
 }
 
-/// Duplicate an owned Job Object handle into the already-created guardian process.
-///
-/// The guardian is still blocked on its request pipe when this runs. It receives the numeric
-/// target-process handle only after duplication succeeds, so mpv can never start outside the
-/// kill-on-close job. Keeping a copy in the guardian also lets a heartbeat timeout terminate the
-/// job even while the owner process is alive but wedged.
+/// Duplicates the kill-on-close Job handle into the blocked guardian so heartbeat timeout can terminate the job if owner wedges.
 #[cfg(windows)]
 pub(super) fn duplicate_child_job_into(job: isize, process: isize) -> std::io::Result<u64> {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -972,13 +923,8 @@ pub(super) fn duplicate_child_job_into(job: isize, process: isize) -> std::io::R
     Ok(remote as usize as u64)
 }
 
-/// Create a nested, kill-on-close Job for a blocked guardian and transfer the only surviving
-/// handle into that guardian.
-///
-/// The guardian is already a member of the parent's outer Job. Windows 8+ nested-job semantics
-/// make its future children members of both jobs. The parent keeps the outer handle (so owner
-/// hard death kills everything), while the guardian alone owns this inner handle (so direct
-/// guardian death also kills mpv). The guardian cannot spawn mpv until the returned token is sent.
+/// Creates a nested kill-on-close Job (Windows 8+) owned solely by the guardian so guardian
+/// death kills mpv independently of the parent's outer Job.
 #[cfg(windows)]
 pub(super) fn create_guardian_inner_job(process: isize) -> std::io::Result<u64> {
     let inner = create_child_job(process)
@@ -990,14 +936,11 @@ pub(super) fn create_guardian_inner_job(process: isize) -> std::io::Result<u64> 
             return Err(error);
         }
     };
-    // The duplicated target-process handle is now the only inner-job handle. Closing our copy
-    // cannot terminate the job because the guardian's copy is already live.
+    // Guardian already holds its duplicated handle, so closing our copy does not terminate the job.
     close_child_job(inner);
     Ok(remote)
 }
 
-/// Terminate the guardian's inherited Job Object, including the guardian itself and every mpv
-/// descendant. If termination fails, the caller still falls back to its direct process-tree kill.
 #[cfg(windows)]
 pub(crate) fn terminate_inherited_job(job: u64) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::HANDLE;
@@ -1042,7 +985,7 @@ pub(super) fn terminate_child_process(process: isize) {
     }
 }
 
-/// Allocation-free best-effort process termination for the Windows console control handler.
+/// Allocation-free best-effort kill for the Windows console control handler.
 #[cfg(windows)]
 pub(crate) fn terminate_process_id(pid: u32) {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -1089,7 +1032,6 @@ pub async fn kill_and_wait_tokio(child: &mut tokio::process::Child, profile: Pro
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
-/// Configure the process allocator for low dirty-RAM footprint on glibc Linux before threads spawn.
 pub fn tune_allocator_for_low_dirty_ram() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `mallopt` is a standard glibc tuning call with scalar constants.
@@ -1100,7 +1042,6 @@ pub fn tune_allocator_for_low_dirty_ram() {
     }
 }
 
-/// Ask glibc to return freed top-of-heap pages to the OS after startup or idle transitions.
 pub fn trim_allocator_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim(0)` is a safe glibc memory-reclamation hint.

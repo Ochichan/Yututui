@@ -1,15 +1,6 @@
-//! Row-scoped context menus and configurable right-button gestures.
-//!
-//! A terminal can consume a right click before the PTY ever sees it; once crossterm delivers
-//! the gesture, however, this module keeps the interaction inside the TUI.  Menu commands carry
-//! an identity snapshot of the row(s) that opened them, so an asynchronous list refresh cannot
-//! redirect a delayed click to a different song.
-
 use super::*;
 use crate::mousemap::{MouseAction, MouseContext, MouseGesture};
 
-/// A visible context menu. The render pass publishes its clamped terminal rectangle through
-/// `rect`, while the reducer owns the selected item and immutable target snapshot.
 pub struct ContextMenuState {
     pub(crate) anchor_col: u16,
     pub(crate) anchor_row: u16,
@@ -44,16 +35,11 @@ impl ContextMenuState {
 #[derive(Clone)]
 enum ContextTarget {
     Search {
-        /// Ascending result rows the menu acts on — the clicked row, or the whole
-        /// effective multi-selection when the click landed inside it.
         rows: Vec<usize>,
-        /// Identity snapshot parallel to `rows`.
         video_ids: Vec<String>,
         filter_row: Option<usize>,
     },
     LibrarySongs {
-        /// Ascending library rows the menu acts on — the clicked row, or the whole
-        /// effective (range or Ctrl/Cmd-picked) selection when clicked inside it.
         rows: Vec<usize>,
         video_ids: Vec<String>,
         tab: LibraryTab,
@@ -244,7 +230,6 @@ impl ContextMenuItem {
             ContextCommand::LinkServerPlaylist => {
                 t!("Link and sync", "연결 및 동기화", "リンクして同期").to_owned()
             }
-            // Kept short enough to survive the 30-column menu in every language.
             ContextCommand::PublishToServer => t!(
                 "Copy to music server",
                 "음악 서버로 복사",
@@ -317,8 +302,6 @@ impl ContextTarget {
 }
 
 impl App {
-    /// Whether another modal owns input. The queue and search-filter popups are deliberately
-    /// excluded: their semantic rows are valid context-menu targets.
     fn context_menu_blocked(&self) -> bool {
         self.blocking_modal_open()
             || self.personal_state.sync_ui.modal_open()
@@ -331,7 +314,6 @@ impl App {
             || self.dropdowns.search_source_open
     }
 
-    /// A right press either opens the in-TUI menu or runs the configured safe direct action.
     pub(in crate::app) fn on_mouse_right_click(&mut self, col: u16, row: u16) -> Vec<Cmd> {
         if self.context_menu_blocked() {
             return Vec::new();
@@ -374,9 +356,7 @@ impl App {
         }
     }
 
-    /// The second press of a right double-click must act on the original row, not the menu item
-    /// now covering that cell. If single-click is configured as a direct action no menu exists,
-    /// so the still-current underlying hit map supplies the snapshot instead.
+    /// Act on the original row under the opened menu rather than the menu item covering that cell.
     pub(in crate::app) fn on_mouse_right_double_click(&mut self, col: u16, row: u16) -> Vec<Cmd> {
         if self.context_menu_blocked() {
             return Vec::new();
@@ -419,9 +399,6 @@ impl App {
         }
     }
 
-    /// Keyboard accessibility fallback (normally Shift+F10): anchor a menu beside the selected
-    /// visible row. Hidden/off-screen rows intentionally do nothing because there is no honest
-    /// place to attach a spatial menu.
     pub(in crate::app) fn open_context_menu_for_keyboard(&mut self) -> Vec<Cmd> {
         if self.context_menu_blocked() {
             return Vec::new();
@@ -479,8 +456,6 @@ impl App {
         self.open_context_target_menu(col, row, target)
     }
 
-    /// While open, the menu consumes every key. Navigation follows the remappable Common
-    /// bindings; Enter/Space activate and Esc/Back close.
     pub(in crate::app) fn on_key_context_menu(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let chord = Chord::from(k);
         if matches!(self.keymap.global_action(chord), Some(Action::Quit)) {
@@ -669,10 +644,7 @@ impl App {
                     return None;
                 };
                 let song = self.search.results.get(index)?;
-                // A click inside the current multi-selection targets the whole selection;
-                // playlist/artist rows keep their dedicated single-row menu, and any such
-                // rows inside the selection are dropped here so the "(N)" labels count
-                // exactly the songs the commands will act on.
+                // Drop playlist/artist rows from multi-selection so "(N)" counts actionable songs only.
                 let selection = self.search_selection_indices();
                 let rows = if selection.len() > 1
                     && selection.contains(&index)
@@ -748,8 +720,6 @@ impl App {
                 if index >= songs.len() {
                     return None;
                 }
-                // A click inside the current effective selection (drag range or
-                // Ctrl/Cmd-picked rows) targets the whole selection.
                 let selection = self.library_selection_indices();
                 let rows = if selection.contains(&index) {
                     selection
@@ -772,16 +742,12 @@ impl App {
         }
     }
 
-    /// Make the target visible as the current selection when a menu actually opens. A Disabled
-    /// binding never calls this, so disabling a gesture also removes its selection side effect.
     fn select_context_target(&mut self, target: &ContextTarget) {
         match target {
             ContextTarget::Search {
                 rows, filter_row, ..
             } => {
-                // A click inside the current selection may target a filtered subset
-                // (song rows only, or a playlist row). Leave the selection untouched
-                // so cancelling the menu changes nothing.
+                // Preserve an existing multi-selection when the menu targets a filtered subset.
                 if let Some((&first, &last)) = rows.first().zip(rows.last())
                     && {
                         let selection = self.search_selection_indices();
@@ -864,8 +830,6 @@ impl App {
     fn context_items(&self, target: &ContextTarget) -> Vec<ContextMenuItem> {
         use ContextCommand as C;
         let commands: Vec<C> = match target {
-            // A multi-selection only ever holds song rows (playlist rows keep their
-            // dedicated single-row menu), so the bulk commands apply directly.
             ContextTarget::Search { rows, .. } if rows.len() > 1 => {
                 let mut commands = vec![C::PlayNow, C::Enqueue, C::AddToPlaylist];
                 if rows.iter().all(|row| {
@@ -908,9 +872,6 @@ impl App {
                     commands.push(C::ToggleFavorite);
                 }
                 commands.extend([C::AddToPlaylist, C::Download]);
-                // Only for a single row that actually has a downloaded file, and only when a
-                // server is connected. Offering it otherwise would promise something that can
-                // only fail once the user picks it.
                 if target.count() == 1
                     && self.server.settings.summary.configured
                     && rows
@@ -1105,8 +1066,7 @@ impl App {
         let valid_filter = filter_row.is_none_or(|row| {
             self.search_filter.open && self.search_filter.matches.get(row).copied() == Some(first)
         });
-        // Identity snapshot: every targeted row must still hold the song it did
-        // when the menu opened.
+        // Verify row identities against the snapshot so async refreshes cannot redirect the action.
         let songs: Vec<Song> = rows
             .iter()
             .filter_map(|&i| self.search.results.get(i).cloned())
@@ -1126,8 +1086,6 @@ impl App {
             self.search.anchor = first;
             self.search.focus = SearchFocus::Results;
             self.dirty = true;
-            // Multi targets are built from song rows only; keep the filter as a
-            // guard against a hypothetically stale playlist/artist row sneaking in.
             let songs: Vec<Song> = songs
                 .into_iter()
                 .filter(|s| s.youtube_playlist_id().is_none() && s.youtube_artist_id().is_none())
@@ -1226,8 +1184,6 @@ impl App {
             ContextCommand::ToggleFavorite if selected.len() == 1 => {
                 let rows_before = self.library_len();
                 let commands = self.toggle_song_favorite_rating(&selected[0]);
-                // Un-favoriting can remove the row (Favorites/All tab): re-clamp
-                // and drop the now-stale picks; unchanged tabs keep the selection.
                 if self.library_len() != rows_before {
                     self.clamp_library_selection();
                 }

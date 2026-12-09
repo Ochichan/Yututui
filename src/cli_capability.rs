@@ -1,8 +1,4 @@
-//! Typed persistence-capability classification for non-interactive CLI entrypoints.
-//!
-//! Classification deliberately runs before the command parser so help and provable usage errors
-//! can exit without contending for the writer lease. Ambiguous forms fail closed as writers; only
-//! syntactically provable observational forms are downgraded to read-only access.
+//! Pre-parse persistence classification; ambiguous forms default to Writer.
 
 use std::ffi::OsString;
 
@@ -72,8 +68,6 @@ pub const fn interactive_persistence_capability(new_instance: bool) -> CliPersis
     }
 }
 
-/// Preserve the CLI's existing lossy `OsString` boundary without exposing non-Unicode arguments
-/// to parsers that have always accepted owned UTF-8 strings.
 pub fn collect_lossy_cli_args(args: impl IntoIterator<Item = OsString>) -> Vec<String> {
     args.into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -92,17 +86,15 @@ fn spotify_auth_persistence(args: &[String]) -> CliPersistenceCapability {
     let mut it = args.iter().map(String::as_str);
     while let Some(arg) = it.next() {
         match arg {
-            // The command parser consumes the next token even when it looks like a flag.
+            // Parser consumes the next token even if it starts with '-'.
             "--client-id" if it.next().is_some() => {}
             "--client-id" => return CliPersistenceCapability::NotRequired,
             "--status" | "--logout" => {}
             "--help" | "-h" => return CliPersistenceCapability::NotRequired,
-            // Unknown flags are rejected before Config/token access.
             _ => return CliPersistenceCapability::NotRequired,
         }
     }
-    // Status can refresh credentials, logout removes them, and the default connect path may save
-    // both config and token state. Those valid or otherwise ambiguous forms require the writer.
+    // Status may refresh tokens, logout removes them, and connect saves config and tokens.
     CliPersistenceCapability::Writer
 }
 
@@ -112,9 +104,7 @@ fn transfer_persistence(args: &[String]) -> CliPersistenceCapability {
             CliPersistenceCapability::ReadOnly
         }
         Some("review") => review_persistence(&args[1..]),
-        // This surface only builds and prints a plan; the parser requires `--dry-run` and has no
-        // apply path. Keeping even malformed invocations observational also preserves usage exits
-        // when another process owns the writer lease.
+        // Plan-only (`--dry-run`); ReadOnly preserves usage exits when another process holds the lease.
         Some("download") => CliPersistenceCapability::ReadOnly,
         Some("organize") => organize_persistence(&args[1..]),
         Some("import" | "export" | "backup" | "resume") => CliPersistenceCapability::Writer,
@@ -132,8 +122,6 @@ fn review_persistence(args: &[String]) -> CliPersistenceCapability {
         | Some("--all" | "--review" | "--accepted" | "--rejected" | "--skipped" | "--undecided") => {
             CliPersistenceCapability::ReadOnly
         }
-        // Known actions mutate, and an unrecognized second token enters the action parser. Keep
-        // that ambiguous path fail-closed under the writer lease rather than guessing from flags.
         Some(_) => CliPersistenceCapability::Writer,
     }
 }
@@ -172,8 +160,6 @@ fn organize_persistence(args: &[String]) -> CliPersistenceCapability {
     if !invalid && has_session_id && has_root && dry_run && !apply {
         CliPersistenceCapability::ReadOnly
     } else {
-        // `--apply` is mutating. Malformed or otherwise ambiguous forms retain the conservative
-        // writer classification instead of duplicating the command parser's full validation here.
         CliPersistenceCapability::Writer
     }
 }
@@ -181,8 +167,7 @@ fn organize_persistence(args: &[String]) -> CliPersistenceCapability {
 fn tools_persistence(args: &[String]) -> CliPersistenceCapability {
     match args.first().map(String::as_str) {
         None | Some("status") => CliPersistenceCapability::ReadOnly,
-        // These two parsers reject the missing-argument form before loading or saving state. Do
-        // not let writer-lease contention turn their stable usage exit (2) into an I/O exit (1).
+        // Missing-arg forms fail before I/O; NotRequired preserves exit code 2 under lease contention.
         Some("use" | "reset") if args.len() == 1 => CliPersistenceCapability::NotRequired,
         Some("use" | "unpin" | "update" | "reset" | "diagnose") => CliPersistenceCapability::Writer,
         Some(_) => CliPersistenceCapability::NotRequired,

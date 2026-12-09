@@ -1,5 +1,3 @@
-//! Import authorship: the vault can only publish operations owned by a membership device.
-
 use super::tests::state_with_keyed_devices;
 use super::{
     DeviceId, OperationOrigin, PortableTrack, PortableTrackKey, append_listening, legacy_state,

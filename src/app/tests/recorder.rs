@@ -100,8 +100,6 @@ fn failed_close_retires_writer_before_source_acceptance_and_keeps_final_bytes() 
         .expect("automatic Save follows restart");
     assert!(save_position > 0);
 
-    // Mutation model: the failed close's writer can append until the runtime drops/reaps its
-    // guard. Completing the retirement fence before dispatching the later Save captures all bytes.
     std::fs::OpenOptions::new()
         .append(true)
         .open(&source)
@@ -473,14 +471,12 @@ fn radio_recording_popup_opens_edits_and_persists() {
         "the button opens the popup"
     );
 
-    // Row 0 = mode; Right cycles Off -> Decide.
     app.recording_settings_key(key(KeyCode::Right));
     assert_eq!(
         app.settings.as_ref().unwrap().draft.recording_mode,
         crate::recorder::RecordingMode::Decide
     );
 
-    // Last row = "Browse recordings…"; Enter opens the recordings browser.
     for _ in 0..(crate::app::RECORDING_POPUP_ROWS - 1) {
         app.recording_settings_key(key(KeyCode::Down));
     }
@@ -490,7 +486,6 @@ fn radio_recording_popup_opens_edits_and_persists() {
         "browse row opens the browser"
     );
 
-    // Closing Settings commits the draft to config.
     app.overlays.recordings_browser = None;
     app.overlays.recording_settings = None;
     let mut cmds = app.close_settings();
@@ -566,7 +561,6 @@ fn recording_slider_drag_maps_column_to_value() {
     let _ = app.settings_activate();
     assert!(app.overlays.recording_settings.is_some());
 
-    // An 11-cell track; the mapping uses width-1 divisions so both ends are reachable.
     let track = Rect {
         x: 20,
         y: 5,
@@ -574,7 +568,6 @@ fn recording_slider_drag_maps_column_to_value() {
         height: 1,
     };
 
-    // Keep-recent (row 4, 1..=50 step 1): leftmost cell → min, rightmost cell → max.
     app.recording_slider_set(4, track.x, track);
     assert_eq!(
         app.settings.as_ref().unwrap().draft.recording_past_tracks,
@@ -586,8 +579,6 @@ fn recording_slider_drag_maps_column_to_value() {
         50
     );
 
-    // Min duration (row 1, 5..=600 step 5): a column past the right end clamps to the max,
-    // and one before the left end clamps to the min — proof the drag works both directions.
     app.recording_slider_set(1, track.right() + 5, track);
     assert_eq!(
         app.settings.as_ref().unwrap().draft.recording_min_seconds,

@@ -52,10 +52,10 @@ fn cand(title: &str, artist: &str, album: Option<&str>, dur: Option<u32>) -> Mat
 
 #[test]
 fn normalize_goldens() {
-    assert_eq!(normalize("ＴＴ"), "tt"); // NFKC fullwidth fold
+    assert_eq!(normalize("ＴＴ"), "tt");
     assert_eq!(normalize("Don’t Stop"), "don t stop");
     assert_eq!(normalize("R&B Mix"), "r and b mix");
-    assert_eq!(normalize("사건의 지평선"), "사건의 지평선"); // CJK untouched
+    assert_eq!(normalize("사건의 지평선"), "사건의 지평선");
     assert_eq!(
         normalize_stripped("Song Title (feat. Someone)"),
         "song title"
@@ -65,7 +65,6 @@ fn normalize_goldens() {
         normalize_stripped("Album Cut [Deluxe Edition]"),
         "album cut"
     );
-    // Identity-changing markers survive.
     assert_eq!(normalize_stripped("Song (Live)"), "song live");
     assert_eq!(
         normalize_stripped("Love Story (Taylor's Version)"),
@@ -632,7 +631,6 @@ fn multi_artist_containment() {
 fn classification_bands() {
     let cfg = MatchConfig::default();
     let i = input("ETA", &["NewJeans"], None, Some(151));
-    // Accept.
     let out = best_outcome(&i, &[cand("ETA", "NewJeans", None, Some(151))], &cfg);
     match out {
         MatchOutcome::Matched {
@@ -642,7 +640,6 @@ fn classification_bands() {
         } => assert_eq!(score_breakdown.total, score),
         other => panic!("got {other:?}"),
     }
-    // Ambiguous band: same title, artist edit-distance-ish, duration off.
     let out = best_outcome(
         &i,
         &[cand("ETA", "NewJeanz Tribute", None, Some(170))],
@@ -657,21 +654,16 @@ fn classification_bands() {
         }
         other => panic!("got {other:?}"),
     }
-    // Nothing close.
     let out = best_outcome(&i, &[cand("Different Song", "Other", None, Some(90))], &cfg);
     assert!(matches!(out, MatchOutcome::NotFound));
-    // Empty candidate set.
     assert!(matches!(
         best_outcome(&i, &[], &cfg),
         MatchOutcome::NotFound
     ));
 }
 
-/// Degraded (yt-dlp video) results: MV-decorated titles, artist-in-title, and
-/// channel names must still land above the accept threshold.
 #[test]
 fn video_result_shapes_still_match() {
-    // "IU 'Celebrity' M/V" on the official channel, duration off by MV extras.
     let i = input("Celebrity", &["IU"], None, Some(195));
     let mv = cand(
         "IU 'Celebrity' M/V",
@@ -685,7 +677,6 @@ fn video_result_shapes_still_match() {
         score_candidate(&i, &mv)
     );
 
-    // Topic channel = catalog audio: artist is "<Artist> - Topic".
     let i = input("헤어진 후에", &["Y2K"], None, Some(272));
     let topic = cand("헤어진 후에", "Y2K - Topic", None, Some(273));
     assert!(
@@ -694,7 +685,6 @@ fn video_result_shapes_still_match() {
         score_candidate(&i, &topic)
     );
 
-    // Lyric-video decoration.
     let i = input("Way Back Home", &["SHAUN"], None, Some(217));
     let lyric = cand(
         "숀 (SHAUN) - 웨이백홈 (Way Back Home) [Lyric Video]",
@@ -708,7 +698,6 @@ fn video_result_shapes_still_match() {
         score_candidate(&i, &lyric)
     );
 
-    // Noise phrases never eat real titles: "Video Games" stays itself.
     assert_eq!(normalize_stripped("Video Games"), "video games");
     assert_eq!(normalize_stripped("Celebrity (Official MV)"), "celebrity");
     assert_eq!(normalize_stripped("Celebrity M/V"), "celebrity");

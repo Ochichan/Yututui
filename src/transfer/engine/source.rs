@@ -1,5 +1,3 @@
-//! Source naming and bounded fetch logic.
-
 use anyhow::{anyhow, bail};
 
 use super::*;

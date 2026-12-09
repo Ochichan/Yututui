@@ -119,8 +119,7 @@ fn supersede_pending_load_boundary(
     boundary: &mut Option<PendingLoadBoundary>,
 ) -> bool {
     let Some(PendingLoadBoundary::Validated(load)) = boundary.as_mut() else {
-        // A rejected load has already committed its internal Stop boundary. A newer Load/Stop
-        // must stay behind that close instead of reviving the old physical media.
+        // Rejected loads already committed an internal Stop; newer Load/Stop must stay behind it.
         return false;
     };
     if cmd.invalidates_file_generation() {
@@ -154,8 +153,7 @@ fn supersede_pending_load_boundary(
 
 fn remember_pending_command(state: &mut DispatchState, request_id: u64, label: impl Into<String>) {
     if state.pending.len() >= 128 && !evict_oldest_unprotected_pending(state) {
-        // Command diagnostics are expendable; load identity is not. If every slot protects a
-        // file-generation correlation, leave this ordinary reply untracked.
+        // Drop untracked diagnostic replies if every slot holds a protected load/barrier entry.
         return;
     }
     state.pending.insert(

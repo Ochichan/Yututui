@@ -1,6 +1,3 @@
-//! Command Palette (`Ctrl+K`) tests: chapter jump, Settings jump, in-memory theme preview &
-//! Esc revert, Enter-only EQ apply, context-action gating, Korean query, and footer discoverability.
-
 use super::*;
 use crate::app::command_palette::PaletteTarget;
 use crate::eq::EqPreset;
@@ -96,7 +93,6 @@ fn chapter_jump_via_palette_seeks_and_bumps_position_epoch() {
 
     let epoch_before = app.playback.position_epoch();
     app.update(Msg::Key(ctrl_k()));
-    // Empty query puts current-track chapters first.
     let top_category = app
         .overlays
         .command_palette
@@ -177,7 +173,6 @@ fn disabled_context_action_refuses_execution_with_reason_and_korean_query_works(
     crate::i18n::set_language(crate::i18n::Language::Korean);
 
     let mut app = App::new(100);
-    // Nothing loaded -> Next chapter is disabled.
     app.update(Msg::Key(ctrl_k()));
     type_str(&mut app, "다음 챕터");
     let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
@@ -189,7 +184,6 @@ fn disabled_context_action_refuses_execution_with_reason_and_korean_query_works(
         .expect("palette stays open on disabled entry");
     assert!(state.error_hint.is_some());
 
-    // Render across standard and narrow terminals without panic.
     let _ = render_app_buffer(&app, 80, 24);
     let _ = render_app_buffer(&app, 30, 16);
 }

@@ -1,5 +1,3 @@
-//! mpv audio-output discovery and the correlated device switch/rollback transaction.
-
 use std::io;
 use std::time::Instant;
 
@@ -16,18 +14,15 @@ use crate::player::proto;
 use crate::player::{PlayerCmd, PlayerEvent};
 
 const SELECTION_TIMEOUT: Duration = Duration::from_secs(5);
-// The App's user-visible allocator reserves nonzero IDs; zero is deck-local replay only.
+// Owner correlation IDs are nonzero; 0 suppresses owner-facing events for standby replay.
 const REPLAY_CORRELATION_ID: u64 = 0;
 
-/// One device switch owns the player command lane until its final reply arrives.
 #[derive(Default)]
 pub(super) struct State {
     pub(super) selection_request_id: Option<u64>,
     pub(super) selection_deadline: Option<Instant>,
     pub(super) followup: Option<Selection>,
-    /// Exact native value of `options/ao` before this transaction changed it.
     pub(super) prior_output: Option<Value>,
-    /// Device-selection rejection retained until the forced output rollback is acknowledged.
     pub(super) selection_error: Option<String>,
 }
 

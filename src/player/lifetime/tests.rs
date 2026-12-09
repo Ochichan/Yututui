@@ -81,8 +81,6 @@ async fn watchdog_kill_between_ready_and_mpv_publication_wins_fail_closed() {
     let guardian_pid = guardian.id();
     let mut registration = register_live_mpv(guardian_pid, guardian_pid).unwrap();
 
-    // Model the terminal watchdog firing after the real guardian emitted Ready but before the
-    // owner published Ready's actual mpv pid into the temporary slot.
     kill_mpv_now();
     assert!(registration.publish_mpv_pid(654_321).is_err());
     guardian
@@ -222,9 +220,7 @@ fn exact_marker_reaper_pins_kills_and_retains_until_gone() {
     let marker = "0123456789abcdef0123456789abcdef";
     let marker_arg = format!("--script-opts-append=yututui-lifeline={marker}");
 
-    // bash's exec -a gives a single-process fixture whose argv contains the exact marker. The
-    // replacement shell stops itself with a builtin, avoiding a helper process and avoiding
-    // coreutils implementations which dispatch on argv[0] and reject the marker as a name.
+    // exec -a sets argv[0] to the marker without invoking a coreutils binary that dispatches on argv[0].
     let mut command =
         crate::util::process::std_command("bash", crate::util::process::ProcessProfile::Media);
     command
@@ -245,9 +241,6 @@ fn exact_marker_reaper_pins_kills_and_retains_until_gone() {
         written_at: unix_now(),
     };
 
-    // Bash can expose the final marker before it reaches the stopping builtin. A recovery pass
-    // in that window can conservatively retain a transiently unavailable argv, so wait until
-    // procfs reports both the exact marker and the final stopped state.
     let identity_deadline = Instant::now() + Duration::from_secs(2);
     let pid = Pid::from_u32(record.mpv_pid);
     let mut system = System::new();

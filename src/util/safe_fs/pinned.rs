@@ -1,8 +1,4 @@
-//! Handle-relative creation inside a directory whose kernel identity has been pinned.
-//!
-//! This module intentionally has no pathname cleanup path. Once a child has been created, a
-//! failure leaves that exact generation in place for explicit recovery; deleting by name after
-//! losing the handle would risk removing a replacement installed by another process.
+//! Handle-relative ops inside a kernel-pinned dir; never unlinks by pathname on Drop.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -12,7 +8,6 @@ use std::sync::Arc;
 
 use super::{FileObjectId, ensure_process_mutation_allowed, file_object_id};
 
-/// An existing directory held open by kernel handle rather than trusted by pathname after open.
 #[derive(Clone, Debug)]
 pub(crate) struct PinnedDir {
     inner: Arc<PinnedDirInner>,
@@ -25,10 +20,6 @@ struct PinnedDirInner {
     private_namespace: bool,
 }
 
-/// A newly-created, exclusively-owned child generation inside a [`PinnedDir`].
-///
-/// The child is never unlinked from `Drop`: an interrupted write is safer to retain for explicit
-/// reconciliation than to remove through a pathname which may have been exchanged meanwhile.
 #[derive(Debug)]
 pub(crate) struct OwnedGeneration {
     parent: PinnedDir,
@@ -48,21 +39,12 @@ enum GenerationResidence {
 }
 
 impl PinnedDir {
-    /// Pin `trusted_root/relative` without following any component below `trusted_root`.
-    ///
-    /// `trusted_root` must be an absolute, existing, non-symlink/reparse directory. Its ancestors
-    /// are the caller's trust boundary. Every component in `relative` is opened relative to the
-    /// preceding directory handle with no-follow semantics.
+    /// Opens `trusted_root/relative` component-by-component with no-follow semantics.
     pub(crate) fn open_existing(trusted_root: &Path, relative: &Path) -> io::Result<Self> {
         Self::open_existing_with_policy(trusted_root, relative, false)
     }
 
-    /// Pin an app-owned private directory chain suitable for identity-checked cleanup.
-    ///
-    /// Unix requires every opened component, including `trusted_root`, to be owned by the
-    /// effective uid and mode 0700. Windows retains the app-data writer-lease trust boundary and
-    /// rejects every reparse component. Never use this constructor for a user-selected output
-    /// directory.
+    /// App-owned private chain only (Unix uid+0700, Windows non-reparse); never use for user-selected output dirs.
     pub(crate) fn open_private_existing(trusted_root: &Path, relative: &Path) -> io::Result<Self> {
         Self::open_existing_with_policy(trusted_root, relative, true)
     }
@@ -113,12 +95,10 @@ impl PinnedDir {
         })
     }
 
-    /// Return the stable object identity captured from the final directory handle.
     pub(crate) fn identity(&self) -> FileObjectId {
         self.inner.identity
     }
 
-    /// Recheck that the held handle still names the pinned non-reparse directory object.
     pub(crate) fn verify(&self) -> io::Result<()> {
         ensure_directory_handle(&self.inner.handle)?;
         verify_identity(
@@ -128,7 +108,6 @@ impl PinnedDir {
         )
     }
 
-    /// Create one new regular child by a single basename, without replacing any existing name.
     pub(crate) fn create_new(&self, basename: &OsStr) -> io::Result<OwnedGeneration> {
         ensure_process_mutation_allowed()?;
         validate_basename(basename)?;
@@ -147,11 +126,7 @@ impl PinnedDir {
         })
     }
 
-    /// Create a crash-cleaned destination generation for copy-then-promote publication.
-    ///
-    /// Linux prefers `O_TMPFILE`; Windows and other Unix filesystems use an exclusive recoverable
-    /// name. Callers must promote or retain any named fallback under their durable transaction
-    /// before dropping it.
+    /// Uses `O_TMPFILE` on Linux; falls back to an exclusive named stage on other platforms.
     pub(crate) fn create_ephemeral(
         &self,
         fallback_basename: &OsStr,
@@ -190,7 +165,6 @@ impl PinnedDir {
         })
     }
 
-    /// Open one existing regular child relative to the pinned directory and capture its identity.
     pub(crate) fn open_child(&self, basename: &OsStr) -> io::Result<OwnedGeneration> {
         validate_basename(basename)?;
         self.verify()?;
@@ -206,10 +180,7 @@ impl PinnedDir {
         })
     }
 
-    /// Open one existing regular child with read-only kernel access.
-    ///
-    /// This is the source-copy/readback path. In particular, it does not require write or delete
-    /// access on Windows and therefore also works for user-provided read-only artifacts.
+    /// Read-only open without write/delete rights (works for read-only user files on Windows).
     pub(crate) fn open_child_readonly(&self, basename: &OsStr) -> io::Result<OwnedGeneration> {
         validate_basename(basename)?;
         self.verify()?;
@@ -225,7 +196,6 @@ impl PinnedDir {
         })
     }
 
-    /// Open one existing child only if it is the exact persisted kernel object.
     pub(crate) fn open_existing_child(
         &self,
         basename: &OsStr,
@@ -242,7 +212,6 @@ impl PinnedDir {
         }
     }
 
-    /// Reopen a journal-owned Windows stage while preserving its recoverable residence marker.
     #[cfg(windows)]
     pub(crate) fn open_existing_recoverable_child(
         &self,
@@ -254,7 +223,6 @@ impl PinnedDir {
         Ok(generation)
     }
 
-    /// Open one existing child read-only only if it is the exact persisted kernel object.
     pub(crate) fn open_existing_child_readonly(
         &self,
         basename: &OsStr,
@@ -271,7 +239,6 @@ impl PinnedDir {
         }
     }
 
-    /// Durably flush directory metadata through the pinned directory handle.
     pub(crate) fn sync_directory(&self) -> io::Result<()> {
         ensure_process_mutation_allowed()?;
         self.verify()?;
@@ -279,7 +246,6 @@ impl PinnedDir {
         self.verify()
     }
 
-    /// Try to lock one exact child without reopening it by pathname.
     pub(crate) fn try_lock_child(
         &self,
         basename: &OsStr,
@@ -320,34 +286,25 @@ impl PinnedDir {
 }
 
 impl OwnedGeneration {
-    /// Borrow the already-open child for handle-only reads.
     pub(crate) fn file(&self) -> io::Result<&File> {
         self.verify()?;
         Ok(&self.file)
     }
 
-    /// Borrow the already-open, exclusively-created file handle for writing.
-    ///
-    /// Callers should keep this borrow short and call [`Self::sync_durable`] before treating the
-    /// generation as published. The mutation gate is checked both here and at the durability
-    /// boundary.
     pub(crate) fn file_mut(&mut self) -> io::Result<&mut File> {
         ensure_process_mutation_allowed()?;
         self.verify()?;
         Ok(&mut self.file)
     }
 
-    /// The single directory-entry name exclusively created for this generation.
     pub(crate) fn basename(&self) -> &OsStr {
         &self.basename
     }
 
-    /// Stable identity of the open child file.
     pub(crate) fn identity(&self) -> FileObjectId {
         self.identity
     }
 
-    /// Set Unix permission bits on this exact owned generation, without resolving its name.
     #[cfg(unix)]
     pub(crate) fn set_mode(&mut self, mode: u32) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
@@ -359,7 +316,6 @@ impl OwnedGeneration {
         self.verify()
     }
 
-    /// Whether dropping this handle before promotion leaves a named recovery generation.
     pub(crate) fn retains_name_on_drop(&self) -> bool {
         match self.residence {
             GenerationResidence::Named => true,
@@ -370,11 +326,7 @@ impl OwnedGeneration {
         }
     }
 
-    /// Publish this open generation under a new name in `destination` without replacing a name.
-    ///
-    /// Linux creates a hard link from the open file object; macOS uses `fclonefileat`, whose
-    /// source is likewise the open handle. Unsupported filesystems fail closed. The owned source
-    /// generation is intentionally retained.
+    /// Handle-bound no-replace publish (Linux `linkat`, macOS `fclonefileat`); retains source.
     #[cfg(not(windows))]
     pub(crate) fn publish_noreplace(
         &self,
@@ -391,23 +343,8 @@ impl OwnedGeneration {
         destination.open_child_readonly(basename)
     }
 
-    /// Promote an owned copy into `destination` without replacement and without a successful
-    /// stage entry remaining behind.
-    ///
-    /// Anonymous generations are linked from their exact handle. Named fallbacks are moved with
-    /// the platform's no-replace primitive; Windows binds the rename directly to this file
-    /// handle. The returned handle is reopened read-only at the final name.
-    ///
-    /// A named stage may also be promoted inside a directory the app does not privately own, but
-    /// only when it never leaves that one directory: the source parent and `destination` must be
-    /// the same pinned object. Staying inside one directory is what makes a user-selected
-    /// destination reachable at all, because the anonymous residence is Linux-only and a rename
-    /// out of an app-owned staging directory fails with `EXDEV` across a mount. The private
-    /// namespace was standing in for the identity checks that bracket the rename below, which
-    /// still run. What it cannot promise for a directory other writers can reach is that the name
-    /// is not swapped between the pre-rename check and the rename itself; a swap is detected
-    /// afterwards and reported, and it grants nothing a writer of that directory did not already
-    /// have.
+    /// Promotes an owned stage without replacement (anonymous handle link or no-replace rename).
+    /// Non-private named stages may only promote within the same pinned directory (avoids cross-mount `EXDEV`).
     pub(crate) fn promote_noreplace(
         self,
         destination: &PinnedDir,
@@ -470,13 +407,7 @@ impl OwnedGeneration {
         Ok(published)
     }
 
-    /// Remove this exact generation from an app-owned private parent.
-    ///
-    /// POSIX has no conditional unlink-by-handle operation. Safety therefore relies on the
-    /// private 0700 namespace and its process writer/owner lease being the only writer. The exact
-    /// object is reopened and compared immediately before handle-relative unlink; Windows marks
-    /// the already-open object itself for deletion. User-selected destination directories can
-    /// never call this API because they cannot construct a private `PinnedDir`.
+    /// Requires a private `PinnedDir`: POSIX lacks conditional unlink-by-handle, so safety relies on 0700 + writer lease.
     pub(crate) fn remove_from_private_parent(self) -> io::Result<()> {
         ensure_process_mutation_allowed()?;
         if !self.parent.inner.private_namespace {
@@ -518,7 +449,6 @@ impl OwnedGeneration {
         }
     }
 
-    /// Flush file contents and metadata, then flush the containing pinned directory handle.
     pub(crate) fn sync_durable(&mut self) -> io::Result<()> {
         ensure_process_mutation_allowed()?;
         self.parent.verify()?;
@@ -619,8 +549,7 @@ fn ensure_private_directory_handle(file: &File) -> io::Result<()> {
 
 #[cfg(windows)]
 fn ensure_private_directory_handle(file: &File) -> io::Result<()> {
-    // ACL ownership is established by the app-data writer lease. At this layer, retaining an
-    // exact non-reparse directory handle is the enforceable Windows trust boundary.
+    // Windows ACL ownership comes from the app-data writer lease; enforce non-reparse dir handle.
     ensure_directory_handle(file)
 }
 
@@ -841,9 +770,7 @@ mod platform {
             return Err(first);
         }
 
-        // Some Linux policies deny AT_EMPTY_PATH without CAP_DAC_READ_SEARCH. `/proc/self/fd`
-        // still names this exact open handle; AT_SYMLINK_FOLLOW dereferences that procfs handle,
-        // never a caller-controlled source pathname.
+        // Fallback when CAP_DAC_READ_SEARCH blocks AT_EMPTY_PATH: `/proc/self/fd` still targets this open fd.
         let proc_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
             .expect("decimal file descriptor contains no NUL");
         // SAFETY: proc_path and encoded are live C strings and both descriptors remain open.
@@ -1034,9 +961,7 @@ mod platform {
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-    // NtFlushBuffersFileEx requires write or append access. For a directory those rights map to
-    // FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY respectively; request both so metadata flushes are
-    // authorized on NTFS/ReFS instead of failing every durable publication with ACCESS_DENIED.
+    // NtFlushBuffersFileEx on a directory requires FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY on NTFS/ReFS.
     const DIRECTORY_ACCESS: u32 = FILE_LIST_DIRECTORY
         | FILE_ADD_FILE
         | FILE_ADD_SUBDIRECTORY
@@ -1092,10 +1017,7 @@ mod platform {
         parent: &File,
         name: &OsStr,
     ) -> io::Result<(File, super::GenerationResidence)> {
-        // Clearing a delete-on-close disposition after an exact-handle rename can return
-        // ACCESS_DENIED on Windows even though the rename succeeded. This namespace is private
-        // and the durable transaction journals the exclusive fallback name, so retain it for
-        // explicit recovery instead.
+        // Clearing delete-on-close after rename can return ACCESS_DENIED on Windows; use a journaled named stage instead.
         create_new_file_at(parent, name)
             .map(|file| (file, super::GenerationResidence::NamedRecoverable))
     }

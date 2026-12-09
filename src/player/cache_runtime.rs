@@ -1,5 +1,3 @@
-//! mpv-actor adapter for the pure long-form cache policy.
-
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -42,8 +40,7 @@ impl OwnerSessionAccounting {
     fn new() -> Self {
         Self {
             written_bytes: AtomicU64::new(0),
-            // Until a longer real loop is observed, reserve for one full poll phase plus the
-            // controller's declared disable deadline. A guessed one-second loop is not safe.
+            // Seed with one poll phase plus disable deadline until a longer latency is observed.
             worst_control_latency_ms: AtomicU64::new(CONSERVATIVE_CONTROL_LATENCY_MS),
         }
     }
@@ -109,7 +106,6 @@ struct RateSample {
     bytes_per_sec: u64,
 }
 
-/// Single-process runtime facts and correlated policy requests. The actor remains the only owner.
 pub(crate) struct CacheRuntime {
     started: Instant,
     controller: LongFormCacheController,
@@ -136,8 +132,7 @@ pub(crate) struct CacheRuntime {
 }
 
 impl CacheRuntime {
-    /// Production cache actors in one owner process share cumulative write and actuation facts,
-    /// including across a safety recycle. A recycle must not reset the one-session budget.
+    /// Shares process-wide write accounting across player recycles.
     pub(crate) fn for_owner_process(
         support: CacheSpawnSupport,
         requested: LongFormSeekOptimization,
@@ -214,9 +209,7 @@ impl CacheRuntime {
         self.controller.status()
     }
 
-    /// Re-identify the still-open physical media after a same-item recovery load is cancelled
-    /// before replacement preparation begins. Process-global cache work remains ordered, so every
-    /// queued and in-flight policy token must cross the alias boundary together.
+    /// Re-tags queued and in-flight policy tokens when a cancelled recovery aliases the open file.
     pub(crate) fn rebase_file_generation(&mut self, previous: u64, generation: u64) {
         if !self.controller.rebase_file_generation(previous, generation) {
             return;
@@ -369,8 +362,7 @@ impl CacheRuntime {
             self.controller
                 .committed_interactive_seek(from_secs, target_secs, self.now_ms());
         if matches!(action, Some(CacheAction::QueryRanges(_))) {
-            // A possible Auto admission must not use a normal-cadence snapshot from before the
-            // user committed this seek. The later correlated range reply performs a fresh probe.
+            // Invalidate cached free space so the upcoming range reply probes fresh volume stats.
             self.invalidate_volume_space();
         }
         action
@@ -495,9 +487,6 @@ impl CacheRuntime {
         );
     }
 
-    /// Gate the process-global true write on a durable, whole-lifetime reservation. Preparing the
-    /// immutable snapshot is CPU-only; the atomic write runs on Tokio's blocking pool and the
-    /// actor observes its ACK through [`Self::poll_persistence`].
     pub(crate) fn prepare_cache_action(&mut self, action: CacheAction) -> Option<CacheAction> {
         let (ready, persistence) = self.prepare_cache_action_inner(action);
         if let Some(persistence) = persistence {
@@ -866,9 +855,6 @@ fn push_rate(samples: &mut VecDeque<RateSample>, at_ms: u64, bytes_per_sec: u64)
     });
 }
 
-/// The performance harness owns a loopback server with an enforced delivery ceiling. Ordinary
-/// playback has no such hard source-rate bound and therefore stays fail-closed for disk-cache
-/// admission until a measured production bound or an actual limiter is implemented.
 #[cfg(feature = "perf-harness")]
 fn benchmark_fixture_rate_bound() -> Option<u64> {
     let scenario = std::env::var("TUI_PERF_SCENARIO_SHA256").ok();
@@ -895,8 +881,6 @@ fn benchmark_fixture_rate_bound_from(_scenario: Option<&str>, _rate: Option<&str
     None
 }
 
-/// A property becomes admission evidence only after three positive samples spanning at least one
-/// second. Zero means "no rate observed yet", not a proven zero-cost upper bound.
 fn proven_rate(samples: &VecDeque<RateSample>) -> Option<u64> {
     let mut positive = samples.iter().filter(|sample| sample.bytes_per_sec > 0);
     let first = positive.next()?;

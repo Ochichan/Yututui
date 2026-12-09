@@ -1,12 +1,3 @@
-//! Light ambient canvas effects (the second wave): shooting-star comets, snowfall,
-//! fireflies, a rotating wireframe cube, an ASCII aquarium and layered ocean waves.
-//!
-//! Same contract as the first-wave canvas effects in the parent module: drawn only into the
-//! blank filler `zone`, every glyph is display-width 1, all phase derives from
-//! [`App::anim_frame`] (`f`) plus [`hash32`] so frames are deterministic and resume cleanly,
-//! and each effect degrades in retro mode either at the source (forked glyph sets) or through
-//! the CP437 scrubber. Nothing here allocates per frame beyond tiny fixed buffers.
-
 use std::cell::RefCell;
 
 use ratatui::layout::Rect;
@@ -17,8 +8,6 @@ use super::{hash32, lerp_color, wave};
 use crate::app::App;
 use crate::theme::ThemeRole as R;
 
-/// Occasional shooting stars: up to two diagonal streaks with fading tails, each on its own
-/// hashed launch cycle so the sky stays mostly calm with a rare bright crossing.
 pub(super) fn comets(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = i64::from(zone.width);
     let h = i64::from(zone.height);
@@ -34,16 +23,13 @@ pub(super) fn comets(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u6
         ('✦', ['✧', '·', '·'])
     };
     for slot in 0..2u64 {
-        // Each slot fires once per cycle; most of the cycle is empty sky.
         let period = 140 + u64::from(hash32(slot * 13 + 5) % 160);
-        let cycle = f / period + slot; // +slot desyncs the two launchers
+        let cycle = f / period + slot;
         let t = (f % period) as i64;
-        let travel = w / 2 + h; // enough steps to cross and leave the zone
+        let travel = w / 2 + h;
         if t >= travel {
             continue;
         }
-        // Launch geometry hashed per cycle: start somewhere on the top edge, fall down-right
-        // or down-left (2 columns per row keeps the streak at a classic shallow angle).
         let start_x = i64::from(hash32(cycle.wrapping_mul(31) + slot) % u32::from(zone.width));
         let dir: i64 = if hash32(cycle.wrapping_mul(17) + slot).is_multiple_of(2) {
             1
@@ -82,8 +68,6 @@ pub(super) fn comets(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u6
 const SNOW_GLYPHS: [char; 4] = ['❄', '*', '·', '.'];
 const SNOW_GLYPHS_RETRO: [char; 4] = ['*', '*', '.', '.'];
 
-/// Sparse snowfall: flakes drift down at hashed speeds with a gentle sinusoidal wobble,
-/// heavier flakes reading brighter and faster than the fine ones behind them.
 pub(super) fn snow(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = u32::from(zone.width);
     let h = u64::from(zone.height);
@@ -99,13 +83,12 @@ pub(super) fn snow(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
     let bright = Color::Rgb(235, 240, 250);
     let dim = app.theme.color(R::TextSubtle);
     for i in 0..u64::from(count) {
-        // Size class picks glyph, speed and brightness together (big flakes fall faster).
         let class = (hash32(i * 3 + 7) % 4) as usize;
-        let speed = 6 - class as u64; // frames per row: fine flakes are the slowest
+        let speed = 6 - class as u64;
         let seed = u64::from(hash32(i * 5 + 1));
         let yv = (f / speed + seed) % (h + 5);
         if yv >= h {
-            continue; // brief off-screen gap so the field shifts instead of looping rigidly
+            continue;
         }
         let base_x = i64::from(hash32(i * 7 + 3) % w);
         let sway = (wave(f + seed, 46 + (i % 5) * 7) - 0.5) * 3.0;
@@ -154,13 +137,10 @@ struct FireflyScratch {
 }
 
 thread_local! {
-    // Keep the large descriptor array off every native thread's static TLS block. The box is
-    // created only on the render thread, and only after an eligible firefly surface is active.
+    // Boxed lazily to keep the descriptor array out of every thread's static TLS block.
     static FIREFLY_SCRATCH: RefCell<Option<Box<FireflyScratch>>> = const { RefCell::new(None) };
 }
 
-/// Fireflies wandering on smooth per-fly Lissajous paths, each breathing between the subtle
-/// text colour and a warm glow on its own phase — the calm counterpart to the starfield.
 pub(super) fn fireflies(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = f64::from(zone.width);
     let h = f64::from(zone.height);
@@ -188,13 +168,10 @@ pub(super) fn fireflies(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
             }
         }
         for descriptor in &scratch.flies[..count as usize] {
-            // Two incommensurate angular speeds per axis make the path wander without looping
-            // visibly; amplitudes keep every fly comfortably inside the zone.
             let x = (w / 2.0) + (f as f64 * descriptor.wx + descriptor.px).sin() * (w / 2.0 - 1.0);
             let y = (h / 2.0) + (f as f64 * descriptor.wy + descriptor.py).sin() * (h / 2.0 - 0.6);
             let xi = x.floor().clamp(0.0, w - 1.0) as u16;
             let yi = y.floor().clamp(0.0, h - 1.0) as u16;
-            // Slow personal breath; fully dark part of the cycle leaves the cell alone.
             let b = breath_wave[((f + descriptor.breath_phase) % 110) as usize];
             if b < 0.2 {
                 continue;
@@ -210,7 +187,6 @@ pub(super) fn fireflies(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f:
     });
 }
 
-/// The cube's 8 corners in model space.
 const CUBE_VERTS: [(f64, f64, f64); 8] = [
     (-1.0, -1.0, -1.0),
     (1.0, -1.0, -1.0),
@@ -222,7 +198,6 @@ const CUBE_VERTS: [(f64, f64, f64); 8] = [
     (-1.0, 1.0, 1.0),
 ];
 
-/// The 12 edges as vertex-index pairs.
 const CUBE_EDGES: [(usize, usize); 12] = [
     (0, 1),
     (1, 2),
@@ -238,9 +213,6 @@ const CUBE_EDGES: [(usize, usize); 12] = [
     (3, 7),
 ];
 
-/// A rotating 3-D wireframe cube, perspective-projected into the middle of the zone — the
-/// donut's angular little sibling at a fraction of its cost (12 edge rasters instead of a
-/// full solid-of-revolution sweep). Edge brightness follows depth so the near face pops.
 pub(super) fn cube(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = f64::from(zone.width);
     let h = f64::from(zone.height);
@@ -259,7 +231,6 @@ pub(super) fn cube(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
         ('·', '●')
     };
 
-    // Rotate (Y then X) and project each vertex once.
     let mut proj = [(0.0f64, 0.0f64, 0.0f64); 8];
     for (i, &(x, y, z)) in CUBE_VERTS.iter().enumerate() {
         let (xr, zr) = (x * cb + z * sb, -x * sb + z * cb);
@@ -274,7 +245,6 @@ pub(super) fn cube(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64)
         if x < 0.0 || y < 0.0 || x >= w || y >= h {
             return;
         }
-        // depth runs ~[dist-√3, dist+√3]; map near→bright.
         let t = ((depth - (dist - 1.8)) / 3.6).clamp(0.0, 1.0);
         let color = lerp_color(near, far, t);
         if bold {
@@ -317,8 +287,6 @@ const FISH_PALETTE: [R; 4] = [R::Accent, R::AccentAlt, R::Success, R::Warning];
 const BUBBLE_GLYPHS: [char; 3] = ['°', 'º', '·'];
 const BUBBLE_GLYPHS_RETRO: [char; 3] = ['o', 'o', '.'];
 
-/// A little ASCII aquarium: fish cruise across on their own lanes (both directions, hashed
-/// species/speed/colour), while bubbles wobble up from the depths.
 pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = i64::from(zone.width);
     let h = u64::from(zone.height);
@@ -329,7 +297,6 @@ pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: 
     let bob_wave = wave_70_table();
     let bubble_wave = wave_24_table();
 
-    // Fish: one per ~3 rows, capped so a huge zone doesn't become a trawler's net.
     let fish_count = (h / 3).clamp(2, 5);
     for i in 0..fish_count {
         let rightward = hash32(i * 7 + 2).is_multiple_of(2);
@@ -346,7 +313,6 @@ pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: 
         let span = (w + 2 * len) as u64;
         let pos = ((f / speed + u64::from(hash32(i * 13 + 6))) % span) as i64 - len;
         let x0 = if rightward { pos } else { w - len - pos };
-        // A subtle vertical bob so the tank feels alive without lane collisions.
         let bob = if bob_wave[((f + i * 9) % 70) as usize] > 0.75 && lane + 1 < zone.height {
             1
         } else {
@@ -364,7 +330,6 @@ pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: 
         }
     }
 
-    // Bubbles: thin columns of air wobbling upward, popping just under the surface.
     let bubbles = (u32::from(zone.width) / 8).clamp(4, 12);
     let dim = app.theme.color(R::TextSubtle);
     let bright = app.theme.color(R::AccentAlt);
@@ -386,7 +351,6 @@ pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: 
         if x < 0 || x >= w {
             continue;
         }
-        // Bubbles grow as they rise: dot → ring near the surface.
         let stage = ((yv * 3) / h.max(1)).min(2) as usize;
         canvas.put_fg(
             zone.left() + x as u16,
@@ -397,8 +361,6 @@ pub(super) fn aquarium(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: 
     }
 }
 
-/// Layered ocean swell along the bottom of the zone: two-to-four out-of-phase sine crests,
-/// deeper layers darker and slower, with sparse foam flecks on the top crest.
 pub(super) fn waves(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = zone.width;
     if w < 8 || zone.height < 3 {
@@ -416,7 +378,6 @@ pub(super) fn waves(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
     let bottom = zone.bottom() - 1;
     let top = zone.top();
     for layer in 0..layers {
-        // Front layers ride higher amplitude and faster phase; each gets its own base row.
         let li = f64::from(layer);
         let base = i32::from(bottom) - i32::from(layer) * 2;
         let amp = 0.8 + li * 0.35;
@@ -430,7 +391,6 @@ pub(super) fn waves(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64
                 continue;
             }
             canvas.put_fg(zone.left() + x, y as u16, crest_glyph, color);
-            // Foam: rare bright flecks dancing on the front crest only.
             if layer == 0
                 && hash32(u64::from(x) * 37 + f / 8).is_multiple_of(23)
                 && y > i32::from(top)

@@ -1,9 +1,3 @@
-//! The minimal Spotify Web API client. One central [`SpotifyClient::request_json`] path
-//! carries all policy: self-pacing, proactive + reactive token refresh (rotation-safe),
-//! 429 handling with a per-job wait budget, message-preserving 403 handling, body caps, and
-//! secret-safe errors. Exclusive `&mut self` ownership (one task per client) is what
-//! makes refresh single-flight — documented invariant, no mutex.
-
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -18,23 +12,13 @@ use super::{API_BASE, BODY_MAX};
 use crate::util::http::json_limited;
 use crate::util::sanitize::sanitize_error_text;
 
-/// Hard ceiling on paginated fetches. Far above any real Spotify library (20k pages × 50–100
-/// items = 1–2M entries), it exists only to bound a buggy or hostile `next` link that would
-/// otherwise loop forever and grow the result Vec without limit.
 const MAX_PAGES: u32 = 20_000;
 const PAGE_LIMIT: u32 = 50;
-/// Reserve from Spotify's reported `total`, but never trust it with an unbounded allocation.
-/// This matches the transfer engine's hard work cap and removes repeated Vec growth for the
-/// common large-playlist path without letting a hostile envelope request gigabytes.
 const MAX_INITIAL_RESERVE_ITEMS: usize = 10_000;
 
-/// Minimum interval between calls (gentle, well under any documented limit).
 const PACE: Duration = Duration::from_millis(250);
-/// A single 429 wait is capped here (a bigger Retry-After aborts resumably)…
 const RATE_WAIT_MAX: Duration = Duration::from_secs(60);
-/// …and the cumulative 429 waiting a single client (= job) will absorb.
 const RATE_BUDGET: Duration = Duration::from_secs(300);
-/// Transient network/5xx retries (short — jobs checkpoint and resume anyway).
 const TRANSIENT_RETRIES: u32 = 2;
 const TRANSIENT_BACKOFF_BASE: Duration = Duration::from_millis(400);
 const TRANSIENT_BACKOFF_JITTER_MAX_MS: u64 = 200;
@@ -46,8 +30,6 @@ fn reserve_reported_total<T>(out: &mut Vec<T>, total: u32) {
     }
     let additional = target.saturating_sub(out.len());
     if let Err(error) = out.try_reserve(additional) {
-        // Allocation failure is not an API failure: Vec can still grow normally while rows
-        // arrive, and the process allocator remains the final authority.
         tracing::debug!(%error, target, "could not preallocate Spotify page results");
     }
 }
@@ -224,19 +206,11 @@ fn transient_backoff(attempt: u32) -> Duration {
 
 #[derive(Debug, Clone)]
 pub enum SpotifyError {
-    /// 401 after a refresh attempt, or the refresh itself failed: reconnect.
     Auth(String),
-    /// Explicit Development Mode guidance for callers that have positively identified
-    /// an allowlist failure. Generic 403 responses remain `Api` so their sanitized Spotify
-    /// message is not discarded or misclassified as an allowlist problem.
     NotAllowlisted,
-    /// The per-job 429 budget ran out; the job should checkpoint and abort resumably.
     RateLimited,
     Network(String),
-    Api {
-        status: u16,
-        message: String,
-    },
+    Api { status: u16, message: String },
     Decode(String),
 }
 
@@ -278,8 +252,6 @@ pub struct SpotifyClient {
 }
 
 impl SpotifyClient {
-    /// Build from the saved token. `client_id_hint` (the config value) guards against a
-    /// token minted by a different app registration.
     pub fn from_saved(client_id_hint: Option<&str>) -> Result<Self, SpotifyError> {
         let token = SpotifyToken::load()
             .ok_or_else(|| SpotifyError::Auth("not connected (no saved token)".to_owned()))?;
@@ -308,7 +280,6 @@ impl SpotifyClient {
         }
     }
 
-    /// Fresh 429 budget for a new job on a long-lived client (the TUI actor).
     pub fn reset_rate_budget(&mut self) {
         self.rate_waited = Duration::ZERO;
     }
@@ -358,8 +329,7 @@ impl SpotifyClient {
     }
 
     pub async fn playlist_meta(&mut self, id: &str) -> Result<SpotifyPlaylist, SpotifyError> {
-        // Both generations of the contents-ref name are requested; whichever the server
-        // knows survives the fields filter (unknown names are silently omitted).
+        // Request both items(total) and tracks(total); Spotify omits unknown fields.
         let raw: RawPlaylist = self
             .request_json(
                 reqwest::Method::GET,
@@ -372,9 +342,6 @@ impl SpotifyClient {
         Ok(raw.into())
     }
 
-    /// Every row in a playlist, in destination order, including episodes, local files,
-    /// unknown future item types, and removed/null rows. Unlike [`Self::playlist_tracks`],
-    /// this method never filters the envelope's item rows.
     pub async fn playlist_item_refs(
         &mut self,
         id: &str,
@@ -421,12 +388,7 @@ impl SpotifyClient {
         }
     }
 
-    /// All of a playlist's playable tracks, in order; `on_page(done, total)` reports
-    /// pagination progress. Episodes/local/null items are silently skipped (the caller
-    /// can compare the returned length with the playlist total to report them).
-    ///
-    /// Uses the post-March-2026 `/items` endpoint — the old `/tracks` one is 403 for
-    /// Development Mode apps.
+    /// Uses `/items` because `/tracks` returns 403 for Development Mode apps.
     pub async fn playlist_tracks(
         &mut self,
         id: &str,
@@ -437,8 +399,6 @@ impl SpotifyClient {
             .map(|(tracks, _)| tracks)
     }
 
-    /// Transfer-only bounded playlist fetch. It stops once `max_tracks` playable rows have
-    /// been collected and reports only genuinely unmatchable rows encountered in fetched pages.
     pub(crate) async fn playlist_tracks_for_transfer(
         &mut self,
         id: &str,
@@ -504,8 +464,7 @@ impl SpotifyClient {
         }
     }
 
-    /// Liked songs. Spotify returns newest-first; callers reverse when they need
-    /// oldest-first (like-order-preserving import).
+    /// Spotify returns newest-first; callers reverse for chronological import.
     pub async fn liked_tracks(
         &mut self,
         on_page: &mut (dyn FnMut(u32, u32) + Send),
@@ -545,9 +504,6 @@ impl SpotifyClient {
         }
     }
 
-    /// Fetch the oldest `max_tracks` playable saved tracks without downloading a larger
-    /// newest-first library in full. The returned order remains newest-first, matching
-    /// [`liked_tracks`], so callers can reverse once for chronological import.
     pub(crate) async fn liked_tracks_for_transfer(
         &mut self,
         max_tracks: usize,
@@ -663,7 +619,6 @@ impl SpotifyClient {
         Ok((oldest_first, truncated))
     }
 
-    /// Create a private playlist; returns its id.
     pub async fn create_playlist(
         &mut self,
         name: &str,
@@ -684,9 +639,6 @@ impl SpotifyClient {
             .ok_or_else(|| SpotifyError::Decode("create playlist: no id".to_owned()))
     }
 
-    /// Append ≤100 URIs (caller pre-chunks; order within a call is preserved), returning
-    /// Spotify's successor snapshot when present.
-    /// Post-migration endpoint; works on existing own playlists even in Development Mode.
     pub async fn add_tracks(
         &mut self,
         playlist_id: &str,
@@ -703,8 +655,6 @@ impl SpotifyClient {
         Ok(snapshot.snapshot_id.filter(|id| !id.is_empty()))
     }
 
-    /// Replace a playlist with at most 100 initial URIs, returning Spotify's successor
-    /// snapshot when present. An empty slice is intentional and clears the playlist.
     pub async fn replace_playlist_items(
         &mut self,
         playlist_id: &str,
@@ -721,7 +671,6 @@ impl SpotifyClient {
         Ok(snapshot.snapshot_id.filter(|id| !id.is_empty()))
     }
 
-    /// Track search for the YTM→Spotify direction, top 10.
     pub async fn search_track(
         &mut self,
         query: &str,
@@ -765,14 +714,12 @@ impl SpotifyClient {
         let mut transient_attempt = 0u32;
         let replay_safe = can_replay_after_transient_failure(&method);
         loop {
-            // Self-pace every call.
             if let Some(last) = self.last_call {
                 let since = last.elapsed();
                 if since < PACE {
                     tokio::time::sleep(PACE - since).await;
                 }
             }
-            // Proactive refresh keeps the reactive 401 path a rarity.
             if self.token.is_expired() && !refreshed {
                 self.refresh().await?;
                 refreshed = true;
@@ -863,14 +810,12 @@ impl SpotifyClient {
                     },
                 });
             }
-            // 201/200 with body; DELETE/PUT snapshots also return small JSON.
             return json_limited(resp, BODY_MAX)
                 .await
                 .map_err(|e| SpotifyError::Decode(sanitize_error_text(format!("{e:#}"))));
         }
     }
 
-    /// Rotation-safe refresh: `auth::refresh` persists the successor before returning.
     async fn refresh(&mut self) -> Result<(), SpotifyError> {
         match auth::refresh(&self.http, &self.token).await {
             Ok(fresh) => {
@@ -965,8 +910,6 @@ mod tests {
         let invalid = RawTrackItem::default();
         let mut oldest_first = Vec::new();
 
-        // Tail pages arrive newest-first while pagination walks from the end backwards.
-        // Invalid old rows force another page; only the oldest three playable rows survive.
         extend_oldest_playable_from_newest_page(
             &mut oldest_first,
             &[raw_track("newer-tail"), invalid],

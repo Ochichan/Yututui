@@ -1,15 +1,10 @@
-//! Owner-lane handoff between the credential owner and canonical personal state.
-
 use super::{RuntimeHandles, persist_delivery};
 use crate::app::{App, PersistCmd};
 
 mod playlists;
 pub(super) use playlists::PendingOpenSubsonicPlaylistProjection;
 
-/// The durable bridge store can expose at most 20,000 rating plus 20,000 engagement imports.
-///
-/// This owner-side set is only a hand-off ledger. Refusing new hand-offs at the same aggregate
-/// bound is lossless: the bridge keeps an unacknowledged import durable and re-emits it later.
+/// Matches the bridge's 20,000 rating + 20,000 engagement cap; excess imports stay durable and replay later.
 const OWNER_BRIDGE_IMPORT_TRACKING_MAX: usize = 40_000;
 
 pub(super) struct PendingOpenSubsonicScrobble {
@@ -100,8 +95,7 @@ fn admit_pending_scrobble(
             );
             return false;
         }
-        // All retained submissions may be between two durable acknowledgement boundaries. Do not
-        // evict one: defer the newly announced marker to restart replay instead.
+        // Retained submissions may span ack boundaries; defer this marker to restart replay.
         tracing::warn!(
             capacity = OWNER_PLAYBACK_REPORT_QUEUE_MAX,
             "music server submission owner queue full; newest journaled report deferred"
@@ -152,8 +146,7 @@ fn bridge_import_tracking_has_capacity(
 }
 
 fn bridge_import_is_covered(app: &App, envelope_ids: &[String]) -> bool {
-    // Empty means the current durable playlist deletion superseded an older remote observation.
-    // The enclosing personal-state commit identity is still checked by the caller.
+    // Empty envelope list means a durable playlist deletion superseded an older remote observation.
     envelope_ids.is_empty()
         || envelope_ids.iter().all(|envelope_id| {
             app.personal_state
@@ -165,8 +158,6 @@ fn bridge_import_is_covered(app: &App, envelope_ids: &[String]) -> bool {
 }
 
 impl RuntimeHandles {
-    /// Apply one durable server observation and request the personal-state transaction that makes
-    /// it acknowledgeable. Re-delivery is expected after crashes and is idempotent by operation ID.
     pub(crate) fn apply_open_subsonic_bridge_import(
         &mut self,
         app: &mut App,
@@ -185,8 +176,6 @@ impl RuntimeHandles {
             &self.open_subsonic_pending_imports,
             &self.open_subsonic_committed_imports,
         ) {
-            // First try to release locally committed hand-offs. If the credential owner is busy
-            // or unavailable, leave this import unacknowledged in its durable source journal.
             self.maintain_open_subsonic_bridge(app);
             if !bridge_import_tracking_has_capacity(
                 &self.open_subsonic_pending_imports,
@@ -226,7 +215,6 @@ impl RuntimeHandles {
         }
     }
 
-    /// Record which bridge imports are covered by a completed personal-state transaction.
     pub(crate) fn note_open_subsonic_personal_state_commit(
         &mut self,
         app: &App,
@@ -254,7 +242,6 @@ impl RuntimeHandles {
         }
     }
 
-    /// Queue one exact playback action into the credential owner's durable bridge store.
     pub(crate) fn queue_open_subsonic_scrobble(
         &mut self,
         event_id: String,
@@ -281,8 +268,6 @@ impl RuntimeHandles {
         self.drive_open_subsonic_scrobbles();
     }
 
-    /// Retry acknowledgements, playback reports, and rating projection from the current ledger.
-    /// The identity guard makes the common owner turn allocation-free.
     pub(crate) fn maintain_open_subsonic_bridge(&mut self, app: &App) {
         self.drive_open_subsonic_scrobbles();
         let Some(runtime) = self.open_subsonic_runtime.as_ref() else {
@@ -353,9 +338,7 @@ impl RuntimeHandles {
         self.reset_open_subsonic_playlist_projection();
     }
 
-    /// Give already-ready bridge receipts one final owner-lane pump without waiting for the
-    /// credential actor. A Submission that is still queued or in flight remains protected by the
-    /// scrobble JSONL marker; ratings remain derivable from the durable personal-state ledger.
+    /// Poll only ready receipts; unresolved submissions replay from the scrobble journal.
     pub(crate) fn pump_open_subsonic_for_shutdown(
         &mut self,
         _app: &App,
@@ -399,8 +382,6 @@ impl RuntimeHandles {
                     && let Some(confirmation) = pending.confirmation.as_ref()
                 {
                     if !confirmation.bridge_marker_is_durable() {
-                        // This may or may not finish before teardown. Pending and intermediate
-                        // journal states are both restart-safe.
                         let _ = confirmation.confirm_bridge_durable();
                     } else if pending.source_ack_durable {
                         let _ = confirmation.confirm_source_acknowledged();
@@ -568,8 +549,7 @@ impl RuntimeHandles {
                 match confirmation.confirm_bridge_durable() {
                     Ok(()) | Err(crate::util::delivery::DeliveryError::Busy) => return,
                     Err(crate::util::delivery::DeliveryError::Closed) => {
-                        // The marker remains in its Pending state and will replay against the
-                        // bridge's durable row on restart.
+                        // Pending marker replays against the durable bridge row on restart.
                         self.open_subsonic_pending_scrobbles.pop_front();
                         continue;
                     }
@@ -625,8 +605,7 @@ impl RuntimeHandles {
             match confirmation.confirm_source_acknowledged() {
                 Ok(()) | Err(crate::util::delivery::DeliveryError::Busy) => return,
                 Err(crate::util::delivery::DeliveryError::Closed) => {
-                    // The bridge already knows the source is acknowledged. The intermediate
-                    // journal marker will replay only this idempotent finalization after restart.
+                    // Source is already acked; intermediate journal marker replays idempotent finalization on restart.
                     self.open_subsonic_pending_scrobbles.pop_front();
                     continue;
                 }

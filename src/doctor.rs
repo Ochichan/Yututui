@@ -1,13 +1,3 @@
-//! `ytt doctor` — a one-shot environment diagnostic.
-//!
-//! Reports whether each external tool (`mpv`/`yt-dlp`/`ffmpeg`) is on `PATH`, whether the
-//! download and data directories are writable, and on Linux whether the optional
-//! open-in-browser / clipboard helpers exist — each with an OS- and language-appropriate
-//! hint. Runs in the synchronous `main` path *before* any terminal setup, so it never touches
-//! raw mode or the alternate screen. Returns a process exit code: non-zero if a
-//! playback-critical tool or a required directory is unusable; zero otherwise (download-only
-//! ffmpeg and the Linux helpers are warnings, not failures).
-
 use crate::deps::{self, Need};
 use crate::{config, i18n};
 use std::path::{Path, PathBuf};
@@ -28,7 +18,6 @@ use audio_report::{mpv_lifetime_report, run as run_audio};
 use directory_probe::dir_is_writable;
 use directory_probe::report_dir;
 
-/// Run the diagnostic, printing a report, and return the process exit code.
 pub fn run() -> i32 {
     run_inner(false)
 }
@@ -89,8 +78,6 @@ pub fn run_with_args(args: &[String]) -> i32 {
 }
 
 fn init_tools_sync(cfg: &config::Config) {
-    // Resolve the yt-dlp/mpv selection exactly as the app would (doctor runs in the
-    // synchronous main path, so block on a throwaway current-thread runtime).
     if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -344,20 +331,15 @@ fn privacy_path(path: &Path) -> String {
 }
 
 fn run_inner(verbose: bool) -> i32 {
-    // Localize using the saved UI language, exactly as the TUI does at startup.
     let cfg = config::Config::load();
     i18n::set_language(cfg.effective_language());
     let lang = i18n::current();
 
     init_tools_sync(&cfg);
 
-    // `ok` flips to false only on a problem that actually stops the app working
-    // (a Core tool missing, or a required directory not writable).
     let mut ok = true;
 
     println!("ytt doctor — YuTuTui! {}", env!("CARGO_PKG_VERSION"));
-    // Install method (from the running binary's path) + any cached "newer release" notice.
-    // Offline: reads only persisted state, never the network — run `ytt update` to re-check.
     let method = crate::update::detect_install_method();
     let installed_via = match lang {
         i18n::Language::Korean => "설치 방식:",
@@ -383,7 +365,6 @@ fn run_inner(verbose: bool) -> i32 {
     }
     println!();
 
-    // 1) External tools.
     println!(
         "{}",
         match lang {
@@ -395,8 +376,6 @@ fn run_inner(verbose: bool) -> i32 {
     for &(bin, need) in deps::TOOLS {
         let role = tool_role(bin, lang);
         match bin {
-            // yt-dlp reports the *selection* (managed/system/override), not bare PATH
-            // presence — the managed binary lives outside PATH by design.
             "yt-dlp" => {
                 if let Some(sel) = crate::tools::ytdlp_selection() {
                     println!(
@@ -413,7 +392,6 @@ fn run_inner(verbose: bool) -> i32 {
                     ok = false;
                 }
             }
-            // mpv honors the YTM_MPV / tools.mpv_path override.
             "mpv" => {
                 let program = crate::tools::mpv_program();
                 if deps::on_path(&program) {
@@ -443,10 +421,7 @@ fn run_inner(verbose: bool) -> i32 {
                 if deps::on_path(bin) {
                     println!("  ✓ {bin:<8} ({role})");
                 } else {
-                    // `install_hint` is OS- and language-aware and accepts any tool name.
                     println!("  ✗ {bin:<8} ({role}) — {}", deps::install_hint(&[bin]));
-                    // A missing playback-critical tool makes the app unusable; ffmpeg
-                    // only blocks downloads.
                     if need == Need::Core {
                         ok = false;
                     }
@@ -456,15 +431,11 @@ fn run_inner(verbose: bool) -> i32 {
     }
     println!();
 
-    // 1b) Managed yt-dlp status (the auto-updated copy in <data>/tools).
     print_managed_ytdlp(&cfg, lang);
     if verbose {
         print_ytdlp_verbose(&cfg);
     }
 
-    // 1c) Modern yt-dlp needs a supported JS runtime for YouTube nsig solving (deno is auto-used;
-    // node/bun/quickjs are wired via --js-runtimes). Soft-warn if none is usable — playback still
-    // partially works via the tv-client fallback, so this doesn't fail the doctor.
     let js = crate::tools::js_runtime_diagnostics();
     if let Some(probe) = js.iter().find(|probe| probe.supported) {
         let version = probe
@@ -546,12 +517,9 @@ fn run_inner(verbose: bool) -> i32 {
     }
     println!();
 
-    // 1d) YouTube bot-protection readiness (advisory; the 403/429 era). Read-only:
-    // never downloads or runs a provider — it only reports what is already installed.
     print_potoken_readiness(&cfg, lang);
     println!();
 
-    // 2) Directories the app needs to write into.
     println!(
         "{}",
         match lang {
@@ -582,8 +550,6 @@ fn run_inner(verbose: bool) -> i32 {
     }
     println!();
 
-    // 3) Linux-only optional helpers (open-in-browser, clipboard). Informational: their
-    //    absence degrades two niceties but never stops playback, so it doesn't fail `doctor`.
     #[cfg(target_os = "linux")]
     {
         println!(
@@ -614,7 +580,6 @@ fn run_inner(verbose: bool) -> i32 {
         println!();
     }
 
-    // Result line + exit code.
     if ok {
         println!(
             "{}",
@@ -759,9 +724,6 @@ fn linux_wsl_detected() -> bool {
             .unwrap_or(false)
 }
 
-/// YouTube bot-protection readiness (advisory; the 403/429 era). Read-only: it never
-/// downloads or runs a provider — it reports the plugin directories the selected yt-dlp
-/// loads and the cookies file the app would actually use.
 fn print_potoken_readiness(cfg: &config::Config, lang: i18n::Language) {
     println!(
         "{}",
@@ -780,7 +742,6 @@ fn print_potoken_readiness(cfg: &config::Config, lang: i18n::Language) {
         println!("    {note}");
     }
 
-    // The cookies file the app resolves at startup (config path or the default location).
     let cookies = cfg
         .effective_cookies_file()
         .is_some_and(|path| path.is_file());
@@ -806,8 +767,6 @@ fn print_potoken_readiness(cfg: &config::Config, lang: i18n::Language) {
     );
 }
 
-/// The "Managed yt-dlp" section: whether the app-managed copy is enabled/installed,
-/// its channel, and how fresh the last update check is.
 fn print_managed_ytdlp(cfg: &config::Config, lang: i18n::Language) {
     use crate::tools::ytdlp;
 
@@ -982,7 +941,6 @@ fn inspect_sync(path: &Path) -> Option<crate::tools::ytdlp::BinaryInspection> {
         .and_then(|rt| rt.block_on(crate::tools::ytdlp::inspect_binary(path)).ok())
 }
 
-/// A short, localized description of what a tool is for.
 fn tool_role(bin: &str, lang: i18n::Language) -> &'static str {
     match (bin, lang) {
         ("mpv", i18n::Language::Korean) => "재생",
@@ -1000,7 +958,6 @@ fn tool_role(bin: &str, lang: i18n::Language) -> &'static str {
     }
 }
 
-/// The per-user data directory, resolved through the shared [`crate::paths::data_dir`].
 fn data_dir() -> Option<PathBuf> {
     crate::paths::data_dir()
 }
@@ -1216,7 +1173,6 @@ mod tests {
 
     #[test]
     fn every_known_tool_has_a_localized_role() {
-        // Every language must yield a non-empty, non-fallback label for each real tool.
         for &(bin, _) in deps::TOOLS {
             for lang in [
                 i18n::Language::English,

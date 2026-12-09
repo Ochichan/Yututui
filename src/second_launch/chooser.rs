@@ -1,10 +1,3 @@
-//! The pre-alternate-screen chooser a second interactive launch renders.
-//!
-//! Deliberately primitive: bounded plain-text output plus raw-mode single-key reads, no ratatui
-//! and no alternate screen. It runs before the art-picker probe and `tui::init`, and the restart
-//! path re-enters normal startup afterwards — so it must leave the terminal in exactly the cooked
-//! state it found it in (RAII guard below).
-
 use std::io;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,15 +26,12 @@ pub enum Choice {
     Quit,
 }
 
-/// Who owns the primary socket. A headless daemon has no terminal to focus, and quitting
-/// it kills a background service — the menu must say so instead of pretending it's a TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerKind {
     Tui,
     Daemon,
 }
 
-/// Key → choice, `None` keeps polling. Pure so the mapping is testable without a tty.
 pub fn map_key(key: KeyEvent, owner: OwnerKind) -> Option<Choice> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
@@ -50,7 +40,6 @@ pub fn map_key(key: KeyEvent, owner: OwnerKind) -> Option<Choice> {
         };
     }
     match key.code {
-        // With a daemon owner there is nothing to focus; Enter stays the safe default.
         KeyCode::Enter => Some(match owner {
             OwnerKind::Tui => Choice::Focus,
             OwnerKind::Daemon => Choice::Quit,
@@ -62,7 +51,6 @@ pub fn map_key(key: KeyEvent, owner: OwnerKind) -> Option<Choice> {
     }
 }
 
-/// Restores cooked mode on every exit path, including panics while a key is pending.
 struct RawModeGuard {
     active: bool,
 }
@@ -98,9 +86,7 @@ fn restore_raw_mode() -> io::Result<()> {
     crossterm::terminal::disable_raw_mode()
 }
 
-/// Render the menu and block for a decision. Timeout, process shutdown, and read errors quit.
-///
-/// Blocking by design — call from `spawn_blocking`, never on a runtime worker.
+/// Blocks the calling thread; run via `spawn_blocking`.
 pub fn prompt(
     timeout: Duration,
     owner: OwnerKind,
@@ -109,7 +95,6 @@ pub fn prompt(
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "chooser deadline overflow"))?;
-    // A signal that won before the blocking prompt started must not open or touch the terminal.
     if shutdown.is_triggered() {
         return Ok(Choice::Quit);
     }
@@ -156,7 +141,6 @@ fn prompt_with_output(
                 match crossterm::event::read()? {
                     Event::Key(key) if key.is_press() => {
                         if let Some(choice) = map_key(key, owner) {
-                            // Terminate the countdown line before cooked-mode output resumes.
                             let _ = finish_countdown_line(&mut output);
                             return Ok(choice);
                         }
@@ -178,7 +162,6 @@ fn prompt_with_output(
     }
 }
 
-/// Write one cooked-mode chooser status without blocking a Tokio runtime worker.
 pub async fn write_status(message: String, shutdown: &ShutdownLatch) -> io::Result<()> {
     if shutdown.is_triggered() {
         return Ok(());
@@ -295,8 +278,7 @@ fn menu_text(owner: OwnerKind) -> String {
 
 fn print_countdown_line(output: &mut PreTuiOutput, remaining: Duration) -> io::Result<()> {
     let seconds = remaining.as_secs();
-    // Raw mode: carriage return only, no cursor addressing. Trailing spaces clear the
-    // previous (possibly longer) rendering of the counter.
+    // Raw mode: CR with trailing spaces overwrites a longer previous counter.
     let line = format!(
         "\r{}  ",
         t!(
@@ -346,7 +328,6 @@ mod tests {
         );
         assert_eq!(map_key(key(KeyCode::Char('x')), tui), None);
         assert_eq!(map_key(key(KeyCode::Tab), tui), None);
-        // A modified letter is not a plain choice key.
         assert_eq!(
             map_key(
                 KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),

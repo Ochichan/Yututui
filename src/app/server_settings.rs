@@ -1,8 +1,4 @@
-//! Music-server settings state and reducer.
-//!
-//! This domain deliberately lives outside [`crate::settings::SettingsDraft`]. Connection
-//! material is move-only, zeroized on drop, and reaches durable storage only after the
-//! connection test has produced a prepared core transaction.
+//! Kept outside SettingsDraft so connection material stays move-only and zeroized on drop.
 
 mod playlist_create_recovery;
 mod publish;
@@ -165,11 +161,7 @@ pub enum MusicServerIdentityIntent {
     ReplaceServerOrAccount,
 }
 
-/// Move-only, secret-bearing request sent from the reducer to the runtime worker.
-///
-/// It intentionally implements neither `Debug` nor `Clone`; every text field is zeroized even
-/// though only the final credential is cryptographic secret material. This keeps URLs and account
-/// names out of retained crash/debug values too.
+/// Move-only, non-Debug/non-Clone; all text fields zeroize on drop.
 pub struct MusicServerSetupInput {
     pub(crate) display_name: Zeroizing<String>,
     pub(crate) origin: Zeroizing<String>,
@@ -240,10 +232,7 @@ pub enum MusicServerEvent {
     },
 }
 
-/// What one publish actually achieved, kept separate from whether the copy succeeded.
-///
-/// The scan is a courtesy: the bytes are in the music folder before it runs, so a server that
-/// cannot or will not scan never turns a completed publication into a failure.
+/// Scan runs after the copy succeeds and never downgrades a completed publication to failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackPublishOutcome {
     pub report: TrackPublishReport,
@@ -253,9 +242,7 @@ pub struct TrackPublishOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrackPublishReport {
     Published,
-    /// The same bytes were already there; nothing was written.
     AlreadyPublished,
-    /// Something else occupies the name. Never replaced, always reported.
     Conflict,
 }
 
@@ -304,7 +291,7 @@ impl MusicServerSetupField {
     ];
 }
 
-/// Secret-owning setup form. No `Debug`/`Clone`; dropping or cancelling it wipes all input.
+/// Omit Debug/Clone; dropping or cancelling wipes all input.
 pub struct MusicServerSetupForm {
     pub(crate) display_name: Zeroizing<String>,
     pub(crate) origin: Zeroizing<String>,
@@ -446,8 +433,6 @@ impl App {
     ) -> Option<Vec<Cmd>> {
         let area = self.server.settings.area;
         match action {
-            // The already-resolved action, so a remapped MoveUp/MoveDown/Confirm works here too;
-            // the literal arrows and Enter still arrive through the Settings safety keys.
             Some(Action::MoveUp) if area == SyncArea::MusicServer => {
                 self.settings_step_selection(-1);
                 Some(Vec::new())
@@ -468,7 +453,6 @@ impl App {
                 self.dirty = true;
                 Some(Vec::new())
             }
-            // Status has nothing to select, so ↑/↓ scroll its text.
             Some(scroll @ (Action::MoveUp | Action::MoveDown)) => {
                 self.settings_scroll_view(scroll);
                 Some(Vec::new())

@@ -1,5 +1,3 @@
-//! Audio-backend and mpv-lifetime diagnostics for `ytt doctor audio`.
-
 use crate::{config, i18n};
 
 pub(super) fn run(verbose: bool) -> i32 {

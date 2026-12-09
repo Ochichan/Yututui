@@ -1,6 +1,5 @@
 use super::AiContext;
 
-/// A compact, human-readable snapshot of player state for the model's first turn.
 pub(super) fn context_summary(ctx: &AiContext) -> String {
     let mut summary = String::from("Current player state:\n");
     summary.push_str(&format!(

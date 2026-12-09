@@ -1,22 +1,4 @@
-//! Copy one downloaded track into a music folder YuTuTui does not own.
-//!
-//! The destination is a directory the user pointed at — typically a music server's library, local
-//! or mounted. That makes every guarantee here structural rather than procedural:
-//!
-//! - everything lands under one fixed `YuTuTui/` subtree, so no bug can reach the rest of the
-//!   user's library;
-//! - containment is a handle walk, not a pathname comparison, so a symlink planted between
-//!   validation and the write is rejected rather than followed;
-//! - publication is `promote_noreplace`, so a file this process did not just create is never
-//!   overwritten;
-//! - nothing is ever unlinked. An interrupted publish leaves a dot-prefixed stage that the next
-//!   attempt reuses, because a module that can delete inside someone else's music library is a
-//!   worse thing to own than a stray temporary file.
-//!
-//! The copy itself is the same shape the import organiser already uses: stage, bounded copy,
-//! durable sync, digest the stage, promote. The digest deliberately comes from the staged handle
-//! after the sync rather than from the source, so a re-download racing the copy cannot make the
-//! ledger describe bytes that never landed.
+//! Publishes into a fixed YuTuTui/ subtree via O_NOFOLLOW handles and promote_noreplace, never unlinking.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Seek, SeekFrom};
@@ -31,13 +13,11 @@ use crate::transfer::library_modes::{
 };
 use crate::util::safe_fs;
 
-/// The one subtree publication is allowed to touch.
 pub(crate) const LIBRARY_SUBTREE: &str = "YuTuTui";
 
 const UNKNOWN_ALBUM: &str = "Unknown Album";
 const UNKNOWN_ARTIST: &str = "Unknown Artist";
 
-/// What the caller knows about the track being published.
 pub(crate) struct PublishTrack<'a> {
     pub(crate) video_id: &'a str,
     pub(crate) title: &'a str,
@@ -47,7 +27,6 @@ pub(crate) struct PublishTrack<'a> {
     pub(crate) track_number: Option<u32>,
 }
 
-/// Where one track goes, relative to the configured music folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PublishPlan {
     pub(crate) relative_dir: PathBuf,
@@ -73,11 +52,8 @@ pub(crate) struct PublishedArtifact {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PublishOutcome {
-    /// The bytes were copied and promoted by this call.
     Published(PublishedArtifact),
-    /// The exact same bytes were already at the final name; nothing was written.
     AlreadyPublished(PublishedArtifact),
-    /// Something else occupies the final name. Never replaced, always reported.
     Conflict {
         relative_path: String,
         published_sha256: String,
@@ -85,13 +61,7 @@ pub(crate) enum PublishOutcome {
     },
 }
 
-/// Build the destination layout for one track.
-///
-/// Every component goes through the recorder's filename sanitiser, which bounds length in bytes
-/// rather than characters, neutralises separators and Windows device names, and is already
-/// traversal-tested. The `[video_id]` suffix mirrors the download naming scheme; it keeps
-/// republication idempotent and leaves the identity breadcrumb a future server/local binding will
-/// need.
+/// Uses byte-bounded filename sanitization and appends [video_id] for idempotent republication.
 pub(crate) fn plan_publish_path(track: &PublishTrack<'_>, extension: Option<&str>) -> PublishPlan {
     let artist = track
         .album_artist
@@ -123,8 +93,7 @@ pub(crate) fn plan_publish_path(track: &PublishTrack<'_>, extension: Option<&str
         basename.push_str(&extension);
     }
 
-    // Deterministic per track, so an interrupted attempt is recognisable and reusable rather than
-    // accumulating. The leading dot keeps server scanners from indexing a partial file.
+    // Deterministic per-track dotfile so retries reuse partial stages and scanners skip them.
     let stage_basename = format!(
         ".ytt-publish-{}.part",
         sanitize_track_filename(track.video_id.trim())
@@ -148,10 +117,6 @@ fn normalized_extension(extension: Option<&str>) -> Option<String> {
     Some(extension.to_ascii_lowercase())
 }
 
-/// Copy `source` into the configured music folder according to `plan`.
-///
-/// `destination_root` must already be a real directory the user chose. It is canonicalised here,
-/// and every directory beneath it is created and then re-opened by handle.
 pub(crate) fn publish_into_library(
     source: &Path,
     destination_root: &Path,
@@ -168,14 +133,11 @@ pub(crate) fn publish_into_library(
     let modes = publish_modes(PublishAudience::SharedLibrary, &destination_root)?;
     ensure_scoped_directory(&destination_root, &plan.relative_dir, modes.directory)?;
 
-    // Opened once and reused for every read below. Checking the path and then reopening it would
-    // leave a window in which the name could become a symlink to something else entirely.
+    // Read exclusively from this single O_NOFOLLOW handle to prevent TOCTOU path swaps.
     let mut source_file = open_source(source)?;
     let source_len = source_length(&source_file, source)?;
     ensure_room_for(&destination_root, source_len)?;
 
-    // The handle walk is the containment boundary: every component is opened O_NOFOLLOW and the
-    // directory is re-verified by kernel identity inside the promotion below.
     let directory = safe_fs::PinnedDir::open_existing(&destination_root, &plan.relative_dir)?;
     let relative_path = plan.relative_path();
 
@@ -210,7 +172,6 @@ pub(crate) fn publish_into_library(
     }))
 }
 
-/// Decide what an occupied final name means before anything is written.
 fn settle_existing_publication(
     directory: &safe_fs::PinnedDir,
     plan: &PublishPlan,
@@ -246,7 +207,6 @@ fn settle_existing_publication(
     }))
 }
 
-/// Claim the stage, reusing an interrupted one rather than deleting it.
 fn open_or_reuse_stage(
     directory: &safe_fs::PinnedDir,
     stage_basename: &OsStr,
@@ -254,9 +214,7 @@ fn open_or_reuse_stage(
     match directory.create_new(stage_basename) {
         Ok(stage) => Ok(stage),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Our own deterministic stage name from an interrupted attempt. `open_child` refuses
-            // anything that is not a regular file, so a directory or symlink planted under this
-            // name fails here instead of being written through.
+            // Reuses interrupted stage; open_child rejects symlinks and non-regular files.
             let mut stage = directory.open_child(stage_basename).with_context(|| {
                 format!(
                     "reuse the interrupted publish stage {}",
@@ -304,10 +262,6 @@ fn local_identity(
     Ok(identity)
 }
 
-/// Open the downloaded track without following a final symlink.
-///
-/// Everything downstream reads this one handle. A path that is checked and then reopened can be
-/// swapped in between; a handle cannot.
 fn open_source(source: &Path) -> Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -321,7 +275,6 @@ fn open_source(source: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("open the downloaded track {}", source.display()))
 }
 
-/// Establish size and regular-file status from the open handle rather than from the name.
 fn source_length(source_file: &std::fs::File, source: &Path) -> Result<u64> {
     let metadata = source_file
         .metadata()
@@ -341,7 +294,6 @@ fn source_length(source_file: &std::fs::File, source: &Path) -> Result<u64> {
     Ok(metadata.len())
 }
 
-/// Refuse before writing anything when the destination volume cannot hold the copy.
 fn ensure_room_for(destination_root: &Path, needed: u64) -> Result<()> {
     let space = safe_fs::volume_space(destination_root)?;
     if space.available_bytes < needed {

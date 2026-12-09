@@ -1,10 +1,3 @@
-//! Bounded, latest-value delivery for live Gemini model changes.
-//!
-//! Model changes are control-plane state: dropping one because the ordinary AI work
-//! inbox is full would leave the persisted/UI choice ahead of the actor. A watch
-//! channel provides a single bounded retry slot, while generations keep later AI work
-//! from overtaking an update that the actor has not applied yet.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -69,9 +62,7 @@ impl ModelUpdateSender {
         }
     }
 
-    /// Admit ordinary work only after the actor has observed the latest model update.
-    /// Holding the same lock used by [`Self::send`] also defines ordering for callers
-    /// that share an [`crate::ai::AiHandle`] across threads.
+    /// Rejects ordinary work until the actor observes the latest model update.
     pub(super) fn send_work(&self, submit: impl FnOnce() -> DeliveryResult) -> DeliveryResult {
         let state = self.lock_state();
         let applied = self.applied_generation.load(Ordering::Acquire);
@@ -81,8 +72,6 @@ impl ModelUpdateSender {
         submit()
     }
 
-    /// Store the newest requested model in the single retry slot. A full ordinary
-    /// work inbox is intentionally irrelevant to this path.
     pub(super) fn send(&self, model: GeminiModel) -> DeliveryResult {
         let mut state = self.lock_state();
         let applied = self.applied_generation.load(Ordering::Acquire);
@@ -112,8 +101,6 @@ impl ModelUpdateReceiver {
         self.rx.changed().await
     }
 
-    /// Apply/acknowledge the newest value. If several settings changes arrived while
-    /// the actor was busy, `borrow_and_update` skips directly to the latest one.
     pub(super) fn take_latest(&mut self) -> GeminiModel {
         let update = *self.rx.borrow_and_update();
         self.applied_generation

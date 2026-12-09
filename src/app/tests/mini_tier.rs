@@ -1,7 +1,3 @@
-//! Miniplayer tier (terminal below `ui::layout::{MINI_MIN_H, MINI_MIN_W}`): the whole UI
-//! becomes title/seek/transport/status; keys route to the Player context regardless of the
-//! retained mode; hidden screens must neither eat input nor take clicks they can't show.
-
 use super::*;
 use crate::ui::layout::UiTier;
 
@@ -18,8 +14,6 @@ fn mini_keeps_mode_owned_modals_operable() {
     app.library_ui.create_input = Some("mix".to_owned());
     render_mini(&app, 28, 8);
     app.update(Msg::Resize);
-    // The create-playlist popup renders mode-independently and its keys live inside the
-    // Library handler — Esc must still dismiss it under the miniplayer.
     app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(
         app.library_ui.create_input.is_none(),
@@ -52,7 +46,7 @@ fn mini_keeps_settings_import_dropdown_visible_and_keyed() {
 fn mini_entry_closes_the_search_results_filter() {
     let mut app = app_playing(2, 0);
     app.mode = Mode::Search;
-    app.search_filter.open = true; // rendered only by the (suppressed) Search view
+    app.search_filter.open = true;
     render_mini(&app, 28, 8);
     app.update(Msg::Resize);
     assert!(
@@ -105,8 +99,6 @@ fn music_server_library_remains_reachable_at_issue_114_narrow_width() {
 #[test]
 fn queue_pos_click_opens_the_queue_in_mini_even_with_the_bar_hidden() {
     let mut app = app_playing(3, 1);
-    // Top layout: control_box_active() is false, but the mini renders the status line and
-    // the queue window itself, so the N/M label must work.
     app.config.player_bar_position = Some(crate::config::PlayerBarPosition::Top);
     app.mode = Mode::Search;
     render_mini(&app, 28, 8);
@@ -127,9 +119,9 @@ fn tier_flip_moves_the_art_geometry_key() {
     let mut app = app_playing(1, 0);
     make_test_art_active(&mut app, ratatui_image::picker::ProtocolType::Sixel);
     render_mini(&app, 80, 24);
-    app.sync_art_geometry(); // seed at Full
+    app.sync_art_geometry();
     let _ = app.take_clear_before_draw();
-    render_mini(&app, 28, 8); // shrink into mini
+    render_mini(&app, 28, 8);
     app.sync_art_geometry();
     assert!(
         app.take_clear_before_draw(),

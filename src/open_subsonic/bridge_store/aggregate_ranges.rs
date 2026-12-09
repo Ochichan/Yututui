@@ -1,5 +1,3 @@
-//! Compact, durable continuation for standard aggregate play-count growth.
-
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -48,10 +46,7 @@ impl OpenSubsonicBridgeState {
         Ok(())
     }
 
-    /// Fill the bounded import queue without expanding the unprocessed ordinal tail.
-    ///
-    /// Exact-first evidence consumes a prefix arithmetically, so even an enormous suppressed range
-    /// does not allocate or loop once per server play.
+    /// Consumes exact-covered prefixes arithmetically so large suppressed ranges do not loop per play.
     pub(crate) fn materialize_pending_aggregate_ranges(
         &mut self,
     ) -> Result<(), BridgeMutationError> {

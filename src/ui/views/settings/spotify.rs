@@ -1,5 +1,3 @@
-//! Spotify-specific settings controls and playlist picker overlay.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -71,8 +69,6 @@ pub(super) fn render_spotify_import_mode_dropdown(
         )
         .min(available_width);
     let leading = vx.saturating_sub(area.x) as usize;
-    // Drop below the row; when the list is short (e.g. the docked player bar shrank it)
-    // and the options wouldn't fit, drop up above the row instead of clipping them away.
     let modes = crate::config::SpotifyImportMode::ALL.len() as u16;
     let anchor_y = area.y + visible as u16;
     let below = area.bottom().saturating_sub(anchor_y + 1);
@@ -208,8 +204,6 @@ pub(in crate::ui::views) fn render_spotify_import_mode_dropdown_popup(
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// The Spotify playlist picker overlay (Import from Spotify…): ↑/↓ select, Enter
-/// imports into a local Library playlist, Esc closes.
 pub fn render_spotify_picker(frame: &mut Frame, app: &App, area: Rect) {
     let Some(picker) = app.overlays.spotify_picker.as_ref() else {
         return;
@@ -263,7 +257,6 @@ pub fn render_spotify_picker(frame: &mut Frame, app: &App, area: Rect) {
         rows[0],
     );
     let visible = rows[1].height as usize;
-    // Keep the selection in view for long playlist lists.
     let first = picker
         .selected
         .saturating_sub(visible.saturating_sub(1))
@@ -291,8 +284,6 @@ pub fn render_spotify_picker(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), rows[1]);
-    // One click target per visible row: click selects, clicking the selected row (or a
-    // double-click) imports. Indices match the `.skip(first).take(visible)` render above.
     for (vis, i) in (first..picker.items.len()).take(visible).enumerate() {
         app.register_mouse_button(
             Rect {

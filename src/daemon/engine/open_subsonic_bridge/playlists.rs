@@ -1,5 +1,3 @@
-//! Linked server-playlist projection on the daemon owner's durability lane.
-
 use super::DaemonEngine;
 
 pub(in crate::daemon::engine) struct PendingOpenSubsonicPlaylistProjection {

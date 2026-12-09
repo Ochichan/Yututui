@@ -1,8 +1,3 @@
-//! Typed standard OpenSubsonic endpoint calls.
-//!
-//! All item mutations take a fully scoped identity. Query serialization remains owned by
-//! `reqwest`; opaque server IDs are never interpolated into URLs.
-
 #[path = "endpoint/playlists.rs"]
 mod playlists;
 #[cfg(test)]
@@ -91,10 +86,7 @@ impl OpenSubsonicClient {
         Ok(song)
     }
 
-    /// Resolve the exact account identity associated with an API key.
-    ///
-    /// This endpoint itself is authenticated only with `apiKey`; the returned username is kept as
-    /// private ownership evidence and is never added to subsequent API-key requests.
+    /// Uses apiKey only; returned username is ownership evidence and never sent on API-key requests.
     pub(crate) async fn api_key_username(
         &self,
         credential: &ServerCredential,
@@ -197,17 +189,8 @@ impl OpenSubsonicClient {
         .await
     }
 
-    /// Ask the server to rescan its library after a track was published into its music folder.
-    ///
-    /// Deliberately parameterless. `musicFolderId` is optional and server-specific, and YuTuTui
-    /// cannot know which configured folder the user's path corresponds to — `getMusicFolders`
-    /// returns ids and names, never paths. A full rescan is the only request that is correct
-    /// without that knowledge. `fullScan` is likewise omitted: it is a Navidrome extension, and
-    /// the default incremental scan is what picks up a new file.
-    ///
-    /// Callers must treat every error here as advisory. The publication has already committed to
-    /// disk by the time this runs, so a server that cannot or will not scan is a slower path to
-    /// the same result, not a failure.
+    /// Parameterless: getMusicFolders lacks paths and fullScan is Navidrome-only.
+    /// Callers treat all errors as advisory since the file is already published on disk.
     pub(crate) async fn start_scan(
         &self,
         credential: &ServerCredential,
@@ -222,9 +205,7 @@ impl OpenSubsonicClient {
         endpoint: Endpoint,
         parameters: &[(&str, String)],
     ) -> Result<(), ServerError> {
-        // Standard mutations return an otherwise-empty envelope. `request_json` is intentional:
-        // accepting an HTTP success without checking `subsonic-response.status` would silently
-        // acknowledge rejected writes.
+        // Use request_json so subsonic-response.status is verified even on HTTP 200.
         self.request_json(credential, endpoint, parameters)
             .await
             .map(drop)

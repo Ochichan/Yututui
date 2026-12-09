@@ -20,37 +20,22 @@ use crate::api::Song;
 use crate::search_source::{SearchConfig, SearchSource};
 use crate::util::sanitize;
 
-/// The video catalog is a best-effort quality stage, so it gets a deliberately short
-/// budget before transfer matching falls through to public yt-dlp search.
 const TRANSFER_VIDEO_SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
-/// Authenticated song lookup is an optional high-quality source during transfer matching.
-/// Keep it bounded so a stalled first-party request cannot consume the whole per-track
-/// matching budget; timeout follows the same breaker path as other hard catalog failures.
 const TRANSFER_SONG_SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
-/// Album prefill is an optimization, not a prerequisite for per-track matching. Keep both
-/// first-party album calls bounded independently so an unresponsive catalog cannot consume
-/// the import's per-track progress indefinitely.
 const TRANSFER_ALBUM_SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 const TRANSFER_ALBUM_DETAIL_TIMEOUT: Duration = Duration::from_secs(8);
 const TRANSFER_VIDEO_DEGRADE_COOLDOWN: Duration = Duration::from_secs(120);
 const TRANSFER_VIDEO_FAILURES_BEFORE_DEGRADE: u8 = 2;
-/// Transfer ranking only needs a bounded finalist pool; the interactive Search screen keeps
-/// its wider 50-row result set through `SEARCH_RESULT_LIMIT`.
 pub(super) const TRANSFER_YTM_RESULT_LIMIT: usize = 20;
 const TRANSFER_PUBLIC_RESULT_LIMIT: usize = 15;
 
-/// ytmapi-rs 0.3.2 treats several legitimate empty filtered-search layouts as parser errors.
-/// Keep this deliberately exact: unrelated parser, authentication, and transport errors must
-/// still trip the appropriate provider breaker instead of being hidden by the broad fallback.
+/// Exact ytmapi-rs error string on empty filtered searches; match strictly so real errors trip the breaker.
 const FILTERED_SEARCH_MISSING_MUSIC_SHELF: &str = "Expected /contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents to contain a /musicShelfRenderer/contents";
 
 fn filtered_search_missing_music_shelf(error: &str) -> bool {
     error == FILTERED_SEARCH_MISSING_MUSIC_SHELF
 }
 
-/// Reuse the anonymous handle: constructing it fetches YTM visitor configuration and the
-/// underlying HTTP client owns a connection pool. Failed construction is deliberately not
-/// cached; the video cooldown below prevents a hot retry loop while still allowing recovery.
 static ANONYMOUS_YTM_CLIENT: tokio::sync::OnceCell<YtMusic<NoAuthToken>> =
     tokio::sync::OnceCell::const_new();
 
@@ -191,27 +176,15 @@ pub struct TransferAlbumTrack {
 }
 
 impl YtMusicApi {
-    /// Whether this process can currently query the authenticated YTM song catalog.
-    ///
-    /// Transfer matching uses this as a cheap capability check before taking a pacing
-    /// slot. Anonymous sessions have no catalog backend, and an authenticated parser
-    /// failure opens a cooldown during which retrying every query is known to fail.
     pub(crate) fn transfer_catalog_available(&self) -> bool {
         matches!(self, Self::Browser(_)) && !auth_search_degraded()
     }
 
-    /// Whether the first-party YTM video catalog can be attempted without entering a
-    /// known-failing cooldown. Video failures are isolated from the song-catalog cooldown:
-    /// a layout or attestation failure here must not suppress otherwise healthy song results.
     pub(crate) fn transfer_video_catalog_available(&self) -> bool {
         !transfer_video_search_degraded(transfer_video_auth_mode(self))
     }
 
-    /// Search the authenticated song catalog. The boolean is `true` when an authenticated
-    /// catalog became unavailable (or was already in its degraded cooldown), rather than
-    /// when a successful query merely returned no rows. Anonymous callers retain the
-    /// existing `(empty, false)` result; routing code should use
-    /// [`Self::transfer_catalog_available`] to distinguish that capability state.
+    /// Returned bool is `true` only when the authenticated catalog is degraded/unavailable, not on an empty page.
     pub async fn search_transfer_catalog(
         &self,
         query: &str,
@@ -254,13 +227,7 @@ impl YtMusicApi {
         }
     }
 
-    /// Search YTM's first-party **Videos** filter before the public yt-dlp fallback.
-    ///
-    /// The boolean reports a degraded/unavailable provider attempt. A successful empty
-    /// result is `(empty, false)`, allowing callers to distinguish a real empty page from
-    /// a timeout/parser/anonymous-attestation failure while falling through in either case.
-    /// Presentation subtypes, including podcast episodes, remain attached so the matcher can
-    /// apply an explicit hard-rejection rule instead of silently losing provenance.
+    /// Returned bool is `true` on provider failure/cooldown, `false` on a real empty page.
     pub async fn search_transfer_video_catalog(
         &self,
         query: &str,

@@ -1,12 +1,9 @@
-//! Runtime dispatch for download actor and filesystem commands.
-
 use super::super::*;
 
 impl RuntimeHandles {
     pub(super) fn dispatch_download(&mut self, app: &mut App, cmd: DownloadCmd) {
         match cmd {
             DownloadCmd::Scan(dir) => {
-                // Directory scan does per-file IO — keep it off the loop task too.
                 let emitter = self.background_tasks.emitter(self.worker_tx.clone());
                 self.background_tasks
                     .spawn_blocking("scan_downloads", move || {

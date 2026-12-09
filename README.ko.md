@@ -107,8 +107,9 @@ YuTuTui!는 재생에 **mpv**, 검색·스트림 해석에 **yt-dlp**, 다운로
 `ytt`는 비공개 guardian 프로세스를 거쳐 mpv를 실행하고, guardian은 `ytt`가 끝나면 mpv도
 종료합니다. guardian은 모든 OS에서 `ytt`의 heartbeat를 확인합니다. macOS와 Linux는 mpv에
 상속 `fd://` IPC lease를 더 넘기고, Linux는 `PR_SET_PDEATHSIG`를 추가하며, Windows는 닫히면
-종료하는 Job Object를 씁니다. `ytt`는 재생이나 오디오 장치 조회가 시작될 때 guardian과 mpv를
-띄우고, 재생 없이 한동안 유휴 상태가 이어지면 종료하므로 대기 중에는 TUI 프로세스만 남습니다.
+종료하는 Job Object를 씁니다. 대화형 TUI는 첫 재생이 바로 시작되도록 시작 시 guardian과 mpv를
+미리 띄워 두었다가 유휴 상태가 5분 이어지면 종료하고 필요할 때 다시 띄웁니다. 반면 headless
+데몬은 재생이 요청될 때까지 mpv를 띄우지 않습니다.
 
 Unix TUI는 터미널이 사라지면 종료합니다. 대상은 직접/conmon PTY와 지원하는 tmux, screen,
 Zellij 클라이언트입니다. multiplexer 조회가 실패하거나 응답이 모호하면 두 번째 실패에서만
@@ -153,7 +154,7 @@ ytt
 | NixOS · Ryzen 5 7530U | 0.150 | 1.249 | 5.66 | 24.84 |
 | NixOS · i5-1340P | 0.150 | 1.498 | 5.68 | 24.78 |
 
-`ytt`가 첫 재생 시점에 guardian과 mpv를 지연 기동하므로 대기 중에는 TUI 프로세스만 상주합니다(RSS 기준 macOS 13.77 MiB, Ryzen 5 7530U 34.57 MiB, i5-1340P 31.70 MiB). 헤드리스 오디오 플래그와 `--cache=auto` 적용으로 Mac 재생 dirty RAM도 300~500 MiB대로 늘지 않고 39 MiB 부근에서 일정하게 유지됩니다.
+유휴 상태 5분 뒤 guardian과 mpv가 종료되면(또는 재생 전 headless 데몬에서는) 기본 프로세스만 상주합니다(당시 측정 RSS: macOS 13.77 MiB, Ryzen 5 7530U 34.57 MiB, i5-1340P 31.70 MiB). 대화형 TUI 시작 시에는 첫 재생 지연을 줄이기 위해 백그라운드에서 mpv를 미리 띄워 둡니다. 헤드리스 오디오 플래그와 `--cache=auto` 적용으로 Mac 재생 dirty 메모리도 300~500 MiB대로 늘지 않고 39 MiB 부근에서 유지됩니다.
 
 <details>
 <summary>시작·탐색·렌더링 세부 수치</summary>
@@ -174,18 +175,16 @@ ytt
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-유휴 상태에서 처음 재생할 때는 guardian과 mpv를 띄우는 비용이 한 번 듭니다. 그 뒤로는 새 트랙이 중앙값 112~126 ms 안에 100 ms 재생 지점에 도달합니다.
+12월 5일 측정(시작 시 사전 기동 도입 전)에서 유휴 후 첫 재생에는 guardian과 mpv를 한 번 띄우는 비용이 포함되었습니다(5분 유휴 종료 후 다시 재생할 때도 동일). mpv가 준비된 상태에서는 새 트랙이 중앙값 112~126 ms 안에 100 ms 재생 지점에 도달합니다.
 
-`tui_render_perf`에서 플레이어·캔버스 8개 장면은 프레임당 힙 할당이 `0`건(`0 B`)으로, 기존 43~47건, 21~27 KB에서 줄었습니다. 버퍼·스타일·히트맵 다이제스트 21개는 모두 그대로입니다.
-
-macOS의 12월 5일 측정에는 호스트 발열과 배경 부하가 섞였습니다. 같은 시간대에 연달아 비교한 렌더 측정에서는 p50 그리기 시간이 1.8.1 바이너리보다 1.39~1.70배 빨랐고, 내부 시작 추적에서 `first_draw`는 14.2~20.5 ms였습니다.
+`tui_render_perf`에서 플레이어·캔버스 8개 장면은 프레임당 힙 할당이 `0`건(`0 B`)으로, 기존 43~47건(21~27 KB)에서 줄었으며 버퍼·스타일·히트맵 다이제스트 21개는 모두 그대로입니다.
 
 </details>
 
 <details>
 <summary>1.8.1 최적화 이전 기준값 (2026년 12월 4일)</summary>
 
-2026년 12월 4일, 빈 큐에서 대기할 때와 로컬 WAV를 무음 출력으로 재생할 때의 ytt·guardian·mpv 합계를 측정했습니다. 표는 실행 간 중앙값이며, CPU 100%는 논리 코어 하나입니다.
+빈 큐 대기 상태와 로컬 WAV 무음 재생 상태의 실행 간 중앙값입니다(CPU 100%는 논리 코어 하나):
 
 | 장비 | 대기 CPU (%) | 재생 CPU (%) | 대기 dirty (MiB) | 재생 dirty (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -193,55 +192,36 @@ macOS의 12월 5일 측정에는 호스트 발열과 배경 부하가 섞였습�
 | NixOS · Ryzen 5 7530U | 0.533 | 2.111 | 31.27 | 67.54 |
 | NixOS · i5-1340P | 0.367 | 1.778 | 31.08 | 67.06 |
 
-Mac은 재생 중 메모리 변동이 컸습니다. 별도로 85초간 측정했을 때 mpv만 200~509 MiB의 dirty RAM을 사용했습니다. 보고서에 시작·탐색 지연과 OS별 메모리 측정 방법도 담았습니다. [측정 보고서와 표본](docs/performance/1.8.1/README.md)
+시작·탐색 지연과 OS별 메모리 측정 기준은 [1.8.1 측정 보고서와 표본](docs/performance/1.8.1/README.md)에 있습니다.
 
 </details>
-
-### 1.7.7 스트리밍 측정값
-
-2026-09-30에 공식 ytt 1.7.7 바이너리로 측정했습니다. 앨범 아트와 모든 애니메이션을 끄고, 별도 프로필과 100×30 터미널을 사용했습니다. 상태별로 30초 안정화 후 약 60초 동안 1 Hz로 수집하는 과정을 3회 반복했습니다.
-
-첫 표는 `ytt` TUI 본체, 두 번째 표는 보조 guardian 프로세스와 mpv를 포함한 값입니다. CPU는 실제 관측 시간으로 가중한 평균이며, 논리 코어 1개를 모두 사용하면 100%입니다. RSS는 상주 메모리이고 1 MiB는 1,048,576바이트입니다.
-
-| OS | 상태 | CPU % | RSS MiB | DIRTY / private WS MiB |
-| --- | --- | --- | --- | --- |
-| macOS | Idle | 0.078 | 23.36 | 6.56 |
-| macOS | 재생 + Streaming ON | 0.222 | 50.77 | 22.27 |
-| Debian | Idle | 0.267 | 30.67 | 10.12 |
-| Debian | 재생 + Streaming ON | 0.422 | 33.80 | 12.50 |
-| Windows | Idle | 0.427 | 20.84 | 4.04 |
-| Windows | 재생 + Streaming ON | 0.800 | 28.32 | 5.51 |
 
 <details>
-<summary>재생 프로세스 전체 포함</summary>
+<summary>1.7.7 YouTube 스트리밍 참고 측정값 (2026년 9월 30일)</summary>
+
+공식 `ytt` 1.7.7 바이너리, 100×30 터미널 기준(앨범 아트·애니메이션 꺼짐, 30초 안정화 후 약 60초간 1 Hz 수집 × 3회, YouTube Music 스트림 `8QPyFlJNmus` + Streaming ON, 무음 출력). 첫 표는 `ytt` TUI 단독, 두 번째 표는 guardian과 mpv 포함입니다. 메모리는 OS별 고유 지표(macOS `vmmap` DIRTY, Linux `Private_Dirty + Shared_Dirty`, Windows private working set)이며, 서로 다른 기기의 측정값으로 OS 효율 순위가 아닙니다.
 
 | OS | 상태 | CPU % | RSS MiB | DIRTY / private WS MiB |
-| --- | --- | --- | --- | --- |
-| macOS | Idle | 0.100 | 141.06 | 47.39 |
-| macOS | 재생 + Streaming ON | 1.730 | 312.55 | 192.57 |
-| Debian | Idle | 0.372 | 93.74 | 26.96 |
-| Debian | 재생 + Streaming ON | 2.350 | 133.56 | 54.90 |
-| Windows | Idle | 0.514 | 57.36 | 16.86 |
-| Windows | 재생 + Streaming ON | 3.834 | 91.07 | 37.80 |
+| --- | --- | ---: | ---: | ---: |
+| macOS (M5 Pro) | Idle | 0.078 | 23.36 | 6.56 |
+| macOS (M5 Pro) | 재생 + Streaming ON | 0.222 | 50.77 | 22.27 |
+| Debian (Ryzen 5 7530U) | Idle | 0.267 | 30.67 | 10.12 |
+| Debian (Ryzen 5 7530U) | 재생 + Streaming ON | 0.422 | 33.80 | 12.50 |
+| Windows (i5-1340P) | Idle | 0.427 | 20.84 | 4.04 |
+| Windows (i5-1340P) | 재생 + Streaming ON | 0.800 | 28.32 | 5.51 |
+
+guardian과 mpv 포함:
+
+| OS | 상태 | CPU % | RSS MiB | DIRTY / private WS MiB |
+| --- | --- | ---: | ---: | ---: |
+| macOS (M5 Pro) | Idle | 0.100 | 141.06 | 47.39 |
+| macOS (M5 Pro) | 재생 + Streaming ON | 1.730 | 312.55 | 192.57 |
+| Debian (Ryzen 5 7530U) | Idle | 0.372 | 93.74 | 26.96 |
+| Debian (Ryzen 5 7530U) | 재생 + Streaming ON | 2.350 | 133.56 | 54.90 |
+| Windows (i5-1340P) | Idle | 0.514 | 57.36 | 16.86 |
+| Windows (i5-1340P) | 재생 + Streaming ON | 3.834 | 91.07 | 37.80 |
 
 </details>
-
-Idle은 큐에 곡이 없고 재생·입력이 없는 상태입니다. 재생 상태는 Linked Horizon의 "心臓を捧げよ！", 영상 ID `8QPyFlJNmus`를 실제로 재생하면서 Streaming을 켠 상태입니다. mpv가 YouTube Music 스트림을 받아 디코딩하되 null audio로 출력했습니다. 오디오 장치 출력 비용은 포함하지 않습니다.
-
-OS별 메모리는 macOS의 `vmmap` DIRTY, Linux의 `Private_Dirty + Shared_Dirty`, Windows의 private working set입니다. Windows private working set은 dirty 메모리와 다릅니다. macOS는 상태별 시작·종료 스냅샷 6개, Linux와 Windows는 표본 180개의 평균입니다. RSS 합계에는 공유 페이지가 중복될 수 있습니다.
-
-<details>
-<summary>측정 기기와 도구</summary>
-
-| OS | CPU / 논리 코어 / RAM | mpv | yt-dlp |
-| --- | --- | --- | --- |
-| macOS 27.2 | Apple M5 Pro / 18 / 64 GiB | 0.41.0 | 2026.08.19 |
-| Debian 13.7 | Ryzen 5 7530U / 12 / 13.58 GiB | 0.40.0 | 2026.09.27.232945 |
-| Windows 11 | Intel i5-1340P / 16 / 15.69 GiB | 0.41.0-dev | 2026.08.19 |
-
-</details>
-
-서로 다른 기기에서 측정한 값이므로 OS 자체의 효율 순위를 나타내지 않습니다. 하드웨어, 의존성 버전, 배경 부하, 측정 시각이 달랐습니다. 앨범 아트 표시를 꺼도 아트 메타데이터와 캐시를 가져오는 동작은 남아 있습니다. Windows에서는 GnuPG 미설치로 관리형 업데이트 경고가 나와 시스템 yt-dlp를 사용했고, 종료 중 persistence 경고도 기록됐습니다. 최종 수치에 사용한 회차는 화면 출력, 재생 진행, 프로세스 종료 검증을 통과했습니다.
 
 ## 둘러보기
 
@@ -558,10 +538,11 @@ TUI에서는 설정 → **계정** → *Import from Spotify…*로 가져옵니�
 
 ```sh
 ytt data export                         # OS의 다운로드 폴더에 저장
-ytt data export --to ~/existing-folder # 이미 있는 다른 폴더를 선택
+ytt data export --to ~/existing-folder  # 이미 있는 다른 폴더를 선택
+ytt data export --schema 1              # 이식 가능한 설정까지 포함한 레거시 스냅샷
 ```
 
-`--to`에는 파일명이 아닌 **이미 존재하는 폴더**를 지정해야 하며, YuTuTui!가 폴더를 새로 만들지는 않습니다. 다른 로컬 계정이 완성 파일을 바꿔치기할 수 있는 폴더는 거부합니다. 결과는 기존 파일을 덮어쓰지 않는 현재 사용자 전용의 새 버전 JSON 파일 하나입니다. 비밀값을 제거한 이식 가능한 설정, 즐겨찾기, 감상·라디오 기록, 플레이리스트, 안전한 곡 메타데이터와 공개 카탈로그 ID, 추천 신호·아티스트 선호도·스테이션 취향이 포함됩니다.
+`--to`에는 파일명이 아닌 **이미 존재하는 폴더**를 지정해야 하며, YuTuTui!가 폴더를 새로 만들지는 않습니다. 다른 로컬 계정이 완성 파일을 바꿔치기할 수 있는 폴더는 거부합니다. 결과는 기존 파일을 덮어쓰지 않는 현재 사용자 전용의 새 버전 JSON 파일 하나입니다. 기본값은 이식 가능한 개인 상태 원장(스키마 2, 청취 기록 활성화 후에는 스키마 3)을 내보내며 곡·라디오 즐겨찾기, 감상 기록, 안전한 곡 메타데이터와 공개 카탈로그 ID를 담은 플레이리스트, 추천 신호·아티스트 선호도·스테이션 취향, 그리고 스키마 3에서는 북마크·이어듣기 위치·DJ 프리셋·Atlas 청취 여권이 포함됩니다. 비밀값을 제거한 이식 가능한 설정까지 함께 내보내려면 레거시 `--schema 1`을 사용하세요.
 
 기본 앱이나 데몬이 실행 중이면 CLI는 그 소유자의 최신 메모리 상태를 내보냅니다. `--new-instance` 플레이어가 함께 실행 중이어도 CLI 대상은 기본 소유자 하나뿐이므로, 각 보조 세션의 최신 상태는 해당 설정 화면에서 따로 내보내세요. 현재 버전의 ytt 소유자가 하나라도 실행 중이면 오프라인 export는 디스크 저장소를 읽지 않습니다.
 
@@ -619,6 +600,8 @@ ytt sync audit [--json]               # 개인 정보를 제거한 동기화 감
 
 WebDAV 자격증명은 화면 표시 없이 입력받으며 명령 인자로는 받지 않습니다. 엔드포인트는 loopback이 아닌 한 HTTPS여야 합니다. status와 audit 출력에서는 엔드포인트·경로·비밀값을 의도적으로 제외합니다.
 
+자체 서명 인증서나 사설 PKI 엔드포인트는 연결별로 사용자 지정 CA(PEM)를 고정할 수 있으며, PEM은 기기 밖으로 전송되거나 로그에 남지 않습니다.
+
 **복구 키트는 이 컴퓨터가 아닌 곳에 보관하세요.** 누구도 대신 재발급할 수 없습니다. 다만 키트만으로 vault를 다시 세우는 명령은 아직 없으니, 키트를 복원 수단으로 믿기보다 승인된 기기를 최소 한 대 남겨 두세요. 기기를 제거하면 그 이후 올라간 모든 것이 다시 잠기지만, 그 기기가 이미 받아 간 내용까지 되돌리지는 못합니다.
 
 앱에서는 **설정(`o`) → 동기화**에 같은 흐름이 있습니다.
@@ -654,9 +637,9 @@ ytt server history disable                         # 저장된 전용 비밀번�
 <summary><b>개인 데이터 내보내기 · 가져오기</b></summary>
 
 ```sh
-ytt data export [--to DIR] [--schema 1|2]   # 버전이 붙은 JSON. 자격증명·미디어 없음
-ytt data import <FILE>                      # 병합 미리보기 (기본값)
-ytt data import <FILE> --apply              # 원자적으로 적용
+ytt data export [--to DIR] [--schema 1|2|3]   # 버전이 붙은 JSON (기본값: 개인 상태 원장, --schema 1은 레거시 설정 포함)
+ytt data import <FILE>                        # 병합 미리보기 (기본값)
+ytt data import <FILE> --apply                # 원자적으로 적용
 ```
 
 내보낸 파일은 암호화되지 않으며 감상 기록이 들어 있으므로 개인 파일로 취급하세요. 외부 데이터셋은 아무것도 지우지 않고 병합되고, 같은 데이터셋에서 나온 번들은 인과 순서로 병합되므로 예전 내보내기를 다시 가져와도 최신 감상 기록이 되돌아가지 않습니다.

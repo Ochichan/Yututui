@@ -1,9 +1,3 @@
-//! Admission-atomic audio previews and Settings saves.
-//!
-//! Settings audio controls are audible previews, but their draft projection is valid only after
-//! the corresponding mpv command enters the player lane. Saving follows the same rule for the
-//! complete speed/filter batch: the screen stays open and config stays untouched on rejection.
-
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -191,8 +185,7 @@ impl App {
         )
     }
 
-    /// Adjust one EQ band. A labeled chain can use mpv's glitch-free `af-command`; crossing
-    /// between a flat and active chain must rebuild the complete filter string.
+    /// Uses glitch-free af-command on labeled chains; flat <-> active transitions rebuild the full filter.
     pub(in crate::app) fn settings_preview_band(&self, index: usize, dir: i32) -> Vec<Cmd> {
         let Some(expected) = self.settings_audio_draft() else {
             return Vec::new();
@@ -227,8 +220,6 @@ impl App {
         )
     }
 
-    /// Reset the complete working settings state only after the matching default audio batch is
-    /// admitted. This keeps a rejected reset from claiming that its audible preview succeeded.
     pub(in crate::app) fn settings_reset_all(&self) -> Vec<Cmd> {
         let Some(current) = self.settings.as_deref() else {
             return Vec::new();
@@ -254,8 +245,6 @@ impl App {
         )
     }
 
-    /// Prepare one indivisible save transaction. The accepted commit owns all visible/config
-    /// changes and follow-up effects; rejection therefore leaves the Settings session intact.
     pub(in crate::app) fn close_settings(&mut self) -> Vec<Cmd> {
         self.prepare_settings_save(SettingsSaveExit::Close)
     }
@@ -278,9 +267,7 @@ impl App {
             self.dirty = true;
             return self.settings_save_exit(exit);
         };
-        // The player batch exists so committed audio settings never diverge from live
-        // playback. With no usable mpv there is no live player to diverge from and the
-        // admission would never resolve, trapping every exit on the Settings screen.
+        // Without mpv, player admission would never resolve and trap Settings exit.
         if self.playback_tool_missing() {
             let mut follow_ups = self.apply_settings_save(current.clone());
             follow_ups.extend(self.settings_save_exit(exit));
@@ -325,8 +312,7 @@ impl App {
         }
     }
 
-    /// The admission gate's premise (a live player) only holds when mpv can spawn at all.
-    /// `runtime_tool_checks` keeps unit tests independent of the developer machine's PATH.
+    /// runtime_tool_checks keeps unit tests independent of host PATH.
     fn playback_tool_missing(&self) -> bool {
         self.runtime_tool_checks && crate::deps::missing().contains(&"mpv")
     }
@@ -467,8 +453,7 @@ fn settings_projection(config: &Config, state: &SettingsState) -> Vec<u8> {
 fn reset_settings_state(state: &mut SettingsState, local_dedicated_mode: bool) {
     let defaults = Config::default();
     let draft = &mut state.draft;
-    // Reset All is a user-facing factory reset, unlike `Config::default()`'s conservative
-    // legacy/recovery baseline: it opts into Beginner Mode and schedules a Welcome restart.
+    // Factory reset opts into Beginner Mode and restarts Welcome, unlike Config::default().
     draft.beginner_mode = true;
     draft.restart_beginner_tutorial = true;
     draft.cookies_file = String::new();
@@ -496,8 +481,6 @@ fn reset_settings_state(state: &mut SettingsState, local_dedicated_mode: bool) {
     draft.romanized_titles = defaults.effective_romanized_titles();
     draft.dj_gem_language = defaults.dj_gem_language;
     draft.theme = if local_dedicated_mode {
-        // Reset All is a factory reset for the active appearance slot. Local Deck's factory
-        // appearance is Local Launch, not the normal-mode Default preset.
         defaults.effective_local_theme()
     } else {
         defaults.effective_theme()

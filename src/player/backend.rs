@@ -44,7 +44,6 @@ pub struct AudioRuntimeStatus {
     pub gapless: bool,
     pub media_controls_disabled_by_yututui: bool,
     pub local_crossfade: crate::crossfade::LocalCrossfade,
-    /// Whether overlap is possible.
     pub overlap: crate::crossfade::OverlapSupport,
 }
 

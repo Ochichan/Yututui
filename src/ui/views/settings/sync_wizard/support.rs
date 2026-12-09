@@ -43,8 +43,7 @@ pub(super) fn wrapped_height(value: &str, width: u16, maximum: u16) -> u16 {
     let cells = UnicodeWidthStr::width(value);
     let width = usize::from(width);
     let hard_wrapped = cells.saturating_add(width - 1) / width;
-    // Ratatui wraps at word boundaries, which can consume one more row than a pure cell-count
-    // estimate on a narrow popup. Reserve that row rather than clipping safety copy.
+    // Reserve 1 extra row below 40 cols because word-boundary wrap can exceed cell-count estimates.
     let conservative = hard_wrapped.saturating_add(usize::from(width < 40));
     u16::try_from(conservative)
         .unwrap_or(maximum)

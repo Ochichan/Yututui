@@ -1,5 +1,3 @@
-//! Dedicated-mode switching and playback-mode persistence helpers.
-
 use super::*;
 
 impl App {

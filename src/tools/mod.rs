@@ -1,28 +1,5 @@
-//! External-tool selection: which `yt-dlp` (and `mpv`) binary this process runs.
-//!
-//! Why this exists: the app delegates *all* stream resolution to yt-dlp (mpv's
-//! ytdl_hook, the prefetch resolver, search, downloads). YouTube churns weekly, so a
-//! distro-frozen yt-dlp (Debian stable ships one that is over a year old) eventually
-//! resolves **zero** audio formats and every track "fails to play" even though mpv
-//! itself is fine. The fix is a *managed* yt-dlp: the app downloads the official
-//! standalone binary into its data dir and keeps it fresh (see [`ytdlp`]), then runs
-//! whichever candidate is newest.
-//!
-//! Selection policy (computed once at startup by [`init`], re-computed by
-//! [`refresh_selection`] after a managed install):
-//! 1. An explicit override — `YTM_YTDLP` env var, then the `tools.ytdlp_path` config —
-//!    wins **unconditionally**. An override that could be out-voted by a version
-//!    compare would not be an override.
-//! 2. Otherwise the newest of {enabled managed binary, system `yt-dlp` on PATH} by
-//!    [`compare_versions`]; a tie prefers managed (it's the one we can update, and the
-//!    one mpv's ytdl_hook gets pointed at). macOS exception: a usable system binary
-//!    always wins, because the standalone build pays a ~10s malware scan per exec
-//!    there (see [`select`]) — the managed copy is only the last resort.
-//!
-//! The winner is published process-wide (an `RwLock`, not a `OnceLock` — the
-//! background maintainer re-selects after updating mid-session) and consumed through
-//! [`ytdlp_command`] by every exec site, and through [`ytdlp_selection`] by the mpv
-//! spawns (`--script-opts=ytdl_hook-ytdl_path=…`).
+//! Process-wide `yt-dlp` and `mpv` selection (override > newest of managed/system; macOS
+//! prefers system over standalone managed due to per-exec Gatekeeper scans).
 
 pub mod cli;
 pub mod ytdlp;
@@ -39,9 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::config::ToolsConfig;
 use crate::util::process;
 
-/// Which release channel the managed yt-dlp tracks. Nightly is the default on
-/// upstream's own recommendation: YouTube extractor fixes land there within a day,
-/// while stable releases can lag weeks behind a breakage.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum YtdlpChannel {
@@ -51,7 +25,6 @@ pub enum YtdlpChannel {
 }
 
 impl YtdlpChannel {
-    /// The GitHub repo whose releases this channel downloads from.
     pub fn repo(self) -> &'static str {
         match self {
             Self::Nightly => "yt-dlp/yt-dlp-nightly-builds",
@@ -59,8 +32,6 @@ impl YtdlpChannel {
         }
     }
 
-    /// How stale a successful check may get before the background maintainer looks
-    /// again. Nightly moves daily; stable every few weeks.
     pub fn check_ttl(self) -> Duration {
         match self {
             Self::Nightly => Duration::from_secs(48 * 60 * 60),
@@ -76,31 +47,24 @@ impl YtdlpChannel {
     }
 }
 
-/// Progress notices from the managed-yt-dlp downloader, surfaced on the TUI status
-/// line (throttled to 10% steps) or the CLI/daemon log. The consumer decides display
-/// policy — e.g. the TUI warns on `Failed` only when *no* usable binary exists.
 #[derive(Debug, Clone)]
 pub enum ToolsEvent {
-    /// A download is running; `percent` is `None` until the size is known.
     Progress {
         channel: YtdlpChannel,
         percent: Option<u8>,
     },
-    /// A new managed binary was installed, verified, and selected.
-    Installed { version: String },
-    /// The check/download failed (network, checksum, unsupported platform…).
-    Failed { error: String },
+    Installed {
+        version: String,
+    },
+    Failed {
+        error: String,
+    },
 }
 
-/// Where the active yt-dlp came from (doctor/status display, and the source label
-/// for the exact path pinned into mpv's `ytdl_path`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YtdlpSource {
-    /// `YTM_YTDLP` env var or `tools.ytdlp_path` config — used as-is.
     Override,
-    /// The app-managed download in `<data dir>/tools/`.
     Managed,
-    /// Whatever `yt-dlp` the system has on PATH.
     System,
 }
 
@@ -114,57 +78,32 @@ impl YtdlpSource {
     }
 }
 
-/// The yt-dlp binary this process resolved to run.
 #[derive(Debug, Clone)]
 pub struct YtdlpSelection {
     pub path: PathBuf,
-    /// Probed `--version` output (e.g. `2026.06.09`, nightly `2026.07.03.234421`).
-    /// `None` when the probe failed but the binary was chosen anyway (override, or a
-    /// PATH fallback we never verified).
     pub version: Option<String>,
     pub source: YtdlpSource,
 }
 
 impl YtdlpSelection {
-    /// The exact yt-dlp path mpv spawns should receive through
-    /// `--script-opts-append=ytdl_hook-ytdl_path=<path>`.
-    ///
-    /// Even a system selection is pinned. Leaving mpv to do its own PATH lookup can
-    /// diverge from the path this process probed when Scoop shims, Python Scripts,
-    /// or PATH ordering change between selection and player spawn.
+    /// Exact path for mpv's `ytdl_hook-ytdl_path` (even system selections are pinned to avoid PATH drift).
     pub fn pin_for_mpv(&self) -> Option<&Path> {
         Some(&self.path)
     }
 }
 
-/// Process-wide current selection. Written by [`init`]/[`refresh_selection`], read on
-/// every yt-dlp exec and mpv spawn. `None` until `init` runs (or when no binary
-/// exists anywhere), in which case exec sites fall back to the bare `"yt-dlp"`
-/// program name so the pre-existing "is it installed?" error path is preserved.
 static SELECTION: RwLock<Option<YtdlpSelection>> = RwLock::new(None);
 static SELECTION_ERROR: RwLock<Option<String>> = RwLock::new(None);
-
-/// The mpv program override (`YTM_MPV` env > `tools.mpv_path` config), captured at
-/// [`init`] so the player/probe call sites don't need config threading. `None` → "mpv".
 static MPV_PROGRAM: RwLock<Option<String>> = RwLock::new(None);
-
-/// Whether the currently selected yt-dlp understands `--js-runtimes`. Probed once per selection
-/// because an older yt-dlp rejects the flag *after* option parsing starts: `--version` still
-/// succeeds, so a version probe cannot see it, and every real search or download then dies with
-/// `no such option: --js-runtimes`. `None` until a selection is published.
+/// Probed via `--help` because older yt-dlp passes `--version` but rejects `--js-runtimes`.
 static JS_RUNTIMES_SUPPORTED: RwLock<Option<bool>> = RwLock::new(None);
 
-/// Publish the configured mpv program override immediately so background mpv probes can run in
-/// parallel with `yt-dlp` selection.
 pub fn init_mpv_program(cfg: &ToolsConfig) {
     *MPV_PROGRAM.write().expect("tools mpv lock poisoned") =
         cfg.mpv_override().and_then(normalize_mpv_override);
 }
 
-/// Best-effort synchronous yt-dlp selection seed from `ytdlp.json` (zero subprocesses).
-///
-/// Lets an early mpv prewarm pin `ytdl_path` on steady-state launches while `AsyncStartup` still
-/// runs full async selection and probes in parallel.
+/// Zero-subprocess seed from `ytdlp.json` so early mpv prewarm can pin `ytdl_path`.
 pub fn seed_cached_selection(cfg: &ToolsConfig) {
     if ytdlp_selection().is_some() {
         return;
@@ -215,15 +154,11 @@ pub fn seed_cached_selection(cfg: &ToolsConfig) {
     }
 }
 
-/// Resolve and publish the tool selection. Called once at startup (TUI `async_main`
-/// and `daemon serve`) *before* the player spawns; cheap on steady state because
-/// version probes are cached in the managed-state file keyed by (path, mtime, len).
 pub async fn init(cfg: &ToolsConfig) {
     init_mpv_program(cfg);
     refresh_selection(cfg).await;
 }
 
-/// Re-run the selection (after the maintainer installs/updates the managed binary).
 pub async fn refresh_selection(cfg: &ToolsConfig) {
     let (sel, probed_js, err) = match select_with_js(cfg).await {
         Ok(Some((sel, js))) => (Some(sel), js, None),
@@ -273,11 +208,7 @@ pub async fn refresh_selection(cfg: &ToolsConfig) {
         .expect("tools js-runtimes support lock poisoned") = supports_js_runtimes;
 }
 
-/// Whether `--js-runtimes` may be passed to the selected yt-dlp.
-///
-/// Unknown selection (no `init` yet, or no binary anywhere) counts as unsupported: skipping the
-/// hint degrades nsig solving, while passing it to an older binary breaks search and downloads
-/// outright.
+/// Unknown selection counts as unsupported to avoid passing `--js-runtimes` to an older binary.
 fn selected_supports_js_runtimes() -> bool {
     JS_RUNTIMES_SUPPORTED
         .read()
@@ -285,8 +216,6 @@ fn selected_supports_js_runtimes() -> bool {
         .unwrap_or(false)
 }
 
-/// Probe `<program> --help` for the `--js-runtimes` option. Returns `None` if the subprocess
-/// failed to execute or exited non-zero so transient failures are never cached.
 pub(crate) async fn probe_js_runtimes_option(program: &str) -> Option<bool> {
     let mut cmd = process::tokio_command(program, process::ProcessProfile::YtDlp);
     cmd.arg("--ignore-config")
@@ -305,7 +234,6 @@ pub(crate) async fn probe_js_runtimes_option(program: &str) -> Option<bool> {
         .then(|| String::from_utf8_lossy(&out.stdout).contains("--js-runtimes"))
 }
 
-/// The current selection, if any.
 pub fn ytdlp_selection() -> Option<YtdlpSelection> {
     SELECTION
         .read()
@@ -320,32 +248,20 @@ pub fn ytdlp_selection_error() -> Option<String> {
         .clone()
 }
 
-/// Program string for exec sites. Falls back to the bare `"yt-dlp"` name so that
-/// with no selection the spawn error remains "is it installed and on PATH?".
 pub fn ytdlp_program() -> String {
     ytdlp_selection()
         .map(|s| s.path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "yt-dlp".to_owned())
 }
 
-/// The one exec chokepoint: every yt-dlp subprocess in the app builds here so the
-/// selected binary (and the YtDlp env profile) applies uniformly.
 pub fn ytdlp_command() -> tokio::process::Command {
     ytdlp_command_for(&ytdlp_program())
 }
 
-/// Build a yt-dlp subprocess for a specific program path/name. Test seams and
-/// direct exec paths use this so they receive the same environment and runtime
-/// arguments as the process-wide selection.
 pub(crate) fn ytdlp_command_for(program: &str) -> tokio::process::Command {
     let mut cmd = process::tokio_command(program, process::ProcessProfile::YtDlp);
-    // `process::tokio_command` installs the direct-child kill-on-drop fallback. The bounded
-    // runner (and the streaming download path) additionally attaches the shared platform
-    // child-tree guard immediately after spawn, so ffmpeg/JS-runtime descendants cannot escape.
-    // App-owned invocations are machine-parsed (`-g` first line, `--dump-single-json`,
-    // `--print after_move:filepath`), so the user's ~/.config/yt-dlp/config — default format,
-    // forced prints, plugins — must not leak into them. mpv's ytdl_hook path is unaffected
-    // (playback keeps the user's yt-dlp behavior); `YTM_YTDLP_USER_CONFIG=1` opts back in.
+    // App-owned invocations are machine-parsed, so ignore ~/.config/yt-dlp/config unless
+    // YTM_YTDLP_USER_CONFIG=1 (mpv's ytdl_hook still reads user config).
     if !respect_user_ytdlp_config(std::env::var("YTM_YTDLP_USER_CONFIG").ok().as_deref()) {
         cmd.arg("--ignore-config");
     }
@@ -353,8 +269,6 @@ pub(crate) fn ytdlp_command_for(program: &str) -> tokio::process::Command {
     cmd
 }
 
-/// Pure seam for the `YTM_YTDLP_USER_CONFIG` opt-out so it is testable without toggling
-/// process env (racy under the parallel test runner). Only an exact `1` (trimmed) opts in.
 fn respect_user_ytdlp_config(env_val: Option<&str>) -> bool {
     env_val.map(str::trim) == Some("1")
 }
@@ -362,7 +276,7 @@ fn respect_user_ytdlp_config(env_val: Option<&str>) -> bool {
 pub(crate) fn classify_ytdlp_failure(stderr: &str) -> Option<&'static str> {
     let stderr = stderr.to_ascii_lowercase();
     for (needle, class) in [
-        // Ahead of the bot check: yt-dlp's age gate reads "Sign in to confirm your age".
+        // Before bot check: age gate says "Sign in to confirm your age".
         ("confirm your age", "sign-in required"),
         (
             "sign in to confirm",
@@ -392,7 +306,7 @@ pub(crate) fn classify_ytdlp_failure(stderr: &str) -> Option<&'static str> {
             "JS runtime problem (install deno or node)",
         ),
         ("nsig", "JS runtime problem (install deno or node)"),
-        // "error 429", not bare "429": video ids / byte counts embed the digits routinely.
+        // Match "error 429", not bare "429" (appears in video IDs/byte counts).
         ("error 429", "rate-limited by YouTube"),
         ("too many requests", "rate-limited by YouTube"),
         ("urlopen error", "network error"),
@@ -409,24 +323,15 @@ pub(crate) fn classify_ytdlp_failure(stderr: &str) -> Option<&'static str> {
     None
 }
 
-/// Coarse class for playback errors reported by mpv. This is intentionally smaller than
-/// yt-dlp stderr classification: by the time the reducer sees a `PlayerEvent::Error`,
-/// it only has mpv's `file_error` text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaybackFailureClass {
-    /// ytdl_hook produced no playable stream and mpv tried to parse the watch page itself.
     Extraction,
-    /// YouTube/CDN rejected the stream with HTTP 403.
     Http403,
-    /// YouTube/CDN rate-limited the stream (HTTP 429 / too many requests).
     RateLimited,
-    /// Transport/DNS/timeout style failure.
     Network,
-    /// Anything else.
     Unknown,
 }
 
-/// Classify the mpv playback error string surfaced by `player::ipc`.
 pub fn classify_playback_failure(player_error: &str) -> PlaybackFailureClass {
     let e = player_error.to_ascii_lowercase();
     if e.contains("http error 403") || e.contains("error 403") || e.contains("403 forbidden") {
@@ -533,9 +438,6 @@ pub(crate) async fn run_ytdlp_json(
         .with_context(|| format!("could not parse yt-dlp {what} output"))
 }
 
-/// The mpv program to spawn (`YTM_MPV` env > `tools.mpv_path` config > `"mpv"`).
-/// Reads the value captured at [`init`]; before `init` (or in unit tests) it falls
-/// back to the env var so the capability probe can never pick the wrong binary.
 pub fn mpv_program() -> String {
     if let Some(p) = MPV_PROGRAM.read().expect("tools mpv lock poisoned").clone() {
         return p;
@@ -548,9 +450,6 @@ pub fn mpv_program() -> String {
     }
 }
 
-/// A JavaScript runtime yt-dlp can use for YouTube nsig/sig deciphering. Modern yt-dlp needs one
-/// (Deno is the built-in default; the others must be named via `--js-runtimes`), or YouTube
-/// extraction degrades toward failure. See <https://github.com/yt-dlp/yt-dlp/issues/15012>.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsRuntime {
     Deno,
@@ -560,8 +459,7 @@ pub enum JsRuntime {
 }
 
 impl JsRuntime {
-    /// The bare `--js-runtimes` token yt-dlp expects. `None` for Deno — it's auto-detected on
-    /// `PATH` with no flag, so nothing needs to be passed.
+    /// `--js-runtimes` token; `None` for Deno (auto-detected by yt-dlp).
     pub fn flag_value(self) -> Option<&'static str> {
         match self {
             JsRuntime::Deno => None,
@@ -571,7 +469,6 @@ impl JsRuntime {
         }
     }
 
-    /// Human label for diagnostics.
     pub fn label(self) -> &'static str {
         match self {
             JsRuntime::Deno => "deno",
@@ -608,13 +505,8 @@ static JS_RUNTIME_SELECTION_CACHE: RwLock<Option<JsRuntimeSelectionCache>> = RwL
 const JS_RUNTIME_CACHE_TTL: Duration = Duration::from_secs(60);
 const JS_RUNTIME_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const JS_RUNTIME_PROBE_STDOUT_MAX: usize = 4096;
-/// `yt-dlp --help` is ~40 KB; the probe only needs to find one option name in it.
 const JS_RUNTIMES_HELP_MAX: usize = 256 * 1024;
 
-/// The best *supported* JS runtime for yt-dlp found on `PATH`, in yt-dlp's own preference order
-/// (Deno first — it's the default and needs no flag). `None` when none is installed or only
-/// unsupported versions are present. Version probes are cached briefly so frequent search/resolve
-/// calls do not run `node --version`/`deno --version` for every yt-dlp subprocess.
 pub fn detect_js_runtime() -> Option<JsRuntime> {
     if let Some(cache) = JS_RUNTIME_SELECTION_CACHE
         .read()
@@ -801,10 +693,6 @@ fn min_version_support(
     }
 }
 
-/// The `--js-runtimes` token to hand yt-dlp so it uses an installed *non-default* runtime for
-/// YouTube nsig solving. `None` when Deno is present (auto-used, no flag) or nothing is found
-/// (nothing to pass; yt-dlp warns/degrades on its own). Passed as a bare name — the yt-dlp
-/// subprocess inherits our `PATH`, so no absolute path or quoting is needed.
 pub fn js_runtimes_flag() -> Option<&'static str> {
     js_runtimes_flag_for(detect_js_runtime())
 }
@@ -837,22 +725,14 @@ pub(crate) fn append_ytdlp_cookie_args(cmd: &mut tokio::process::Command, cookie
     }
 }
 
-/// Player clients used when minting YouTube stream URLs under cookie auth.
-///
-/// Cookie-authenticated yt-dlp defaults include `TVHTML5` clients whose googlevideo URLs
-/// ffmpeg/mpv then open with HTTP 403, so playlist streaming skips while the same track
-/// still downloads (yt-dlp fetches the bytes itself). Keep yt-dlp's own authenticated
-/// default chain and exclude only the TV clients, rather than pinning one client: a single
-/// pin breaks every stream when YouTube stops serving it formats (`web_safari` returned
-/// storyboard images only as of yt-dlp 2026.08.19). The `-client` exclusion syntax ignores
-/// names a yt-dlp build does not know.
+/// Excludes `TVHTML5` clients under cookie auth (their googlevideo URLs return HTTP 403 in
+/// ffmpeg/mpv) while keeping yt-dlp's default chain; `-client` ignores unknown names.
 pub const YOUTUBE_STREAM_PLAYER_CLIENTS: &str = "default,-tv,-tv_downgraded,-tv_simply,-tv_samsung";
 
 pub fn youtube_stream_extractor_args() -> String {
     format!("youtube:player_client={YOUTUBE_STREAM_PLAYER_CLIENTS}")
 }
 
-/// Pin the stream player client on a direct yt-dlp invocation (prefetch resolver).
 pub(crate) fn append_ytdlp_youtube_stream_extractor_args(cmd: &mut tokio::process::Command) {
     cmd.arg("--extractor-args")
         .arg(youtube_stream_extractor_args());
@@ -876,7 +756,7 @@ pub fn mpv_ytdl_raw_option_args(cookies: Option<&Path>) -> Vec<String> {
             "--ytdl-raw-options-append=cookies={}",
             path.display()
         ));
-        // Only with cookies: anonymous playback keeps yt-dlp's default client chain.
+        // Only with cookies; anonymous playback keeps yt-dlp's default client chain.
         args.push(format!(
             "--ytdl-raw-options-append=extractor-args={}",
             youtube_stream_extractor_args()
@@ -888,10 +768,7 @@ pub fn mpv_ytdl_raw_option_args(cookies: Option<&Path>) -> Vec<String> {
     args
 }
 
-/// Compare two yt-dlp version strings (`2025.04.30`, nightly `2026.07.03.234421`) by
-/// numeric segments. Missing segments count as 0, so a nightly built from a stable
-/// tag (one extra segment) compares newer than the bare tag. Unparseable segments
-/// count as 0 rather than failing — a garbage version loses to any real one.
+/// Numeric dotted comparison; missing or unparseable segments count as 0.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let seg = |s: &str| -> Vec<u64> {
         s.trim()
@@ -911,25 +788,14 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
-/// Minimum spacing between playback-failure-triggered update checks (the TUI and
-/// daemon self-heal). One broken video must not turn every skip into a network
-/// round-trip; the startup maintainer already covers routine freshness.
 pub const HEAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
-/// Whether an mpv playback error means "stream resolution failed" (ytdl_hook's
-/// yt-dlp call produced nothing, so mpv probed the raw watch page and gave up) as
-/// opposed to a network/HTTP error. This is the signature of a stale yt-dlp and
-/// gates the self-heal (update, then retry the same track once).
+/// True when ytdl_hook returned no stream and mpv probed the watch page; gates self-heal.
 pub fn looks_like_extraction_failure(player_error: &str) -> bool {
     classify_playback_failure(player_error) == PlaybackFailureClass::Extraction
 }
 
-/// Probe `<program> --version`. Returns the first stdout line when it looks like a
-/// yt-dlp version (digits and dots only) — a shim that prints usage or an HTML error
-/// page must not be mistaken for a working binary. The timeout is generous because a
-/// PyInstaller onefile binary self-extracts on every run (seconds on slow disks, and
-/// macOS adds a per-exec Gatekeeper/XProtect scan of ~10s); the probe cache makes
-/// this a one-time cost per binary.
+/// 30s timeout covers PyInstaller self-extraction and macOS Gatekeeper scan on cold probe.
 pub(crate) async fn probe_version(program: &str) -> Option<String> {
     let mut cmd = process::tokio_command(program, process::ProcessProfile::YtDlp);
     cmd.arg("--ignore-config")
@@ -955,8 +821,7 @@ pub(crate) async fn probe_version(program: &str) -> Option<String> {
 async fn select_with_js(
     cfg: &ToolsConfig,
 ) -> Result<Option<(YtdlpSelection, Option<bool>)>, String> {
-    // 1. Explicit override: wins over all candidates, but must be a real yt-dlp.
-    //    A broken override fails loudly instead of silently falling back.
+    // Broken explicit override fails instead of falling back.
     if let Some(path) = cfg.ytdlp_override() {
         let path = normalize_program_override("yt-dlp", path)?;
         let (version, js) = ytdlp::cached_probe_full(&path)
@@ -975,12 +840,8 @@ async fn select_with_js(
     let managed = managed_candidate(cfg);
     let system = crate::deps::resolve_on_path("yt-dlp");
 
-    // macOS exception to newest-wins: the standalone PyInstaller binary pays a
-    // ~10s Gatekeeper/XProtect scan on EVERY exec (measured; it re-extracts to a
-    // fresh temp dir each run, so the verdict never caches), which would poison
-    // every search/resolve/download call. brew keeps yt-dlp current there anyway,
-    // so a *usable* system binary always wins and the managed copy is only the
-    // nothing-else-works fallback. An explicit override (above) still wins.
+    // macOS standalone PyInstaller builds re-extract to a new temp dir and pay a ~10s
+    // Gatekeeper scan on every exec, so a usable system binary always wins over managed.
     if cfg!(target_os = "macos")
         && let Some(path) = &system
         && let Some((version, js)) = ytdlp::cached_probe_full(path).await
@@ -1086,7 +947,7 @@ async fn select_candidates_with_js(
     let system = system.zip(system_probe);
     match (managed, system) {
         (Some((mp, (mv, mjs))), Some((sp, (sv, sjs)))) => {
-            // Tie prefers managed: it's the copy we can keep fresh.
+            // Tie prefers managed so the maintainer can keep it updated.
             if compare_versions(&sv, &mv) == Ordering::Greater {
                 Some((
                     YtdlpSelection {

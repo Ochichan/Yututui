@@ -1,6 +1,3 @@
-//! Real-server tolerances: the connection probe must judge methods by using them, create a
-//! missing vault root, and survive an entity tag that is only briefly weak.
-
 use age::secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -75,8 +72,6 @@ async fn accept_and_respond(listener: &TcpListener, head: &str, body: &[u8]) -> 
     request
 }
 
-/// Serve the whole conditional-write proof after OPTIONS: the vault root, the three protocol
-/// collections, then create/repeat/mismatch/readback/matched/readback and the bounded PROPFIND.
 async fn serve_conditional_write_proof(listener: &TcpListener, root_status: &str) -> Vec<u8> {
     let root = accept_and_respond(listener, root_status, &[]).await;
     assert!(String::from_utf8_lossy(&root).starts_with("MKCOL /vault/ HTTP/1.1\r\n"));
@@ -194,7 +189,7 @@ async fn readback_retries_through_a_transient_weak_entity_tag() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = endpoint(&listener, "/vault");
     let server = tokio::spawn(async move {
-        // Apache mod_dav answers PUT without any ETag at all.
+        // Apache mod_dav omits ETag on PUT responses.
         accept_and_respond(
             &listener,
             "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",

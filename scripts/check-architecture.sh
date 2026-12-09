@@ -11,8 +11,7 @@ actor_files=()
 while IFS= read -r file; do actor_files+=("$file"); done < <(find src/player src/api src/ai src/remote -name '*.rs' -print)
 actor_files+=(src/artwork.rs src/lyrics.rs src/download.rs src/resolver.rs src/atlas/fetch.rs)
 
-# C1: leaf actors stay below both playback owners. DTOs shared with an actor belong to that
-# actor's neutral domain module, never to the interactive app reducer namespace.
+# Leaf actors stay below both playback owners; shared DTOs live in each actor's neutral module.
 if matches=$(grep -nE 'crate::app([^[:alnum:]_]|$)|UnboundedSender<Msg>|UnboundedReceiver<Msg>' "${actor_files[@]}" 2>/dev/null); then
   echo "error: leaf actors must not depend on the app reducer namespace:" >&2
   echo "$matches" >&2
@@ -161,9 +160,7 @@ PY
   fail=1
 fi
 
-# The fixed-slot registry has exactly one publication path: a blocked guardian is registered,
-# then atomically upgraded to the actual mpv pid. The pre-guardian single-pid setters and generic
-# disk `register` function would let a caller bypass that ordering.
+# Single publication path: register blocked guardian, then atomically upgrade to mpv pid.
 if matches=$(grep -RInE \
   '(^|[^[:alnum:]_])set_mpv_pid[[:space:]]*\(|(^|[^[:alnum:]_])(crate::|super::)?(player::)?lifetime::register[[:space:]]*\(' \
   src --include='*.rs' 2>/dev/null); then
@@ -303,10 +300,7 @@ grep -q 'RESOLVER_QUEUE' src/util/backpressure.rs || {
   fail=1
 }
 
-# C1b: owner delivery stays centralized and migrated actor inboxes cannot silently regress to
-# unbounded memory growth. Inline test modules intentionally use raw channels for saturation
-# fixtures, so inspect through the actual `#[cfg(test)] mod tests` boundary. A standalone
-# test-only helper must not truncate later production code (notably the MPRIS implementation).
+# Production actor inboxes must stay bounded; stop scanning at `#[cfg(test)] mod tests {`.
 for file in \
   src/ai/actor.rs \
   src/artwork.rs \
@@ -426,7 +420,6 @@ grep -q 'OwnerEventIngress' src/runtime/ingress.rs || {
   fail=1
 }
 
-# The daemon's event taxonomy/ingress lives in events.rs (extracted from mod.rs).
 grep -q 'OwnerEventIngress' src/daemon/events.rs || {
   echo "error: daemon runtime must use the shared owner-event ingress" >&2
   fail=1
@@ -461,9 +454,7 @@ if [ -e src/runtime/must_deliver.rs ] || [ -e src/daemon/must_deliver.rs ]; then
   fail=1
 fi
 
-# C1c: reducer-owned player state may change only through typed admission controls. Transport
-# recovery carries its complete ordered restore batch in `PlayerControl::Restart`; no raw Cmd
-# variant or constructor may reopen a partial-admission path.
+# Reducer-owned player effects must go through typed admission controls (`PlayerControl`).
 raw_player=$(grep -RInE 'Cmd::Player([^A-Za-z0-9_]|$)' src --include='*.rs' || true)
 if [ -n "$raw_player" ]; then
   echo "error: raw player effects bypass typed admission controls:" >&2
@@ -481,9 +472,7 @@ grep -q 'restore: Vec<PlayerCmd>' src/app/player_intent.rs || {
   fail=1
 }
 
-# C2: App keeps its flat fields on a reviewed allowlist. Extract the struct's field idents and
-# diff against scripts/app-fields.allow; a new flat field must either join a per-domain sub-struct
-# or be added to the allowlist on purpose in scripts/app-fields.allow.
+# Flat fields on `App` are allowlisted in scripts/app-fields.allow (sorted in C byte order).
 tmp=$(mktemp)
 awk '/^pub struct App \{/{f=1;next} f&&/^\}/{exit}
      f&&/^ *(pub(\([^)]*\))? +)?[a-z_]+ *:/ {gsub(/^ *(pub(\([^)]*\))? +)?/,""); sub(/ *:.*/,""); print}' \
@@ -496,16 +485,12 @@ if extra=$(LC_ALL=C comm -13 scripts/app-fields.allow "$tmp"); [ -n "$extra" ]; 
 fi
 rm -f "$tmp"
 
-# C3: the Msg/Cmd wrapper enums stay small and the M3 sub-enums stay present, so a large domain
-# can't be re-flattened back into the top-level enums. Ceilings sit just above the current counts.
-# (Msg 48: MouseMove is unpressed pointer motion for Atlas hover, coalesced as telemetry. Msg 47: Atlas(AtlasMsg) is the globe's domain wrapper, 2026-09-06. Msg 46: SleepTick joined the flat owner-loop tick family in 1.7.4 — StatusTick, LyricsTick,
-# RecordingTick, and AnimTick already live flat; the ceiling exists to block re-flattening, not
-# one more tick of the same class.)
+# Cap top-level Msg/Cmd wrapper counts and keep domain sub-enums present.
 count_variants() { awk -v e="$1" '$0 ~ "^pub enum "e" \\{"{f=1;next} f&&/^\}/{exit} f&&/^    [A-Z]/{c++} END{print c+0}' src/app/types.rs; }
 [ "$(count_variants Msg)" -le 48 ] || { echo "error: enum Msg exceeds 48 wrappers — new flat cross-domain variant? bucket it." >&2; fail=1; }
 [ "$(count_variants Cmd)" -le 33 ] || { echo "error: enum Cmd exceeds 33 wrappers." >&2; fail=1; }
 for e in PlayerMsg AiMsg StreamingMsg PersistCmd; do
-  grep -q "enum $e" src/app/*.rs || { echo "error: sub-enum $e missing (M3 regressed)" >&2; fail=1; }
+  grep -q "enum $e" src/app/*.rs || { echo "error: sub-enum $e missing" >&2; fail=1; }
 done
 
 # Recovery transport ownership crosses asynchronous load, correlation, and seek boundaries.

@@ -46,8 +46,7 @@ impl RuntimeTaskAdmission {
     }
 
     fn while_open<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        // Hold the gate through the synchronous action. Once `close` returns, no spawn or
-        // ingress send that won admission earlier can still be in progress.
+        // Hold gate through the synchronous action so `close` serializes with all prior spawns/sends.
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.closed { None } else { Some(action()) }
     }
@@ -73,8 +72,7 @@ impl RuntimeTaskEmitter {
             .unwrap_or(false)
     }
 
-    /// Retain an exact one-shot completion on this blocking worker until the owner admits it or
-    /// shutdown closes admission. Only `MustDeliver` events belong on this path.
+    /// Block until the owner admits a `MustDeliver` terminal event or shutdown closes admission.
     pub(super) fn emit_terminal_blocking(&self, mut event: RuntimeEvent) -> bool {
         loop {
             match self.try_emit_terminal(event) {
@@ -91,8 +89,6 @@ impl RuntimeTaskEmitter {
         }
     }
 
-    /// Async counterpart to [`Self::emit_terminal_blocking`], used by cancellable network/tool
-    /// work so a saturated owner never blocks the Tokio runtime thread.
     pub(super) async fn emit_terminal(&self, mut event: RuntimeEvent) -> bool {
         loop {
             match self.try_emit_terminal(event) {
@@ -218,15 +214,12 @@ impl RuntimeTaskSet {
         admitted
     }
 
-    /// Permanently reject new background work and serialize with any in-flight event emission.
     pub(super) fn close_admission(&self) -> bool {
         self.admission.close()
     }
 
-    /// Reap completed joins without awaiting so long-running owner loops retain no stale handles.
     pub(super) fn reap_finished(&mut self) {
         while let Some(result) = self.cancellable.try_join_next() {
-            // This set only cancels async tasks during its own shutdown protocol.
             report_join("cancellable", result, true);
         }
         while let Some(result) = self.blocking.try_join_next() {
@@ -234,10 +227,7 @@ impl RuntimeTaskSet {
         }
     }
 
-    /// Abort cancellable work, then join both task classes within one shared deadline.
-    ///
-    /// Tokio cannot abort a `spawn_blocking` closure once it has started. Timed-out blocking
-    /// handles therefore remain in this set and can be reaped or waited on by a later call.
+    /// Tokio cannot abort started `spawn_blocking` closures; timed-out handles stay in the set for later join.
     pub(super) async fn shutdown(&mut self, budget: Duration) -> BackgroundShutdown {
         self.close_admission();
         self.reap_finished();
@@ -282,8 +272,6 @@ impl RuntimeTaskSet {
         }
     }
 
-    /// Recover ownership of every non-abortable worker without a final timeout, then return the
-    /// exact terminal completions which finished after owner ingress admission closed.
     pub(super) async fn finalize(&mut self) -> Vec<RuntimeEvent> {
         self.close_admission();
         self.cancellable.abort_all();

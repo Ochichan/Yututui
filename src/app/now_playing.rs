@@ -1,50 +1,30 @@
-//! The "what's playing" (지듣노) card's pure pieces: the deterministic pre-pass over
-//! untrusted ICY titles (sanitize + a light station-content classification) and a tiny
-//! favorite-resolution cache.
-//!
-//! The card is populated synchronously from the stream's own ICY metadata — no API call —
-//! so there is nothing to cache for display. The one thing worth remembering is the
-//! YouTube track a favorite action resolved a title to, so re-opening the card (or a
-//! repeat favorite) while the same song plays never re-searches. Keys are **exact**
-//! `(station, normalized title)` — never fuzzy; near-miss titles are different songs
-//! ("Idol — YOASOBI" vs "Idol — BTS").
-
 use std::collections::VecDeque;
 
 use crate::api::Song;
 
 use super::stream_metadata::normalize_compare;
 
-/// Global LRU capacity: enough to survive ad blocks and DJ re-announcements between
-/// plays of the same title, tiny enough to never matter in memory.
 const CACHE_CAP: usize = 16;
-/// ICY titles are protocol-capped well below this; anything longer is garbage or an
-/// attack, and it must not reach the terminal at full length.
+/// Hard cap on untrusted ICY title length before display or prompt construction.
 const MAX_TITLE_CHARS: usize = 500;
 
-/// Exact-match cache key for one stream title (station + normalized title).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) struct NowPlayingKey {
     station: String,
     title: String,
 }
 
-/// One cached favorite resolution: the YouTube track a title was resolved to, so a repeat
-/// favorite (or a re-open → favorite) never re-searches.
 pub(in crate::app) struct NowPlayingEntry {
     key: NowPlayingKey,
     resolved: Song,
 }
 
-/// LRU cache of favorite resolutions, keyed by station + normalized title.
 #[derive(Default)]
 pub(in crate::app) struct NowPlayingCache {
-    /// Most-recently-used last.
     entries: VecDeque<NowPlayingEntry>,
 }
 
 impl NowPlayingCache {
-    /// Look up a cached favorite resolution; a hit is LRU-touched.
     pub(in crate::app) fn get(&mut self, key: &NowPlayingKey) -> Option<&Song> {
         let idx = self.entries.iter().position(|e| &e.key == key)?;
         let entry = self.entries.remove(idx).expect("index just found");
@@ -52,7 +32,6 @@ impl NowPlayingCache {
         self.entries.back().map(|e| &e.resolved)
     }
 
-    /// Remember the track a favorite resolved this title to.
     pub(in crate::app) fn put_resolved(&mut self, key: NowPlayingKey, resolved: Song) {
         self.entries.retain(|e| e.key != key);
         self.entries.push_back(NowPlayingEntry { key, resolved });
@@ -67,7 +46,6 @@ impl NowPlayingCache {
     }
 }
 
-/// The exact-match cache key for a station + sanitized title (see module docs).
 pub(in crate::app) fn cache_key(station_id: &str, sanitized_title: &str) -> NowPlayingKey {
     NowPlayingKey {
         station: station_id.to_owned(),
@@ -75,10 +53,7 @@ pub(in crate::app) fn cache_key(station_id: &str, sanitized_title: &str) -> NowP
     }
 }
 
-/// Deterministic pre-pass over a raw ICY title before it goes anywhere near a prompt or
-/// the terminal: strip ANSI escape sequences and control bytes, collapse whitespace,
-/// defuse our own prompt-wrapper tags (delimiter-spoof defense — the model must never
-/// see a title that can close/reopen the untrusted-data block), and clamp the length.
+/// Strip ANSI/control bytes, defuse prompt wrapper tags against delimiter spoofing, and clamp length.
 pub(in crate::app) fn sanitize_stream_title(raw: &str) -> String {
     let no_ansi = strip_ansi(raw);
     let printable: String = no_ansi.chars().filter(|c| !c.is_control()).collect();
@@ -88,9 +63,6 @@ pub(in crate::app) fn sanitize_stream_title(raw: &str) -> String {
     clamped.trim().to_owned()
 }
 
-/// Whether a sanitized title is worth an identify call at all. The stream-metadata
-/// parser already filters obvious junk before it reaches playback state; this is the
-/// belt-and-braces recheck at the API-spend boundary.
 pub(in crate::app) fn is_identifiable(sanitized: &str, reject_labels: &[&str]) -> bool {
     let trimmed = sanitized.trim();
     if trimmed.is_empty() || trimmed == "-" {
@@ -103,11 +75,7 @@ pub(in crate::app) fn is_identifiable(sanitized: &str, reject_labels: &[&str]) -
         .any(|label| !label.is_empty() && label == comparable)
 }
 
-/// A light, conservative local heuristic (no AI): does this sanitized title look like
-/// station content — an advertisement, jingle, or station id — rather than a song? Only a
-/// small set of unambiguous phrases (kept as multi-word markers, not bare words like "id"
-/// or "spot", so a real track rarely trips them) plus a promo-URL check. Easily tunable;
-/// when in doubt it defers to treating the title as a song.
+/// Multi-word markers only (avoid bare words like "id"/"spot") to limit false positives on song titles.
 pub(in crate::app) fn looks_like_station_content(sanitized: &str) -> bool {
     let lower = sanitized.to_ascii_lowercase();
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
@@ -127,8 +95,6 @@ pub(in crate::app) fn looks_like_station_content(sanitized: &str) -> bool {
     MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
-/// Remove ANSI CSI (`ESC[…letter`) and OSC (`ESC]…BEL`/`ESC\`) sequences. Plain ESCs and
-/// other control bytes are handled by the printable filter afterwards.
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -163,8 +129,7 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// Strip any occurrence of the prompt-wrapper tag names (case-insensitive), open or
-/// close, so a malicious title can't spoof our data delimiters.
+/// Strip prompt-wrapper tag names (case-insensitive) to block untrusted delimiter spoofing.
 fn defuse_wrapper_tags(s: &str) -> String {
     const TAGS: [&str; 4] = ["<icy_title", "</icy_title", "<now_playing", "</now_playing"];
     let mut out = s.to_owned();
@@ -211,7 +176,6 @@ mod tests {
             cache.put_resolved(cache_key("st", &format!("t{i}")), song("x"));
         }
         assert_eq!(cache.len(), CACHE_CAP);
-        // The original key was the least-recently used → evicted.
         assert!(cache.get(&key).is_none());
     }
 }

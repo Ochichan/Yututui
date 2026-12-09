@@ -1,8 +1,4 @@
-//! Read-only terminal capability and liveness diagnostics.
-//!
-//! This module deliberately inspects only environment variables and existing file descriptors.
-//! It never enters raw mode, writes a terminal query, launches a multiplexer CLI, or loads user
-//! configuration.
+//! Read-only terminal diagnostic: env vars and existing fds only (no raw mode, queries, or config load).
 
 use serde::Serialize;
 use std::io::IsTerminal;
@@ -108,8 +104,6 @@ struct TerminalDoctor {
 }
 
 pub(super) fn run_json() -> i32 {
-    // No config load, cookie read, playback init, mpv spawn, terminal raw mode, commands, or
-    // terminal control/query writes are permitted in this diagnostic.
     let term = std::env::var("TERM").ok();
     let term_program = std::env::var("TERM_PROGRAM").ok();
     let konsole_version = std::env::var("KONSOLE_VERSION").ok();
@@ -189,8 +183,6 @@ pub(super) fn run_json() -> i32 {
         zoom_mode_source: "environment",
         keyboard_enhancement_supported: terminal_keyboard_hint(),
         keyboard_enhancement_source: "environment_hint",
-        // This command intentionally does not load user configuration. `null` is different from
-        // claiming the default is the user's saved effective value.
         mouse_capture_configured: None,
         mouse_capture_source: "not_loaded_by_read_only_diagnostic",
         term,
@@ -242,7 +234,7 @@ fn terminal_family(
     let term = term.unwrap_or_default().to_ascii_lowercase();
     let term_program = term_program.unwrap_or_default().to_ascii_lowercase();
     if konsole_version.is_some_and(|value| !value.is_empty()) || term.contains("konsole") {
-        // Yakuake embeds KonsolePart and intentionally reports the same family.
+        // Yakuake embeds KonsolePart and shares this family.
         "konsole"
     } else if wt_session {
         "windows_terminal"

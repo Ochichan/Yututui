@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{Action, Chord, KeyContext, parse_chord};
 
-/// Keep pre-lyrics-sync user bindings deterministic when their chosen chord becomes a new
-/// factory default. A config that already mentions the new action is post-migration and its
-/// explicit remap (or unbind) takes precedence over this compatibility rule.
+/// Preserves pre-existing overrides on newly added lyrics-delay defaults unless explicitly remapped.
 pub(super) fn preserve_legacy_lyrics_delay_overrides(
     overrides: &BTreeMap<String, String>,
     labels: &mut HashMap<(KeyContext, Action), Chord>,
@@ -28,9 +26,7 @@ pub(super) fn preserve_legacy_lyrics_delay_overrides(
     }
 }
 
-/// Moving the Player shuffle default from `S` to `x` must not make a pre-existing sparse
-/// override on `x` nondeterministic. Keep the old default in that case; an explicit shuffle
-/// remap (including an unbind) always wins.
+/// Keeps `S` for shuffle if an older config explicitly bound `x` to another action.
 pub(super) fn preserve_legacy_shuffle_override(
     overrides: &BTreeMap<String, String>,
     labels: &mut HashMap<(KeyContext, Action), Chord>,
@@ -55,9 +51,7 @@ pub(super) fn preserve_legacy_shuffle_override(
     }
 }
 
-/// Newly introduced Common text-editing defaults must not steal chords from explicit
-/// sparse overrides written by an older version. Leave each new action unbound until the
-/// user chooses a chord explicitly; an explicit remap or unbind for that action always wins.
+/// Leaves newly added Common text-edit defaults unbound when an older config already bound their chord.
 pub(super) fn preserve_legacy_text_edit_overrides(
     overrides: &BTreeMap<String, String>,
     labels: &mut HashMap<(KeyContext, Action), Chord>,

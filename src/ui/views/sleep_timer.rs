@@ -1,5 +1,3 @@
-//! The sleep-timer popup: a small modal input for minutes (or `off` to cancel).
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -10,7 +8,6 @@ use crate::app::App;
 use crate::t;
 use crate::theme::ThemeRole as R;
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
@@ -22,8 +19,6 @@ fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
-/// Render the sleep-timer popup while it is open. Geometry and styling mirror the
-/// create-playlist popup so both small modals read as one family.
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let Some(state) = app.sleep.popup.as_ref() else {
         return;
@@ -46,11 +41,11 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // spacer
-        Constraint::Length(1), // input
-        Constraint::Length(2), // hint / error, wrapped
-        Constraint::Length(1), // spacer
-        Constraint::Min(1),    // buttons
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Min(1),
     ])
     .split(inner);
 
@@ -91,8 +86,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         crate::ui::popup_style(app, R::TextMuted)
     };
-    // Indented to the input's text column and wrapped over two rows, so the whole note (and
-    // the "off" instruction at its end) fits a narrow popup instead of running into the border.
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(hint, hint_style)))
             .wrap(ratatui::widgets::Wrap { trim: true }),

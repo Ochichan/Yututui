@@ -1,11 +1,3 @@
-//! Disk-backed capability probe cache for `mpv`.
-//!
-//! Startup probes `mpv --no-config <flag> --version` and the guardian lifeline check to verify
-//! optional flags without parsing version strings. Caching definitive answers under
-//! `<cache_dir>/mpv-probe-cache.json` keyed by `(canonical_path, mtime_unix, len)` eliminates
-//! repeated subprocess spawns on warm starts while invalidating automatically whenever `mpv` is
-//! upgraded or swapped.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -67,7 +59,7 @@ fn resolve_binary_stamp(program: &str) -> Option<BinaryStamp> {
     })
 }
 
-/// Non-mutating read for lookups so read-only sessions never rename or back up a shared cache.
+// Read-only lookup so read-only sessions never rename or back up the shared cache.
 fn load_readonly_at(path: &Path) -> MpvProbeCache {
     safe_fs::read_to_string_no_symlink(path)
         .ok()
@@ -353,7 +345,6 @@ mod tests {
         );
         assert_eq!(lookup_lifeline_at(&cache_file, &stamp_v1), Some(true));
 
-        // Equal-length replacement within the same second invalidates via subsecond precision.
         assert_eq!(
             lookup_flag_at(&cache_file, &stamp_same_sec_diff_nanos, "--stream-record="),
             None
@@ -363,7 +354,6 @@ mod tests {
             None
         );
 
-        // Upgrading the binary (different mtime/len) invalidates cached answers.
         assert_eq!(
             lookup_flag_at(&cache_file, &stamp_v2, "--stream-record="),
             None

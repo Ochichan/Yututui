@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 use crate::app::App;
 use crate::persist;
 
-/// Persist owner snapshots at every return boundary, including failures before actors start.
 pub(super) async fn flush_owner_persistence(
     app: &App,
     persist: &persist::PersistHandle,
@@ -43,9 +42,7 @@ pub(super) async fn flush_owner_persistence(
         }
     };
 
-    // Always publish every authoritative store. A store that happened not to receive a
-    // runtime mutation is still part of the quit transaction; omitting it makes a flush timeout
-    // silently depend on whichever commands happened to run during this session.
+    // Publish every store unconditionally so quit flush does not depend on which stores mutated.
     let snapshots = [
         persist::Snapshot::Session(app.session_cache_snapshot()),
         personal_snapshot,

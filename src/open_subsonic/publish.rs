@@ -1,16 +1,3 @@
-//! The record of which downloaded tracks were copied into the server's music folder.
-//!
-//! This ledger is deliberately not part of the OpenSubsonic store-set transaction. Nothing in it
-//! has to stay consistent with a rating shadow or a playlist link, and keeping it in its own file
-//! is the only arrangement that survives a downgrade: `DiskProfile` and `DiskBridgeState` are both
-//! `deny_unknown_fields` behind versioned decoders, so adding a field to either makes the whole
-//! store unreadable to the previous release. A separate file an older binary never opens costs it
-//! nothing.
-//!
-//! Losing this ledger is recoverable by construction. Publication is content-addressed at the
-//! destination, so a rebuilt-from-empty ledger re-checks rather than re-copies, and the only thing
-//! the user has to redo is pointing at the music folder again.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -26,8 +13,6 @@ const PUBLISH_KIND: &str = "yututui_open_subsonic_publish";
 const PUBLISH_SCHEMA_VERSION: u32 = 1;
 const MAX_PUBLISH_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Matches `MAX_PENDING_PLAYLIST_CREATES`; a library this size is already past what one TUI list
-/// can usefully show.
 const MAX_PUBLISHED_TRACKS: usize = 999;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +21,7 @@ pub struct PublishedTrack {
     pub content_sha256: String,
     pub len: u64,
     pub published_at_unix: i64,
-    /// Set only once the track was actually observed on the server. The configured folder cannot
-    /// be verified against the server — `getMusicFolders` returns names, never paths — so a
-    /// successful copy on its own proves nothing about whether the server will ever see it.
+    /// Set only after server observation; getMusicFolders lacks paths so copying cannot prove indexing.
     #[serde(default)]
     pub confirmed_on_server: bool,
 }
@@ -96,10 +79,6 @@ impl PublishLedger {
     }
 }
 
-/// Read the ledger, or start an empty one when it does not exist yet.
-///
-/// A malformed or foreign file is an error rather than a silent reset, so a corrupt ledger is
-/// reported instead of quietly re-publishing a whole library.
 pub fn load(paths: &OpenSubsonicPaths) -> Result<PublishLedger, StoreError> {
     let bytes = match safe_fs::read_no_symlink_limited(paths.publish_store(), MAX_PUBLISH_BYTES) {
         Ok(bytes) => bytes,
@@ -123,14 +102,12 @@ pub fn save(paths: &OpenSubsonicPaths, ledger: &PublishLedger) -> Result<(), Sto
         .map_err(|_| StoreError::StorageUnavailable)
 }
 
-/// Record the music folder after the caller has validated it.
 pub fn set_music_folder(paths: &OpenSubsonicPaths, folder: &Path) -> Result<(), StoreError> {
     let mut ledger = load(paths)?;
     ledger.music_folder = Some(folder.to_string_lossy().into_owned());
     save(paths, &ledger)
 }
 
-/// One track to publish, as the caller knows it.
 #[derive(Clone, Debug)]
 pub struct PublishRequest {
     pub video_id: String,
@@ -151,12 +128,9 @@ pub enum PublishReport {
 
 #[derive(Debug)]
 pub enum PublishError {
-    /// No music folder has been chosen yet.
     NotConfigured,
-    /// The ledger is full.
     TooManyPublishedTracks,
     Store(StoreError),
-    /// The copy itself failed. The intent stays journalled so the next status shows it.
     Transport(anyhow::Error),
 }
 
@@ -185,11 +159,7 @@ impl From<StoreError> for PublishError {
     }
 }
 
-/// Copy one downloaded track into the configured music folder and record the result.
-///
-/// The intent is journalled durably *before* the copy, so an interrupted publish leaves evidence
-/// that something was in flight rather than looking like it never started. On a transport failure
-/// the journal is deliberately kept: that is what `publish status` reports as needing attention.
+/// Journals intent before copying and retains it on transport error for publish status.
 pub fn publish_track(
     paths: &OpenSubsonicPaths,
     request: &PublishRequest,
@@ -235,8 +205,7 @@ pub fn publish_track(
     let outcome = publish_into_library(&request.source, &music_folder, &plan)
         .map_err(PublishError::Transport)?;
 
-    // Reload before recording: the copy is the slow part, and something else may have changed the
-    // music folder or another track's state while it ran.
+    // Reload after the copy so concurrent folder or track updates are not overwritten.
     let mut ledger = load(paths)?;
     ledger.pending.remove(&request.video_id);
     let report = match outcome {
@@ -258,7 +227,6 @@ pub fn publish_track(
     Ok(report)
 }
 
-/// Record one publication, preserving a server confirmation only while the bytes are unchanged.
 fn record_publication(
     ledger: &mut PublishLedger,
     request: &PublishRequest,
@@ -283,7 +251,6 @@ fn record_publication(
     );
 }
 
-/// Mark a published track as actually observed on the server.
 pub fn record_server_confirmation(
     paths: &OpenSubsonicPaths,
     video_id: &str,

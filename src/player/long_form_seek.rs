@@ -1,9 +1,3 @@
-//! Pure policy and lifecycle state for the managed current-media packet cache.
-//!
-//! The mpv actor owns one [`LongFormCacheController`] and translates [`CacheAction`] values into
-//! correlated JSON IPC operations.  Keeping time, filesystem, and IPC outside this module makes
-//! every threshold and fail-closed transition deterministic in unit tests.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,12 +17,10 @@ pub const ENABLE_DEADLINE_MS: u64 = 3_000;
 pub const DISABLE_DEADLINE_MS: u64 = 5_000;
 pub const DISABLE_STABLE_WINDOW_MS: u64 = 2_000;
 pub const DISABLE_STABLE_SAMPLES: u8 = 3;
-/// Provisional pre-activation multiplier for mpv `cache-speed`. The performance harness must
-/// validate source-rate/cache-speed ratios before Auto can become the default; release default Off
-/// keeps this opt-in while the cross-platform measurement gate remains open.
+// Safety multiplier applied to mpv cache-speed when estimating max write rate.
 const CACHE_SPEED_SAFETY_FACTOR: u64 = 2;
 
-/// Public effective-state vocabulary. These IDs are shared by logs and the remote v8 read model.
+/// Serialized IDs are part of the remote protocol read model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CacheEffectiveState {
@@ -62,7 +54,7 @@ impl CacheEffectiveState {
     }
 }
 
-/// Stable reason vocabulary. Additions are backward compatible; existing spellings are frozen.
+/// Serialized IDs are part of the remote protocol; keep existing spellings stable.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CacheReason {
@@ -274,9 +266,7 @@ pub struct RateEvidence {
 }
 
 impl RateEvidence {
-    /// Conservative maximum across the safe evidence currently available. `raw-input-rate` can
-    /// corroborate and raise another bound, but cannot establish admission by itself because it is
-    /// missing on legacy mpv 0.32 and can under-report segmented input.
+    /// `raw-input-rate` can raise another bound, but cannot admit alone (missing on mpv 0.32).
     pub fn conservative_bound(self) -> Option<u64> {
         let corroborated = [
             self.fixture_max_bytes_per_sec,
@@ -301,7 +291,6 @@ pub struct StorageBudget {
     pub volume_bytes: u64,
     pub session_written_bytes: u64,
     pub rolling_written_bytes: u64,
-    /// Measured worst-case poll + actor + IPC actuation time.
     pub control_latency_ms: u64,
     pub rate: RateEvidence,
 }
@@ -329,9 +318,7 @@ impl StorageBudget {
         Ok(admission)
     }
 
-    /// Recompute the active writer's reserve and next-loop guard without requiring the original
-    /// 256 MiB admission headroom to remain untouched. Per-media bytes and cumulative budgets are
-    /// checked separately while active; consuming admitted headroom must not immediately disable.
+    /// Recomputes reserve/overshoot for an active writer without re-requiring full 256 MiB admission headroom.
     pub fn active_guard(self) -> Result<ActiveStorageGuard, CacheReason> {
         Ok(ActiveStorageGuard {
             available_bytes: self.available_bytes,
@@ -378,10 +365,7 @@ pub struct CachedRange {
     pub end: f64,
 }
 
-/// Parse and normalize mpv's arbitrary, overlapping `seekable-ranges` array.
-///
-/// One malformed member invalidates the whole snapshot: Auto must never turn missing evidence
-/// into a claim that a target is outside cache.
+/// Any malformed range invalidates the snapshot so Auto never treats missing data as uncached.
 pub fn normalize_seekable_ranges(state: &Value) -> Result<Vec<CachedRange>, CacheReason> {
     let ranges = state
         .get("seekable-ranges")
@@ -454,7 +438,6 @@ impl DisableProof {
     }
 }
 
-/// Deterministic per-player/per-media controller. All returned actions must retain their token.
 pub struct LongFormCacheController {
     capability: ControllerCapability,
     requested: LongFormSeekOptimization,
@@ -511,10 +494,6 @@ impl LongFormCacheController {
         }
     }
 
-    /// Force exactly the next admitted media to stay RAM-only after an emergency player recycle.
-    ///
-    /// This is deliberately independent of the requested preference: a later normal media may
-    /// apply the still-requested policy after the forced media closes.
     pub fn force_next_media_ram_only(&mut self) {
         self.force_next_media_ram_only = true;
     }
@@ -631,17 +610,12 @@ impl LongFormCacheController {
             CacheEffectiveState::EnablePending | CacheEffectiveState::DiskActive
         ) && let Some(reason) = self.eligibility_reason()
         {
-            // Eligibility facts arrive asynchronously and may also be revoked mid-media. Never
-            // leave an already-issued process-global true write (or an active writer) running
-            // after the current generation stops satisfying the fail-closed policy.
             return self.start_disable(now_ms, DisableCause::Failure(reason));
         }
         if self.effective == CacheEffectiveState::Probing
             && let Some(reason) = self.eligibility_reason()
             && reason != CacheReason::PartiallySeekableUnproven
         {
-            // A range snapshot cannot outlive the facts that made its activation candidate
-            // eligible. Clearing the exact pending token makes any already-arriving reply stale.
             self.fallback(reason);
             return None;
         }
@@ -872,9 +846,7 @@ impl LongFormCacheController {
                 return self.emergency(CacheReason::PropertyVerificationFailed);
             }
             if !disable.readback_false {
-                // Stability evidence is meaningful only after effective false is proven. Samples
-                // gathered while the process-global option might still be true cannot shorten
-                // the post-disable settle window.
+                // Reset stability window on first false readback so pre-disable samples cannot shorten it.
                 disable.readback_false = true;
                 disable.stable_value = None;
                 disable.stable_started_ms = now_ms;
@@ -1079,9 +1051,7 @@ impl LongFormCacheController {
             return None;
         }
         if self.effective == CacheEffectiveState::EnablePending {
-            // Every policy revision invalidates a state-promoting reply. The old true write is
-            // therefore ambiguous even when the new mode is more permissive; compensate and
-            // prove false instead of dropping watchdog ownership.
+            // Policy revision invalidates the in-flight enable reply; compensate with disable.
             return self.start_disable(
                 now_ms,
                 DisableCause::Failure(CacheReason::PropertyVerificationFailed),
@@ -1091,15 +1061,12 @@ impl LongFormCacheController {
             if previous == LongFormSeekOptimization::On
                 && requested == LongFormSeekOptimization::Auto
             {
-                // Auto promises no writes until a qualifying miss. A cache activated eagerly by
-                // On cannot be grandfathered into that stricter policy for the current media.
+                // Auto must not inherit an On-activated cache on the current media.
                 return self.start_disable(
                     now_ms,
                     DisableCause::Failure(CacheReason::SequentialPlayback),
                 );
             }
-            // Auto -> On is more permissive and the writer is already fully proven. Keep active
-            // under the new revision and continue the same watchdog.
             return None;
         }
         if self.effective == CacheEffectiveState::LatchedUntilClose

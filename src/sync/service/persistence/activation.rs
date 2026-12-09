@@ -1,8 +1,3 @@
-//! Persistence-owner writers for setup and pairing-join activation.
-//!
-//! Network workers may prepare either transition, but the ledger and private enrollment anchor
-//! become active only from the PersonalState persistence lane.
-
 use super::*;
 
 impl PersonalSyncPersistence {
@@ -69,12 +64,6 @@ impl PersonalSyncPersistence {
         })))
     }
 
-    /// Build the final setup writer after the owner has stopped accepting activation completions.
-    ///
-    /// Background activation work is joined before this constructor is called. The private store
-    /// therefore tells us whether the initial cross-store transition committed: a pending setup is
-    /// activated against the latest local state, while an active setup only needs a ledger
-    /// reconciliation which retains every possible superseding snapshot.
     #[allow(clippy::too_many_arguments)]
     pub fn setup_activation_shutdown(
         current_state: PersonalStateV2,
@@ -133,11 +122,7 @@ impl PersonalSyncPersistence {
         }
     }
 
-    /// Build the final pairing-join writer after activation completion delivery was retired.
-    ///
-    /// Once the private store is active, the already imported baseline is immutable. Replanning
-    /// from that durable state appends a new deterministic baseline for later local changes rather
-    /// than replacing the first import operation.
+    /// Once active, the initial join baseline is immutable; replanning appends a new baseline for later edits.
     #[allow(clippy::too_many_arguments)]
     pub fn pairing_join_activation_shutdown(
         current_state: PersonalStateV2,

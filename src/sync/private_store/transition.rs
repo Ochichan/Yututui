@@ -1,5 +1,3 @@
-//! Secret-bearing private-store staging used by the outer sync anchor transaction.
-
 use std::path::Path;
 
 use zeroize::Zeroizing;
@@ -14,10 +12,7 @@ use crate::sync::crypto::sha256_domain_hex;
 
 const PRIVATE_TRANSITION_PAYLOAD_DOMAIN: &[u8] = b"yututui-vault-private-transition-payload-v1";
 
-/// Non-secret binding for a staged next revision of the owner-only private store.
-///
-/// The staged bytes themselves can contain credentials and private keys, so this value exposes
-/// only revisions and a domain-separated digest and deliberately has no path field.
+/// Non-secret digest/revision handle for a staged update; omits path so callers cannot leak it.
 pub(crate) struct StagedPrivateStoreUpdate {
     expected_revision: u64,
     target_revision: u64,
@@ -39,7 +34,6 @@ impl StagedPrivateStoreUpdate {
 }
 
 impl PrivateStore {
-    /// Stage, but do not publish, the exact next private-store revision for a cross-store commit.
     pub(crate) fn stage_transition_update(
         &self,
         snapshot: &mut PrivateStoreSnapshot,
@@ -73,9 +67,7 @@ impl PrivateStore {
             snapshot.revision = expected_revision;
             return Err(VaultError::StorageFailed);
         }
-        // The staged target revision belongs to the journal, not to the still-unpublished
-        // in-memory snapshot. Keeping the caller at the observed revision makes a pre-decision
-        // retry an exact compare-and-swap instead of a false stale-snapshot conflict.
+        // Keep in-memory snapshot at expected_revision so pre-commit retries CAS against observed revision.
         snapshot.revision = expected_revision;
         Ok(StagedPrivateStoreUpdate {
             expected_revision,
@@ -84,7 +76,6 @@ impl PrivateStore {
         })
     }
 
-    /// Publish a previously staged private-store revision by exact compare-and-swap.
     pub(crate) fn install_transition_update(
         &self,
         staged_path: &Path,

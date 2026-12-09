@@ -1,12 +1,8 @@
-//! App owner for track-scoped A–B loop control. The daemon mirrors this in
-//! `daemon/engine/ab_loop.rs`; both evaluate transitions via `yututui_core::ab_loop`.
-
 use yututui_core::ab_loop::{AbLoopAction, AbLoopContext, AbLoopRefusal, AbLoopState};
 
 use super::*;
 
 impl App {
-    /// Active A–B loop state for the currently loaded track.
     pub fn ab_loop(&self) -> AbLoopState {
         self.playback.ab_loop
     }
@@ -17,8 +13,6 @@ impl App {
         }
     }
 
-    /// Reapply the stored A–B loop on a same-track transport/cache recovery, or clear owner state
-    /// if recovery is restarting the player idle without reloading the track.
     pub(in crate::app) fn with_ab_loop_restore(
         &mut self,
         mut restore: Vec<PlayerCmd>,

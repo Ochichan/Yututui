@@ -1,5 +1,3 @@
-//! Small read and startup helpers for the durable outbound report lifecycle.
-
 use super::{
     BridgeMutationError, CompletedOutboundScrobble, MAX_EVENT_ID_BYTES, MAX_PLAYED_AT_BYTES,
     MAX_UNCERTAIN_SCROBBLE_READBACKS, OpenSubsonicBridgeState, OutboundScrobbleDelivery,

@@ -1,27 +1,16 @@
-//! Gateway envelope types shared by the tray companion's session lane.
-//!
-//! [`OutEnvelope`] frames (commands/requests/subscriptions) are constructed natively and
-//! written to the v8 session; inbound server frames arrive as [`InEnvelope`]s the owner
-//! loop consumes in Rust. The page/generation fields fence stale WebView lifetimes: a
-//! replacement page must never accept an older page's correlated reply.
-
 use serde::{Deserialize, Serialize};
 
 pub const BRIDGE_VERSION: u8 = 1;
-/// Upper half of u64 is reserved for native shell correlations and can never originate in a
-/// WebView request. Keeping the boundary here lets parsing reject collisions before routing.
+/// Upper half of u64 is reserved for native shell correlations; WebView requests reject above this.
 pub const MAX_PAGE_REQUEST_ID: u64 = (1 << 63) - 1;
 
-/// One gateway-bound frame: a command, a correlated request, or a subscription change.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct OutEnvelope {
     pub v: u8,
     #[serde(default)]
     pub id: Option<u64>,
-    /// Page/WebView lifetime namespace. Older clients omit it and retain legacy behavior.
     #[serde(default)]
     pub page_id: Option<String>,
-    /// Stable mutation identity, distinct from the page-local response correlation id.
     #[serde(default)]
     pub request_id: Option<String>,
     pub kind: OutKind,
@@ -39,13 +28,11 @@ pub enum OutKind {
     Unsub,
 }
 
-/// Rust-side view of one inbound session frame (reply or subscribed push).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InEnvelope {
     pub v: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
-    /// Echoed on correlated replies so a replacement page rejects an older page's response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
     pub kind: InKind,

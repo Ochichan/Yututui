@@ -14,8 +14,7 @@ pub(super) enum OwnerProbeDomain {
 
 #[derive(Debug)]
 pub(super) enum OwnerProbeCheck {
-    /// A direct terminal has no independent owner CLI. This is intentionally not treated as an
-    /// `Alive` observation: only CPR or real input can clear transport suspicion.
+    /// Not treated as `Alive`; only CPR or input clears transport suspicion.
     Direct,
     Layers(Vec<OwnerLayerCheck>),
 }
@@ -86,11 +85,8 @@ impl TerminalOwnerProbe {
             };
         }
         if !layers.is_empty() {
-            // Multiplexer environment variables are inherited through nesting. Every explicit
-            // layer must therefore still have a client: checking only the innermost layer is not
-            // sufficient because tmux/Zellij synthesize CPR inside their virtual terminal even
-            // after an outer client detaches. TERM is deliberately ignored here; tmux commonly
-            // advertises `screen-*`, which is not evidence of an additional GNU screen layer.
+            // Check every inherited multiplexer layer because inner tmux/Zellij synthesize CPR even after
+            // an outer detach. Ignore `TERM` (tmux sets `screen-*` without a GNU screen layer).
             return Self::Layers(layers);
         }
 
@@ -109,9 +105,6 @@ impl TerminalOwnerProbe {
         }
     }
 
-    /// Return every independently attributable layer result under one shared command budget.
-    /// Liveness policy is intentionally left to the caller so one operational CLI failure cannot
-    /// be mistaken for proof that a terminal client disappeared.
     pub(super) fn check(&self) -> OwnerProbeCheck {
         match self {
             Self::Direct => OwnerProbeCheck::Direct,
@@ -169,9 +162,7 @@ impl TerminalOwnerProbe {
             return vec![check(layer, deadline)];
         }
 
-        // Each CLI owns its own bounded process tree. Running all explicit nesting layers under one
-        // shared deadline keeps the total owner-query budget at 500 ms instead of multiplying it by
-        // the nesting depth. Preserve layer order so each result keeps a stable evidence domain.
+        // Run nested layer probes concurrently under one 500 ms deadline while preserving layer order.
         std::thread::scope(|scope| {
             let check = &check;
             layers
@@ -304,11 +295,7 @@ fn run_command_bounded(
 ) -> io::Result<CommandOutput> {
     use std::process::{Command, Stdio};
 
-    // Reuse the bounded concurrent drain/tree-reap primitive. Waiting for exit before draining
-    // lets a verbose or hostile PATH replacement fill its pipe forever; killing only the direct
-    // child also lets an inherited pipe in a descendant pin this sole liveness worker. The
-    // isolated YtDlp profile supplies the same Unix process-group/Windows Job semantics without
-    // applying any tool-specific environment to this raw Command.
+    // Drain concurrently in an isolated process group/Job so child output cannot pin the worker.
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     let output = crate::util::process::std_output_limited(
@@ -330,18 +317,14 @@ fn run_command_bounded(
 }
 
 fn command_failure(label: &str, output: &CommandOutput) -> io::Error {
-    // CLI output may contain pane/session identifiers, socket paths, or wrapper diagnostics.
-    // Keep it available only for attachment-state parsing on successful commands; failures expose
-    // the fixed layer label and exit status, never raw stdout/stderr.
+    // Expose only the layer label and exit status on failure; never leak raw CLI stdout/stderr.
     io::Error::other(format!("{label} failed with {}", output.status))
 }
 
 fn screen_session_attached(listing: &[u8], session: &OsString) -> Option<bool> {
     let session = session.to_string_lossy();
     String::from_utf8_lossy(listing).lines().find_map(|line| {
-        // `screen -ls <match>` may print more than one matching socket. Compare the reported
-        // socket token exactly: a substring match can attribute `9123.music (Detached)` to the
-        // current `123.music` session and falsely declare a live owner dead.
+        // Exact socket token match avoids substring collisions like `9123.music` matching `123.music`.
         if line.split_whitespace().next()? != session.as_ref() {
             return None;
         }
@@ -373,12 +356,8 @@ fn tmux_has_attached_client(listing: &[u8]) -> Option<bool> {
             "0" | "1" => {}
             _ => return None,
         }
-        // A real client nested inside another tmux legitimately reports tmux-256color (or a
-        // screen-derived TERM). It is still attached to this layer. Same-type outer detach cannot
-        // be inferred from this public listing and is documented as an owner-probe limitation.
-        // Control-mode rows can be the user's visible iTerm2/tmux integration. tmux does not
-        // expose a reliable field that distinguishes it from an opaque retained broker, so any
-        // well-formed terminal client is attachment evidence and the limitation is documented.
+        // Accept nested tmux/screen clients and control-mode integrations (e.g. iTerm2);
+        // tmux does not expose a field separating visible control mode from retained brokers.
         if !termname.trim().is_empty() {
             has_attached_client = true;
         }

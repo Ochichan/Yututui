@@ -24,12 +24,6 @@ impl ResumePurpose {
     }
 }
 
-/// Transport state retained while a replacement load crosses asynchronous validation.
-///
-/// Keeping ownership in the variant prevents the invalid combinations that were possible with
-/// an optional request plus a separate ownership flag. Once user transport is
-/// merged, the physical replacement and its cache-safety metadata remain, but recovery no longer
-/// owns the transport intent.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum ResumeLoad {
     #[default]

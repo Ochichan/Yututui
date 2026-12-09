@@ -1,5 +1,3 @@
-//! Explicit UI recovery for replay-unsafe server playlist creation.
-
 use super::*;
 
 impl App {

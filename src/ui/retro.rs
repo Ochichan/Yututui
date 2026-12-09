@@ -5,13 +5,7 @@ use ratatui::Frame;
 
 use crate::app::App;
 
-/// Last-pass renderer guard for Linux basic TTY compatibility.
-///
-/// The kernel console renders through the loaded console font, so Unicode coverage varies by
-/// distro/font. Retro mode keeps final cells inside printable ASCII plus the classic 256-cell
-/// CP437/VGA repertoire; English UI text is handled by config fallback, and this catches icons,
-/// borders, gauges, and track metadata. Every replacement is exactly one cell wide, so scrubbing
-/// can never reflow a line the layout pass already measured.
+/// Last-pass CP437/ASCII scrubber for basic TTYs; every replacement is width 1 so layouts never reflow.
 pub fn scrub_frame(frame: &mut Frame, app: &App) {
     if !app.retro_mode() {
         return;
@@ -39,18 +33,11 @@ fn ascii_replacement(symbol: &str) -> Option<&'static str> {
     Some(replacement_for(base))
 }
 
-/// Map one unsupported grapheme's base character to a single-cell CP437-safe stand-in.
-///
-/// Any combining marks after the base are dropped: the cluster occupies one cell, and the
-/// closest thing a 256-glyph console font can show is the bare base character (this keeps
-/// decorated marquee motifs like `|̲̅●̲̅|` readable instead of collapsing them into `?`).
+/// Maps an unsupported grapheme's base char to a width-1 CP437 glyph, dropping combining marks.
 fn replacement_for(c: char) -> &'static str {
-    // Braille patterns (throbber frames, dot art): grade by raised-dot count so dot art
-    // keeps its light/dark structure instead of flattening into a wall of `?`.
     if let Some(shade) = braille_replacement(c) {
         return shade;
     }
-    // A supported base char that only failed as a cluster: keep it as-is.
     if let Some(s) = printable_ascii(c) {
         return s;
     }
@@ -68,8 +55,7 @@ fn replacement_for(c: char) -> &'static str {
         }
         '▶' | '▸' | '➤' => "►",
         '⇥' => "→",
-        // Hollow nav arrows map to plain angle brackets so the filled/hollow (active/inert)
-        // distinction survives CP437, where only the filled ►/◄ exist.
+        // Keep hollow arrows distinct from filled CP437 ►/◄.
         '›' | '»' | '▷' => ">",
         '◀' | '◂' => "◄",
         '⇤' => "←",
@@ -90,9 +76,7 @@ fn replacement_for(c: char) -> &'static str {
         'ı' => "i",
         '▒' | '░' | '▧' => "/",
         '█' | '▄' | '▀' | '▁' | '▂' | '▃' | '▅' | '▆' | '▇' | '▔' => "#",
-        // The filter icon becomes the filter key itself; `?` read as the help key.
         '⌕' => "/",
-        // Dropdown carets keep their "opens a list" shape instead of turning into `?`.
         '▾' | '▿' | '▽' => "v",
         '👍' => "+",
         '👎' => "-",
@@ -105,9 +89,7 @@ fn replacement_for(c: char) -> &'static str {
     }
 }
 
-/// Braille patterns (U+2800–U+28FF) shaded by how many of the eight dots are raised, so
-/// braille art (the Radio-mode set piece, the status throbber) degrades into halftone
-/// ASCII instead of uniform `?` noise. The low byte of the codepoint is the dot bitmask.
+/// Grades U+2800..=U+28FF by raised dot count (low byte is the 8-dot bitmask).
 fn braille_replacement(c: char) -> Option<&'static str> {
     let cp = c as u32;
     if !(0x2800..=0x28FF).contains(&cp) {
@@ -117,8 +99,6 @@ fn braille_replacement(c: char) -> Option<&'static str> {
     Some(SHADES[(cp - 0x2800).count_ones() as usize])
 }
 
-/// A `'static` one-char slice for a printable-ASCII character (every printable ASCII char
-/// is one byte, so byte indexing is char indexing).
 fn printable_ascii(c: char) -> Option<&'static str> {
     const PRINTABLE: &str = concat!(
         " !\"#$%&'()*+,-./0123456789:;<=>?",
@@ -129,14 +109,10 @@ fn printable_ascii(c: char) -> Option<&'static str> {
     PRINTABLE.get(i..i + 1)
 }
 
-/// A `'static` one-char slice for a CP437-covered character, found in the repertoire tables.
 fn cp437_static(c: char) -> Option<&'static str> {
     cp437_slices().get(&c).copied()
 }
 
-/// The CP437 repertoire as a set. The scrub visits every non-ASCII cell every frame, and
-/// a linear `str::contains` over the ~250-char tables per cell was the real cost of retro
-/// mode — box-drawing borders are all non-ASCII.
 fn cp437_set() -> &'static HashSet<char> {
     static SET: OnceLock<HashSet<char>> = OnceLock::new();
     SET.get_or_init(|| {
@@ -147,8 +123,6 @@ fn cp437_set() -> &'static HashSet<char> {
     })
 }
 
-/// char → one-char `'static` slice into the repertoire tables (graphics table wins ties,
-/// matching the old first-table-first linear scan).
 fn cp437_slices() -> &'static HashMap<char, &'static str> {
     static MAP: OnceLock<HashMap<char, &'static str>> = OnceLock::new();
     MAP.get_or_init(|| {
@@ -162,9 +136,6 @@ fn cp437_slices() -> &'static HashMap<char, &'static str> {
     })
 }
 
-/// Whether a cell symbol can be shown verbatim by a 256-glyph console font (printable ASCII
-/// or the CP437 repertoire). Crate-visible so app-level render tests can assert a scrubbed
-/// frame contains nothing else.
 pub(crate) fn retro_supported(symbol: &str) -> bool {
     if symbol.is_ascii() {
         return true;
@@ -176,12 +147,9 @@ pub(crate) fn retro_supported(symbol: &str) -> bool {
     chars.next().is_none() && cp437_set().contains(&c)
 }
 
-// Classic CP437 display glyphs from the C0 control-code positions, as shown by VGA text mode.
+// CP437 C0-range display glyphs (VGA text mode).
 const CP437_GRAPHICS: &str = "☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼⌂";
 
-// Printable 0x20-0xFF characters from the Unicode CP437 mapping table. Keeping this explicit
-// makes the scrubber conservative while still preserving the box, shade, block, math, and Latin
-// glyphs a 256-cell retro console font normally carries.
 const CP437_PRINTABLE: &str = concat!(
     " !\"#$%&'()*+,-./0123456789:;<=>?",
     "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_",
@@ -202,8 +170,6 @@ mod tests {
 
     #[test]
     fn every_replacement_is_one_cell_wide_and_cp437_safe() {
-        // Widths must never change during the scrub, and outputs must themselves be
-        // retro-supported, or the fallback could reflow or re-break a measured layout.
         let samples = [
             "▶",
             "⇥",

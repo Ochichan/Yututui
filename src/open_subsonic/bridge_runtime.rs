@@ -1,5 +1,3 @@
-//! Durable rating, history, and scrobble bridge driven by the credential-owning actor.
-
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Mutex;
@@ -59,10 +57,7 @@ use history_support::{
     observe_aggregate,
 };
 
-/// A credential-owning, read-only network worker. It never mutates the live bridge snapshot.
-///
-/// The worker is deliberately not `Debug` or `Clone`: one actor tick creates one single-flight
-/// value and moves it into an owned, abortable task.
+/// Single-flight credential-owning fetch worker; must not implement Debug or Clone.
 pub(crate) struct HistoryWorker {
     paths: OpenSubsonicPaths,
 }
@@ -126,9 +121,6 @@ enum RetryLane {
 }
 
 impl HistoryWorker {
-    /// Load a coherent owner-only credential snapshot, then fetch both history sources without
-    /// holding the live actor. Each source has a whole-operation deadline; native failure never
-    /// prevents the standard aggregate fallback from completing.
     pub(crate) async fn fetch(self) -> Result<HistoryRefreshResult, ServiceError> {
         let paths = self.paths;
         let store_set = tokio::task::spawn_blocking(move || load_store_set_read_only(&paths))
@@ -174,11 +166,8 @@ impl BridgeRuntime {
             .map(|paths| HistoryWorker { paths })
     }
 
-    /// Rebase a dormant candidate on the latest coherent owner snapshot immediately before the
-    /// owner publishes it. The previous active actor may have advanced bridge state while this
-    /// candidate probed the server; carrying that stale revision into activation would otherwise
-    /// make its first durable bridge mutation fail. Ephemeral now-playing work never crosses an
-    /// activation boundary, while exact submissions remain durable.
+    /// Rebase onto the latest store revision before activation so the first bridge
+    /// write does not conflict with advances made while probing.
     pub(crate) fn refresh_snapshot_for_activation(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -214,12 +203,8 @@ impl BridgeRuntime {
         Ok(())
     }
 
-    /// Merge a completed read-only fetch into the current owner snapshot.
-    ///
-    /// Identity and cursor checks are intentionally independent of the store revision: unrelated
-    /// rating/scrobble work is expected to commit while the network job is running and must not be
-    /// overwritten. Native rows are idempotent by row ID; a changed cursor rejects only that stale
-    /// native batch, while still allowing current-account aggregate observations to merge.
+    /// Ignores store revision so concurrent rating/scrobble commits stay intact;
+    /// a changed cursor drops only the stale native batch.
     pub(crate) fn apply_history_refresh(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -351,9 +336,7 @@ impl BridgeRuntime {
                 OperationOrigin::OpenSubsonic { backend_id }
                     if backend_id == store_set.profile.backend_id().as_str()
             ) {
-                // The canonical ledger has already accepted this server observation as the
-                // effective winner. Any older local projection for the same exact item is now
-                // superseded and must not keep rewriting the server behind the owner's back.
+                // Server observation won in the ledger; drop older local projection.
                 store_set.bridge_state.remove_rating_projection(&item_id);
                 continue;
             }
@@ -393,10 +376,7 @@ impl BridgeRuntime {
         Ok(())
     }
 
-    /// Persist one outbound playback report before the caller releases its in-memory ownership.
-    ///
-    /// Network delivery deliberately stays on [`Self::retry_network`]. A successful return is a
-    /// local durability receipt and never waits for an unavailable server during owner shutdown.
+    /// Persists locally without waiting on network; delivery runs via retry_network.
     pub(crate) fn queue_scrobble(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -442,7 +422,6 @@ impl BridgeRuntime {
         Ok(())
     }
 
-    /// Persist proof that the source journal entered its non-submitting acknowledgement state.
     pub(crate) fn acknowledge_scrobble_source(
         &self,
         store_set: &mut OpenSubsonicStoreSet,
@@ -601,11 +580,8 @@ impl BridgeRuntime {
                     },
                 )?;
             }
-            // Rows at or before the previous server `played` watermark were already represented by
-            // that aggregate baseline. Retaining their exact credits would make a later, genuinely
-            // new playCount increment disappear. A row newer than the watermark deliberately keeps
-            // its credit until the count catches up, preventing an aggregate echo from duplicating
-            // the exact event.
+            // Drop credits at or before the prior played watermark (already in baseline);
+            // keep newer credits until playCount catches up so aggregate echoes do not duplicate.
             for (item_id, covered) in &baseline_covered_rows {
                 let counter_epoch = store_set
                     .bridge_state
@@ -624,9 +600,7 @@ impl BridgeRuntime {
                     .bridge_state
                     .has_unresolved_outbound_submission(item_id)
                 {
-                    // Exact rows above may resolve an ambiguous submission in this transaction.
-                    // If any remain, preserve the old raw shadow so a later refresh can reconsider
-                    // every aggregate increment without consuming speculative exact evidence.
+                    // Keep prior raw shadow if ambiguous submissions remain to protect speculative credits.
                     continue;
                 }
                 let previous = store_set
@@ -692,8 +666,6 @@ impl BridgeRuntime {
             .outbound_scrobbles()
             .iter()
             .any(|pending| pending.delivery != OutboundScrobbleDelivery::NeedsAttention);
-        // Linked playlists are also periodic read work: a mobile/server edit must reach the
-        // local ledger even when YuTuTui has no pending write.
         let has_playlist =
             store_set
                 .bridge_state
@@ -843,9 +815,7 @@ impl BridgeRuntime {
                                 store_set, item_id, pending, &song, readback,
                             )?;
                         } else {
-                            // A first (or changing) mismatch can be a delayed read-after-write.
-                            // Persist it and re-read once without issuing another mutation. Only a
-                            // stable repeat becomes an external causal observation.
+                            // Persist first mismatch and re-read once for read-after-write; only a repeat is external.
                             self.update_projection_stage(
                                 store_set,
                                 item_id,
@@ -1094,11 +1064,8 @@ impl BridgeRuntime {
             return Ok(true);
         };
 
-        // A store-set install may report an error after its commit marker became durable. Reloading
-        // both rolls that transaction forward and distinguishes "committed, response lost" from a
-        // genuine rejected write. Revision conflicts also rebase this actor onto the current owner
-        // snapshot so a later replay can make progress instead of repeatedly presenting stale
-        // revisions.
+        // Reload rolls forward a write that errored after its commit marker became durable
+        // and rebases revision conflicts onto the current snapshot.
         if let Ok(Some(recovered)) = load_store_set(paths)
             && recovered.profile.backend_id() == store_set.profile.backend_id()
             && recovered.profile.account_scope_id() == store_set.profile.account_scope_id()

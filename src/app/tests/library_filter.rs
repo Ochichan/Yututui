@@ -10,14 +10,12 @@ fn enter_commits_filter_and_esc_clears_it() {
     app.update(Msg::Key(key(KeyCode::Char('l'))));
     app.update(Msg::Key(key(KeyCode::Char('o'))));
 
-    // Enter commits: stop editing, keep the filter applied.
     app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(!app.library_ui.filter_editing);
     assert_eq!(app.library_ui.filter_query, "lo");
     assert_eq!(app.library_len(), 1);
     assert_eq!(app.mode, Mode::Library);
 
-    // Esc with a committed filter clears it (full list back) and stays in the Library.
     app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(app.library_ui.filter_query.is_empty());
     assert_eq!(app.mode, Mode::Library);
@@ -45,17 +43,13 @@ fn library_and_search_popup_filters_insert_at_the_word_cursor() {
     assert_eq!(search.search_filter.query, "billie Xeilish");
 }
 
-/// Search screen with three results loaded; results arrival focuses the list.
-
 #[test]
 fn slash_opens_the_filter_popup_and_typing_narrows_it() {
     let mut app = app_with_search_results();
     app.update(Msg::Key(key(KeyCode::Char('/'))));
     assert!(app.search_filter.open);
-    // The popup opens fresh: empty query shows the full result set.
     assert_eq!(filter_row_ids(&app), vec!["a", "b", "c"]);
 
-    // Case-insensitive title/artist matching, exactly like the Library filter.
     for c in "BILLIE".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
     }
@@ -63,7 +57,6 @@ fn slash_opens_the_filter_popup_and_typing_narrows_it() {
     assert_eq!(filter_row_ids(&app), vec!["a", "b"]);
     assert_eq!(app.search_filter.cursor, 0);
 
-    // A query with no matches leaves the popup open (still refining); Enter is a no-op.
     for c in " zzz".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
     }
@@ -73,7 +66,6 @@ fn slash_opens_the_filter_popup_and_typing_narrows_it() {
     assert!(app.search_filter.open);
     assert_eq!(app.mode, Mode::Search);
 
-    // Backspace re-widens.
     for _ in 0..4 {
         app.update(Msg::Key(key(KeyCode::Backspace)));
     }
@@ -98,15 +90,12 @@ fn filter_popup_esc_closes_without_acting() {
 #[test]
 fn filter_button_opens_the_popup_and_clicking_rows_selects_and_plays() {
     let mut app = app_with_search_results();
-    // The `⌕ Filter` button is registered on render and opens the popup.
     click_target(&mut app, MouseTarget::SearchFilterOpen);
     assert!(app.search_filter.open);
-    // Single-click a popup row: the popup cursor moves there, nothing plays yet.
     let cmds = click_target(&mut app, MouseTarget::SearchFilterRow(1));
     assert!(cmds.is_empty());
     assert!(app.search_filter.open);
     assert_eq!(app.search_filter.cursor, 1);
-    // Double-click plays it and closes the popup, landing the main cursor on the row.
     let mut cmds = double_click_target(&mut app, MouseTarget::SearchFilterRow(1));
     assert!(!app.search_filter.open);
     assert_eq!(app.search.selected, 1);
@@ -117,7 +106,6 @@ fn filter_button_opens_the_popup_and_clicking_rows_selects_and_plays() {
 
 #[test]
 fn filter_popup_right_click_menu_can_enqueue_without_closing() {
-    // Something is already playing, so opening the menu and enqueueing must not interrupt it.
     let mut app = app_playing(2, 0);
     app.mode = Mode::Search;
     app.update(Msg::Search(SearchMsg::Results {
@@ -141,7 +129,6 @@ fn filter_popup_right_click_menu_can_enqueue_without_closing() {
         "opening the menu is side-effect free"
     );
 
-    // Search menus contain "Play now" followed by "Add to queue".
     let cmds = choose_context_menu_item(&mut app, 1);
     assert_no_load(&cmds);
     assert_eq!(app.queue.len(), before + 1);
@@ -154,7 +141,6 @@ fn filter_popup_click_outside_closes_it() {
     let mut app = app_with_search_results();
     app.update(Msg::Key(key(KeyCode::Char('/'))));
     render_app(&app);
-    // (0, 0) is the screen corner, well outside the centered popup.
     app.update(Msg::MouseClick {
         col: 0,
         row: 0,
@@ -179,7 +165,7 @@ fn filter_popup_wheel_scrolls_its_own_viewport() {
         songs,
     }));
     app.update(Msg::Key(key(KeyCode::Char('/'))));
-    render_app(&app); // records the popup viewport + rect
+    render_app(&app);
     let (col, row) = app
         .search_filter
         .rect
@@ -193,7 +179,6 @@ fn filter_popup_wheel_scrolls_its_own_viewport() {
         ctrl: false,
     });
     assert!(app.search_filter.scroll.offset() > 0);
-    // The main results viewport underneath did not move.
     assert_eq!(app.bridges.search_scroll.offset(), 0);
 }
 
@@ -202,7 +187,7 @@ fn esc_while_editing_cancels_the_filter() {
     let mut app = app_with_favorites(vec![fsong("a", "One", "x"), fsong("b", "Two", "x")]);
     app.update(Msg::Key(key(KeyCode::Char('/'))));
     app.update(Msg::Key(key(KeyCode::Char('o'))));
-    app.update(Msg::Key(key(KeyCode::Char('n')))); // "on" matches "One" only
+    app.update(Msg::Key(key(KeyCode::Char('n'))));
     assert_eq!(app.library_len(), 1);
     app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(!app.library_ui.filter_editing);

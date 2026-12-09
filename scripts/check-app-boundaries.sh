@@ -67,9 +67,8 @@ BAD
   exit 0
 fi
 
-# INVARIANT(PLAY-EPOCH-001): position discontinuities must go through PositionClock.
-# The exact media helper below only copies a core-authored epoch into retained
-# backend state; it never creates a discontinuity or increments the token.
+# Position discontinuities must go through PositionClock.
+# The media helper copies a core-authored epoch into retained backend state without incrementing.
 grep -qE 'fn copy_delivery_clock_from_core\(&mut self, core_position_epoch: u64\)' \
   src/media/mod.rs \
   || fail "media delivery epoch-copy helper is missing"
@@ -115,9 +114,7 @@ if [ -n "$seed_files" ]; then
   fi
 fi
 
-# INVARIANT(ART-MASK-001): overlay mask bit definitions stay centralized. The mask is u32 and
-# currently reaches bit 16; match every literal bit claim so a type suffix or future higher bit
-# cannot bypass the ratchet.
+# Keep art_overlay_mask bit definitions centralized in src/app/artwork.rs.
 mask_hits=$(grep -RInE '1(u16|u32|usize)?[[:space:]]*<<[[:space:]]*[0-9]+' src/app \
   | grep -E 'overlay|popup|art_mask|art_overlay_mask' \
   | grep -Ev 'src/app/artwork.rs' \

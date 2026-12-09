@@ -2,11 +2,7 @@ use std::collections::VecDeque;
 
 use crate::runtime::RuntimeEvent;
 
-/// Coalesced owner events which have left the keyed buffer but have not reached the reducer.
-///
-/// Keep the full runtime envelope until the exact reducer turn. In particular, converting a
-/// file-scoped player event to `Msg` here would erase its generation and make a later buffered
-/// turn unable to reject it after an earlier turn admitted a new Load/Stop.
+/// Keep raw `RuntimeEvent` until reduction so file-scoped generation checks run after newer Load/Stop.
 #[derive(Default)]
 pub(super) struct BufferedWorkerEvents {
     events: VecDeque<RuntimeEvent>,
@@ -25,7 +21,6 @@ impl BufferedWorkerEvents {
         self.events.pop_front()
     }
 
-    /// Drop player events whose file generation stopped being current while this batch waited.
     pub(super) fn pop_current(
         &mut self,
         mut player_is_current: impl FnMut(&crate::player::PlayerEvent) -> bool,
@@ -62,7 +57,6 @@ mod tests {
             buffered.pop_current(|event| event.file_generation() == Some(current_generation)),
             Some(RuntimeEvent::App(crate::app::Msg::Noop))
         ));
-        // The first buffered reducer turn admitted a new file before the next buffered turn.
         current_generation = 2;
         assert!(
             buffered

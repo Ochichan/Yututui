@@ -14,7 +14,6 @@ pub(super) fn daemon_capabilities() -> Vec<String> {
         "session-resume".to_string(),
         "autoplay-streaming".to_string(),
         "search-playback".to_string(),
-        // v8 sessions with live push.
         "events-v8".to_string(),
         PERSONAL_EXPORT_CAPABILITY.to_string(),
         PERSONAL_STATE_V2_CAPABILITY.to_string(),

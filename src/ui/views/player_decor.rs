@@ -1,6 +1,3 @@
-//! Radio-mode decoration around the set piece: the scrolling motif separator and when the
-//! radio art animates.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Modifier;
@@ -15,10 +12,8 @@ pub(super) fn render_art_animation_separator(frame: &mut Frame, app: &App, area:
     if area.width == 0 || area.height == 0 {
         return;
     }
-    // The trailing space is deliberate: the motif is tiled edge-to-edge, and it keeps
-    // each repetition from butting straight into the next one's leading note.
+    // Trailing space separates adjacent repetitions when tiled edge-to-edge.
     const MOTIF: &str = "♫♪.ılılıll|̲̅●̲̅|̲̅=̲̅|̲̅●̲̅|llılılı.♫♪ ";
-    // Clustered once — the motif is a compile-time constant and this runs every radio frame.
     static MOTIF_CLUSTERS: std::sync::LazyLock<Vec<String>> =
         std::sync::LazyLock::new(|| display_clusters(MOTIF));
     let width = usize::from(area.width);

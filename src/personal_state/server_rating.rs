@@ -1,5 +1,3 @@
-//! Effective OpenSubsonic rating winners for the server projection bridge.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::legacy::rating_from_legacy;
@@ -61,8 +59,6 @@ impl WinnerRegister {
     }
 }
 
-/// Return only effective, non-evicted exact server ratings together with the causal operation
-/// that won. The bridge uses the operation ID as its durable echo/projection watermark.
 pub fn open_subsonic_rating_winners(
     state: &PersonalStateV2,
 ) -> Result<Vec<OpenSubsonicRatingWinner>, PersonalStateError> {

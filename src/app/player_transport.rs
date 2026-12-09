@@ -1,11 +1,7 @@
-//! Recovery from an unexpected loss of the main mpv IPC transport.
-
 use super::*;
 
 impl App {
-    /// A replacement cache reset failed after the owner committed the new destination. Recover
-    /// from that owner projection, not from the actor's old-file snapshot, so an old position can
-    /// never be resumed into a newly selected item.
+    /// Recover from owner projection rather than the old actor snapshot so an old position cannot leak.
     pub(in crate::app) fn recover_cache_replacement_emergency(
         &mut self,
         reason: crate::player::long_form_seek::CacheReason,
@@ -41,9 +37,7 @@ impl App {
         )
     }
 
-    /// Retire a cache-unsafe mpv and resume the same item only after the replacement actor's
-    /// correlated file-loaded boundary. The persisted/requested policy is unchanged; the player
-    /// command marks just this replacement media as RAM-only.
+    /// Resumes after replacement file-loaded boundary as RAM-only without changing persisted cache policy.
     pub(in crate::app) fn recover_cache_emergency(
         &mut self,
         position_secs: f64,
@@ -52,12 +46,8 @@ impl App {
     ) -> Vec<Cmd> {
         self.supersede_source_recovery();
         self.recorder_player_transport_recovery_started();
-        // The actor snapshot can be older than an already-admitted owner intent: cache safety
-        // actions have priority over the actor command backlog, and their terminal event can
-        // also wait behind a UI/remote message. This reducer is reached only after the runtime
-        // proved that the emergency still belongs to the current file generation, so the
-        // owner's admitted transport projection wins. The actor position remains a fallback for
-        // the narrow startup window in which the owner has not observed any position yet.
+        // Owner's admitted projection wins over a potentially stale actor snapshot; fall back to
+        // the actor position only during startup before the owner has observed any position.
         let position_secs = self
             .playback
             .time_pos()
@@ -131,9 +121,7 @@ impl App {
         cmds
     }
 
-    /// Reset transport-derived state and ask the runtime for one fresh mpv actor. The current
-    /// queue item is loaded directly, deliberately bypassing `load_song`: reconnecting must not
-    /// duplicate library history, session activity, signals, artwork, lyrics, or prefetch work.
+    /// Bypasses load_song so reconnecting does not duplicate history, signals, art, lyrics, or prefetch.
     pub(in crate::app) fn recover_player_transport(&mut self, reason: String) -> Vec<Cmd> {
         self.supersede_source_recovery();
         self.recorder_player_transport_recovery_started();

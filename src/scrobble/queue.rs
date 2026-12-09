@@ -1,18 +1,3 @@
-//! The durable offline scrobble queue: `<data dir>/scrobble-queue.jsonl`.
-//!
-//! Crash-safety contract: a [`QueueEntry`] is **appended the moment the monitor decides a
-//! listen counts** (threshold crossing), before any network attempt. The flusher then
-//! drains per service and compacts — a full atomic rewrite that strips acknowledged
-//! services from `pending` and drops delivered entries. The duplicate-on-crash window is
-//! therefore just the gap between a successful submit and the rename, the same
-//! best-effort standard every desktop scrobbler accepts.
-//!
-//! Single-writer story: the app's single-instance guard means one playback-owning process
-//! at a time, so appends and compactions normally have one owner. The `--new-instance`
-//! escape hatch can create more; both append and compaction take the same sibling advisory
-//! lock. Ownership belongs to the open file handle and no process ever unlinks a "stale"
-//! lock inode, so a slow but live owner cannot be bypassed.
-
 use std::path::PathBuf;
 use std::sync::OnceLock;
 #[cfg(test)]
@@ -29,20 +14,11 @@ use crate::util::safe_fs;
 
 mod audit;
 
-/// External scrobble services keep at most this many pending listens. Exact music-server
-/// submissions have an independent, larger retention budget below.
 pub const QUEUE_CAP: usize = 2000;
-/// Exact OpenSubsonic submissions are local-first engagement events, not best-effort third-party
-/// scrobbles. Keep a full personal-state event window even when external services hit their cap.
 pub const OPEN_SUBSONIC_QUEUE_CAP: usize = 20_000;
-/// Last.fm silently ignores scrobbles older than two weeks; stop owing it those. Other
-/// services (ListenBrainz imports) accept arbitrary ages and keep their markers.
+/// Last.fm ignores scrobbles older than 14 days; ListenBrainz accepts arbitrary ages.
 const LASTFM_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 3600);
-/// Personal-state payloads share the repository-wide 192 MiB interpretation ceiling. The normal
-/// 22,000-entry post-compaction queue stays much smaller, while this permits recovery from a
-/// pre-compaction exact-event backlog.
 const QUEUE_READ_MAX: u64 = 192 * 1024 * 1024;
-/// Refuse adversarial line-count growth before allocating an unbounded parsed queue.
 const QUEUE_RESOURCE_MAX: usize = 40_000;
 const MAX_EXACT_EVENT_ID_BYTES: usize = 1_024;
 const MAX_EXACT_TRACK_KEY_BYTES: usize = 2_048;
@@ -56,11 +32,6 @@ struct QueueDropKinds {
     scope_retired: bool,
 }
 
-/// Exact loss description produced before compaction mutates the durable queue.
-///
-/// Keeping marker categories separate prevents the generic 2,000-listen policy from silently
-/// consuming the larger exact OpenSubsonic budget. IDs make the audit write idempotent across a
-/// crash between its fsync and the queue replacement.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueDropSummary {
     records: std::collections::BTreeMap<String, QueueDropKinds>,
@@ -111,10 +82,6 @@ impl QueueDropSummary {
         self.records.is_empty()
     }
 
-    /// Whether an atomic queue replacement installed every marker removal described here.
-    ///
-    /// A rewrite error may be reported after the replacement reached disk. The actor retains the
-    /// bounded summary and checks the next strict load before publishing a permanent-loss event.
     pub(crate) fn is_installed_in(&self, entries: &[QueueEntry]) -> bool {
         self.records.iter().all(|(entry_id, kinds)| {
             entries
@@ -129,19 +96,14 @@ impl QueueDropSummary {
     }
 }
 
-/// One queued listen. The field names are a stable on-disk format (JSONL, one per line).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueueEntry {
-    /// Unique per listen, stable across reloads (dedupe key). New entries use
-    /// `"{ts}-{boot nonce}-{monotonic seq}"`; old JSONL used `"{ts}-{track key}"`.
     pub id: String,
-    /// Stable track identity. Added after the original id format; old entries derive this from id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub track_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_subsonic_item: Option<crate::open_subsonic::OpenSubsonicItemRef>,
-    /// Listen start, unix seconds (the scrobble timestamp).
     pub ts: i64,
     pub artist: String,
     pub title: String,
@@ -151,21 +113,14 @@ pub struct QueueEntry {
     pub duration: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_url: Option<String>,
-    /// An exact OpenSubsonic submission still needs confirmation that the credential owner's
-    /// bridge store crossed its durability boundary. This marker is independent from external
-    /// scrobble-service delivery and survives restarts with the same `id`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_subsonic_pending: bool,
-    /// This exact marker crossed the source journal's pre-handoff durability boundary. Once set,
-    /// the credential owner may have accepted the event even if its acknowledgement has not
-    /// returned, so retention compaction must never evict it.
+    /// Set before handoff; prevents retention compaction from evicting an in-flight bridge event.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_subsonic_handoff_started: bool,
-    /// The bridge has durably queued this exact event, so restart must replay only the source
-    /// acknowledgement and never the server submission itself.
+    /// Bridge queued this event durably; restart replays only the source ack, not server submission.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open_subsonic_bridge_durable: bool,
-    /// Services that still owe this listen a delivery.
     pub pending: Vec<ServiceKind>,
 }
 
@@ -245,10 +200,6 @@ fn valid_exact_component(value: &str, max_bytes: usize) -> bool {
         })
 }
 
-/// Allocate one process-unique playback event ID.
-///
-/// The scrobble actor also uses this at the exact OpenSubsonic threshold so the same owner event
-/// keeps one identity across deferred delivery and bridge-store retries.
 pub(crate) fn next_event_id(started_unix: i64) -> String {
     let seq = ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{started_unix}-{}-{seq}", boot_nonce())
@@ -278,33 +229,24 @@ fn legacy_track_key_from_id(id: &str) -> String {
         .unwrap_or_else(|| id.to_owned())
 }
 
-/// What [`QueueFile::load`] found. Any malformed input makes the whole snapshot unreadable so a
-/// later compaction can never erase an exact marker hidden in a torn or future-schema line.
 #[derive(Debug, Default)]
 pub struct LoadedQueue {
     pub entries: Vec<QueueEntry>,
     pub corrupt: usize,
-    /// The file was present but could not be read (oversize, permission, bad bytes). The
-    /// flusher must treat this as "unknown", NOT as an empty queue — compacting an unknown
-    /// queue to nothing would delete a queue we simply failed to read.
+    /// File exists but could not be read; caller must not compact it as empty.
     pub read_failed: bool,
 }
 
 pub struct QueueFile {
     path: PathBuf,
-    /// Deterministic append fault injection. Production builds have no extra state or branch.
     #[cfg(test)]
     append_failures: AtomicUsize,
-    /// Deterministic ambiguous append fault: the durable write succeeds, but the caller sees an
-    /// error as if a later acknowledgement or sync boundary had failed.
     #[cfg(test)]
     post_append_failures: AtomicUsize,
-    /// Deterministic rewrite failures before and after the atomic replacement boundary.
     #[cfg(test)]
     rewrite_failures: AtomicUsize,
     #[cfg(test)]
     post_rewrite_failures: AtomicUsize,
-    /// Deterministic blocking-I/O hook used to prove production actor isolation.
     #[cfg(test)]
     append_block: Option<Arc<AppendBlockState>>,
 }
@@ -361,7 +303,6 @@ impl QueueFile {
         }
     }
 
-    /// The production location, following the other data-dir stores.
     pub fn default_path() -> Option<PathBuf> {
         crate::paths::data_dir().map(|d| d.join("scrobble-queue.jsonl"))
     }
@@ -404,7 +345,6 @@ impl QueueFile {
         AppendBlockHandle(state)
     }
 
-    /// Durably append one entry (0600, O_APPEND, file + parent dir synced before return).
     pub fn append(&self, entry: &QueueEntry) -> std::io::Result<()> {
         let Some(lock) = self.try_lock_result()? else {
             return Err(std::io::Error::new(
@@ -466,13 +406,9 @@ impl QueueFile {
         Ok(())
     }
 
-    /// Read and parse the whole queue. A missing file is an empty queue.
     pub fn load(&self) -> LoadedQueue {
         let bytes = match safe_fs::read_no_symlink_limited(&self.path, QUEUE_READ_MAX) {
             Ok(b) => b,
-            // A missing file is genuinely an empty queue. Any other failure (oversize,
-            // permission, not a regular file) is *unknown*, not empty — flag it so the
-            // flusher leaves the file intact instead of compacting it to nothing.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadedQueue::default(),
             Err(e) => {
                 tracing::warn!(error = %e, "scrobble queue unreadable; leaving it intact");
@@ -563,8 +499,6 @@ impl QueueFile {
         out
     }
 
-    /// Atomically replace the file with `entries` (compaction). An empty queue removes
-    /// the file entirely so an idle setup leaves no residue.
     pub fn rewrite(&self, entries: &[QueueEntry]) -> std::io::Result<()> {
         let Some(lock) = self.try_lock_result()? else {
             return Err(std::io::Error::new(
@@ -605,8 +539,6 @@ impl QueueFile {
         Ok(())
     }
 
-    /// Take the queue ownership lock. `None` means another live process owns it; kernel lock
-    /// lifetime, not wall-clock age, decides ownership.
     pub fn try_lock(&self) -> Option<QueueFlushLock> {
         match self.try_lock_result() {
             Ok(lock) => lock,
@@ -623,7 +555,6 @@ impl QueueFile {
             .map(|guard| QueueFlushLock { _guard: guard }))
     }
 
-    /// Persist a loss record before installing a capped queue replacement.
     pub(super) fn record_drop_audit_locked(
         &self,
         summary: &QueueDropSummary,
@@ -653,13 +584,10 @@ fn consume_failure(counter: &AtomicUsize) -> bool {
         .is_ok()
 }
 
-/// Held while flushing; releasing drops the kernel advisory lock. The path remains stable.
 pub struct QueueFlushLock {
     _guard: safe_fs::AdvisoryFileLock,
 }
 
-/// Compaction policy, pure so it's testable: age out Last.fm markers past two weeks, drop
-/// fully-delivered entries, then cap generic and exact-server markers independently.
 pub fn compact(mut entries: Vec<QueueEntry>, now_unix: i64) -> (Vec<QueueEntry>, QueueDropSummary) {
     let lastfm_cutoff = now_unix - LASTFM_MAX_AGE.as_secs() as i64;
     for e in &mut entries {
@@ -775,7 +703,6 @@ mod tests {
     fn oversize_queue_is_flagged_read_failed_not_emptied() {
         let (dir, q) = temp_queue("oversize");
         std::fs::create_dir_all(q.path().parent().unwrap()).unwrap();
-        // A file just over the read cap must not read as an empty queue.
         let file = std::fs::File::create(q.path()).unwrap();
         file.set_len(QUEUE_READ_MAX + 1).unwrap();
         let loaded = q.load();

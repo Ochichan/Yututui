@@ -1,5 +1,3 @@
-//! Exact-origin network policy for a user-configured private music server.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -39,7 +37,7 @@ impl std::fmt::Display for OriginError {
 
 impl std::error::Error for OriginError {}
 
-/// A configured origin is intentionally not `Debug`: endpoints must not enter diagnostics.
+/// Must not implement Debug so endpoints stay out of diagnostics.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConfiguredPrivateOrigin {
     base_url: Url,
@@ -198,7 +196,6 @@ impl ConfiguredPrivateOrigin {
     }
 }
 
-/// A client whose DNS answers and proxy/redirect policy were fixed at construction time.
 #[derive(Clone)]
 pub struct PinnedOriginClient {
     client: reqwest::Client,

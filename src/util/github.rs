@@ -1,16 +1,7 @@
-//! Tiny GitHub-release helpers shared by the managed yt-dlp updater and the app's
-//! own update check.
-//!
-//! [`latest_release_tag`] resolves a repo's latest **stable** release tag from the
-//! `releases/latest` **302 redirect** on the plain web endpoint — never the REST API.
-//! That dodges the 60-req/hour unauthenticated API rate limit entirely, needs no JSON
-//! parsing, and (because `releases/latest` already skips prereleases and drafts) only
-//! ever reports a real published release.
+//! Resolves latest stable GitHub tags via `releases/latest` 302 redirect (avoids REST API rate limits).
 
 use std::time::Duration;
 
-/// The latest release tag for `repo` (`"owner/name"`), read from the `releases/latest`
-/// redirect's `Location` header (`…/releases/tag/<tag>` → `<tag>`).
 pub async fn latest_release_tag(repo: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("yututui/", env!("CARGO_PKG_VERSION")))
@@ -39,7 +30,6 @@ pub async fn latest_release_tag(repo: &str) -> Result<String, String> {
         .ok_or_else(|| format!("release check failed: unexpected redirect target {location}"))
 }
 
-/// `…/releases/tag/<tag>` → `<tag>`.
 pub(crate) fn parse_tag_from_location(location: &str) -> Option<String> {
     let (_, tag) = location.split_once("/releases/tag/")?;
     let tag = tag
@@ -63,7 +53,6 @@ mod tests {
             .as_deref(),
             Some("2026.07.03.234421")
         );
-        // Relative Location, trailing slash, query/fragment noise.
         assert_eq!(
             parse_tag_from_location("/yt-dlp/yt-dlp/releases/tag/2026.06.09/").as_deref(),
             Some("2026.06.09")
@@ -72,12 +61,10 @@ mod tests {
             parse_tag_from_location("/yt-dlp/yt-dlp/releases/tag/2026.06.09?foo=1#frag").as_deref(),
             Some("2026.06.09")
         );
-        // App release tags carry a leading `v`; the parser keeps them verbatim.
         assert_eq!(
             parse_tag_from_location("/Ochichan/Yututui/releases/tag/v1.7.0").as_deref(),
             Some("v1.7.0")
         );
-        // Not a tag redirect (repo missing → redirected to login, etc.).
         assert_eq!(parse_tag_from_location("https://github.com/login"), None);
         assert_eq!(
             parse_tag_from_location("/yt-dlp/yt-dlp/releases/tag/"),

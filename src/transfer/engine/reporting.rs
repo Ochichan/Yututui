@@ -1,5 +1,3 @@
-//! Capacity, outcome accounting, and transfer report construction.
-
 use super::*;
 
 pub(super) fn outcome_counts(tracks: &[TrackEntry]) -> (u32, u32, u32) {
@@ -56,9 +54,6 @@ pub(super) fn extend_matched_keys(keys: &mut HashSet<String>, tracks: &[TrackEnt
     }));
 }
 
-/// Keep source order deterministic when a local destination has fewer free slots than
-/// already-resolved matches. Existing destination songs and repeated matches do not consume
-/// another slot; excess unique matches become an explicit capacity outcome, never "missing".
 pub(super) fn enforce_matched_capacity(
     cp: &mut Checkpoint,
     keys: &mut HashSet<String>,
@@ -126,8 +121,7 @@ pub(super) fn record_match_trace_stats(stats: &mut MatchStats, trace: &MatchTrac
         if probe.status == "empty" {
             stats.successful_empty_probes = stats.successful_empty_probes.saturating_add(1);
         }
-        // Metadata preflight inspects existing finalists; it does not fetch a new
-        // candidate set and must not inflate retrieval volume.
+        // Metadata preflight inspects existing finalists and must not count toward retrieval volume.
         if probe.backend != "youtube_metadata" {
             stats.candidates_fetched = stats.candidates_fetched.saturating_add(probe.result_count);
         }

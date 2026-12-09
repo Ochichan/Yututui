@@ -1,12 +1,8 @@
-//! Atlas globe settings (dedicated Radio mode).
-
 use serde::{Deserialize, Serialize};
 
 use crate::t;
 
-/// How the globe is drawn into cells. `Auto` picks Braille, or plain ASCII when retro mode
-/// is on (the retro scrubber would otherwise flatten Braille into a halftone we cannot
-/// control). `Ascii` exists for terminals whose font lacks U+2800.
+/// `Auto` uses Braille normally and ASCII in retro mode to avoid uncontrollable halftone scrubbing.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AtlasRenderer {
@@ -34,8 +30,7 @@ impl AtlasRenderer {
     }
 }
 
-/// Whether the station panel beside the globe starts visible. `Auto` shows it when the
-/// content area is wide enough (≥ 96 columns).
+/// `Auto` shows the station panel when content width >= 96 columns.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AtlasPanel {
@@ -75,16 +70,12 @@ pub const ATLAS_STATION_LIMIT_STEP: u32 = 500;
 #[serde(default)]
 pub struct AtlasConfig {
     pub renderer: AtlasRenderer,
-    /// How many world stations to load progressively (500..=5000). Only network and cache
-    /// cost scale with it; render cost is capped by the catalog ceiling.
     pub station_limit: u32,
-    /// Flick-to-coast after a drag. Also requires the animations master.
+    /// Requires the animations master switch.
     pub coast: bool,
-    /// Draw the 30° graticule.
     pub grid: bool,
-    /// Centre the globe on a station once when it starts playing.
     pub follow_playing: bool,
-    /// Slow idle spin (animations master required).
+    /// Requires the animations master switch.
     pub autorotate: bool,
     pub panel: AtlasPanel,
 }

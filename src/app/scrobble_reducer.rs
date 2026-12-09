@@ -1,9 +1,6 @@
-//! Scrobble actor event handling.
-
 use super::*;
 
 impl App {
-    /// Auth-flow progress and service-health notices from the scrobble actor.
     pub(in crate::app) fn on_scrobble_event(
         &mut self,
         event: crate::scrobble::ScrobbleEvent,
@@ -12,15 +9,12 @@ impl App {
         self.dirty = true;
         match event {
             ScrobbleEvent::OpenSubsonic { .. } => {
-                // The runtime owner intercepts this durable work item before App reduction.
+                // Intercepted by the runtime owner before App reduction.
                 Vec::new()
             }
             ScrobbleEvent::AuthUrl(url) => {
                 let opened = crate::util::browser::open_in_browser_checked(&url);
-                // Also copy the URL: xdg-open can fail silently (e.g. a Flatpak
-                // browser the cleared env can't resolve), and this is the only
-                // path that would otherwise leave the user no way to reach the
-                // approval page.
+                // Copy URL as fallback; xdg-open can fail silently (e.g. Flatpak browsers under cleared env).
                 copy_to_clipboard(&url);
                 self.status.text = if opened.launched() {
                     t!(
@@ -46,8 +40,7 @@ impl App {
             } => {
                 self.config.scrobble.lastfm.session_key = Some(session_key.clone());
                 self.config.scrobble.lastfm.username = Some(username.clone());
-                // Mirror into the open draft too, or closing settings would clobber the
-                // fresh session with the stale pre-connect values.
+                // Mirror into open Settings draft so closing Settings does not overwrite the new session.
                 if let Some(st) = self.settings.as_mut() {
                     st.draft.lastfm_session_key = session_key;
                     st.draft.lastfm_username = username.clone();

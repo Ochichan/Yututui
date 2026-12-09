@@ -1,5 +1,3 @@
-//! Off-loop portable-export orchestration for the headless daemon owner.
-
 use std::path::PathBuf;
 
 use super::DaemonEventSender;
@@ -123,8 +121,7 @@ impl PersonalExport {
                 let snapshot = crate::data_export::ExportSnapshot::new(
                     &config, &library, &playlists, &signals, &station,
                 );
-                // Projection no longer borrows these stores; discard them before serialization
-                // to keep peak memory bounded by one full representation at a time.
+                // Drop source stores before serialization to bound peak memory.
                 drop((personal_state, config, library, playlists, signals, station));
                 crate::data_export::export_snapshot(destination.as_path(), &snapshot)
             } else {
@@ -152,9 +149,7 @@ impl PersonalExport {
         }
     }
 
-    /// Complete the exact retained request for this worker generation. Taking `pending` is the
-    /// busy-state transition and deliberately happens before the synchronous reply ordering
-    /// barrier.
+    /// Take `pending` before sending the reply so busy state clears ahead of the reply barrier.
     pub(super) fn finish(&mut self, finished: Finished) {
         let Some(reply) = self.take_reply(finished.generation) else {
             tracing::debug!(
@@ -170,8 +165,6 @@ impl PersonalExport {
         let _ = reply.send(response);
     }
 
-    /// Settle an accepted request whose worker could not re-enter before owner admission closed.
-    /// This runs before the daemon waits for wire settlements.
     pub(super) fn shutdown(&mut self) {
         let Some(pending) = self.pending.take() else {
             return;

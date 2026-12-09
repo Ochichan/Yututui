@@ -1,5 +1,3 @@
-//! Shared model and WebView content for the desktop mini player panel.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,9 +18,6 @@ pub use payload::{
 };
 use payload::{control_error_label, language_code, payload_for_update_with_language};
 
-/// A mini player skin. Presentation-only tray state: picked from the panel's own UI,
-/// persisted in `desktop.json` (`DesktopState::mini_theme`), never sent to the core —
-/// the remote protocol stays theme-free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelTheme {
@@ -38,9 +33,7 @@ impl PanelTheme {
         PanelTheme::Tamagotchi,
     ];
 
-    /// Stable snake_case id (same convention as the TUI's `ThemePreset::id`). Also
-    /// spliced verbatim into the page's `data-theme` attribute, so ids must stay
-    /// `[a-z_]` (a test guards this).
+    /// Must stay `[a-z_]` because ids are spliced verbatim into the `data-theme` attribute.
     pub fn id(self) -> &'static str {
         match self {
             PanelTheme::Default => "default",
@@ -53,10 +46,7 @@ impl PanelTheme {
         Self::ALL.into_iter().find(|theme| theme.id() == id)
     }
 
-    /// Logical window size, including the transparent margin the page reserves for
-    /// its drop shadow (the same breathing room the 398×602 default always had).
-    /// Only `Minimal` has an expanded (⋯) state; the host keeps the window's bottom
-    /// edge anchored while it grows, so the extra controls unfold on-screen.
+    /// Logical window size including transparent drop-shadow margin; only `Minimal` expands.
     pub fn window_size(self, expanded: bool) -> (f64, f64) {
         match (self, expanded) {
             (PanelTheme::Default, _) => (398.0, 602.0),
@@ -77,9 +67,7 @@ pub enum PanelCommand {
     SeekForward,
     VolumeUp,
     VolumeDown,
-    /// Absolute volume from the panel's volume bar (wheel / drag / click), `0..=100`.
     SetVolume(i64),
-    /// Absolute seek from the panel's progress bar, in milliseconds.
     SeekTo(u64),
     ToggleShuffle,
     CycleRepeat,
@@ -107,23 +95,13 @@ pub enum PanelCommand {
     OpenTui,
     Refresh,
     Hide,
-    /// Begin a native window drag (the frameless panel's header is the drag region).
     Drag,
-    /// Switch the panel skin. Handled tray-locally: resize + persist, no socket traffic.
     SetTheme(PanelTheme),
-    /// The minimal theme's ⋯ expansion toggled; the host resizes the window to match.
     SetExpanded(bool),
-    /// Show the shared Queue/More sheet from compact skins. The host expands
-    /// the native surface while the existing semantic panel is in use.
     SetSharedSheet(Option<PanelSheet>),
-    /// Cache bounded, page-local focus and queue-scroll state across WebView teardown.
     PersistUi(PanelUiSnapshot),
-    /// Keep the mini player visible on focus loss and above normal windows.
-    /// Handled by the desktop shell and persisted locally, never sent to the core.
     SetPinned(bool),
-    /// The page installed its handlers and is ready for the host's latest authoritative replay.
     FrontendReady,
-    /// The browser failed to decode the currently supplied artwork data URI.
     ArtworkFailed,
 }
 
@@ -297,9 +275,6 @@ enum PanelIpcEnvelope {
     Legacy(PanelIpcMessage),
 }
 
-/// A versioned request from the panel. `id` is absent only for the legacy
-/// boot fixtures retained while old embedded pages drain from development
-/// builds; all current pages send v1 correlated requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelRequest {
     pub id: Option<u64>,
@@ -307,8 +282,6 @@ pub struct PanelRequest {
 }
 
 pub fn parse_ipc_request(message: &str) -> Result<PanelRequest, serde_json::Error> {
-    // IPC is local, but still crosses an untrusted WebView boundary. Keep malformed
-    // or unexpectedly large messages out before allocating a serde tree.
     if message.len() > 4096 {
         return Err(serde::de::Error::custom("panel message is too large"));
     }
@@ -334,7 +307,6 @@ pub fn parse_ipc_request(message: &str) -> Result<PanelRequest, serde_json::Erro
     }
 }
 
-/// Compatibility helper used by existing parser tests and old callers.
 pub fn parse_ipc_message(message: &str) -> Result<PanelCommand, serde_json::Error> {
     Ok(parse_ipc_request(message)?.command)
 }
@@ -402,13 +374,10 @@ fn parse_panel_command(
         "volume_up" => PanelCommand::VolumeUp,
         "volume_down" => PanelCommand::VolumeDown,
         "set_volume" => PanelCommand::SetVolume(i64::from(required_u16_in(value, 0, 100)?)),
-        // Seven days is deliberately generous for long-form media while bounding
-        // nonsensical values that cannot have originated from the panel slider.
         "seek_to" => PanelCommand::SeekTo(required_u64_in(value, 0, 7 * 24 * 60 * 60 * 1000)?),
         "toggle_shuffle" => PanelCommand::ToggleShuffle,
         "cycle_repeat" => PanelCommand::CycleRepeat,
-        // The core queue hard cap is 999 items, hence valid zero-based positions
-        // are 0..=998. Reject skewed/stale WebView values at the boundary.
+        // Core queue caps at 999 items (0..=998).
         "queue_play" => {
             let value = required_queue_command(value, require_queue_revision)?;
             PanelCommand::QueuePlay {
@@ -480,7 +449,6 @@ fn required_bool(value: Option<Value>) -> Result<bool, serde_json::Error> {
 fn required_panel_sheet(value: Option<Value>) -> Result<Option<PanelSheet>, serde_json::Error> {
     match value {
         Some(Value::Bool(false)) => Ok(None),
-        // Compatibility with pages rendered before sheet identity became part of UiSnapshot.
         Some(Value::Bool(true)) => Ok(Some(PanelSheet::Queue)),
         Some(Value::String(value)) if value == "queue" => Ok(Some(PanelSheet::Queue)),
         Some(Value::String(value)) if value == "more" => Ok(Some(PanelSheet::More)),
@@ -585,26 +553,18 @@ fn parse_search_source(value: String) -> Result<SearchSource, serde_json::Error>
         "audius" => Ok(SearchSource::Audius),
         "jamendo" => Ok(SearchSource::Jamendo),
         "internet_archive" => Ok(SearchSource::InternetArchive),
-        // "open_subsonic" and "radio_browser" are deliberately absent: credentialed server
-        // tracks and live radio streams are not autoplay/DJ Gem candidates (see
-        // SearchConfig::normalized_streaming_source).
+        // `open_subsonic` and `radio_browser` are excluded from autoplay/DJ candidates.
         "all" => Ok(SearchSource::All),
         _ => Err(serde::de::Error::custom("unknown streaming source")),
     }
 }
 
-/// Render the page for a (re)build. `art_uri` is baked in rather than pushed after
-/// load: `evaluate_script` against a still-loading page lands on the boot document
-/// and vanishes, and the host's art memo would then suppress the natural 2s retry.
-/// Theme ids are `[a-z_]` enum constants (guarded by a test), so splicing them into
-/// the `data-theme` attribute needs no escaping.
+/// Bake `art_uri` into initial HTML: `evaluate_script` during page load targets the boot
+/// document and gets discarded.
 pub fn html(initial: &PollUpdate, theme: PanelTheme, art_uri: Option<&str>) -> String {
     html_with_pinned(initial, theme, art_uri, false)
 }
 
-/// Render with the desktop shell's persisted pin state. Kept separate from
-/// [`html`] so older call sites remain source-compatible while platform wiring
-/// migrates to the explicit state.
 pub fn html_with_pinned(
     initial: &PollUpdate,
     theme: PanelTheme,
@@ -614,9 +574,6 @@ pub fn html_with_pinned(
     html_with_state(initial, theme, art_uri, pinned, false, None)
 }
 
-/// Render a rebuilt panel with the small host-owned UI snapshot that must survive the
-/// WebView idle grace. Theme, pinning, and authoritative player state remain separate host
-/// inputs; only transient expansion/sheet state is restored here.
 pub fn html_with_state(
     initial: &PollUpdate,
     theme: PanelTheme,
@@ -756,8 +713,6 @@ fn csp_nonce() -> String {
 
     let mut bytes = [0_u8; 16];
     if getrandom::fill(&mut bytes).is_err() {
-        // Entropy failure should not make the tray unusable. This fallback remains
-        // unique per render and process; the page also blocks every external origin.
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |value| value.as_nanos());
@@ -774,12 +729,8 @@ pub fn update_script(update: &PollUpdate) -> String {
     )
 }
 
-/// Cap for panel art files. The media-art cache stores small covers (≤512²,
-/// tens of KB); anything bigger is likely not ours and not worth base64-ing
-/// into the webview on every track change.
 pub const MAX_PANEL_ART_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Content-type from magic bytes — art keys are content-addressed, not extension-tagged.
 fn sniff_image(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "image/jpeg"
@@ -792,7 +743,6 @@ fn sniff_image(bytes: &[u8]) -> &'static str {
     }
 }
 
-/// `data:<mime>;base64,…` for raw image bytes (mime sniffed from magic bytes).
 pub fn art_data_uri(bytes: &[u8]) -> String {
     use base64::Engine;
     format!(
@@ -802,12 +752,7 @@ pub fn art_data_uri(bytes: &[u8]) -> String {
     )
 }
 
-/// Read + encode an artwork cache file; `None` when missing, unreadable, or
-/// oversized (best-effort — the panel just keeps its placeholder).
 pub fn load_art_data_uri(path: &std::path::Path) -> Option<String> {
-    // One bounded, symlink-rejecting read instead of metadata-then-read: closes the TOCTOU
-    // window (the file can't grow between the size check and the read) and refuses to follow a
-    // symlink out of the cache dir. Oversized/missing/unreadable all fall back to the placeholder.
     match crate::util::safe_fs::read_no_symlink_limited(path, MAX_PANEL_ART_BYTES) {
         Ok(bytes) if sniff_image(&bytes).starts_with("image/") => Some(art_data_uri(&bytes)),
         Ok(_) => {
@@ -821,8 +766,6 @@ pub fn load_art_data_uri(path: &std::path::Path) -> Option<String> {
     }
 }
 
-/// Push artwork into the live page, off the status-payload path: art is only
-/// (re)sent when it changes, never on the 2s poll. `None` clears to placeholders.
 pub fn art_script(data_uri: Option<&str>) -> String {
     match data_uri {
         Some(uri) => format!(
@@ -834,11 +777,8 @@ pub fn art_script(data_uri: Option<&str>) -> String {
 }
 
 fn json_for_script<T: Serialize>(value: &T) -> String {
-    // The payload is spliced into a <script> block (html()) and into evaluate_script
-    // (update_script()). Escaping every `<` as the JSON escape `<` neutralises HTML parser
-    // re-entry sequences — `</script`, `<script`, and `<!--` alike — while staying
-    // valid JSON/JS (a bare `</`-only rewrite left the latter two open). U+2028/29
-    // are legal JSON but broke JS string literals before ES2019 webviews.
+    // Escape `<` to block `</script`, `<script`, and `<!--` re-entry in inline `<script>` tags;
+    // escape U+2028/U+2029 for pre-ES2019 WebView JS string compatibility.
     serde_json::to_string(value)
         .expect("panel payload serialization should not fail")
         .replace('<', "\\u003c")
@@ -846,9 +786,6 @@ fn json_for_script<T: Serialize>(value: &T) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-// The panel ships as one nonce-protected, network-isolated document, but its source stays
-// reviewable by concern. `concat!` assembles the exact inline document at compile time: no
-// runtime filesystem access, package, or WebView network allowance is introduced.
 const PANEL_HTML: &str = concat!(
     include_str!("panel_assets/document_start.html"),
     include_str!("panel_assets/common.css"),

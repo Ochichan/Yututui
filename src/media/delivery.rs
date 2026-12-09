@@ -1,17 +1,3 @@
-//! Bounded ordered media-event delivery shared by Linux and Windows workers.
-//!
-//! Metadata, status, option, capability, feedback, and position-discontinuity
-//! publications retain a complete snapshot in FIFO order. Pure playback progress
-//! replaces one compact scalar clock. Both platforms bound total pending work
-//! (ordered events plus the progress slot) at 256 items.
-//!
-//! If the ordered FIFO is full, a newer ordered publication replaces the tail
-//! snapshot and ORs its changed facets into that tail. This bounded coalescing may
-//! omit intermediate events, but it always retains a coherent newest external
-//! state without waiting for a future progress publication. A receiver removes
-//! one item per lock acquisition, so producer contention is independent of queue
-//! length.
-
 #![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 
 use std::collections::VecDeque;
@@ -20,7 +6,6 @@ use std::time::Instant;
 
 use super::{MediaChanges, MediaPlaybackStatus, MediaSnapshot};
 
-/// Total pending-work capacity for both platform workers.
 pub(super) const MAX_PENDING_UPDATES: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
@@ -55,17 +40,12 @@ impl PositionClock {
     }
 }
 
-/// One logical non-progress publication. Snapshot and changes remain coupled so
-/// metadata and position can never come from different core publications.
 #[derive(Debug)]
 pub(super) struct OrderedMediaEvent {
     pub(super) snapshot: MediaSnapshot,
     pub(super) changes: MediaChanges,
 }
 
-/// Exactly one item crosses the receiver lock per call. This enum deliberately
-/// keeps the hot ordered event inline: boxing every event would add one allocation
-/// merely to silence a size lint, while at most one item is in flight.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub(super) enum DeliveryItem {
@@ -75,13 +55,9 @@ pub(super) enum DeliveryItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubmitOutcome {
-    /// Pending work was previously empty and fully observed; wake the worker.
     Wake,
-    /// The worker is already awake or has not yet observed the queue as empty.
     Coalesced,
-    /// A pure-progress update could not claim a new slot at total capacity.
     Dropped,
-    /// The receiver has gone away or this sender was closed.
     Closed,
 }
 
@@ -102,14 +78,12 @@ struct Inner {
 struct Pending {
     events: VecDeque<OrderedMediaEvent>,
     progress: Option<PositionClock>,
-    /// One platform wake covers all work until the receiver observes the queue
-    /// completely empty while holding this mutex.
+    /// Stays true until the receiver observes the queue empty under this mutex.
     wake_pending: bool,
     sender_open: bool,
     receiver_open: bool,
 }
 
-/// Both platform workers use the same bounded total-work policy.
 pub(super) fn latest_media_channel_bounded() -> (LatestMediaSender, LatestMediaReceiver) {
     latest_media_channel_with_capacity(MAX_PENDING_UPDATES)
 }
@@ -118,7 +92,6 @@ fn latest_media_channel_with_capacity(capacity: usize) -> (LatestMediaSender, La
     assert!(capacity > 0);
     let inner = Arc::new(Inner {
         pending: Mutex::new(Pending {
-            // Do not reserve 256 large snapshot slots for the common one-item case.
             events: VecDeque::new(),
             progress: None,
             wake_pending: false,
@@ -137,7 +110,6 @@ fn latest_media_channel_with_capacity(capacity: usize) -> (LatestMediaSender, La
 }
 
 impl LatestMediaSender {
-    /// Publish one logical media update without waiting for consumer capacity.
     pub(super) fn submit(&self, snapshot: &MediaSnapshot, changes: MediaChanges) -> SubmitOutcome {
         let mut pending = self.inner.lock();
         if !pending.sender_open || !pending.receiver_open {
@@ -147,8 +119,7 @@ impl LatestMediaSender {
         let needs_wake = !pending.wake_pending;
         if changes == MediaChanges::default() {
             if pending.progress.is_none() && pending.len() >= self.inner.capacity {
-                // The new progress value is dropped, but after a failed platform
-                // wake this submit must still re-arm delivery of existing work.
+                // Progress is dropped at capacity, but still re-arm delivery after a failed platform wake.
                 if needs_wake {
                     pending.wake_pending = true;
                     drop(pending);
@@ -159,8 +130,7 @@ impl LatestMediaSender {
             }
             pending.progress = Some(PositionClock::from_snapshot(snapshot));
         } else {
-            // The complete ordered snapshot is newer than any scalar progress and
-            // can reuse that slot before checking the ordered capacity.
+            // Complete ordered snapshots supersede scalar progress and reuse its capacity slot.
             pending.progress = None;
             if pending.events.len() >= self.inner.capacity {
                 let tail = pending
@@ -187,8 +157,6 @@ impl LatestMediaSender {
         }
     }
 
-    /// Re-arm wake delivery after a platform notification failed. Pending work
-    /// remains intact; a later publication requests another platform wake.
     #[cfg(any(windows, test))]
     pub(super) fn wake_failed(&self) {
         let mut pending = self.inner.lock();
@@ -260,9 +228,6 @@ impl Pending {
     }
 }
 
-/// Pop exactly one item while holding the mutex. `wake_pending` deliberately
-/// remains set after the last item is removed: a submit racing before the next
-/// empty observation coalesces into the worker that is already draining.
 fn take_next(pending: &mut Pending) -> Option<DeliveryItem> {
     if let Some(event) = pending.events.pop_front() {
         return Some(DeliveryItem::Ordered(event));
@@ -370,11 +335,9 @@ mod tests {
         assert_eq!(receiver.pending_shape().events, MAX_PENDING_UPDATES - 1);
         assert!(receiver.pending_shape().progress);
 
-        // Ordered work reuses the progress slot, reaching exactly 256 events.
         sender.submit(&snapshot("ordered", 1_000), track_seek());
         assert_eq!(receiver.pending_shape().events, MAX_PENDING_UPDATES);
         assert!(!receiver.pending_shape().progress);
-        // A further ordered event replaces the tail instead of growing the queue.
         sender.submit(&snapshot("tail", 1_001), track_seek());
         assert_eq!(receiver.pending_shape().events, MAX_PENDING_UPDATES);
     }

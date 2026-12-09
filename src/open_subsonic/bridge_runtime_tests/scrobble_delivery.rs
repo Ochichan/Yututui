@@ -77,7 +77,6 @@ async fn redirected_submission_uses_bounded_attention_never_false_confirmation()
             .await
             .unwrap();
     }
-    // No active lane remains, so another automatic retry neither GETs nor resubmits.
     runtime
         .retry_network(&mut store_set, &client)
         .await
@@ -155,8 +154,6 @@ async fn pre_wire_crash_boundary_is_ambiguous_bounded_and_explicitly_resolvable(
             track,
         )
         .unwrap();
-    // The fsync-to-wire boundary cannot atomically prove whether request bytes escaped before a
-    // process crash. Recovery must therefore preserve ambiguity, never infer a safe resend.
     let mut pending = store_set.bridge_state.outbound_scrobbles()[0].clone();
     pending.delivery = OutboundScrobbleDelivery::Uncertain;
     pending.baseline_captured = true;
@@ -224,7 +221,6 @@ async fn pre_wire_crash_boundary_is_ambiguous_bounded_and_explicitly_resolvable(
     assert!(!queued.baseline_captured);
     assert!(restarted.bridge_state.history_dedupe_credits().is_empty());
 
-    // Recreate a bounded attention marker to exercise the explicit "treat as sent" choice.
     restarted
         .bridge_state
         .reserve_outbound_exact_history_credit(queued.item_id.clone(), 0)

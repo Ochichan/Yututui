@@ -1,5 +1,3 @@
-//! Latest-wins runtime workers for the pure in-memory Local Find engine.
-
 use std::sync::atomic::Ordering;
 
 use super::{Msg, RuntimeEvent, RuntimeHandles};
@@ -50,8 +48,7 @@ impl RuntimeHandles {
         let emitter = self.background_tasks.emitter(self.worker_tx.clone());
         self.background_tasks
             .spawn_blocking("local_find_query", move || {
-                // Row/action generations advance per query request, while `generation` below
-                // still guards the corpus build that owned this evaluation.
+                // Row/action generations advance per query; `generation` guards the corpus build.
                 let Some(snapshot) =
                     corpus.search_cancellable(&query, scope, sort, request_id, || {
                         latest_query_epoch.load(Ordering::Acquire) != query_epoch

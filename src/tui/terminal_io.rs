@@ -1,10 +1,5 @@
-//! Bounded terminal output for the interactive TUI.
-//!
-//! Unix stdout is deliberately reopened through the path reported by `ttyname`. Setting
-//! `O_NONBLOCK` on stdout itself (or on `dup(stdout)`) would mutate the shared open-file description
-//! and can leave the caller's shell nonblocking after a crash. The reopened descriptor has
-//! independent status flags, and its device identity is checked against inherited stdout before it
-//! is used.
+//! Reopens Unix stdout via `ttyname` (verifying device identity) so `O_NONBLOCK` gets an
+//! independent open-file description and cannot leave the caller's shell nonblocking.
 
 use std::io::{self, IoSlice, Write};
 #[cfg(unix)]
@@ -15,12 +10,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
 const WAIT_SLICE: Duration = Duration::from_millis(50);
-// Apple terminal devices have historically had less consistent readiness behavior. Poll remains
-// a hint there, with the old bounded retry cadence retained as its timeout fallback.
+// macOS TTY poll readiness is unreliable; keep a shorter timeout fallback.
 #[cfg(all(unix, target_vendor = "apple"))]
 const WAIT_SLICE: Duration = Duration::from_millis(10);
-// The phase machine is driven only by the Unix bounded-output path; other platforms keep the
-// type for `OutputOperationSnapshot` but never transition through it.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputOperationPhase {
@@ -44,18 +36,13 @@ pub(super) struct TerminalWriter {
     shared: Arc<Shared>,
 }
 
-/// Independently owned output for interactive prompts that run before [`crate::tui::init`].
-///
-/// Unlike [`TerminalWriter::open_stdout`], this does not publish itself as the active AppTerminal
-/// writer. Every write gets a fresh operation whose deadline is clamped to both the prompt's
-/// overall deadline and the caller-supplied output budget.
+/// Pre-init prompt writer; never published as active AppTerminal, clamped to prompt and write budgets.
 pub(crate) struct PreTuiOutput {
     writer: TerminalWriter,
     overall_deadline: Instant,
     operation_budget: Duration,
 }
 
-/// Out-of-band cancellation for a pre-TUI writer blocked on a full Unix terminal queue.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone)]
 pub(crate) struct PreTuiOutputCancellation {
@@ -67,8 +54,8 @@ pub(crate) struct PreTuiOutputCancellation {
 struct Shared {
     fd: rustix::fd::OwnedFd,
     operation: Mutex<Option<Operation>>,
-    /// Orders one nonblocking kernel write against emergency generation replacement without
-    /// hiding operation metadata from the watchdog if the syscall itself misbehaves.
+    /// Serializes nonblocking kernel writes against emergency generation replacement without
+    /// blocking watchdog access to operation metadata.
     write_fence: Mutex<()>,
     next_generation: AtomicU64,
     cancelled: AtomicBool,
@@ -219,8 +206,7 @@ impl TerminalWriter {
         }
     }
 
-    /// Write one complete control sequence and publish its cleanup obligation before an
-    /// emergency writer can emit the inverse sequence.
+    /// Writes one control sequence and publishes its cleanup obligation before emergency takeover.
     #[cfg(unix)]
     pub(super) fn write_all_then(
         &mut self,
@@ -348,9 +334,8 @@ impl EmergencyWriter {
         }
     }
 
-    /// Wait until every syscall admitted by the replaced generation has finished. This barrier
-    /// must run before restore code observes protocol markers: a successful enable write publishes
-    /// its inverse obligation while holding the same fence.
+    /// Waits for all writes admitted by the replaced generation to finish.
+    /// Must run before restore reads protocol markers, which are published under the same fence.
     #[cfg(unix)]
     pub(super) fn takeover_barrier_until(&self, deadline: Instant) -> io::Result<()> {
         let generation = self.generation.ok_or_else(|| {
@@ -397,8 +382,7 @@ fn validate_interactive_tty_pair(
 ) -> io::Result<()> {
     use rustix::fs::fstat;
 
-    // When stdin is redirected, crossterm reads the controlling TTY. `/dev/tty` itself has a
-    // magic device number on Linux, so compare controlling-session IDs instead of `st_rdev`.
+    // `/dev/tty` has a synthetic `st_rdev` on Linux; compare controlling-session IDs when stdin is redirected.
     if !rustix::termios::isatty(input) {
         use rustix::fs::{CWD, Mode, OFlags, openat};
 
@@ -435,8 +419,7 @@ fn stdout_tty_path(source: &impl rustix::fd::AsFd) -> io::Result<std::ffi::CStri
     rustix::termios::ttyname(source, Vec::new()).map_err(os_error)
 }
 
-// rustix cannot expose `ttyname` on these targets. Refuse to open an unverified fallback such as
-// `/dev/tty`: its device number identifies the magic alias, not necessarily stdout's terminal.
+// `ttyname` is unavailable on these targets; refuse `/dev/tty` because its `st_rdev` cannot verify stdout.
 #[cfg(all(unix, any(target_os = "fuchsia", target_os = "wasi")))]
 fn stdout_tty_path(_source: &impl rustix::fd::AsFd) -> io::Result<std::ffi::CString> {
     Err(io::Error::new(
@@ -529,8 +512,7 @@ impl Write for TerminalWriter {
                 OutputOperationPhase::Flushing,
             )?;
             validate_operation(&self.shared, operation, true)?;
-            // A tty has no userspace buffer in this writer. Deliberately avoid `tcdrain`: it can
-            // wait indefinitely for the emulator to consume its output queue.
+            // No userspace buffer here; skip `tcdrain`, which can block indefinitely on a stalled terminal.
             Ok(())
         }
 
@@ -945,8 +927,7 @@ fn timeout_error(operation: Operation) -> io::Error {
 
 #[cfg(unix)]
 fn cancelled_error() -> io::Error {
-    // `Write::write_all` retries `Interrupted` forever. Runtime cancellation is authoritative,
-    // so surface a non-retriable kind and let the owner enter bounded restoration immediately.
+    // `Write::write_all` retries `Interrupted` forever; return a non-retriable error on cancellation.
     io::Error::new(
         io::ErrorKind::ConnectionAborted,
         "terminal output was cancelled by runtime shutdown",
@@ -1191,7 +1172,7 @@ mod tests {
         let path = ptsname(&master, Vec::new()).unwrap();
         let output = reopen_tty_output_at(&inherited_slave, path.as_c_str()).unwrap();
         let mut writer = writer_for(output);
-        // Printable bytes avoid the slave's output post-processing changing the assertion data.
+        // Printable ASCII avoids PTY output post-processing altering assertion bytes.
         let expected: Vec<u8> = (0..256 * 1024)
             .map(|index| b'A' + (index % 26) as u8)
             .collect();

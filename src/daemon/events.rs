@@ -1,8 +1,3 @@
-//! Daemon owner-loop event taxonomy: every event admitted into the serve loop, the
-//! delivery policy that governs it, and the bounded ingress wrapper that enforces
-//! those policies. The serve loop itself stays in `super` — this module owns only
-//! the classification machinery.
-
 use tokio::sync::mpsc;
 
 use crate::owner_event_policy::{
@@ -18,44 +13,26 @@ pub(super) enum DaemonEvent {
     Remote(RemoteEvent),
     Player(crate::player::PlayerEvent),
     Api(crate::api::ApiEvent),
-    /// A command from the OS media session (media keys / Now Playing / SMTC / MPRIS).
     Media(crate::media::MediaCommand),
-    /// The media-artwork cache resolved a local file for a track.
     MediaArt(crate::media::artwork::MediaArtworkReady),
-    /// Scrobble-actor notices. The daemon has no UI and never runs the interactive auth
-    /// flow (`ytt auth lastfm` does), so these only reach the log.
     Scrobble(crate::scrobble::ScrobbleEvent),
-    /// A durable, secret-free server observation waiting for the daemon personal-state owner.
     OpenSubsonicBridge(crate::open_subsonic::OpenSubsonicBridgeImport),
-    /// The credential owner is active and initial local projections may now be submitted.
     OpenSubsonicReady,
-    /// The lyrics actor resolved (or failed to find) lines for a track. Fetches are
-    /// gated on a live `lyrics` subscriber; see [`super::lyrics_host::LyricsHost`].
     Lyrics(crate::lyrics::LyricsEvent),
-    /// SponsorBlock segments resolved for a YouTube track (empty on none or failure).
     SponsorBlock(crate::sponsorblock::SponsorBlockEvent),
-    /// A playback-self-heal yt-dlp update check finished (see
-    /// [`super::engine::EngineEffect::YtdlpSelfHeal`]).
     YtdlpHeal {
         video_id: String,
         updated: bool,
     },
-    /// A load-retry resolve finished (see [`super::engine::EngineEffect::ResolveRetry`]);
-    /// `None` means yt-dlp found no stream.
     ResolveRetry {
         video_id: String,
         stream_url: Option<String>,
         cookies_rejected: bool,
     },
-    /// Bounded, generation-tagged retry after an automatic player restart/replay failed.
     TransportRecoveryRetry {
         generation: u64,
     },
-    /// An owned blocking personal-data projection finished and is ready to settle its retained
-    /// remote request on the owner lane.
     PersonalExportFinished(personal_export::Finished),
-    /// Detached WebDAV preparation completed; only the owner lane may revision-check and install
-    /// this candidate.
     PersonalSyncFinished(Box<super::personal_sync::Finished>),
     Signal,
     TelemetryWake,
@@ -80,7 +57,7 @@ impl DaemonEvent {
                     lane: Lane::WorkResult,
                 }
             }
-            // The daemon lyrics host already gates fetches by subscriber and track generation.
+            // Already gated by subscriber and track generation in LyricsHost.
             DaemonEvent::Lyrics(_) => EventPolicy::MustDeliver {
                 lane: Lane::WorkResult,
             },

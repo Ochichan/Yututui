@@ -5,7 +5,6 @@ use anyhow::bail;
 
 use super::*;
 
-/// Atomically admit or resume a download for the row's current selected video.
 pub(crate) fn claim_import_download(
     session_id: &str,
     source_order: u32,
@@ -51,9 +50,7 @@ where
             && existing.row_revision == row.revision
             && existing.expected_key == expected_key
         {
-            // A stopped process may not have emitted a terminal event. Reuse the exact claim so
-            // the retry can reconcile its incoming file/transaction. Live duplicates are
-            // coalesced by download ownership admission.
+            // Reuse existing claim so retry reconciles any partial download/transaction from a crashed run.
             return Ok(existing.clone());
         }
         bail!("import row {source_order} has a conflicting active download claim");
@@ -67,9 +64,7 @@ where
         claim_id: new_durable_id(),
         expected_key: expected_key.to_owned(),
     };
-    // Legacy LocalPlaylist jobs may have set checkpoint/session `written` after adding the
-    // remote selection to the Library playlist. That is not a local audio artifact: admission
-    // establishes the session row's artifact lifecycle without changing checkpoint idempotency.
+    // Clear legacy LocalPlaylist written flag; download admission tracks local audio artifact state.
     row.written = false;
     row.download_claim = Some(claim.clone());
     match save(session) {
@@ -130,7 +125,6 @@ pub(crate) fn validate_import_download_claim_unlocked(
     bail!("import download claim is no longer active")
 }
 
-/// Review surfaces call this while holding the record guard, before changing the checkpoint.
 pub(crate) fn ensure_review_row_mutable_unlocked(
     session_id: &str,
     source_order: u32,
@@ -153,8 +147,6 @@ pub(crate) fn ensure_review_row_mutable_unlocked(
     Ok(())
 }
 
-/// Bulk Ready changes are checkpoint-owned and independent of playlist-write/download state.
-/// They still must not retarget a row while an admitted download owns that selection.
 pub(crate) fn ensure_ready_row_mutable_unlocked(
     session_id: &str,
     source_order: u32,
@@ -258,7 +250,6 @@ mod tests {
             std::io::ErrorKind::WouldBlock
         );
 
-        // Simulate an out-of-band old-shape replacement using the same human job id and row id.
         save_claimable(session_id, "claim-aba-new", "video-a");
         assert!(!record_import_download_error(&old, "old incarnation terminal").unwrap());
         assert!(validate_import_download_claim_unlocked(&old, false).is_err());

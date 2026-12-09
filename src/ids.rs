@@ -1,5 +1,3 @@
-//! Small domain identifier wrappers used at async boundaries.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

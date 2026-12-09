@@ -1,29 +1,17 @@
-//! mpv JSON IPC wire format.
-//!
-//! Commands are newline-delimited JSON objects `{"command":[...],"request_id":N}`.
-//! mpv answers each with `{"error":"success","request_id":N,...}` and emits
-//! unsolicited event objects `{"event":"..."}`. We only model the few messages the
-//! player actor reacts to; everything else collapses to [`MpvIncoming::Other`].
-
 use serde_json::{Value, json};
 
-/// A message read from mpv that the player actor cares about.
 pub enum MpvIncoming {
-    /// An observed property changed (e.g. `time-pos`, `duration`, `pause`).
     PropertyChange {
         id: Option<u64>,
         name: String,
         value: Value,
     },
-    /// mpv began a new playlist entry. Audio IPC uses this ordering boundary to activate the
-    /// generation assigned to the corresponding accepted `loadfile` command.
-    StartFile { playlist_entry_id: Option<u64> },
-    /// The current file completed loading. Deferred recovery seek/pause commands may start only
-    /// after this boundary.
-    FileLoaded { playlist_entry_id: Option<u64> },
-    /// Playback of the current file ended; `reason` is mpv's `end-file` reason
-    /// (`eof`, `stop`, `error`, `quit`, ...). `file_error` is mpv's error detail, present
-    /// only when `reason` is `error` (e.g. "Failed to open", "Unrecognized file format").
+    StartFile {
+        playlist_entry_id: Option<u64>,
+    },
+    FileLoaded {
+        playlist_entry_id: Option<u64>,
+    },
     EndFile {
         reason: String,
         file_error: Option<String>,
@@ -31,25 +19,20 @@ pub enum MpvIncoming {
         playlist_insert_id: Option<u64>,
         playlist_insert_num_entries: Option<u64>,
     },
-    /// mpv entered its explicit `--idle` loop with no file loaded. Unlike the observed
-    /// `idle-active` property, this lifecycle event cannot collapse across a fast failed load.
+    /// Explicit `--idle` event; unlike `idle-active`, cannot collapse across a fast failed load.
     Idle,
-    /// mpv resumed decoding/output after a seek or load interruption.
     PlaybackRestart,
-    /// A `script-message …` fired inside mpv (e.g. by a rebound key in the video
-    /// overlay); `args` are the message name and its arguments.
-    ClientMessage { args: Vec<String> },
-    /// mpv's reply to one of our commands (`{"error":"success","request_id":N,...}`).
+    ClientMessage {
+        args: Vec<String>,
+    },
     CommandReply {
         request_id: u64,
         error: String,
         data: Option<Value>,
     },
-    /// An event we don't act on.
     Other,
 }
 
-/// Parse one line of mpv IPC output. Returns `None` for blank/garbage lines.
 pub fn parse_line(line: &str) -> Option<MpvIncoming> {
     let mut v: Value = serde_json::from_str(line.trim()).ok()?;
     let event = v.get("event").and_then(Value::as_str).map(str::to_owned);
@@ -113,9 +96,7 @@ pub fn parse_line(line: &str) -> Option<MpvIncoming> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                // Move potentially large demuxer-cache-state payloads out of the parsed
-                // object instead of cloning: the watchdog path would otherwise duplicate every
-                // seekable-ranges entry before the pending request decides how much it needs.
+                // Move data out instead of cloning large demuxer-cache-state payloads.
                 let data = v.as_object_mut().and_then(|object| object.remove("data"));
                 Some(MpvIncoming::CommandReply {
                     request_id,
@@ -129,49 +110,35 @@ pub fn parse_line(line: &str) -> Option<MpvIncoming> {
     }
 }
 
-/// `keybind <key> <command>` — (re)bind a key inside mpv at runtime. Used by the video
-/// overlay to route its playlist-next/prev keys to the app queue via `script-message`.
 pub fn cmd_keybind(key: &str, command: &str, request_id: u64) -> String {
     json!({ "command": ["keybind", key, command], "request_id": request_id }).to_string()
 }
 
-/// `loadfile <url> <mode>` — `mode` is `replace` or `append`.
 pub fn cmd_loadfile(url: &str, mode: &str, request_id: u64) -> String {
     json!({ "command": ["loadfile", url, mode], "request_id": request_id }).to_string()
 }
 
-/// `stop` — stop the current file.
 pub fn cmd_stop(request_id: u64) -> String {
     json!({ "command": ["stop"], "request_id": request_id }).to_string()
 }
 
-/// `observe_property <id> <name>` — subscribe to property-change events.
 pub fn cmd_observe(id: u64, name: &str) -> String {
     json!({ "command": ["observe_property", id, name], "request_id": id }).to_string()
 }
 
-/// `get_property <name>` — retained protocol robustness for legacy mpv 0.32, whose successful
-/// `loadfile` reply predates the direct `playlist_entry_id` result.
 pub fn cmd_get_property(name: &str, request_id: u64) -> String {
     json!({ "command": ["get_property", name], "request_id": request_id }).to_string()
 }
 
-/// `cycle <property>` — e.g. toggle `pause`.
 pub fn cmd_cycle(property: &str, request_id: u64) -> String {
     json!({ "command": ["cycle", property], "request_id": request_id }).to_string()
 }
 
-/// `seek <seconds> relative` — jump forward (positive) or back (negative).
 pub fn cmd_seek_relative(seconds: f64, request_id: u64) -> String {
     json!({ "command": ["seek", seconds, "relative"], "request_id": request_id }).to_string()
 }
 
-/// `seek <seconds> <mode>` — interaction intent stays typed even while the wire fails closed.
-///
-/// The long-form plan permits `absolute+keyframes` only after the compressed-fixture landing
-/// accuracy gate passes. That evidence is not ship-eligible yet, so both intents currently use
-/// the release-only exact fallback. Keeping the intent here lets the actor preserve latest-wins
-/// semantics without silently promoting the unverified keyframe wire.
+/// Both precisions send `"absolute"` while keeping interactive intent typed for coalescing.
 pub fn cmd_seek_absolute(seconds: f64, precision: super::SeekPrecision, request_id: u64) -> String {
     let mode = match precision {
         super::SeekPrecision::InteractiveFast | super::SeekPrecision::Exact => "absolute",
@@ -179,20 +146,15 @@ pub fn cmd_seek_absolute(seconds: f64, precision: super::SeekPrecision, request_
     json!({ "command": ["seek", seconds, mode], "request_id": request_id }).to_string()
 }
 
-/// `set_property volume <0-100>`.
 pub fn cmd_set_volume(volume: i64, request_id: u64) -> String {
     json!({ "command": ["set_property", "volume", volume], "request_id": request_id }).to_string()
 }
 
-/// `set_property <name> <value>` — generic; `value` is any JSON scalar. Drives the EQ
-/// (`af` ← a filter-chain string) and playback `speed` (a number).
 pub fn cmd_set_property(name: &str, value: &Value, request_id: u64) -> String {
     json!({ "command": ["set_property", name, value], "request_id": request_id }).to_string()
 }
 
-/// `af-command <label> <command> <arg>` — send a command to one labeled filter (e.g.
-/// nudge `@eqN`'s `gain`) without rebuilding the whole `af` chain, so a live slider
-/// edit doesn't click. The label is the bare name (no `@`), matching mpv's convention.
+/// `label` is the bare filter name without `@`, matching mpv's `af-command` convention.
 pub fn cmd_af_command(label: &str, command: &str, arg: &str, request_id: u64) -> String {
     json!({ "command": ["af-command", label, command, arg], "request_id": request_id }).to_string()
 }

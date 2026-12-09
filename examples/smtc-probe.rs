@@ -1,19 +1,5 @@
-//! GSMTC consumer probe — the machine-checkable half of the Windows SMTC QA
-//! (docs/windows-smtc-completion-plan.md §5). Reads back what the OS actually
-//! sees of the media session `ytt` publishes (identity, metadata, status,
-//! timeline, rate) and can drive it exactly the way Phone Link / Bluetooth
-//! AVRCP do — so `scripts/windows-smtc-manual-qa.ps1` asserts on JSON instead
-//! of eyeballs. Windows-only; requires an interactive desktop session (the
-//! GSMTC API fails under services/CI, same constraint as SMTC itself).
-//!
-//! Usage:
-//!   cargo run --example smtc-probe                    # JSON dump of all sessions
-//!   cargo run --example smtc-probe -- pause|play|next|prev
-//!   cargo run --example smtc-probe -- seek <seconds>
-//!
-//! Control commands target the YuTuTui! session (matched by AppUserModelID,
-//! falling back to any source id containing "ytt" for pre-identity builds) and
-//! print `{"accepted": …}` — exit 0 only when the session accepted the call.
+//! Windows-only GSMTC session probe (requires an interactive desktop session).
+//! Usage: `cargo run --example smtc-probe -- [list|pause|play|next|prev|seek <secs>]`
 
 #[cfg(not(windows))]
 fn main() {
@@ -73,8 +59,7 @@ mod win {
         }
     }
 
-    /// Dump every session as JSON. Per-session read failures become nulls, not
-    /// errors — a QA run must still show the other sessions when one is flaky.
+    /// Per-session read failures serialize as null so one flaky session does not hide others.
     fn list(manager: &Manager) -> windows::core::Result<i32> {
         let sessions = manager.GetSessions()?;
         let mut out = Vec::new();
@@ -152,7 +137,6 @@ mod win {
         })
     }
 
-    /// Send one transport call at the YuTuTui! session, like an OS surface would.
     fn control(
         manager: &Manager,
         name: &str,

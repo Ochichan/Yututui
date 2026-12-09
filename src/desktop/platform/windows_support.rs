@@ -2,8 +2,6 @@ use tray_icon::menu::{IsMenuItem, Submenu};
 
 use crate::desktop::menu_model::MenuSubmenuId;
 
-// Status carries the poll snapshot inline; events are dispatched one at a time
-// (never queued in bulk), so boxing would buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum UserEvent {
@@ -13,7 +11,6 @@ enum UserEvent {
         restart_fallback: bool,
     },
     ShowMenu,
-    /// Show the mini player, optionally anchored near a tray click (physical px).
     ShowMiniPlayer(Option<(f64, f64)>),
     Panel {
         generation: u64,
@@ -25,14 +22,12 @@ enum UserEvent {
         error: Option<DesktopCommandError>,
     },
     Menu(MenuAction),
-    /// The first daemon menu slot; whether it means Start or Stop depends on the
-    /// state at click time, so the decision lives in the app, not in the menu id.
+    /// First daemon menu slot; maps to Start or Stop based on state at click time.
     DaemonPrimary,
     Refresh,
     StartupChanged {
         error: Option<String>,
     },
-    /// Live connection state from the persistent v8 gateway thread.
     Gateway(gateway::GatewayEvent),
     Activation(ActivationIntent),
     Quit,
@@ -278,36 +273,26 @@ impl WindowsTrayApp {
     fn shutdown(&mut self) {
         self.persist_geometry();
         self.stop_polling();
-        // Tear down the gateway session cleanly (drops the handle → signals shutdown).
         self.gateway.take();
-        // Closing the bounded lane drains already accepted work in order, then
-        // joins its single runtime thread before native teardown completes.
         self.command_executor.take();
-        // Flush the log before tao exits the process. (muda/tray-icon handlers live
-        // in set-once cells — unsetting them here was always a no-op, so we don't.)
+        // Flush logs before exit; muda/tray-icon handlers live in set-once cells.
         drop(self.log_guard.take());
     }
 }
 
 fn tray_click_coalesce() -> Duration {
-    // Match the user's Control Panel setting so Click + DoubleClick notifications collapse
-    // into exactly one panel toggle without guessing a fixed interval.
+    // Match Control Panel double-click interval so Click + DoubleClick collapse to one toggle.
     Duration::from_millis(u64::from(system_double_click_time()))
 }
 
 struct WindowsMenu {
-    // The tray root must be a `Menu`. A `Submenu` root registers muda's window
-    // subclass with a `MenuChild` payload, and muda's WM_NCACTIVATE/WM_NCPAINT arm
-    // blindly casts that payload back to `Menu` — type confusion that access-violates
-    // the process the moment the menu opens (SetForegroundWindow) or is dismissed.
-    // See tray-icon#115 / tauri#11363.
+    // Root must be `Menu`, not `Submenu`: muda's WM_NCACTIVATE/WM_NCPAINT casts the subclass
+    // payload to `Menu`, causing an access violation on a `Submenu` root (tray-icon#115).
     root: Menu,
     track: MenuItem,
     state: MenuItem,
     startup: CheckMenuItem,
-    // Single handle for the first daemon slot. Its action flips between StartDaemon
-    // and StopDaemon with the state, so an action-keyed handle map would strand it:
-    // whichever variant was absent at build time could never appear afterwards.
+    // Single handle for StartDaemon/StopDaemon because its action flips at runtime.
     daemon_primary: MenuItem,
     actions: HashMap<MenuAction, MenuItem>,
     submenus: HashMap<MenuSubmenuId, Submenu>,
@@ -342,8 +327,7 @@ impl WindowsMenu {
         let mut disabled_index = 0usize;
         model.visit_items(|item| match item.action {
             Some(MenuAction::ToggleStartup) => {
-                // Label only. Checked/enabled refresh on StartupChanged events —
-                // reading the registry on every status poll was wasted IO.
+                // Label only; checked/enabled refresh on StartupChanged to avoid registry reads on polls.
                 self.startup.set_text(&item.label);
             }
             Some(action) if is_daemon_primary(Some(action)) => {
@@ -615,9 +599,7 @@ fn tooltip_for_state(state: &TrayState) -> String {
 }
 
 fn truncate_tooltip(text: String) -> String {
-    // The shell's szTip buffer holds 128 UTF-16 units including the NUL, so budget
-    // in UTF-16 units, not chars — a title full of non-BMP codepoints (emoji, rare
-    // CJK) would otherwise overflow into a garbled tooltip.
+    // Win32 szTip holds 128 UTF-16 code units including NUL; budget in UTF-16 units, not chars.
     const MAX_UTF16: usize = 124;
     if text.encode_utf16().count() <= MAX_UTF16 {
         return text;
@@ -671,8 +653,7 @@ fn init_file_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
 }
 
 fn install_tray_panic_hook() {
-    // panic = "abort" kills the process before tracing-appender's worker thread can
-    // flush, so mirror every panic synchronously into a plain file next to the log.
+    // Mirror panics synchronously to disk because panic = "abort" skips tracing-appender flush.
     let panic_log =
         crate::desktop::persistence::cache_dir().map(|dir| dir.join("yututray-panic.jsonl"));
     let previous = panic::take_hook();

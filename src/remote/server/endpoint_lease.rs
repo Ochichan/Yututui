@@ -7,11 +7,7 @@ use super::{SocketFileIdentity, remove_socket_file_if_matches};
 use crate::remote::endpoint;
 use crate::remote::proto::InstanceFile;
 
-/// Shared ownership of the published descriptor and bound socket name.
-///
-/// The accept task starts before descriptor publication. If it exhausts its accept-error budget
-/// in that window, `release_requested` remembers the failure and publication immediately runs the
-/// same exact-identity cleanup before `RemoteServer::start` returns.
+/// Coordinates socket/descriptor cleanup if the accept task fails before descriptor publication completes.
 pub(super) struct EndpointLease {
     #[cfg_attr(windows, allow(dead_code))]
     socket: String,
@@ -51,9 +47,7 @@ impl EndpointLease {
         &self.socket
     }
 
-    /// Publish only while the listener owner is still healthy. Publication and failure marking
-    /// share `state`, while the accept task retains the listener until marking completes, so a
-    /// failed old owner cannot overwrite a successor descriptor during this transition.
+    /// Hold listener lock while publishing/failing so a dead owner cannot clobber a successor.
     pub(super) fn publish_instance(&self, identity: Option<InstanceFile>) {
         self.publish_with(identity, |identity| {
             let path = endpoint::instance_path()?;
@@ -97,7 +91,6 @@ impl EndpointLease {
         self.execute_cleanup(cleanup);
     }
 
-    /// Complete the post-spawn publication phase and honor an accept failure that raced it.
     #[cfg(all(test, unix))]
     pub(super) fn finish_publication(&self, advertisement: Option<PublishedInstance>) {
         let cleanup = {
@@ -109,13 +102,10 @@ impl EndpointLease {
         self.execute_cleanup(cleanup);
     }
 
-    /// Revoke this exact endpoint after the accept owner gives up permanently.
     pub(super) fn mark_accept_owner_failed(&self) {
         self.accept_owner_failed.store(true, Ordering::Release);
-        // The accept task still owns the listener while this runs, so no successor can have
-        // legitimately rebound the pathname unless another actor first removed it. Reclaim the
-        // exact socket now and never retry from delayed publication/guard cleanup: a late retry
-        // would have an unavoidable ABA window on filesystems that immediately reuse inodes.
+        // Reclaim the socket while the accept task still owns the listener; never retry from delayed
+        // cleanup because immediate inode reuse creates an ABA window.
         #[cfg(unix)]
         {
             let current_identity = super::socket_file_identity(&self.socket).ok();
@@ -134,7 +124,6 @@ impl EndpointLease {
         self.accept_owner_failed.load(Ordering::Acquire)
     }
 
-    /// Idempotently relinquish the exact descriptor and socket identity owned by this lease.
     pub(super) fn release(&self) {
         let cleanup = {
             let mut state = self.lock_state();

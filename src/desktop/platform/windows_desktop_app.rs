@@ -1,5 +1,3 @@
-// Windows application of OS-neutral `DesktopApp` decisions.
-
 impl WindowsTrayApp {
     fn dispatch_desktop_event(
         &mut self,

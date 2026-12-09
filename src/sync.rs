@@ -1,8 +1,4 @@
-//! End-to-end encrypted, multi-device personal-state synchronization.
-//!
-//! The network layer only moves authenticated [`EncryptedObject`] values. Credentials, endpoint
-//! configuration, merge policy, and live-state publication remain in separate owners so a WebDAV
-//! failure cannot bypass the local-first persistence path.
+//! Encrypted personal-state sync; network transport only carries authenticated EncryptedObject values.
 
 pub mod automatic;
 mod batch;

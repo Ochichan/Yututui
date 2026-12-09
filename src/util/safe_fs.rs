@@ -1,8 +1,4 @@
-//! Small filesystem primitives for private app state.
-//!
-//! Unix gets the security properties the callers care about: private directories are `0700`,
-//! private files are `0600`, and reads/appends use `O_NOFOLLOW` so a symlink is rejected instead
-//! of followed. Windows rejects reparse-point final paths for the same private state APIs.
+//! Private filesystem primitives (Unix `0700`/`0600` + `O_NOFOLLOW`, Windows non-reparse).
 
 mod owner_only;
 mod pinned;
@@ -68,10 +64,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Fix the process-wide durable mutation capability immediately after the persistence root lease
-/// is decided. This guard deliberately sits below individual stores: artwork, recorder, scrobble,
-/// managed-tool, update, AI-usage, transfer, and download metadata writers all share these
-/// primitives even though they are not members of the eight-store persistence actor.
+/// Sets the process-wide mutation gate right after writer-lease init (covers all non-actor writers too).
 #[cfg(not(test))]
 pub(crate) fn configure_process_mutations(access: Result<(), Arc<str>>) -> io::Result<()> {
     let desired = match access {
@@ -88,9 +81,7 @@ pub(crate) fn configure_process_mutations(access: Result<(), Arc<str>>) -> io::R
     }
 }
 
-/// Permanently revoke durable mutation after startup recovery loses a coherent frontier.
-/// Coordination-only helpers deliberately bypass this gate so an endpoint or lease can still
-/// clean up its own exact identity while the process aborts.
+/// Permanently revokes durable mutations after recovery fails; coordination helpers bypass this gate.
 pub(crate) fn revoke_process_mutations(reason: std::sync::Arc<str>) {
     #[cfg(not(test))]
     {
@@ -245,9 +236,7 @@ fn windows_change_time(file: &File) -> io::Result<i64> {
     validate_windows_change_time(change_time)
 }
 
-/// Query the Windows change timestamp for the directory currently bound to `path`. The handle is
-/// deliberately transient: retaining a share-delete handle can keep observing an old directory
-/// after an ancestor of `path` is atomically replaced.
+/// Uses a transient handle so an ancestor rename does not keep observing a stale directory.
 #[cfg(windows)]
 pub(crate) fn windows_directory_change_time(path: &Path) -> io::Result<i64> {
     use windows_sys::Win32::Storage::FileSystem::{
@@ -263,8 +252,7 @@ pub(crate) fn windows_directory_change_time(path: &Path) -> io::Result<i64> {
     windows_change_time(&file)
 }
 
-/// Query one artifact's Windows change timestamp through a transient handle. The handle is
-/// dropped before this function returns, so fingerprinting never pins imported files open.
+/// Drops the handle before returning so fingerprinting never pins imported files open.
 #[cfg(windows)]
 pub(crate) fn windows_file_change_time(path: &Path) -> io::Result<i64> {
     use windows_sys::Win32::Storage::FileSystem::{
@@ -301,16 +289,12 @@ fn reject_symlink(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Ensure `path` exists as a private app directory.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
     ensure_private_coordination_dir(path)
 }
 
-/// Create a private directory for the writer-lease or short-lived runtime coordination plane.
-///
-/// This is the only directory-creation bypass before the process mutation capability is fixed.
-/// It must not be used for application data, caches, downloads, or recovery artifacts.
+/// Only bypass before the mutation gate is fixed (writer lease / runtime sockets); never use for app data.
 pub(crate) fn ensure_private_coordination_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -355,18 +339,13 @@ pub(crate) fn ensure_private_coordination_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Create a private directory tree one component at a time and durably publish every new
-/// component before creating its child. This is the directory equivalent of an atomic file
-/// publication boundary: a synced file is not considered crash-durable if one of its newly
-/// created ancestors can still disappear after power loss.
+/// Creates missing private directory components one by one, syncing each parent for crash durability.
 pub fn ensure_private_dir_durable(path: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
     ensure_dir_durable_with(path, true, sync_parent_dir)
 }
 
-/// Create a directory tree without changing user-selected permissions and durably publish every
-/// newly created component. Existing symlinked directories remain supported for configured output
-/// paths; a component that was missing when this operation began must be a real directory.
+/// Creates missing dir components durably without altering permissions; allows existing symlinked dirs.
 pub fn ensure_dir_durable(path: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
     ensure_dir_durable_with(path, false, sync_parent_dir)
@@ -429,12 +408,7 @@ where
     Ok(())
 }
 
-/// Open (or create) a private, persistent lock file.
-///
-/// The caller owns only the returned file handle; the path is deliberately never unlinked on
-/// unlock. Kernel advisory locks attach ownership to this handle, so leaving the inode in place
-/// avoids the classic race where one process removes and recreates a lock path while another
-/// process still owns the old inode.
+/// Persistent lock file; never unlink on unlock so concurrent lockers never race on recreated inodes.
 pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         ensure_private_coordination_dir(dir)?;
@@ -464,17 +438,12 @@ pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     }
 }
 
-/// RAII owner of a non-blocking exclusive advisory lock on a private lock file.
-///
-/// The persistent path is never removed. Unix and Windows explicitly unlock before `_file`
-/// closes: a duplicated or inherited descriptor can outlive this guard, so relying on the final
-/// close alone can retain the lock past the guard's lifetime.
+/// Explicitly unlocks on Drop so duplicated/inherited descriptors cannot hold the lock past drop.
 #[derive(Debug)]
 pub struct AdvisoryFileLock {
     _file: File,
 }
 
-/// Try to own `path` without blocking. `Ok(None)` means another live process owns the lock.
 pub fn try_lock_private_file(path: &Path) -> io::Result<Option<AdvisoryFileLock>> {
     let file = open_private_lock_file(path)?;
     if try_lock_file(&file)? {
@@ -589,8 +558,6 @@ pub(crate) fn temp_path_for(path: &Path) -> io::Result<PathBuf> {
     )))
 }
 
-/// Create an unpredictable, same-directory private staging file without ever opening an
-/// existing name. Random collisions are retried, but any other filesystem error is returned.
 pub(crate) fn create_private_temp_for(path: &Path) -> io::Result<(PathBuf, File)> {
     ensure_process_mutation_allowed()?;
     const ATTEMPTS: usize = 8;
@@ -629,11 +596,7 @@ pub(crate) fn sync_parent_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Durably remove a private state file.
-///
-/// A missing file is still followed by a parent-directory sync. This makes retry after an
-/// ambiguous post-unlink sync failure idempotent: the retry can establish the directory
-/// durability boundary even though the name is already absent.
+/// Still syncs parent on `NotFound` so retries after a failed post-unlink sync are idempotent.
 pub fn remove_private_file_durable(path: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
     reject_symlink(path)?;
@@ -728,10 +691,7 @@ pub(crate) fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        // Windows Defender and other transient scanners can hold a just-written destination open
-        // for a few milliseconds, surfacing as ACCESS_DENIED / SHARING_VIOLATION even though no
-        // application handle is open (every safe_fs reader shares FILE_SHARE_DELETE). Retry
-        // briefly instead of failing a durable state write on a lock the process never holds.
+        // Retry transient ACCESS_DENIED / SHARING_VIOLATION from Windows scanners (e.g. Defender).
         let raw = error.raw_os_error();
         let transient =
             raw == Some(ERROR_ACCESS_DENIED as i32) || raw == Some(ERROR_SHARING_VIOLATION as i32);
@@ -813,11 +773,7 @@ fn open_private_append(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Atomically replace `path` with private file contents.
-///
-/// The rename happens before the parent directory is synced. If that final sync fails, this
-/// returns an error even though the new contents may already be visible; their durability is
-/// uncertain and callers should retry according to their persistence policy.
+/// Renames before parent fsync; an error on final sync means new bytes may be visible but unconfirmed.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_private_atomic_with_ops(path, bytes, &RealAtomicWriteOps { durable: true })
 }
@@ -862,13 +818,11 @@ fn write_private_atomic_with_ops<O: AtomicWriteOps>(
     write_result
 }
 
-/// Serialize `value` as pretty JSON and atomically replace `path` with a private file.
 pub fn write_private_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     write_private_atomic(path, &json)
 }
 
-/// Atomically replace an ephemeral runtime JSON file without platter fsync barriers.
 pub fn write_private_atomic_ephemeral_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     write_private_atomic_with_ops(path, &json, &RealAtomicWriteOps { durable: false })
@@ -909,7 +863,6 @@ fn open_no_symlink(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).open(path)
 }
 
-/// Open a regular file for reading, rejecting symlinks/reparse points.
 pub(crate) fn open_regular_no_symlink(path: &Path) -> io::Result<File> {
     let file = open_no_symlink(path)?;
     let meta = file.metadata()?;
@@ -922,7 +875,6 @@ pub(crate) fn open_regular_no_symlink(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Inspect a regular file without following a final symlink/reparse point.
 pub(crate) fn metadata_no_symlink(path: &Path) -> io::Result<fs::Metadata> {
     open_regular_no_symlink(path)?.metadata()
 }
@@ -933,7 +885,6 @@ pub struct VolumeSpace {
     pub total_bytes: u64,
 }
 
-/// User-available and total bytes on the volume containing `path`.
 #[cfg(unix)]
 pub fn volume_space(path: &Path) -> io::Result<VolumeSpace> {
     use std::ffi::CString;
@@ -994,12 +945,9 @@ pub(crate) fn open_regular_for_sync_no_symlink(path: &Path) -> io::Result<File> 
     let mut options = OpenOptions::new();
     options
         .read(true)
-        // `File::sync_all` maps to FlushFileBuffers, whose Win32 contract requires a handle
-        // opened with GENERIC_WRITE. Keep this privilege isolated from ordinary read helpers.
+        // FlushFileBuffers requires GENERIC_WRITE on Windows.
         .write(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        // Inspect the final path itself rather than following a junction/symlink between a
-        // path-level preflight and CreateFileW.
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     let file = options.open(path)?;
     let metadata = file.metadata()?;
@@ -1023,27 +971,16 @@ fn sync_source_parent_publication(path: &Path) -> io::Result<()> {
             format!("recording source has no parent: {}", path.display()),
         )
     })?;
-    // Windows does not document FlushFileBuffers for directory handles. Publish one deterministic
-    // tiny marker in the *source's own parent* instead: `write_private_atomic` flushes its file,
-    // then MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) establishes the same-
-    // directory metadata barrier without ever renaming the source. One marker per owner namespace
-    // is bounded and disappears with that namespace's normal lifecycle cleanup.
+    // Windows lacks directory fsync; publish a write-through marker in the parent for a metadata barrier.
     write_private_atomic(&parent.join(SOURCE_DURABILITY_MARKER), b"v1\n")
 }
 
-/// Flush an existing regular recorder source without following a final symlink/reparse point.
-/// Unix additionally fsyncs the parent directory. Windows uses a GENERIC_WRITE, open-reparse
-/// handle for FlushFileBuffers, then a bounded same-parent marker published through
-/// MoveFileExW(MOVEFILE_WRITE_THROUGH) because Windows has no documented directory-fsync API.
 #[cfg(all(windows, test))]
 pub(crate) fn sync_regular_file_durable(path: &Path) -> io::Result<()> {
     sync_regular_file_contents(path)?;
     sync_source_parent_publication(path)
 }
 
-/// Flush only the contents of an existing regular file without following a final
-/// symlink/reparse point. Callers that publish the file with their own durable directory
-/// primitive can use this without creating the Windows source-parent publication marker.
 #[cfg(all(windows, test))]
 pub(crate) fn sync_regular_file_contents(path: &Path) -> io::Result<()> {
     ensure_process_mutation_allowed()?;
@@ -1052,9 +989,6 @@ pub(crate) fn sync_regular_file_contents(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Stable kernel identity for one open regular file. Content equality is deliberately not a
-/// substitute: callers use this to prove that two names reference the same inode/file record
-/// before removing either name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileObjectId {
     volume: u64,
@@ -1099,7 +1033,6 @@ pub(crate) fn file_object_id(_file: &File) -> io::Result<FileObjectId> {
     ))
 }
 
-/// Read a regular file, rejecting symlinks on Unix.
 pub fn read_no_symlink(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = open_regular_no_symlink(path)?;
     let mut out = Vec::new();
@@ -1112,7 +1045,6 @@ pub fn read_to_string_no_symlink(path: &Path) -> io::Result<String> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Read at most `max_bytes`, rejecting symlinks on Unix and oversized regular files.
 pub fn read_no_symlink_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let file = open_regular_no_symlink(path)?;
     let meta = file.metadata()?;
@@ -1134,13 +1066,7 @@ pub fn read_no_symlink_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8
     Ok(out)
 }
 
-/// Read a bounded private file without repairing or creating any part of its path.
-///
-/// On Unix the already-existing parent must be a current-user `0700` directory and the opened
-/// final inode must be a current-user `0600` regular file. The final open uses `O_NOFOLLOW`, and
-/// ownership/mode/size checks are made against that opened inode. Windows applies the equivalent
-/// no-reparse-point and regular-file checks available to this module. This is intentionally a
-/// validator only: unlike [`ensure_private_dir`], it never changes permissions.
+/// Strictly validates existing private parent (`0700`) and file (`0600`) without creating or repairing permissions.
 pub(crate) fn read_private_file_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
@@ -1225,16 +1151,11 @@ pub(crate) fn read_private_file_limited(path: &Path, max_bytes: u64) -> io::Resu
     Ok(out)
 }
 
-/// Append one JSONL line to a private file.
-///
-/// A non-empty unterminated tail is separated first so a record interrupted by a crash cannot
-/// consume the next record. Callers remain responsible for serializing higher-level operations
-/// (such as append versus compaction) for each path.
+/// Prepends `\n` if the existing file lacks a trailing newline; callers must serialize append vs compaction.
 pub fn append_private_jsonl(path: &Path, line: &str) -> io::Result<()> {
     append_private_jsonl_inner(path, line, false)
 }
 
-/// Append one JSONL line and force the file and parent directory to storage before returning.
 pub fn append_private_jsonl_durable(path: &Path, line: &str) -> io::Result<()> {
     append_private_jsonl_inner(path, line, true)
 }
@@ -1274,47 +1195,19 @@ fn append_private_jsonl_inner(path: &Path, line: &str, durable: bool) -> io::Res
     Ok(())
 }
 
-// Schema-drift-tolerant JSON loading
-//
-// Persisted state (config, play history, caches) is read by whatever build is
-// installed today, but was written by whatever build was installed last time. A
-// strict `from_str::<T>` fails the instant ONE field's stored value no longer
-// deserializes — a renamed enum variant, a retyped field, an un-aliased rename —
-// after which the caller falls back to `T::default()`, wiping the WHOLE file. On a
-// `.app` reinstall (new binary reading the previous install's files) that reads as
-// "all my settings and history reset again."
-//
-// `recover_lenient` bounds the blast radius: it keeps every field that still fits
-// and defaults only the specific incompatible leaves (recursing into nested objects
-// and pruning individual bad elements out of arrays), so a single schema change can
-// never again reset an entire file.
-
-/// Element-wise array recovery costs one `T` deserialization per element; skip it for
-/// pathologically large arrays and keep the (empty) default instead of stalling startup.
+/// Skip element-wise array recovery above this length to bound startup CPU.
 const MAX_ELEMENTWISE_ARRAY: usize = 20_000;
 
-/// Total budget of `T` deserialization attempts across a whole [`recover_lenient`] pass. The
-/// per-array [`MAX_ELEMENTWISE_ARRAY`] cap bounds a single array; this bounds the cross-field
-/// `O(fields × elements)` accumulation so a crafted-but-under-size-cap file (many fields, each
-/// a large drifted array) can't burn startup CPU. Genuine schema-drift recovery only touches
-/// the drifted leaves and stays far under this.
+/// Total `T::deserialize` budget across one [`recover_lenient`] pass.
 const MAX_RECOVERY_DESERIALIZES: usize = 50_000;
 
-/// Load `T` from `path` with schema-drift recovery.
-///
-/// - missing / unreadable / not a regular file → `T::default()`
-/// - valid JSON (even if schema-drifted) → recovered value, preserving all still-valid fields
-/// - present but not valid JSON at all → the file is moved aside to `*.corrupt.bak` (so the
-///   next `save` cannot silently destroy it) and `T::default()` is returned
+/// Loads `T` with lenient schema-drift recovery; moves unreadable or non-JSON files aside to `*.bak`.
 pub fn load_json_or_default<T>(path: &Path) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
     let text = match read_to_string_no_symlink(path) {
         Ok(text) => text,
-        // A genuinely missing file has nothing to protect. A present-but-unreadable one
-        // (permission error, invalid UTF-8, not a regular file, …) must not be silently
-        // replaced by the next default `save`, so set it aside first.
         Err(e) => {
             if e.kind() != io::ErrorKind::NotFound {
                 let _ = backup_with_label(path, "unreadable");
@@ -1322,7 +1215,6 @@ where
             return T::default();
         }
     };
-    // Fast path: byte-for-byte the previous behaviour when nothing drifted.
     if let Ok(value) = serde_json::from_str::<T>(&text) {
         return value;
     }
@@ -1335,30 +1227,17 @@ where
     }
 }
 
-/// Like [`load_json_or_default`] but bounds the read at `max_bytes`. A file larger than the
-/// cap is moved aside to `*.too-large.bak` (so the next `save` can't silently destroy it)
-/// and `T::default()` is returned — an oversized or corrupted-huge state file can neither
-/// stall startup nor spike memory before the schema-drift recovery even runs. The trust
-/// boundary is low (same-user data dir), but sync tools, other same-user processes, and
-/// user mistakes can all leave a giant file behind.
-///
-/// - missing / unreadable / symlink / not a regular file → `T::default()`
-/// - larger than `max_bytes` → moved to `*.too-large.bak`, `T::default()`
-/// - otherwise identical to [`load_json_or_default`] (fast path, then schema-drift recovery)
+/// Bounded variant of [`load_json_or_default`]; moves files exceeding `max_bytes` to `*.too-large.bak`.
 pub fn load_json_or_default_limited<T>(path: &Path, max_bytes: u64) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
     let bytes = match read_no_symlink_limited(path, max_bytes) {
         Ok(bytes) => bytes,
-        // `read_no_symlink_limited` reports oversize as `InvalidData`; set it aside so a fresh
-        // default cannot clobber it, mirroring the unparseable-JSON path.
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             let _ = backup_with_label(path, "too-large");
             return T::default();
         }
-        // Missing → nothing to protect. Present-but-unreadable (permission, not a regular
-        // file, …) → set it aside so the next default save can't clobber intact data.
         Err(e) => {
             if e.kind() != io::ErrorKind::NotFound {
                 let _ = backup_with_label(path, "unreadable");
@@ -1382,18 +1261,13 @@ where
     }
 }
 
-/// Deserialize `T` from an in-memory JSON `value`, preserving every field that still fits
-/// and defaulting only the leaves that no longer deserialize. See the module note above.
 pub fn recover_lenient<T>(value: Value) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    // Fast path — nothing drifted.
     if let Ok(value) = T::deserialize(&value) {
         return value;
     }
-    // Graft the on-disk value onto defaults (always valid) key by key, keeping only what
-    // still lets the whole thing deserialize as `T`.
     let Ok(mut root) = serde_json::to_value(T::default()) else {
         return T::default();
     };
@@ -1410,21 +1284,15 @@ where
     T::deserialize(&root).unwrap_or_default()
 }
 
-/// Fold on-disk `incoming` into `root` at `path`. Invariant: on entry `root` deserializes as
-/// `T`; on exit it still does, now holding the richest value at `path` that keeps that true.
-/// Sibling keys are all still at their (valid) defaults or already-grafted-valid state, so
-/// only the key at `path` can introduce invalidity — which is what makes the single-key /
-/// single-element validity checks below accurate.
 fn graft<T>(root: &mut Value, path: &mut Vec<String>, incoming: &Value, budget: &mut usize)
 where
     T: DeserializeOwned,
 {
     if *budget == 0 {
-        return; // out of recovery budget: leave the (valid) default at this path
+        return;
     }
     let current = path_get(root, path).cloned();
 
-    // Try the whole subtree wholesale first.
     path_set(root, path, incoming.clone());
     *budget -= 1;
     if T::deserialize(&*root).is_ok() {
@@ -1432,8 +1300,6 @@ where
     }
 
     match (current.as_ref(), incoming) {
-        // Both objects: restore the default subtree, then fold child keys individually so a
-        // single bad leaf drops only itself instead of the whole section.
         (Some(Value::Object(_)), Value::Object(sub)) => {
             path_set(root, path, current.clone().unwrap());
             for (key, child) in sub {
@@ -1445,8 +1311,6 @@ where
                 path.pop();
             }
         }
-        // Both arrays: keep only the elements that individually deserialize, so a drifted
-        // record drops out of a history log without taking the rest of the log with it.
         (Some(Value::Array(_)), Value::Array(items)) => {
             let mut kept: Vec<Value> = Vec::new();
             if items.len() <= MAX_ELEMENTWISE_ARRAY {
@@ -1461,8 +1325,7 @@ where
                     if T::deserialize(&*root).is_ok() {
                         kept.push(item.clone());
                     } else if attempted >= 256 && kept.len() * 10 < attempted {
-                        // Overwhelmingly incompatible array (the element *type* drifted, not a
-                        // few records): stop proving each element fails and keep the default.
+                        // Element type drifted; abort element-wise probing once keep-ratio collapses.
                         path_set(root, path, current.clone().unwrap());
                         return;
                     }
@@ -1470,7 +1333,6 @@ where
             }
             path_set(root, path, Value::Array(kept));
         }
-        // Incompatible leaf or type mismatch (renamed enum, retyped scalar, …): keep default.
         _ => match current {
             Some(value) => path_set(root, path, value),
             None => path_remove(root, path),
@@ -1486,7 +1348,6 @@ fn path_get<'a>(root: &'a Value, path: &[String]) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// Set `root` at `path` to `value`, creating intermediate objects as needed.
 fn path_set(root: &mut Value, path: &[String], value: Value) {
     let Some((last, parents)) = path.split_last() else {
         *root = value;

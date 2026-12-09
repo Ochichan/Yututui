@@ -9,13 +9,9 @@ fn legacy_transaction_schema_is_refused_without_mutating_artifacts() {
     ));
     let data_root_value = data_root.to_string_lossy().into_owned();
 
-    // This test intentionally leaves a legacy transaction visible long enough to reject it.
-    // Give that corrupt fixture its own registry so parallel session reconciliation cannot
-    // observe it as an unrelated startup failure.
+    // Isolate YTM_DATA_DIR so parallel tests do not observe this corrupt legacy fixture.
     crate::test_util::env::with_var("YTM_DATA_DIR", Some(&data_root_value), || {
         let fixture = MoveFixture::new("legacy-schema", ArtifactMoveKind::ImportDownload);
-        // Keep startup reconciliation from observing the transaction as current-schema in the
-        // interval between its creation and the deliberate legacy-schema rewrite below.
         let record_guard = ImportRecordGuard::try_acquire(&fixture.session_id)
             .expect("own legacy fixture session");
         let fault = |point| {
@@ -32,8 +28,6 @@ fn legacy_transaction_schema_is_refused_without_mutating_artifacts() {
             serde_json::from_slice(&std::fs::read(&transaction).unwrap()).unwrap();
         value["schema_version"] = serde_json::Value::from(TXN_SCHEMA_VERSION - 1);
         {
-            // Production transaction rewrites hold this lock so inventory cannot mistake their
-            // live atomic-write temp for a stale crash remnant. Mirror that contract here.
             let _registry = acquire_registry_lock().expect("own transaction registry");
             safe_fs::write_private_atomic_json(&transaction, &value).unwrap();
         }

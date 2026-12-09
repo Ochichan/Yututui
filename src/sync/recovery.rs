@@ -23,10 +23,7 @@ const RECOVERY_KIT_MAX_BYTES: u64 = 64 * 1024;
 const CHECKSUM_DOMAIN: &[u8] = b"yututui-recovery-kit-checksum-v1";
 const MAX_RECOVERY_CHECKPOINT_CANDIDATES: usize = 16;
 
-/// The offline recovery authority for one encrypted dataset.
-///
-/// It intentionally contains neither a WebDAV password nor a device key. Debug output and errors
-/// are redacted; JSON is only produced by the explicit export method.
+/// Offline recovery key; omits Debug and serde so secret material only leaves via export.
 pub struct RecoveryKit {
     dataset_id: String,
     recovery_identity: age::x25519::Identity,
@@ -46,9 +43,7 @@ impl fmt::Debug for RecoveryKit {
     }
 }
 
-/// Result of replacing every lost device with one recovery-authorized device.
-///
-/// The secret material is intentionally not `Debug` or serializable.
+/// Must not implement Debug or serde.
 pub struct RecoveryResult {
     pub device_secrets: super::crypto::DeviceSecretMaterial,
     pub membership: super::membership::MembershipChain,
@@ -117,9 +112,6 @@ impl RecoveryKit {
         Ok(Zeroizing::new(bytes))
     }
 
-    /// Export with current-user-only permissions and verify the exact bytes by reading them back.
-    ///
-    /// A successful return is the setup flow's required "recovery kit saved" confirmation.
     pub fn export_confirmed(&self, path: &Path) -> Result<String, VaultError> {
         let bytes = self.to_json()?;
         let published = crate::data_export::write_private_export_noreplace(
@@ -160,14 +152,8 @@ impl RecoveryKit {
         Ok(base64url_encode(key.verifying_key().as_bytes()))
     }
 
-    /// Recover the checkpoint selected by the authenticated vault manifest.
-    ///
-    /// Every previously active device is explicitly revoked at its covered sequence, the
-    /// membership epoch rotates, and the replacement checkpoint excludes all old recipients.
-    /// Checkpoints left behind by a lost conditional-manifest race are ignored. A retained local
-    /// anchor, when available, makes a stale manifest or a forked checkpoint chain fail closed.
-    /// With only the static recovery kit, no client can detect a server that replays a complete,
-    /// previously valid manifest and its checkpoint.
+    /// Revokes prior devices and rotates epoch. Without a retained local anchor, a static
+    /// recovery kit cannot detect a server replaying an older valid manifest and checkpoint.
     pub fn recover(
         &self,
         encrypted_manifest: &super::crypto::EncryptedObject,

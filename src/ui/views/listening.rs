@@ -246,8 +246,6 @@ fn render_rows(frame: &mut Frame, app: &App, dialog: &ListeningDialog, area: Rec
     };
     let sel_style = crate::ui::selection_highlight(app);
     let row_style = crate::ui::popup_style(app, R::TextPrimary);
-    // Count record keys in one O(N) pass so large lists stay linear while preserving
-    // detection of duplicates involving off-screen rows.
     let mut conflict_counts: HashMap<ConflictKey<'_>, u8> = HashMap::with_capacity(len);
     for row in &dialog.rows {
         let count = conflict_counts.entry(conflict_key(row)).or_insert(0);

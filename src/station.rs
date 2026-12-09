@@ -1,12 +1,3 @@
-//! Natural-language "station" profiles: a free-text vibe distilled (by the assistant, from a
-//! `start_streaming` call) into the handful of engine knobs the local streaming can actually act on.
-//!
-//! Honest scope: a [`crate::api::Song`] carries no genre / mood / audio-feature tags, so a
-//! profile never pretends to set "energy" or "valence". It maps to what *does* move the engine:
-//! adventurousness ([`Explore`] → [`StreamingMode`]) and a set of artists to keep out (folded into
-//! [`crate::streaming::StationState`]'s `banned_artist_keys`). Persisted to `<data dir>/station.json`,
-//! mirroring [`crate::playlists`], so a later feedback pass can refine it.
-
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -16,22 +7,16 @@ use crate::util::safe_fs;
 
 const STATION_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-/// How adventurous the listener asked the station to be — a small, stable, model-facing scale
-/// that maps onto the engine's [`StreamingMode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Explore {
-    /// Stay tight to the seed.
     Tight,
-    /// The shipped default: balance familiarity and exploration.
     #[default]
     Balanced,
-    /// Lean into discovery.
     Wide,
 }
 
 impl Explore {
-    /// The engine mode this explore level drives (λ / temperature / artist-gap live there).
     pub fn to_mode(self) -> StreamingMode {
         match self {
             Explore::Tight => StreamingMode::Focused,
@@ -40,8 +25,6 @@ impl Explore {
         }
     }
 
-    /// Tolerantly parse the model's string (the enum value or a loose synonym); unknown →
-    /// Balanced, so a vague vibe degrades to the safe default rather than erroring.
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "tight" | "focused" | "narrow" | "close" | "similar" => Explore::Tight,
@@ -51,23 +34,15 @@ impl Explore {
     }
 }
 
-/// A durable station distilled from a free-text vibe. Applied to the live engine and persisted so
-/// a later feedback pass can refine it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StationProfile {
-    /// The seed / vibe the station was started from (for display + re-interpretation).
     pub query: String,
-    /// Adventurousness → [`StreamingMode`].
     pub explore: Explore,
-    /// Normalized artist keys to keep out of the station (folded into `banned_artist_keys`).
     #[serde(default)]
     pub avoid_artist_keys: Vec<String>,
 }
 
 impl StationProfile {
-    /// Build a profile from the assistant's raw `start_streaming` arguments, normalizing the avoid
-    /// list to engine artist keys. `explore` is the model's (possibly absent) string; an
-    /// absent / unrecognized value falls back to Balanced.
     pub fn from_intent(query: &str, explore: Option<&str>, avoid_artists: &[String]) -> Self {
         Self {
             query: query.trim().to_owned(),
@@ -76,11 +51,7 @@ impl StationProfile {
         }
     }
 
-    /// Fold a feedback pass into the avoid list: artists the listener kept skipping
-    /// (`down_artists`) are added; artists they warmed to (`boost_artists`) are removed. Both are
-    /// normalized to engine keys. Deliberately conservative — it never touches the explore level,
-    /// since a handful of skips shouldn't silently flip (and persist) the station's streaming mode.
-    /// Returns whether the avoid list actually changed (so the caller can skip a no-op save).
+    /// Updates `avoid_artist_keys` only; does not alter `explore`.
     pub fn apply_feedback(&mut self, down_artists: &[String], boost_artists: &[String]) -> bool {
         let before = self.avoid_artist_keys.clone();
         for k in normalize_keys(down_artists) {
@@ -90,8 +61,6 @@ impl StationProfile {
         }
         let boosted = normalize_keys(boost_artists);
         self.avoid_artist_keys.retain(|k| !boosted.contains(k));
-        // Down-votes only ever add, so across many feedback passes the avoid list could grow
-        // without bound. Keep the most recent (drop the oldest from the front) past the cap.
         const AVOID_ARTIST_KEYS_MAX: usize = 200;
         if self.avoid_artist_keys.len() > AVOID_ARTIST_KEYS_MAX {
             let excess = self.avoid_artist_keys.len() - AVOID_ARTIST_KEYS_MAX;
@@ -101,11 +70,9 @@ impl StationProfile {
     }
 }
 
-/// Persisted holder for the single active station, mirroring [`crate::playlists::Playlists`].
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StationStore {
-    /// The active station, if one was started from a vibe (None -> plain seed-based streaming).
     pub active: Option<StationProfile>,
 }
 
@@ -122,13 +89,10 @@ impl StationStore {
         )
     }
 
-    /// Load from disk, falling back to empty if absent or unreadable.
     pub fn load() -> Self {
         let Some(path) = station_path() else {
             return StationStore::default();
         };
-        // Schema-drift tolerant: preserves the active station across incompatible changes.
-        // Size-capped like the sibling Playlists load.
         crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::Station,
             &path,
@@ -137,7 +101,6 @@ impl StationStore {
         )
     }
 
-    /// Persist atomically (temp file + rename). A missing data dir is a no-op.
     pub fn save(&self) -> std::io::Result<()> {
         crate::persist::ensure_persistence_writes_allowed()?;
         let Some(path) = station_path() else {
@@ -146,7 +109,6 @@ impl StationStore {
         crate::persist::write_store_json(&path, self)
     }
 
-    /// The active station's avoid list as engine artist keys (empty when no station is set).
     pub fn avoid_artist_keys(&self) -> Vec<String> {
         self.active
             .as_ref()
@@ -155,7 +117,6 @@ impl StationStore {
     }
 }
 
-/// Normalize + de-dupe raw artist names into engine artist keys, dropping blanks.
 fn normalize_keys(names: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in names {

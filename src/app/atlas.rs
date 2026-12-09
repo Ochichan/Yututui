@@ -1,14 +1,3 @@
-//! Atlas globe: the Player-owned sub-surface of dedicated Radio mode. Keys, mouse, fetch
-//! events and the kinetic tick all land here; the pure math lives in [`crate::atlas`].
-//!
-//! Invariants:
-//! - Atlas is open only while `radio_dedicated_mode` holds and the UI tier is `Full`; every
-//!   path that leaves Radio mode, goes home or enters Mini calls [`App::close_atlas`].
-//! - Coast/autorotate request animation ticks only through [`App::atlas_motion_active`],
-//!   which is false the moment motion stops, so the clock never idles on the globe.
-//! - Fetch replies carry the generation they were requested under; anything older than
-//!   `AtlasState::generation` is dropped, so closing and reopening never mixes catalogs.
-
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -29,13 +18,11 @@ use crate::t;
 
 use super::{App, Cmd, ContextCommand, Mode, PersistCmd, StatusKind, copy_to_clipboard};
 
-/// Messages the atlas domain receives from the runtime.
 #[derive(Debug)]
 pub enum AtlasMsg {
     Event(AtlasEvent),
 }
 
-/// Mouse hit targets the Atlas view registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtlasTarget {
     Globe,
@@ -43,7 +30,6 @@ pub enum AtlasTarget {
     PanelTab(PanelTab),
     Search,
     Close,
-    /// The "Atlas" button drawn in the radio set piece while Atlas is closed.
     Open,
     Passport,
 }
@@ -75,23 +61,19 @@ pub enum AtlasFocus {
     Panel,
 }
 
-/// A left button held down on the globe. `moved` flips on the first drag event; a release
-/// without movement is a click.
 #[derive(Debug, Clone, Copy)]
 pub struct PressSession {
     pub col: u16,
     pub row: u16,
     pub moved: bool,
     pub started: Instant,
-    /// A press that caught a running coast only stops it; its release must not tune.
+    /// When true, press only stopped a running coast; release must not tune.
     pub caught_coast: bool,
 }
 
-/// Rows the panel currently lists: catalog indices (World / search) or library songs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelRows {
     Catalog(Vec<usize>),
-    /// Favorite / recent uuids in library order; those present in the catalog map to markers.
     Library(Vec<Box<str>>),
 }
 
@@ -102,7 +84,6 @@ impl Default for PanelRows {
 }
 
 pub const PANEL_MIN_WIDTH: u16 = 34;
-/// Content width from which the panel opens automatically (`AtlasPanel::Auto`).
 pub const PANEL_AUTO_WIDTH: u16 = 96;
 pub const GLOBE_MIN_WIDTH: u16 = 24;
 pub const GLOBE_MIN_HEIGHT: u16 = 10;
@@ -115,9 +96,8 @@ const MORE_PAGE_SLACK: u32 = 3;
 const SEARCH_MAX: usize = 150;
 const HIT_RADIUS_CELLS: f32 = 1.5;
 const AUTOROTATE_DEG_PER_SEC: f32 = 3.0;
-/// A tick gap longer than this means the clock was parked (unfocused, hidden), not slow.
+/// Tick gaps above this indicate a parked clock (unfocused/hidden), aborting coast.
 const STALL_ABORT_SECS: f32 = 1.0;
-/// Below this many stations the panel shows a hint instead of an empty list.
 const RESOLVE_MAX: usize = 100;
 
 #[derive(Default)]
@@ -126,23 +106,18 @@ pub struct AtlasState {
     pub camera: Camera,
     pub kinetic: Kinetic,
     pub velocity: VelocityTracker,
-    /// Seconds since the drag began, fed to the velocity tracker (deterministic in tests).
     pub drag_clock: f32,
     pub catalog: Catalog,
     pub generation: u64,
-    /// The station last tuned from Atlas (marker `◉`).
     pub selected: Option<usize>,
-    /// Keyboard cursor / landing highlight (marker `○`).
     pub highlight: Option<usize>,
     pub hover: Option<usize>,
     pub active_country: Option<[u8; 2]>,
     pub active_country_name: String,
     pub active_mask: Option<LandMask>,
     pub press: Option<PressSession>,
-    /// Last clicked / hit cell; `n`/`p` cycle by distance from here (globe centre otherwise).
     pub crosshair: Option<(u16, u16)>,
     pub focus: AtlasFocus,
-    /// User override of the panel visibility for this session (`None` = config).
     pub panel_override: Option<bool>,
     pub panel_tab: PanelTab,
     pub panel_rows: PanelRows,
@@ -157,9 +132,7 @@ pub struct AtlasState {
     pub autorotate: bool,
     pub passport_map: RefCell<crate::app::listening_map::PassportMap>,
     pub last_tick: Option<Instant>,
-    /// Centre on the playing station once it starts (config `follow_playing`).
     pub follow_uuid: Option<Box<str>>,
-    /// Context line under the globe: what the last hit/landing found.
     pub context: String,
 }
 
@@ -171,7 +144,6 @@ impl AtlasState {
 
 static LAND: OnceLock<LandMask> = OnceLock::new();
 
-/// The world land mask, built once per process on first Atlas open (a few ms).
 pub fn land_mask() -> &'static LandMask {
     LAND.get_or_init(|| LandMask::build(world()))
 }
@@ -180,7 +152,6 @@ fn country_code_str(code: &[u8; 2]) -> &str {
     std::str::from_utf8(code).unwrap_or("--")
 }
 
-/// A radio `Song` carries `rad:<uuid>` as its id; the catalog is keyed by the bare uuid.
 fn song_uuid(video_id: &str) -> &str {
     video_id
         .strip_prefix(crate::search_source::SearchSource::RadioBrowser.id_prefix())
@@ -204,7 +175,6 @@ pub(in crate::app) fn atlas_context_command_label(command: ContextCommand) -> St
 }
 
 impl App {
-    /// Whether the Atlas surface owns the Player content area right now.
     pub fn atlas_active(&self) -> bool {
         self.radio_dedicated_mode
             && self.radio_mode.atlas.open
@@ -212,7 +182,6 @@ impl App {
             && self.bridges.ui_tier.get() != crate::ui::layout::UiTier::Mini
     }
 
-    /// Coast or autorotate is running: the animation clock must tick.
     pub fn atlas_motion_active(&self) -> bool {
         self.atlas_active() && self.radio_mode.atlas.motion_active() && self.animations().master
     }
@@ -226,7 +195,6 @@ impl App {
         }
     }
 
-    /// Whether the station panel shows at `content_width` columns.
     pub fn atlas_panel_visible(&self, content_width: u16) -> bool {
         let atlas = &self.radio_mode.atlas;
         let wanted = atlas
@@ -301,8 +269,6 @@ impl App {
         cmds
     }
 
-    /// Leave the globe: clears every transient so a later reopen starts from a known state.
-    /// The catalog is kept for the session (cheap, and the reference keeps it too).
     pub(in crate::app) fn close_atlas(&mut self) {
         let atlas = &mut self.radio_mode.atlas;
         if !atlas.open {
@@ -397,7 +363,6 @@ impl App {
         Some((rect.x + rect.width / 2, rect.y + rect.height / 2))
     }
 
-    /// The coordinate under a cell, if the cell is on the globe.
     fn atlas_cell_latlon(&self, col: u16, row: u16) -> Option<LatLon> {
         let geom = self.atlas_geometry()?;
         let (nx, ny) = geom.cell_to_disc(col, row);
@@ -439,7 +404,6 @@ impl App {
         if let Some(action) = self.keymap.context_action(KeyContext::Atlas, chord) {
             return self.on_atlas_action(action);
         }
-        // Fixed aliases (not remappable): vi rotation, `=` zoom, Shift+arrows, Esc ladder.
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Esc => return self.atlas_escape(),
@@ -464,7 +428,6 @@ impl App {
             KeyCode::Down if shift => return self.atlas_rotate(-ROTATE_BIG_STEP_DEG, 0.0),
             _ => {}
         }
-        // Transport pass-through: the keys a listener expects to keep working over the globe.
         match self.keymap.context_action(KeyContext::Player, chord) {
             Some(
                 action @ (Action::TogglePause
@@ -557,7 +520,6 @@ impl App {
         Vec::new()
     }
 
-    /// Back to the world view: the country tint, its panel filter and the mask go away.
     fn atlas_clear_country(&mut self) {
         let atlas = &mut self.radio_mode.atlas;
         atlas.active_country = None;
@@ -676,8 +638,6 @@ impl App {
         if atlas.focus == AtlasFocus::Panel && dlat != 0.0 {
             return self.atlas_panel_move(dlat < 0.0);
         }
-        // With the panel focused, left/right walk its tabs so favorites/recent stay reachable
-        // without a mouse.
         if atlas.focus == AtlasFocus::Panel && dlon != 0.0 {
             let tabs = PanelTab::ALL;
             let pos = tabs.iter().position(|t| *t == atlas.panel_tab).unwrap_or(0);
@@ -729,7 +689,6 @@ impl App {
         Vec::new()
     }
 
-    /// Cycle the highlight through visible markers ordered by distance from the crosshair.
     fn atlas_cycle_signal(&mut self, forward: bool) -> Vec<Cmd> {
         let cells = self.atlas_marker_cells();
         if cells.is_empty() {
@@ -924,7 +883,6 @@ impl App {
             .index_of(song_uuid(&current.video_id))
     }
 
-    /// Tune a catalog station through the ordinary radio playback path.
     pub(in crate::app) fn atlas_tune(&mut self, idx: usize) -> Vec<Cmd> {
         let Some(st) = self.radio_mode.atlas.catalog.get(idx).cloned() else {
             return Vec::new();
@@ -953,8 +911,6 @@ impl App {
         cmds
     }
 
-    /// Centre on the playing station once, when `follow_playing` armed it. Called after
-    /// player admission via [`App::atlas_follow_playing_now`] and on open.
     pub(in crate::app) fn atlas_follow_playing_now(&mut self) {
         if !self.radio_mode.atlas.open || self.radio_mode.atlas.press.is_some() {
             return;
@@ -1037,7 +993,6 @@ impl App {
         }
     }
 
-    /// Returns `None` when Atlas does not own this drag.
     pub(in crate::app) fn atlas_mouse_drag(&mut self, col: u16, row: u16) -> Option<Vec<Cmd>> {
         if !self.atlas_active() {
             return None;
@@ -1056,7 +1011,7 @@ impl App {
         press.moved = true;
         press.col = col;
         press.row = row;
-        // Dots with rows growing downward — the convention `Kinetic` and `rotate_by` share.
+        // Row axis grows downward, matching Kinetic and rotate_by.
         let dx = dx_cells * f32::from(dpx);
         let dy = dy_cells * f32::from(dpy);
         let dt = press.started.elapsed().as_secs_f32() - atlas.drag_clock;
@@ -1143,7 +1098,6 @@ impl App {
         }
     }
 
-    /// Advance coast / autorotate by the wall-clock time since the last tick.
     pub(in crate::app) fn atlas_tick(&mut self) {
         if !self.atlas_motion_active() {
             return;
@@ -1155,8 +1109,7 @@ impl App {
             .last_tick
             .map_or(1.0 / 30.0, |t| now.duration_since(t).as_secs_f32());
         atlas.last_tick = Some(now);
-        // A slow animation clock (5 fps is allowed) must not read as a stalled one: clamp the
-        // integration step, and only a real pause (unfocused, mode switch) aborts the coast.
+        // Clamp slow clock steps (5 fps is valid); only gaps above STALL_ABORT_SECS abort coast.
         let dt = if dt > STALL_ABORT_SECS {
             f32::INFINITY
         } else {
@@ -1176,7 +1129,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// The coast has stopped: highlight the deepest visible station (reference "landing").
     fn atlas_land(&mut self) {
         let axis = self.radio_mode.atlas.camera.centre.to_unit();
         let atlas = &mut self.radio_mode.atlas;
@@ -1241,9 +1193,7 @@ impl App {
                 atlas.error = None;
                 let limit = self.config.atlas.effective_station_limit();
                 let atlas = &mut self.radio_mode.atlas;
-                // Progressive loading continues once no network refresh is pending, whether the
-                // page came from the directory or from a fresh cache.
-                // Random pages overlap, so allow a few beyond the arithmetic minimum.
+                // Random directory pages overlap; budget extra pages beyond the arithmetic minimum.
                 let page_budget = limit.div_ceil(WORLD_PAGE) + MORE_PAGE_SLACK;
                 if !refreshing
                     && (atlas.catalog.len() as u32) < limit
@@ -1310,7 +1260,6 @@ impl App {
         cmds
     }
 
-    /// Recompute the panel's row list from the tab, the search query and the catalog.
     pub(in crate::app) fn atlas_refresh_panel_rows(&mut self) {
         let atlas = &mut self.radio_mode.atlas;
         let query = atlas.search_query.trim();
@@ -1350,7 +1299,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Favorites/recent rows without a catalog entry get resolved once so they can be plotted.
     fn atlas_resolve_library_rows(&mut self) -> Vec<Cmd> {
         let atlas = &self.radio_mode.atlas;
         let PanelRows::Library(rows) = &atlas.panel_rows else {

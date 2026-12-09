@@ -1,21 +1,4 @@
-//! What a second interactive `ytt` launch does instead of silently bowing out.
-//!
-//! The single-instance guard is the remote socket (`remote::bind_or_detect`). Historically
-//! a second launch printed [`ALREADY_RUNNING_NOTICE`] and exited — which, from a desktop
-//! icon, looks like the app refusing to start (the launcher terminal flashes and closes;
-//! the macOS `.app` runs with no terminal at all, so the notice lands nowhere). This module
-//! branches on how the process was launched:
-//!
-//! - both stdin and stdout are ttys → an interactive chooser in that terminal
-//!   ([`chooser`]): focus the running player, restart in place, open a read-only second
-//!   player, or quit;
-//! - no stdio is a tty (Finder/`.app`/GUI launches) → best-effort focus of the hosting
-//!   terminal ([`focus`]) plus a desktop notification ([`notify_fallback`]);
-//! - anything piped/mixed → exactly the old one-line notice.
-//!
-//! Everything here runs BEFORE persistence initialization and terminal setup — the same
-//! ordering contract as the guard itself (`src/main.rs`), so nothing may write config or
-//! touch the alternate screen.
+//! Runs before config load and terminal setup; must not write config or enter alternate screen.
 
 pub mod chooser;
 pub mod focus;
@@ -32,14 +15,10 @@ pub const ALREADY_RUNNING_NOTICE: &str = "ytt is already running.\n  \
                                           Control it:  ytt -r <command>   (e.g. `ytt -r pp`, `ytt -r next`)\n  \
                                           Stop it:     ytt -r quit";
 
-/// How a second launch should present itself, decided purely from stdio shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondLaunchUx {
-    /// A human is looking at this terminal: render the chooser in it.
     InteractiveChooser,
-    /// No terminal anywhere (Finder/.app/GUI launch): focus + desktop notification.
     FocusAndNotify,
-    /// Piped or redirected: keep the historical plain notice on stderr.
     NoticeOnly,
 }
 
@@ -51,27 +30,16 @@ pub fn classify(stdin_tty: bool, stdout_tty: bool, stderr_tty: bool) -> SecondLa
     }
 }
 
-/// What `async_main` does after the guard said `AlreadyRunning`.
 pub enum Outcome {
     Exit,
-    /// Continue into normal startup with this (possibly absent) remote server.
-    /// `read_only` mirrors `--new-instance` persistence semantics.
     Continue {
         remote: Option<Box<remote::RemoteServer>>,
         read_only: bool,
     },
 }
 
-/// Entry point for the `AlreadyRunning` branch of the interactive TUI launch.
-///
-/// Daemon, one-shot, and `-r` verbs never reach this: they are dispatched in `run()`
-/// before `async_main`.
 pub async fn handle_already_running(shutdown: &crate::player::lifetime::ShutdownLatch) -> Outcome {
-    // Strict reader: a missing/foreign descriptor only downgrades the focus ladder and
-    // the notification location text, never the flow itself.
     let instance = remote::endpoint::read_current_instance().ok();
-    // The chooser renders before Config::load may run, so peek the saved language with a
-    // read-only probe; failures fall back to English.
     crate::i18n::set_language(crate::config::peek_saved_language());
 
     use std::io::IsTerminal;
@@ -86,14 +54,9 @@ pub async fn handle_already_running(shutdown: &crate::player::lifetime::Shutdown
             Outcome::Exit
         }
         SecondLaunchUx::FocusAndNotify => {
-            // Fully-redirected launches are also (false, false, false) — a cron job or
-            // systemd unit must keep the old inert contract, not steal focus and toast.
-            // A GUI launcher always runs inside a graphical session; on unix that means
-            // DISPLAY/WAYLAND_DISPLAY is set (macOS aside, where Aqua needs no env).
+            // Redirected non-GUI jobs (cron/systemd) also have no ttys; skip focus and toast without a display.
             if has_gui_session() {
                 let focused = run_focus(instance.as_ref());
-                // Always notify: even a successful silent focus should tell the user why
-                // no new player appeared. Keep the stderr notice too — it may be a log.
                 notify_fallback::notify_already_running(instance.as_ref(), focused);
             }
             eprintln!("{ALREADY_RUNNING_NOTICE}");
@@ -121,8 +84,6 @@ async fn run_chooser(
 ) -> Outcome {
     let owner = match instance.map(|instance| instance.mode) {
         Some(crate::remote::proto::InstanceMode::Daemon) => chooser::OwnerKind::Daemon,
-        // A TUI owner or an unreadable descriptor: offer the full menu (focus degrades
-        // gracefully to the printed notice when there is nothing to focus).
         _ => chooser::OwnerKind::Tui,
     };
     let prompt_shutdown = shutdown.clone();
@@ -216,8 +177,6 @@ async fn run_chooser(
             }
         }
         chooser::Choice::NewInstance => {
-            // The explicit `--new-instance` path: bind a private pid-qualified endpoint and
-            // stay a strict read-only observer (never promoted to the writer).
             let outcome = tokio::select! {
                 _ = shutdown.wait() => return Outcome::Exit,
                 outcome = remote::bind_or_detect(true) => outcome,
@@ -249,7 +208,6 @@ mod tests {
 
     #[test]
     fn classification_covers_every_stdio_shape() {
-        // A human-visible terminal needs both a readable stdin and a writable stdout.
         assert_eq!(
             classify(true, true, true),
             SecondLaunchUx::InteractiveChooser
@@ -258,12 +216,10 @@ mod tests {
             classify(true, true, false),
             SecondLaunchUx::InteractiveChooser
         );
-        // GUI launches have no terminal anywhere.
         assert_eq!(
             classify(false, false, false),
             SecondLaunchUx::FocusAndNotify
         );
-        // Every piped/mixed shape keeps the historical notice.
         assert_eq!(classify(true, false, true), SecondLaunchUx::NoticeOnly);
         assert_eq!(classify(true, false, false), SecondLaunchUx::NoticeOnly);
         assert_eq!(classify(false, true, true), SecondLaunchUx::NoticeOnly);

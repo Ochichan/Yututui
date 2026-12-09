@@ -1,9 +1,3 @@
-//! Owner-only storage for local vault keys and WebDAV credentials.
-//!
-//! This file is deliberately separate from the portable personal-state ledger. Nothing in this
-//! store is exported or synchronized, and the offline recovery identity is never accepted by its
-//! API or represented by its on-disk schema.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -46,26 +40,16 @@ const DEVICE_BINDING_SIGNATURE_DOMAIN: &[u8] = b"yututui-vault-private-device-bi
 const CREDENTIAL_SECRET_COMMITMENT_DOMAIN: &[u8] =
     b"yututui-vault-private-credential-secret-commitment-v1";
 
-/// The durable point reached while enrolling this device.
-///
-/// Keys are written before the corresponding membership operation. A restart can therefore
-/// resume a pending enrollment without ever generating replacement keys.
+/// Keys are persisted before membership ops so restart resumes without regenerating keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnrollmentState {
-    /// The device has generated keys but has not received membership approval.
     PendingApproval,
-    /// The membership approval is anchored, but its ledger projection is not yet committed.
     PendingLedgerCommit,
-    /// The private keys and the local membership projection agree.
     Active,
-    /// This local device was explicitly revoked. Its keys remain only for inspection/recovery.
     Revoked,
 }
 
-/// Restart-safe context for one joining device's encrypted approval.
-///
-/// It contains neither the one-time pairing code nor any WebDAV credential, and intentionally
-/// implements neither `Debug`, `Clone`, nor serde traits.
+/// Restart context for pending approval; must not implement Debug, Clone, or serde.
 #[derive(PartialEq, Eq)]
 pub struct PendingPairing {
     invite_id: String,
@@ -108,9 +92,7 @@ struct PendingLedgerAnchor {
     checkpoint: StoredCheckpointAnchor,
 }
 
-/// A fully validated in-memory snapshot of the private store.
-///
-/// This type intentionally implements neither `Debug`, `Clone`, nor serde traits.
+/// Must not implement Debug, Clone, or serde.
 pub struct PrivateStoreSnapshot {
     revision: u64,
     dataset_id: String,
@@ -125,7 +107,6 @@ pub struct PrivateStoreSnapshot {
 }
 
 impl PrivateStoreSnapshot {
-    /// Create the pre-approval state for a joining device.
     pub fn pending_approval(
         dataset_id: impl Into<String>,
         device: DeviceSecretMaterial,
@@ -146,7 +127,6 @@ impl PrivateStoreSnapshot {
         })
     }
 
-    /// Create a state whose signed membership root is ready to be projected into the ledger.
     pub fn pending_ledger_commit(
         device: DeviceSecretMaterial,
         recovery_recipient: impl Into<String>,
@@ -207,10 +187,7 @@ impl PrivateStoreSnapshot {
             .map(|anchors| anchors.recovery_verifying_key.as_str())
     }
 
-    /// Durable proof that initial setup exported and read back its offline recovery kit.
-    ///
-    /// Pairing enrollment never sets this marker, so a pending setup can be resumed without
-    /// confusing it with a device waiting for approval.
+    /// Distinguishes a confirmed setup awaiting activation from a pairing enrollment.
     pub fn confirm_setup_recovery(
         &mut self,
         checksum: impl Into<String>,
@@ -271,10 +248,7 @@ impl PrivateStoreSnapshot {
         self.credential.as_ref()
     }
 
-    /// Durably associate a sent pairing request with the approval it expects.
-    ///
-    /// Repeating the exact context is idempotent. Replacing it would orphan a potentially
-    /// approved request, so a different context requires removing and restarting enrollment.
+    /// Idempotent for identical context; rejects replacement to avoid orphaning an approved request.
     pub fn set_pending_pairing(
         &mut self,
         invite_id: impl Into<String>,
@@ -298,7 +272,6 @@ impl PrivateStoreSnapshot {
         }
     }
 
-    /// Read the restart context while a pairing request or its ledger commit is still pending.
     pub fn pending_pairing(&self) -> Result<Option<&PendingPairing>, VaultError> {
         if !matches!(
             self.enrollment,
@@ -309,7 +282,6 @@ impl PrivateStoreSnapshot {
         Ok(self.pending_pairing.as_ref())
     }
 
-    /// Record approval and its authenticated public anchors before changing the ledger.
     pub fn approve(&mut self, approved: &ApprovedPairing) -> Result<(), VaultError> {
         if self.enrollment != EnrollmentState::PendingApproval || self.trust_anchors.is_some() {
             return Err(VaultError::InvalidPrivateStore);
@@ -346,7 +318,6 @@ impl PrivateStoreSnapshot {
         Ok(())
     }
 
-    /// Revalidate a previously saved approval after a process restart.
     pub fn validate_approved_pairing(&self, approved: &ApprovedPairing) -> Result<(), VaultError> {
         if self.enrollment != EnrollmentState::PendingLedgerCommit {
             return Err(VaultError::InvalidPrivateStore);
@@ -372,7 +343,6 @@ impl PrivateStoreSnapshot {
         Ok(())
     }
 
-    /// Mark the private material active only after the matching ledger projection commits.
     pub fn mark_active(
         &mut self,
         committed_checkpoint: &SignedCheckpoint,
@@ -401,12 +371,7 @@ impl PrivateStoreSnapshot {
         Ok(())
     }
 
-    /// Activate the first device after committing its signed bootstrap plus local in-flight work.
-    ///
-    /// The retained rollback anchor is always the exact signed bootstrap checkpoint. The
-    /// committed ledger may only append a contiguous sequence of ordinary local operations by
-    /// this device; membership, authenticated operations, metadata, compaction state, and causal
-    /// coverage from every other device remain immutable.
+    /// Anchor stays on the bootstrap checkpoint; ledger may only append contiguous local ops by this device.
     pub fn mark_active_after_setup(
         &mut self,
         bootstrap_checkpoint: &SignedCheckpoint,
@@ -447,12 +412,7 @@ impl PrivateStoreSnapshot {
         Ok(())
     }
 
-    /// Activate a newly approved device after committing its deletion-free local merge.
-    ///
-    /// The signed approval checkpoint remains the retained rollback anchor. The committed ledger
-    /// may extend that exact checkpoint only with the single local baseline accepted by
-    /// `plan_join_import`; authenticated remote operations and version-vector coverage must remain
-    /// intact. This deliberately does not relax [`Self::mark_active`]'s exact-state contract.
+    /// Anchor stays on the approval checkpoint; ledger may extend only with the single validated join baseline.
     pub fn mark_active_after_join(
         &mut self,
         approved_checkpoint: &SignedCheckpoint,
@@ -500,7 +460,6 @@ impl PrivateStoreSnapshot {
         Ok(())
     }
 
-    /// Advance the authenticated checkpoint anchor. Rollback and same-sequence forks fail closed.
     pub fn advance_checkpoint(
         &mut self,
         sequence: u64,
@@ -618,9 +577,7 @@ fn validate_setup_activation_extension(
     Ok(())
 }
 
-/// A durable, compare-and-swap owner of one private sync store file.
-///
-/// The lock file is persistent and never removed, preventing lock-inode replacement races.
+/// Lock file is never removed to prevent lock-inode replacement races.
 pub struct PrivateStore {
     path: PathBuf,
     lock_path: PathBuf,
@@ -640,7 +597,6 @@ impl PrivateStore {
         Ok(Self { path, lock_path })
     }
 
-    /// Create a missing store at revision one. Existing or invalid state is never overwritten.
     pub fn create(&self, snapshot: &mut PrivateStoreSnapshot) -> Result<(), VaultError> {
         if snapshot.revision > 1 {
             return Err(VaultError::RevisionConflict);
@@ -675,13 +631,11 @@ impl PrivateStore {
         Ok(())
     }
 
-    /// Load an existing store. Missing, malformed, weakly protected, or mismatched state errors.
     pub fn load(&self) -> Result<PrivateStoreSnapshot, VaultError> {
         let _lock = self.acquire_lock()?;
         self.load_locked()
     }
 
-    /// Persist local changes only if this exact snapshot revision is still current.
     pub fn save(&self, snapshot: &mut PrivateStoreSnapshot) -> Result<(), VaultError> {
         validate_snapshot(snapshot)?;
         let _lock = self.acquire_lock()?;
@@ -709,7 +663,6 @@ impl PrivateStore {
         Ok(())
     }
 
-    /// Remove the exact observed revision. Missing or changed state is an error, not a reset.
     pub fn remove(&self, expected_revision: u64) -> Result<(), VaultError> {
         let _lock = self.acquire_lock()?;
         let current = self.load_locked()?;

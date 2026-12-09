@@ -1,13 +1,3 @@
-//! Track downloads via `yt-dlp` + `ffmpeg`: profile-selected audio with embedded metadata
-//! and cover art, saved directly under `<download dir>/<title> [<id>].<ext>`. The YouTube id is
-//! embedded in the filename so a rescan (or a fresh launch) can recover the track's online identity
-//! — see [`crate::api::Song::local_file`] / [`crate::api::Song::parse_embedded_id`].
-//!
-//! The actor receives [`DownloadCmd::Start`] and spawns one task per track, gated by a
-//! [`Semaphore`] so only a configured number run at once (priority #1: bounded work).
-//! Progress is parsed from yt-dlp's `--progress-template` lines and streamed back as
-//! [`DownloadEvent::Progress`]; the final saved path comes from `--print after_move:filepath`.
-
 use std::collections::{HashMap, VecDeque};
 use std::future::pending;
 use std::path::{Path, PathBuf};
@@ -374,8 +364,6 @@ impl DownloadHandle {
         }
     }
 
-    /// Stop accepting work, cancel active downloads, and wait until the actor has joined every
-    /// task. The caller supplies the outer timeout so quit remains globally bounded.
     pub async fn shutdown(&self) -> bool {
         self.outstanding.begin_intentional_shutdown();
         {
@@ -407,8 +395,7 @@ impl DownloadHandle {
         owner: DownloadOwner,
         command: DownloadCmd,
     ) -> std::result::Result<(), DownloadAdmissionError> {
-        // Serialize registration with the supervisor's final snapshot. A rejected command must
-        // never be mistaken for accepted work if the actor exits during admission.
+        // Serialize registration with the supervisor snapshot so an exiting actor cannot leak accepted work.
         let mut pending = lock_pending_download_commands(&self.pending);
         let admission_id = match self.outstanding.register_for_admission(owner) {
             DownloadRegistration::Registered(admission_id) => admission_id,
@@ -570,7 +557,6 @@ fn spawn_download_command_drainer(
         .is_ok()
 }
 
-/// Spawn the download actor. Results return as [`DownloadEvent`]s.
 pub fn spawn<F>(
     emit: F,
     dir: PathBuf,
@@ -766,8 +752,6 @@ async fn run_download_actor(actor: DownloadActor) {
                 match command {
                     DownloadCmd::SetDir(new_dir) => {
                         debug_assert!(admission_id.is_none());
-                        // Once per change (not per download): make the resolved/expanded
-                        // destination visible so an env/config override is inspectable.
                         tracing::info!(dir = %new_dir.display(), "download directory set");
                         dir = new_dir;
                     }
@@ -1222,9 +1206,7 @@ async fn run_download_to_path(
     if song.source == crate::search_source::SearchSource::OpenSubsonic {
         bail!("music-server downloads are not supported");
     }
-    // Re-check at the actor boundary (not just in the UI reducer): a non-video YouTube ref
-    // (channel/playlist) would otherwise have `playback_target()` fall back to a channel URL,
-    // handing yt-dlp something that isn't a downloadable track.
+    // Re-check here so channel/playlist refs cannot fall back to a channel URL in yt-dlp.
     if let Some(reason) = song.unplayable_youtube_ref_reason() {
         bail!("not a downloadable track: {reason}");
     }
@@ -1266,22 +1248,16 @@ async fn run_download_to_path(
     let mut child = cmd.spawn().context("spawn yt-dlp (is it installed?)")?;
     let mut process_group =
         ChildTreeGuard::for_tokio(&child, crate::util::process::ProcessProfile::YtDlp);
-    // Piped just above, so these are effectively infallible — but a returned error beats a panic
-    // that would unwind through the spawned task and leave the download silently dead.
     let stdout = child.stdout.take().context("yt-dlp stdout was not piped")?;
     let stderr = child.stderr.take().context("yt-dlp stderr was not piped")?;
 
-    // Stream progress from stderr.
     let vid = song.video_id.clone();
     let import_context = import_context.cloned();
     let progress_import_context = import_context.clone();
     let emit_progress = emit.clone();
     let progress = tokio::spawn(async move {
         use crate::util::io::{BoundedLine, read_bounded_line};
-        // A progress line is tiny; cap each so a newline-less stderr blob can't grow a String
-        // without bound. On an over-cap line, keep draining in bounded chunks (never break —
-        // that would leave yt-dlp blocked writing to a full stderr pipe and stall the
-        // download); progress is best-effort, so a dropped fragment just isn't parsed.
+        // Cap each stderr line; keep draining oversized lines so a full pipe cannot block yt-dlp.
         const STDERR_LINE_MAX: usize = 64 * 1024;
         const STDERR_DIAGNOSTIC_LINES_MAX: usize = 8;
         let mut reader = BufReader::new(stderr);
@@ -1292,7 +1268,7 @@ async fn run_download_to_path(
             line.clear();
             match read_bounded_line(&mut reader, &mut line, STDERR_LINE_MAX).await {
                 Ok(BoundedLine::Line) => {}
-                Ok(BoundedLine::TooLarge) => continue, // drain the oversized line, then resume
+                Ok(BoundedLine::TooLarge) => continue,
                 Ok(BoundedLine::Eof) | Err(_) => break,
             }
             if let Some(pct) = parse_percent(&String::from_utf8_lossy(&line)) {
@@ -1324,14 +1300,9 @@ async fn run_download_to_path(
         }
         diagnostics
     });
-    // `JoinHandle` normally detaches on drop. Tie this reader to the owning download so the
-    // actor's forced-abort fallback cannot leave a stderr task alive after terminal shutdown.
+    // Abort the stderr reader if this task is dropped so shutdown cannot orphan it.
     let _progress_abort = AbortTaskOnDrop(progress.abort_handle());
 
-    // The final path is printed to stdout (small); read it to EOF, then reap the child — all
-    // under an overall backstop timeout so a wedged yt-dlp can't hold its concurrency
-    // permit (the `Semaphore`) forever. A real audio download completes well within this; the
-    // cap only catches a genuinely stuck process, which is killed and reported as an error.
     const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
     let outcome = {
         let finish = async {
@@ -1399,18 +1370,13 @@ async fn run_download_to_path(
     };
 
     if !status.success() {
-        // Newline-joined so `ytdlp_failure_detail` picks the LAST line (yt-dlp prints the
-        // decisive `ERROR:` after its warnings) while classification scans all of them.
+        // Join with newlines so `ytdlp_failure_detail` takes yt-dlp's final `ERROR:` line.
         let stderr = stderr_lines.into_iter().collect::<Vec<_>>().join("\n");
         bail!(
             "yt-dlp exited with {status}{}",
             crate::tools::ytdlp_failure_detail(stderr.as_bytes())
         );
     }
-    // A zero exit + a printed line is NOT proof the file is really there: a yt-dlp
-    // version/option change, a stray stdout line, or an external delete can all leave a bogus
-    // path. Validate before reporting `Done` so a bad result surfaces as a normal download
-    // error (existing toast) instead of a phantom "saved" track pointing at nothing.
     let path_str = out.lines().last().unwrap_or_default().trim();
     if path_str.is_empty() {
         bail!("yt-dlp reported no output filepath");
@@ -1423,8 +1389,7 @@ async fn run_download_to_path(
     if meta.len() == 0 {
         bail!("downloaded file is empty: {}", path.display());
     }
-    // Best-effort id check: the filename embeds `[id]`. A mismatch is logged, not fatal —
-    // yt-dlp's resolved id can legitimately differ for some refs.
+    // Log only: yt-dlp's resolved video ID can legitimately differ for some refs.
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
         && let Some((_, embedded_id)) = crate::api::Song::parse_embedded_id(stem)
         && embedded_id != song.video_id
@@ -1442,7 +1407,6 @@ async fn run_download_to_path(
     .await
 }
 
-/// Parse a percentage from a `download:<pct>%` progress-template line.
 fn parse_percent(line: &str) -> Option<f64> {
     let rest = line.strip_prefix("download:")?;
     rest.trim().trim_end_matches('%').parse::<f64>().ok()

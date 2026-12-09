@@ -44,8 +44,6 @@ impl App {
         row: u16,
         local_find_stamp: Option<LocalFindPointerStamp>,
     ) -> Vec<Cmd> {
-        // Local Find must always use its generation-stamped target; fail closed if a future
-        // caller accidentally routes it through the generic scrollbar path.
         if surface == ScrollSurface::LocalFind && local_find_stamp.is_none() {
             return Vec::new();
         }
@@ -136,7 +134,6 @@ impl App {
             ScrollSurface::AiSuggestions => &self.bridges.ai_scroll,
             ScrollSurface::Settings => &self.bridges.settings_scroll,
             ScrollSurface::Queue => &self.queue_popup.scroll,
-            // Marquee-only surfaces with no scrollbar.
             ScrollSurface::NowPlaying | ScrollSurface::PlayerTitle => return None,
         })
     }
@@ -163,7 +160,6 @@ impl App {
             ScrollSurface::AiSuggestions => self.ai.suggestions.len(),
             ScrollSurface::Settings => self.settings_field_display_len()?,
             ScrollSurface::Queue => self.queue.len(),
-            // Marquee-only surfaces with no scrollbar.
             ScrollSurface::NowPlaying | ScrollSurface::PlayerTitle => return None,
         })
     }
@@ -173,8 +169,7 @@ impl App {
         if st.tab == SettingsTab::Keys {
             return None;
         }
-        // Prefer the length the last frame drew: it counts detail rows and Sync pane text that
-        // the field and section counts below cannot see.
+        // Rendered length includes expanded detail rows and Sync pane text.
         if let Some(len) = self.bridges.settings_list_len.get() {
             return Some(len);
         }
@@ -182,8 +177,7 @@ impl App {
             return Some(self.sync_settings_model().rows.len());
         }
         let fields = st.fields();
-        // `st.sections()` (not `st.tab.sections()`) so the scroll length matches the
-        // visibility-filtered field list in every mode.
+        // Use visibility-filtered sections so scroll length matches the rendered fields.
         let sections = st.sections();
         Some(if sections.is_empty() {
             fields.len()

@@ -11,9 +11,7 @@ async fn dropping_bound_server_before_start_releases_lease_or_recovery_failure_e
         .into_iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    // macOS sockaddr_un has a very small path budget, while its process temp directory can be
-    // deeply nested. Keep this endpoint deliberately short and place it inside a private root so
-    // the test exercises cleanup rather than failing before bind.
+    // Short `/tmp` path stays under macOS `sun_path` limit.
     let root = std::path::Path::new("/tmp").join(format!("ytt-sc-{}-{suffix}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)

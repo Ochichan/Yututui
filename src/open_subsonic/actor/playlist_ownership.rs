@@ -1,10 +1,6 @@
-//! Credential-owner boundary for server-playlist mutations.
-
 use super::playlists::PlaylistActorCommand;
 use crate::open_subsonic::ServerError;
 
-/// Keep previews available to read-only consumers while failing every mutation before network or
-/// durable bridge work can begin.
 pub(super) fn authorize(
     command: PlaylistActorCommand,
     mutations_allowed: bool,

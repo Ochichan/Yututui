@@ -1,5 +1,3 @@
-//! Dedicated-Local-mode daemon regressions kept separate from the size-pinned engine suite.
-
 use super::*;
 
 fn song(id: &str) -> Song {

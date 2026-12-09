@@ -8,9 +8,6 @@ use super::{
 };
 use crate::transfer::artifact_identity::{ArtifactReceipt, ImportDownloadClaim};
 
-/// Persist the metadata side of a crash-recoverable artifact move while the caller owns the
-/// session record lock. Stable row identity prevents a stale transaction from updating a reused
-/// source-order slot.
 pub(crate) fn record_artifact_move_done_unlocked(
     session_id: &str,
     row_id: &str,
@@ -48,8 +45,7 @@ pub(crate) fn record_artifact_move_done_unlocked(
         && row.artifact_receipt.as_ref() == Some(&receipt)
         && receipt.claim.as_ref() == Some(claim)
     {
-        // The authoritative row committed before the transaction phase acknowledgement. The
-        // exact receipt is the durable proof needed to finish removing the stale transaction.
+        // Row already committed with matching receipt; succeed so caller can remove the stale transaction.
         return Ok(());
     }
     match expected_claim {
@@ -169,8 +165,6 @@ pub(crate) fn import_song_for_row(
         .with_import_session(Some(session_id.to_owned()), Some(row.source_order)))
 }
 
-/// Record a download failure for the exact admitted row. A delayed failure never clears a row
-/// that another attempt has already committed.
 pub(crate) fn record_import_download_error(
     claim: &ImportDownloadClaim,
     error: &str,
@@ -204,8 +198,7 @@ pub(crate) fn record_import_download_error(
     Ok(true)
 }
 
-/// Persist a synthetic task/actor interruption while deliberately retaining the exact claim.
-/// A restart can then reuse that claim and reconcile any incoming bytes or durable transaction.
+/// Retains the active claim across interruption so restart reconciles incoming bytes/transactions.
 pub(crate) fn record_import_download_interruption(
     claim: &ImportDownloadClaim,
     error: &str,

@@ -68,7 +68,6 @@ fn an_interrupted_stage_is_reused_rather_than_duplicated_or_deleted() {
     let directory = fixture.music.join(&plan.relative_dir);
     fs::create_dir_all(&directory).unwrap();
     let stage = directory.join(&plan.stage_basename);
-    // A crash mid-copy leaves exactly this: a partial file under the deterministic stage name.
     fs::write(&stage, b"partial garbage from an interrupted attempt").unwrap();
 
     let outcome = publish_into_library(&source, &fixture.music, &plan).unwrap();
@@ -78,7 +77,6 @@ fn an_interrupted_stage_is_reused_rather_than_duplicated_or_deleted() {
         fs::read(fixture.music.join(plan.relative_path())).unwrap(),
         b"audio bytes"
     );
-    // The stage was promoted, so it is gone by rename, not by an unlink this module performed.
     assert!(!stage.exists());
     let strays: Vec<_> = fs::read_dir(&directory)
         .unwrap()

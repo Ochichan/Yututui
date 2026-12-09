@@ -112,9 +112,10 @@ be **0.33 or newer**.
 
 `ytt` starts mpv through a private guardian process, which stops mpv when `ytt` exits. The guardian
 watches a heartbeat from `ytt` on every OS. macOS and Linux also pass mpv an inherited `fd://` IPC
-lease, Linux adds `PR_SET_PDEATHSIG`, and Windows uses kill-on-close Job Objects. `ytt` starts the
-guardian and mpv when playback or audio-device probing begins and stops them once playback has been
-idle for a while, so an idle session runs only the TUI process.
+lease, Linux adds `PR_SET_PDEATHSIG`, and Windows uses kill-on-close Job Objects. The interactive
+TUI pre-warms the guardian and mpv at startup so the first play starts quickly, retires them after
+5 minutes idle, and respawns them on demand; the headless daemon stays lazy until playback is
+requested.
 
 The Unix TUI exits when its terminal goes away: a direct or conmon PTY, or a supported
 tmux, screen, or Zellij client. If a multiplexer query fails or gives an ambiguous answer, the TUI
@@ -158,7 +159,7 @@ On December 5, 2026, we measured the process tree (`ytt`, its guardian, and mpv)
 | NixOS · Ryzen 5 7530U | 0.150 | 1.249 | 5.66 | 24.84 |
 | NixOS · i5-1340P | 0.150 | 1.498 | 5.68 | 24.78 |
 
-Because `ytt` starts the guardian and mpv lazily on first play, idle runs keep only the TUI process resident (13.77 MiB RSS on macOS, 34.57 MiB on Ryzen 5 7530U, 31.70 MiB on i5-1340P). Headless audio flags and `--cache=auto` keep Mac playback dirty memory flat near 39 MiB instead of climbing past 300–500 MiB.
+Once the guardian and mpv are retired after 5 minutes idle (and in the headless daemon before playback), only the main process remains resident — measured here at 13.77 MiB RSS on macOS, 34.57 MiB on Ryzen 5 7530U, and 31.70 MiB on i5-1340P. At interactive TUI startup, mpv is pre-warmed in the background so the first track starts without a cold launch. Headless audio flags and `--cache=auto` keep Mac playback dirty memory flat near 39 MiB instead of climbing past 300–500 MiB.
 
 <details>
 <summary>Startup, seek, and rendering details</summary>
@@ -179,18 +180,16 @@ Local playback and seek medians across 15 cycles (null audio):
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-The first play from idle includes the one-time launch of the guardian and mpv. After that, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
+In that December 5 run (before startup pre-warm), first play from idle included the one-time launch of the guardian and mpv (also incurred when playing again after 5-minute idle retirement). With mpv warm, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
 
-In `tui_render_perf`, all 8 player and canvas scenes make `0` heap allocations (`0 B`) per draw, down from 43–47 allocations and 21–27 KB. All 21 buffer, style, and hit-map digests are unchanged.
-
-On macOS, the December 5 run overlapped with thermal and background load on the host. A back-to-back render check in the same window measured p50 draw times 1.39×–1.70× faster than the 1.8.1 binary, and internal startup traces reached `first_draw` in 14.2–20.5 ms.
+In `tui_render_perf`, all 8 player and canvas scenes make `0` heap allocations (`0 B`) per draw, down from 43–47 allocations and 21–27 KB, with all 21 buffer, style, and hit-map digests unchanged.
 
 </details>
 
 <details>
 <summary>1.8.1 pre-optimization baseline (December 4, 2026)</summary>
 
-On December 4, 2026, we measured ytt, its guardian and mpv with an empty queue and while playing a local WAV through null audio output. Values are medians across runs. CPU is a percentage of one logical core.
+Medians across runs with an empty queue and while playing a local WAV through null audio output (CPU is a percentage of one logical core):
 
 | Machine | Idle CPU (%) | Playing CPU (%) | Idle dirty (MiB) | Playing dirty (MiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -198,55 +197,36 @@ On December 4, 2026, we measured ytt, its guardian and mpv with an empty queue a
 | NixOS · Ryzen 5 7530U | 0.533 | 2.111 | 31.27 | 67.54 |
 | NixOS · i5-1340P | 0.367 | 1.778 | 31.08 | 67.06 |
 
-Mac playback memory varied substantially. A separate 85-second run put mpv alone at 200–509 MiB dirty. The report includes startup times, seek latency and the OS-specific memory definitions. [Measurement report and samples](docs/performance/1.8.1/README.md)
+See the [1.8.1 measurement report and samples](docs/performance/1.8.1/README.md) for startup times, seek latency, and OS-specific memory definitions.
 
 </details>
-
-### 1.7.7 streaming measurements
-
-Measured on 2026-09-30 with official ytt 1.7.7 binaries. Album art and all animations were off. Each state used a separate profile and a 100×30 terminal, with 30 seconds of warmup followed by about 60 seconds of sampling at 1 Hz, repeated three times.
-
-The first table covers the main `ytt` TUI process. The second includes its guardian and mpv. CPU values are time-weighted means; one fully occupied logical core is 100%. RSS is resident memory, and 1 MiB is 1,048,576 bytes.
-
-| OS | State | CPU % | RSS MiB | DIRTY / private WS MiB |
-| --- | --- | --- | --- | --- |
-| macOS | Idle | 0.078 | 23.36 | 6.56 |
-| macOS | Playback + Streaming ON | 0.222 | 50.77 | 22.27 |
-| Debian | Idle | 0.267 | 30.67 | 10.12 |
-| Debian | Playback + Streaming ON | 0.422 | 33.80 | 12.50 |
-| Windows | Idle | 0.427 | 20.84 | 4.04 |
-| Windows | Playback + Streaming ON | 0.800 | 28.32 | 5.51 |
 
 <details>
-<summary>Including the playback processes</summary>
+<summary>1.7.7 YouTube streaming reference (September 30, 2026)</summary>
+
+Measured with official `ytt` 1.7.7 binaries in a 100×30 terminal (album art and animations off; 30 s warmup + ~60 s sampling at 1 Hz × 3 runs; YouTube Music stream `8QPyFlJNmus` with Streaming ON through null audio). First table: `ytt` TUI only; second table: `ytt` + guardian + mpv. Memory columns use OS-native metrics (macOS `vmmap` DIRTY, Linux `Private_Dirty + Shared_Dirty`, Windows private working set); different machines are not an OS efficiency ranking.
 
 | OS | State | CPU % | RSS MiB | DIRTY / private WS MiB |
-| --- | --- | --- | --- | --- |
-| macOS | Idle | 0.100 | 141.06 | 47.39 |
-| macOS | Playback + Streaming ON | 1.730 | 312.55 | 192.57 |
-| Debian | Idle | 0.372 | 93.74 | 26.96 |
-| Debian | Playback + Streaming ON | 2.350 | 133.56 | 54.90 |
-| Windows | Idle | 0.514 | 57.36 | 16.86 |
-| Windows | Playback + Streaming ON | 3.834 | 91.07 | 37.80 |
+| --- | --- | ---: | ---: | ---: |
+| macOS (M5 Pro) | Idle | 0.078 | 23.36 | 6.56 |
+| macOS (M5 Pro) | Playback + Streaming ON | 0.222 | 50.77 | 22.27 |
+| Debian (Ryzen 5 7530U) | Idle | 0.267 | 30.67 | 10.12 |
+| Debian (Ryzen 5 7530U) | Playback + Streaming ON | 0.422 | 33.80 | 12.50 |
+| Windows (i5-1340P) | Idle | 0.427 | 20.84 | 4.04 |
+| Windows (i5-1340P) | Playback + Streaming ON | 0.800 | 28.32 | 5.51 |
+
+Including guardian and mpv:
+
+| OS | State | CPU % | RSS MiB | DIRTY / private WS MiB |
+| --- | --- | ---: | ---: | ---: |
+| macOS (M5 Pro) | Idle | 0.100 | 141.06 | 47.39 |
+| macOS (M5 Pro) | Playback + Streaming ON | 1.730 | 312.55 | 192.57 |
+| Debian (Ryzen 5 7530U) | Idle | 0.372 | 93.74 | 26.96 |
+| Debian (Ryzen 5 7530U) | Playback + Streaming ON | 2.350 | 133.56 | 54.90 |
+| Windows (i5-1340P) | Idle | 0.514 | 57.36 | 16.86 |
+| Windows (i5-1340P) | Playback + Streaming ON | 3.834 | 91.07 | 37.80 |
 
 </details>
-
-Idle had no queued track, playback, or input. Playback used "心臓を捧げよ！" by Linked Horizon, video ID `8QPyFlJNmus`, with Streaming ON. mpv fetched and decoded the real YouTube Music stream using null audio output. Audio-device output costs are excluded.
-
-The OS memory column uses different native metrics: macOS `vmmap` DIRTY, Linux `Private_Dirty + Shared_Dirty`, and Windows private working set. Windows private working set is not dirty memory. macOS values average six start/end snapshots per state; Linux and Windows values average 180 samples. Summed RSS can count shared pages more than once.
-
-<details>
-<summary>Test machines and tools</summary>
-
-| OS | CPU / logical cores / RAM | mpv | yt-dlp |
-| --- | --- | --- | --- |
-| macOS 27.2 | Apple M5 Pro / 18 / 64 GiB | 0.41.0 | 2026.08.19 |
-| Debian 13.7 | Ryzen 5 7530U / 12 / 13.58 GiB | 0.40.0 | 2026.09.27.232945 |
-| Windows 11 | Intel i5-1340P / 16 / 15.69 GiB | 0.41.0-dev | 2026.08.19 |
-
-</details>
-
-These are measurements of three different machines, not an OS efficiency ranking. Hardware, dependency versions, background load, and measurement times differed. Album art display was off, but artwork metadata/cache fetching still occurred. Windows used system yt-dlp after a managed-update warning about missing GnuPG; shutdown also logged a persistence warning. Accepted runs passed rendering, playback-progress, and process-cleanup checks.
 
 ## Tour
 
@@ -563,10 +543,11 @@ For a destructive, one-shot exact mirror, use an explicit playlist ID with `--to
 
 ```sh
 ytt data export                         # save to the OS Downloads folder
-ytt data export --to ~/existing-folder # choose an existing directory
+ytt data export --to ~/existing-folder  # choose an existing directory
+ytt data export --schema 1              # legacy snapshot that also includes portable settings
 ```
 
-`--to` takes an existing directory, not a filename. The export refuses a destination where another local account could replace the finished file. Each export writes a new versioned JSON file that only your account can read and that never overwrites an earlier one. It contains sanitized portable settings; track and radio favorites; listening and radio history; playlists and safe track metadata/public catalog IDs; and recommendation signals, artist affinities and station preferences.
+`--to` takes an existing directory, not a filename. The export refuses a destination where another local account could replace the finished file. Each export writes a new versioned JSON file that only your account can read and that never overwrites an earlier one. By default it exports the portable personal-state ledger (schema 2, or schema 3 once listening records are enabled): track and radio favorites, listening history, playlists with safe track metadata and public catalog IDs, recommendation signals, artist affinities, station preferences, and (in schema 3) bookmarks, resume positions, DJ presets, and Atlas passport entries. Pass `--schema 1` for a legacy snapshot that also includes sanitized portable settings.
 
 If the primary app or daemon is running, the CLI exports that owner's current in-memory state. With additional `--new-instance` players, the CLI still exports only the advertised primary; use each secondary's Settings screen for its live state. Offline export refuses to read the stores while any current-version ytt owner is active.
 
@@ -629,10 +610,7 @@ endpoint must be HTTPS unless it is loopback. Status and audit output deliberate
 endpoints, paths and secrets.
 
 Self-signed or private-PKI endpoints can pin a custom CA (PEM) per connection; the PEM never
-leaves the device and is never logged. Custom-CA trust is covered by an automated test that is
-green on Linux, Windows, and hosted macOS 15. One local macOS machine recorded a Secure
-Transport rejection (`errSSLClosedAbort -9806`, 2026-07-26) that CI has never reproduced. If
-custom-CA trust fails for you, please report it with your macOS version.
+leaves the device and is never logged.
 
 **Keep the recovery kit off this machine.** Nobody can regenerate it for you. Note that no
 command rebuilds a vault from the kit alone yet, so keep at least one approved device rather
@@ -674,9 +652,9 @@ Inside the app: **Settings (`o`) → Music server**.
 <summary><b>Personal data export & import</b></summary>
 
 ```sh
-ytt data export [--to DIR] [--schema 1|2]   # versioned JSON, no credentials or media
-ytt data import <FILE>                      # preview the merge (the default)
-ytt data import <FILE> --apply              # atomically apply it
+ytt data export [--to DIR] [--schema 1|2|3]   # versioned JSON (personal-state ledger by default; --schema 1 includes portable settings)
+ytt data import <FILE>                        # preview the merge (the default)
+ytt data import <FILE> --apply                # atomically apply it
 ```
 
 The export is not encrypted and contains your listening history. Treat it as a personal file.

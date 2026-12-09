@@ -1,6 +1,3 @@
-//! Settings-owned color-picker reducer. Keeping modal behavior here avoids growing the already
-//! size-tight Settings view and reducer while giving every input path one capture point.
-
 use super::*;
 use crate::settings::ColorPickerState;
 
@@ -79,8 +76,7 @@ impl App {
         col: u16,
         row: u16,
     ) -> Vec<Cmd> {
-        // Retain ownership of the complete click gesture even when this press closes the modal;
-        // a translator-emitted double-click must not hit the Settings form underneath.
+        // Retain click ownership even when closing so a double-click cannot fall through to Settings.
         self.interaction.color_picker_click = Some((col, row));
         match self.mouse_target_at(col, row) {
             Some(MouseTarget::SettingsColorPickerCurrent) => {

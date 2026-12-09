@@ -36,7 +36,6 @@ pub(super) fn shift(code: KeyCode) -> KeyEvent {
     }
 }
 
-/// The `af` chain set by a `SetAudioFilter` command among `cmds`, if any.
 pub(super) fn af(cmds: &[Cmd]) -> Option<&str> {
     cmds.iter()
         .flat_map(Cmd::player_commands)
@@ -46,8 +45,6 @@ pub(super) fn af(cmds: &[Cmd]) -> Option<&str> {
         })
 }
 
-/// The URL of the `Load` command among `cmds`, if any. (A load now also emits
-/// `SaveLibrary`, so tests look for the Load rather than an exact one-element match.)
 pub(super) fn load_url(cmds: &[Cmd]) -> Option<&str> {
     cmds.iter()
         .flat_map(Cmd::player_commands)
@@ -94,14 +91,11 @@ pub(super) fn assert_no_load(cmds: &[Cmd]) {
     assert_eq!(load, None, "expected no Load command, got {load:?}");
 }
 
-/// Reducer tests run without `RuntimeHandles`; model successful admission and append the
-/// post-commit effects so assertions observe the same complete turn as production.
 pub(super) fn admit_player_transition(app: &mut App, cmds: &mut Vec<Cmd>) {
     let follow_ups = app.admit_player_intents_with_followups_for_test(cmds);
     cmds.extend(follow_ups);
 }
 
-/// Model a failed runtime admission for one reducer-produced player transaction.
 pub(super) fn reject_player_transition(
     app: &mut App,
     cmds: Vec<Cmd>,
@@ -117,8 +111,6 @@ pub(super) fn reject_player_transition(
     crate::runtime::player_delivery::settle_player_intent(app, intent, Err(error))
 }
 
-/// Exercise the real runtime preflight/admission boundary and return the player receiver so a
-/// stale-plan regression can prove that no command prefix reached the actor lane.
 pub(super) fn runtime_admit_player_transition(
     app: &mut App,
     cmds: Vec<Cmd>,
@@ -184,9 +176,6 @@ pub(super) fn radio_station(id: &str) -> Song {
     )
 }
 
-/// An app with an `n`-track queue, playing track `start`. Builds the queue directly so
-/// it stays independent of how individual play paths populate the queue (e.g. search-play
-/// only queues the one picked track).
 pub(super) fn app_playing(n: usize, start: usize) -> App {
     let mut app = App::new(100);
     app.queue.set(songs(n), start);
@@ -201,8 +190,6 @@ pub(super) fn current(app: &App) -> &str {
     app.queue.current().unwrap().video_id.as_str()
 }
 
-/// A radio station playing with recording enabled in `mode` and a scratch temp dir. The
-/// reducer only builds `Cmd`s (no disk IO), so the temp dir is never actually written.
 pub(super) fn recording_app(mode: crate::recorder::RecordingMode) -> App {
     let mut app = App::new(100);
     app.queue.set(vec![radio_station("groove")], 0);
@@ -222,7 +209,6 @@ pub(super) fn feed_title(app: &mut App, title: &str) -> Vec<Cmd> {
     cmds
 }
 
-/// Pretend the open segment started `secs` ago so the min/max filters see real duration.
 pub(super) fn backdate_current(app: &mut App, secs: u64) {
     if let Some(seg) = app.recorder.current.as_mut() {
         seg.started_at = seg
@@ -256,7 +242,6 @@ pub(super) fn radio_with_title(title: &str) -> App {
     app
 }
 
-/// A radio app with the card already open on a playing song (DJ Gem OFF).
 pub(super) fn radio_card(title: &str) -> App {
     let mut app = radio_with_title(title);
     app.update(Msg::Key(key(KeyCode::Char('i'))));
@@ -326,7 +311,7 @@ pub(super) fn focus_settings_field(app: &mut App, tab: SettingsTab, field: Field
 }
 
 pub(super) fn focus_reset_all(app: &mut App) {
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings (General tab)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..SettingsTab::General.fields().len() - 1 {
         app.update(Msg::Key(key(KeyCode::Down)));
     }
@@ -336,9 +321,8 @@ pub(super) fn focus_reset_all(app: &mut App) {
     );
 }
 
-/// Move the General-tab cursor onto the Reset-keybindings button.
 pub(super) fn focus_reset_keybindings(app: &mut App) {
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings (General tab)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     let idx = SettingsTab::General
         .fields()
         .iter()
@@ -360,7 +344,6 @@ pub(super) fn ask_ai(cmds: &[Cmd]) -> Option<&str> {
     })
 }
 
-/// The `(seed_video_id, prompt)` of the `AiRerank` command among `cmds`, if any.
 pub(super) fn ai_rerank(cmds: &[Cmd]) -> Option<(&str, &str)> {
     cmds.iter().find_map(|c| match c {
         Cmd::AiRerank {
@@ -376,12 +359,11 @@ pub(super) fn fsong(id: &str, title: &str, artist: &str) -> Song {
     Song::remote(id, title, artist, "0:10")
 }
 
-/// Opens the Favorites tab with the given favorites (set directly for a deterministic order).
 pub(super) fn app_with_favorites(favs: Vec<Song>) -> App {
     let mut app = App::new(100);
     app.library_mut().favorites = favs;
-    app.update(Msg::Key(key(KeyCode::Char('l')))); // open library (All)
-    app.update(Msg::Key(key(KeyCode::Tab))); // All -> Favorites
+    app.update(Msg::Key(key(KeyCode::Char('l'))));
+    app.update(Msg::Key(key(KeyCode::Tab)));
     assert_eq!(app.library_ui.tab, LibraryTab::Favorites);
     app
 }
@@ -463,7 +445,6 @@ pub(super) fn temp_audio_file(tag: &str) -> PathBuf {
     path
 }
 
-/// Open the library and switch to `tab` by tab-key presses (All is the entry tab).
 pub(super) fn open_library_tab(app: &mut App, tab: LibraryTab) {
     app.update(Msg::Key(key(KeyCode::Char('l'))));
     while app.library_ui.tab != tab {
@@ -631,8 +612,7 @@ pub(super) fn centered_fixed(area: ratatui::layout::Rect, w: u16, h: u16) -> rat
 }
 
 pub(super) fn about_icon_rect(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
-    // Mirrors the About card geometry (ui/views/about.rs: CARD_WIDTH 66, normal height
-    // 27, NORMAL_TEXT_ROWS 13, ICON_ROWS 12) — keep in lockstep with those constants.
+    // Must match About card constants in ui/views/about.rs (CARD_WIDTH 66, height 27, 13 text / 12 icon rows).
     let popup = centered_fixed(area, 66, 27);
     let inner = ratatui::layout::Rect {
         x: popup.x.saturating_add(1),
@@ -655,7 +635,6 @@ pub(super) fn about_icon_rect(area: ratatui::layout::Rect) -> ratatui::layout::R
     }
 }
 
-/// The center cell of the hit rect registered for `target` in the last render.
 pub(super) fn button_center(app: &App, target: MouseTarget) -> (u16, u16) {
     app.hits
         .regions()
@@ -665,7 +644,6 @@ pub(super) fn button_center(app: &App, target: MouseTarget) -> (u16, u16) {
         .unwrap_or_else(|| panic!("no hit rect registered for {target:?}"))
 }
 
-/// Render `app`, then click the center of `target`'s hit rect.
 pub(super) fn click_target(app: &mut App, target: MouseTarget) -> Vec<Cmd> {
     render_app(app);
     let (col, row) = button_center(app, target);
@@ -682,7 +660,6 @@ pub(super) fn double_click_target(app: &mut App, target: MouseTarget) -> Vec<Cmd
     app.update(Msg::MouseDoubleClick { col, row })
 }
 
-/// Choose the zero-based item in an already-open context menu using its keyboard controls.
 pub(super) fn choose_context_menu_item(app: &mut App, index: usize) -> Vec<Cmd> {
     assert!(
         app.overlays.context_menu.is_some(),

@@ -1,5 +1,3 @@
-//! Query evaluation and ranking for the immutable Local Find corpus.
-
 use super::*;
 
 impl LocalFindCorpus {
@@ -14,10 +12,6 @@ impl LocalFindCorpus {
             .expect("a search with cancellation disabled always completes")
     }
 
-    /// Search while cooperatively polling for obsolescence.
-    ///
-    /// Runtime workers use this to retire superseded per-keystroke evaluations. Polling is kept
-    /// inside the pure in-memory loop; no filesystem or network work is introduced here.
     pub fn search_cancellable(
         &self,
         query: &LocalFindQuery,
@@ -201,9 +195,7 @@ impl LocalFindCorpus {
         Some(true)
     }
 
-    /// A playlist is one logical container, but its filters must never be satisfied by mixing
-    /// metadata from different entries. Either its name satisfies the whole name-only query, or
-    /// one resolved local track satisfies every term/predicate in the query.
+    /// Matches by playlist name alone, or by one resolved local track satisfying every filter (never mixed across entries).
     fn playlist_match(
         &self,
         document: &SearchDocument,
@@ -327,8 +319,6 @@ impl LocalFindCorpus {
                 break;
             }
         }
-        // Matching already enforced AND semantics. A collection whose title constraints were
-        // distributed across entries is deliberately ranked behind a same-title match.
         Some(best.unwrap_or(3))
     }
 

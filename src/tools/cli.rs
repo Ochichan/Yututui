@@ -1,11 +1,3 @@
-//! `ytt tools` — manage the app-managed yt-dlp from the command line.
-//!
-//! `status` prints which yt-dlp/mpv the app would use (same resolution as startup);
-//! `update` forces a check-and-install against the configured channel; `use`/`unpin`
-//! make the yt-dlp choice explicit when a user needs to recover from a bad upstream
-//! release. All run in the synchronous main path before any terminal setup, like
-//! `ytt doctor`.
-
 use std::path::{Path, PathBuf};
 
 use crate::{config, deps, i18n, session, tools};
@@ -56,8 +48,6 @@ fn help() {
     println!("  diagnose Write a yt-dlp/mpv diagnostic bundle for bug reports");
 }
 
-/// A current-thread runtime for the one-shot commands (precedent: the auth/transfer
-/// subcommands — never the multi-thread TUI runtime).
 fn block_on<F: std::future::Future>(fut: F) -> Option<F::Output> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -936,7 +926,6 @@ fn update() -> i32 {
                 },
                 channel.label()
             ),
-            // Installed/Failed become the outcome lines below.
             tools::ToolsEvent::Installed { .. } | tools::ToolsEvent::Failed { .. } => {}
         })
         .await

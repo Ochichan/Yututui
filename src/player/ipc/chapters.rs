@@ -1,12 +1,5 @@
-//! Chapter-list parsing: mpv's `chapter-list` property becomes bounded, ordered
-//! [`Chapter`]s. Garbage never reaches the UI.
-
 use crate::player::{Chapter, chapter_policy};
 
-/// Parse mpv's `chapter-list` array into bounded, ordered [`Chapter`]s. Garbage never
-/// reaches the UI: non-finite/negative times, non-object entries, and boundary noise
-/// shorter than [`chapter_policy::MIN_CHAPTER_SECS`] are dropped, and the list is capped
-/// at [`chapter_policy::MAX_CHAPTERS`].
 pub(super) fn parse_chapter_list(value: &serde_json::Value) -> Vec<Chapter> {
     let Some(entries) = value.as_array() else {
         return Vec::new();
@@ -22,8 +15,6 @@ pub(super) fn parse_chapter_list(value: &serde_json::Value) -> Vec<Chapter> {
             })
         })
         .collect();
-    // Sort by start time (mpv lists them in order, but a hostile/mangled file may not) and
-    // drop boundaries that sit closer than the noise floor to the previous one.
     out.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
     out.dedup_by(|a, b| (a.start_secs - b.start_secs).abs() < chapter_policy::MIN_CHAPTER_SECS);
     out.truncate(chapter_policy::MAX_CHAPTERS);
@@ -41,7 +32,6 @@ mod chapter_tests {
 
     #[test]
     fn caps_and_dedups_noise_boundaries() {
-        // Two boundaries 0.4 s apart collapse to one; a hostile 10k-entry list truncates.
         let mut entries = vec![
             json!({ "title": "a", "time": 10.0 }),
             json!({ "title": "b", "time": 10.4 }),
@@ -50,7 +40,6 @@ mod chapter_tests {
             entries.push(json!({ "title": format!("c{i}"), "time": (i as f64 + 1.0) * 1000.0 }));
         }
         let chapters = parse(json!(entries));
-        // 10.0/10.4 dedup to one entry, then the synthetic list caps at MAX_CHAPTERS.
         assert_eq!(chapters.len(), chapter_policy::MAX_CHAPTERS);
         assert_eq!(chapters[0].start_secs, 10.0);
         assert!(

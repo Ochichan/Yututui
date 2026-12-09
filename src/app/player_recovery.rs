@@ -1,11 +1,3 @@
-//! Admission-atomic recovery paths for the active audio player.
-//!
-//! Playback failures and live-radio re-syncs are especially sensitive to optimistic reducer
-//! updates: consuming a one-shot retry or recording a failed seek before the player lane accepts
-//! the matching command makes the next user action lie about what mpv actually received.  The
-//! plans in this module keep those projections behind the same [`PlayerIntent`] boundary as
-//! ordinary transport controls.
-
 use super::*;
 
 #[derive(Clone)]
@@ -41,9 +33,7 @@ pub struct RadioLiveSeekPlan {
 }
 
 impl App {
-    /// Advance the logical-item identity after an ordinary admitted load. A source-recovery
-    /// replacement deliberately does not call this: its new file generation belongs to the
-    /// same one-shot episode.
+    /// Called on ordinary admitted loads only; source-recovery reloads stay in the same episode.
     pub(in crate::app) fn begin_source_logical_item(&mut self) {
         self.prefetch.source_logical_generation =
             self.prefetch.source_logical_generation.wrapping_add(1);
@@ -53,14 +43,10 @@ impl App {
             .begin_logical_item(self.prefetch.source_logical_generation);
     }
 
-    /// Invalidate owner-side recovery correlation after a newer admitted user transport intent.
     pub(in crate::app) fn supersede_source_recovery(&mut self) {
         self.prefetch.source_recovery.supersede_transport();
     }
 
-    /// Prepare one same-item, position-preserving reload for a conservatively classified
-    /// mid-track source failure. Initial-load failures have no confirmed playhead and retain the
-    /// existing retry/heal/skip behavior.
     pub(in crate::app) fn source_recovery_intent(&mut self, error: &str) -> Option<Vec<Cmd>> {
         let failure = crate::player::recovery::classify_source_failure(error)?;
         let position_secs = self
@@ -149,8 +135,7 @@ impl App {
         );
         self.prefetch.source_file_generation = self.prefetch.source_file_generation.wrapping_add(1);
 
-        // The retry is the same logical play: keep queue/history/duration intact and publish the
-        // saved position directly, with one central epoch bump and no transient zero projection.
+        // Publish saved position directly with one epoch bump and no transient zero.
         self.playback.clock.jump(
             Discontinuity::SourceRecovery,
             Some(plan.position_secs),
@@ -188,8 +173,6 @@ impl App {
         );
     }
 
-    /// Retry the current track through its watch URL without consuming the one-shot fallback
-    /// until the replacement `Load` has entered the player lane.
     pub(in crate::app) fn prefetch_watch_retry_intent(
         &self,
         video_id: String,
@@ -239,9 +222,6 @@ impl App {
             .insert(plan.expected_video_id.clone());
         self.prefetch.last_load_prefetched = false;
         self.begin_source_logical_item();
-        // `Load` restarts the current file at position zero even though queue membership and
-        // catalog bookkeeping stay unchanged. Project that discontinuity through the central
-        // reset path only after admission.
         self.reset_progress();
         self.status.kind = StatusKind::Info;
         self.status.text = if prefetch_paused {
@@ -281,9 +261,7 @@ impl App {
             && self.prefetch.last_load_prefetched
     }
 
-    /// Resume and seek to the known live edge as one ordered batch. The attempt timestamp is
-    /// committed with the seek, so a rejected first press cannot make the next press falsely
-    /// escalate to a reconnect.
+    /// Commit attempt timestamp with the seek so a rejected press cannot trigger false reconnect escalation.
     pub(in crate::app) fn radio_live_seek_intent(&self, target: f64) -> Vec<Cmd> {
         let Some(song) = self.queue.current() else {
             return Vec::new();
@@ -331,9 +309,7 @@ impl App {
 
         self.playback.paused = false;
         self.video.paused_audio = false;
-        // Admission is not an mpv acknowledgement. Keep the last reported playhead so a second
-        // press can detect an unseekable live cache and escalate to reconnect, but still
-        // announce the discontinuity.
+        // Keep last reported playhead so a second press detects an unseekable live cache and reconnects.
         self.playback.clock.mark_discontinuity(Discontinuity::Seek);
         self.radio_resync_at = Some(plan.attempted_at);
         self.status.kind = StatusKind::Info;
@@ -357,9 +333,6 @@ impl App {
             && self.video.paused_audio == plan.expected_video_paused_audio
     }
 
-    /// A reconnect is an ordinary reload of the current track. Reuse the track transaction so
-    /// recorder teardown, `Load`, AF, progress reset, and the live-status toast share one
-    /// admission result.
     pub(in crate::app) fn reconnect_radio_to_live(&mut self) -> Vec<Cmd> {
         let mut cmds = self.stay_on_current_track();
         Self::attach_track_commit_status(

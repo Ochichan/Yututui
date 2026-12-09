@@ -1,5 +1,3 @@
-//! Daemon owner commit for exactly-once OpenSubsonic observations.
-
 use super::DaemonEngine;
 
 mod playlists;
@@ -122,8 +120,7 @@ fn admit_pending_scrobble(
             );
             return false;
         }
-        // All retained submissions may be between two durable acknowledgement boundaries. Keep
-        // them stable and defer this newly announced marker to restart replay.
+        // Retained submissions may span ack boundaries; defer this marker to restart replay.
         tracing::warn!(
             capacity = OWNER_PLAYBACK_REPORT_QUEUE_MAX,
             "daemon music server submission queue full; newest journaled report deferred"
@@ -138,7 +135,7 @@ fn admit_pending_scrobble(
 }
 
 impl DaemonEngine {
-    /// Persist a server observation before exposing its projection or acknowledging the bridge.
+    /// Persist the observation before updating projections or acknowledging the bridge.
     pub(in crate::daemon) fn apply_open_subsonic_bridge_import(
         &mut self,
         import: &crate::open_subsonic::OpenSubsonicBridgeImport,
@@ -161,8 +158,7 @@ impl DaemonEngine {
             )?,
         };
         let (candidate, envelope_ids) = if import.remote_playlist_is_absent(&current)? {
-            // Persist the current deletion before acknowledging an older event which was already
-            // admitted to the owner queue. An empty envelope list is the durable retirement marker.
+            // Empty envelope list acts as the durable deletion marker before acking older queued events.
             (current, Vec::new())
         } else {
             let operations = import.external_operations();
@@ -293,8 +289,7 @@ impl DaemonEngine {
         self.reconcile_open_subsonic_playlists(&handle, &identity, playlist_waiting);
     }
 
-    /// Poll only receipts which are already ready. An unresolved Submission remains protected by
-    /// the scrobble JSONL marker; NowPlaying is intentionally ephemeral.
+    /// Poll only ready receipts; unresolved submissions replay from the scrobble journal, NowPlaying is ephemeral.
     pub(in crate::daemon) fn pump_open_subsonic_scrobbles_for_shutdown(
         &mut self,
     ) -> Result<(), crate::open_subsonic::ServiceError> {
@@ -485,8 +480,7 @@ impl DaemonEngine {
                 match confirmation.confirm_bridge_durable() {
                     Ok(()) | Err(crate::util::delivery::DeliveryError::Busy) => return,
                     Err(crate::util::delivery::DeliveryError::Closed) => {
-                        // The marker remains in its Pending state and will replay against the
-                        // bridge's durable row on restart.
+                        // Pending marker replays against the durable bridge row on restart.
                         self.open_subsonic_pending_scrobbles.pop_front();
                         continue;
                     }
@@ -541,8 +535,7 @@ impl DaemonEngine {
             match confirmation.confirm_source_acknowledged() {
                 Ok(()) | Err(crate::util::delivery::DeliveryError::Busy) => return,
                 Err(crate::util::delivery::DeliveryError::Closed) => {
-                    // The bridge already knows the source is acknowledged. The intermediate
-                    // journal marker will replay only this idempotent finalization after restart.
+                    // Source already acked; journal marker replays idempotent finalization on restart.
                     self.open_subsonic_pending_scrobbles.pop_front();
                     continue;
                 }

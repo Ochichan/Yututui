@@ -17,8 +17,7 @@ mod stats;
 
 pub(super) use stats::{merge_ytm_diagnostics, record_match_outcome_stats};
 
-/// Album work shares the same 600 ms catalog start pacer as per-track matching. Two in-flight
-/// groups hide network latency without increasing request start rate or creating a second pacer.
+/// Shares the 600 ms catalog pacer; 2 in-flight groups hide latency without raising start rate.
 const ALBUM_LIVE_CONCURRENCY: usize = 2;
 const ALBUM_LIVE_MIN_TRACKS: usize = 3;
 const ALBUM_LIVE_GROUP_LIMIT: usize = 12;
@@ -74,8 +73,7 @@ pub(super) async fn prefill_album_matches(
         }
     }
 
-    // Largest groups have the greatest chance of avoiding per-track probes. Stable source-order
-    // and key tie-breaks keep provider scheduling deterministic despite HashMap iteration order.
+    // Sort largest-first with source-order tie-break for deterministic scheduling across HashMap order.
     let mut groups = groups.into_iter().collect::<Vec<_>>();
     groups.sort_by(compare_album_group_priority);
 
@@ -95,9 +93,7 @@ pub(super) async fn prefill_album_matches(
             continue;
         }
 
-        // Two-track groups still benefit from a cache hit, but a live album lookup costs at
-        // least a paced search plus one paced detail call. Spend that budget only where one
-        // successful album can replace three or more per-track searches, and cap the queue.
+        // Live album lookup costs >=2 paced calls; only run when it can replace >=3 per-track searches.
         if !within_live_album_budget(&indexes, live_groups.len()) {
             continue;
         }
@@ -118,8 +114,6 @@ pub(super) async fn prefill_album_matches(
         });
     }
 
-    // Cached evidence above stays available in anonymous/degraded runs. Do not create queued
-    // live work, acquire the pacer, or consume a search counter when the provider is unavailable.
     if live_groups.is_empty() || !api.transfer_catalog_available() {
         return Ok(changed);
     }
@@ -135,8 +129,7 @@ pub(super) async fn prefill_album_matches(
         .buffer_unordered(ALBUM_LIVE_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-    // Completion order depends on provider latency. Apply disjoint groups in launch-priority
-    // order so cache/report state remains deterministic.
+    // Apply in launch-priority order so cache/report state is independent of network latency.
     resolutions.sort_by_key(|resolution| resolution.order);
     for resolution in resolutions {
         cp.match_stats.catalog_searches = cp
@@ -172,8 +165,7 @@ fn within_live_album_budget(indexes: &[usize], queued_groups: usize) -> bool {
 }
 
 async fn wait_for_album_catalog_slot(api: &YtMusicApi, pace: &AsyncMutex<&mut Pacing>) -> bool {
-    // Check both before queueing and after acquiring the shared pacer. A prior in-flight search
-    // may have opened the global parser cooldown while this group was waiting.
+    // Recheck after pacer wait in case a concurrent search triggered the parser cooldown.
     if !api.transfer_catalog_available() {
         return false;
     }
@@ -222,8 +214,6 @@ async fn resolve_live_album_group(
     let expected_details = shortlist.len();
     let mut details = Vec::with_capacity(expected_details);
     for candidate in shortlist {
-        // Search/detail calls use one shared start pacer. Capability is rechecked after every
-        // response so a parser cooldown prevents queued detail work immediately.
         if !wait_for_album_catalog_slot(api, pace).await {
             break;
         }
@@ -240,8 +230,7 @@ async fn resolve_live_album_group(
             }
         }
     }
-    // A close metadata race is intentionally unresolved unless every planned detail was
-    // available; choosing the sole surviving candidate would recreate the old false-positive.
+    // Require all planned album details so a missing competing candidate cannot cause a false positive.
     if details.len() == expected_details {
         resolution.album = select_album_detail(&work.inputs, details, cfg);
     }
@@ -337,9 +326,6 @@ fn apply_album_candidates(
         .collect::<Vec<_>>();
     let mut matched = 0;
 
-    // Every source×candidate breakdown is computed once in AlbumRowState. Candidate claims only
-    // advance per-row ranked cursors and decrement precomputed viable counts, preserving the
-    // constraints-first one-to-one behavior without rescoring the full matrix after every edge.
     loop {
         let mut proposals = rows
             .iter_mut()
@@ -403,9 +389,7 @@ fn prepare_album_candidates_for_inputs<'a>(
         *candidate_track_numbers.entry(track_number).or_default() += 1;
     }
 
-    // Destination album rows currently carry no disc number. Only retain the small track
-    // number tie-break when that number is unique on both sides; a repeated "track 1" from
-    // a multi-disc release is not a globally unique identity signal.
+    // Destination rows lack disc numbers; only use track-number tie-break when unique on both sides.
     for candidate in &mut candidates {
         if candidate.track_number.is_some_and(|track_number| {
             source_track_numbers.get(&track_number) != Some(&1)

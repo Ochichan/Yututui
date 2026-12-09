@@ -1,5 +1,3 @@
-//! API actor startup and provider-backed command loops.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,19 +17,11 @@ const API_BULK_QUEUE: usize = 256;
 const API_SEARCH_RESULT_LIMIT: usize = 50;
 const ALL_SERVER_SEARCH_BUDGET: Duration = Duration::from_millis(1_500);
 
-/// Spawn the API actor, returning its handle immediately.
-///
-/// A configured cookie is tried first; if it's rejected we fall back to anonymous
-/// (yt-dlp) search so search + public playback still work. With no cookie we go straight
-/// to anonymous. Commands sent before authentication settles are buffered by the channel.
 pub fn spawn<F>(cookie: Option<String>, emit: F) -> ApiHandle
 where
     F: Fn(ApiEvent) + Send + Sync + 'static,
 {
     let had_cookie = cookie.is_some();
-    // Bounded with a generous cap; the human-rate UI producer never fills it in normal use.
-    // A stalled network + command burst rejects new commands through `ApiEnqueueError`, which
-    // every owner maps to a visible terminal result instead of silently losing the request.
     let (interactive_tx, interactive_rx) = mpsc::channel(API_INTERACTIVE_QUEUE);
     let (bulk_tx, bulk_rx) = mpsc::channel(API_BULK_QUEUE);
     tokio::spawn(async move {
@@ -278,8 +268,6 @@ async fn run_interactive_actor<F>(
                 }
             }
             ApiCmd::ResolveTrack { seq, query, config } => {
-                // The same innertube→yt-dlp search as the Search screen, but the answer
-                // stays out of screen state — the caller matches it back up by `seq`.
                 let result = api
                     .search_songs(&query, SearchSource::Youtube, &config)
                     .await
@@ -317,7 +305,6 @@ async fn run_interactive_actor<F>(
                             query,
                             source: SearchSource::Youtube,
                             songs,
-                            // Playlist search is a single provider; no multi-source deadline.
                             timed_out: false,
                         }
                     }
@@ -350,7 +337,6 @@ async fn run_interactive_actor<F>(
                             query,
                             source: SearchSource::Youtube,
                             songs,
-                            // Artist search is a single provider; no multi-source deadline.
                             timed_out: false,
                         }
                     }
@@ -427,8 +413,6 @@ where
                             );
                             ApiEvent::ArtistPage { page }
                         }
-                        // Enqueue/Import act on the artist's full songs playlist, chained
-                        // here so the reducer reuses its playlist-row path unchanged.
                         ArtistIntent::Enqueue | ArtistIntent::Import => {
                             let intent = if intent == ArtistIntent::Enqueue {
                                 PlaylistIntent::Enqueue
@@ -460,7 +444,6 @@ where
                                         ApiEvent::ArtistPageError { title, error }
                                     }
                                 },
-                                // No full playlist exposed — fall back to the page's top songs.
                                 None if !page.songs.is_empty() => ApiEvent::PlaylistTracks {
                                     title,
                                     intent,
@@ -490,10 +473,6 @@ where
                 mode,
                 config,
             } => {
-                // Build one pool from the configured streaming source(s), tagged by provenance so
-                // the local engine can weight them. YouTube gets the strongest source first:
-                // YTM's own watch-playlist continuation, then search-based top-up. Other providers
-                // use their Search-screen backends with the same seed query variants.
                 let config = config.normalized();
                 let streaming_source = config.normalized_streaming_source(config.streaming_source);
                 let split_budget = streaming_source == SearchSource::All;
@@ -502,8 +481,6 @@ where
                 } else {
                     vec![streaming_source]
                 };
-                // With every source enabled, split the budget evenly but never below a handful
-                // per source, so a provider with thin results still contributes variety.
                 const MIN_PER_SOURCE_CANDIDATES: usize = 4;
                 let per_source_limit = if split_budget {
                     (limit / selected_sources.len().max(1))
@@ -622,15 +599,12 @@ where
 
 type StreamingCache = HashMap<(String, StreamingMode, SearchSource), (Instant, Vec<Song>)>;
 
-/// The seed one streaming request expands, shared by every source consulted for it.
 struct RelatedQuery<'a> {
     seed: &'a str,
     config: &'a SearchConfig,
     mode: StreamingMode,
 }
 
-/// Provenance-tagged streaming candidates, deduplicated by video id against the request's
-/// exclusions and capped at its overall budget.
 struct CandidatePool {
     seen: HashSet<String>,
     candidates: Vec<(Song, CandidateSource)>,
@@ -656,9 +630,7 @@ impl CandidatePool {
         self.limit.saturating_sub(self.candidates.len())
     }
 
-    /// Appends unseen songs until `want` were added or the pool is full; returns how many
-    /// were added. The caps are checked after each admission, so a zero `want` or budget
-    /// still lets the first unseen song through.
+    /// Caps are checked after admission, so `want == 0` still admits the first unseen song.
     fn admit(&mut self, songs: Vec<Song>, source: CandidateSource, want: usize) -> usize {
         let mut added = 0;
         for song in songs {

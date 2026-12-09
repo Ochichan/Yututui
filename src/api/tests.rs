@@ -2,12 +2,10 @@ use super::*;
 
 #[test]
 fn old_persisted_song_json_still_deserializes() {
-    // library.json/playlists.json entries written before `album`/`duration_secs` existed.
     let json = r#"{"video_id":"dQw4w9WgXcQ","title":"T","artist":"A","duration":"3:45"}"#;
     let song: Song = serde_json::from_str(json).expect("old JSON must load");
     assert_eq!(song.album, None);
     assert_eq!(song.duration_secs, None);
-    // And untouched tracks keep serializing without the new fields (diff-clean stores).
     let out = serde_json::to_string(&song).expect("serialize");
     assert!(!out.contains("album"));
     assert!(!out.contains("duration_secs"));

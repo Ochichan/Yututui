@@ -1,5 +1,3 @@
-//! Bounded capture of daemon-owned stores for the off-loop personal-data exporter.
-
 use super::DaemonEngine;
 use crate::config::Config;
 use crate::library::Library;
@@ -18,8 +16,7 @@ type PersonalExportSources = (
 );
 
 impl DaemonEngine {
-    /// Fold mutable playback preferences into the config, validate every dynamic allocation, then
-    /// clone. Playlists are immutable to the daemon and are loaded directly by the worker.
+    /// Validate dynamic allocations before cloning; playlists are loaded directly by the worker.
     pub(crate) fn personal_export_sources(&self) -> Result<PersonalExportSources, String> {
         let mut config = self.config.clone();
         config.volume = self.playback.volume;

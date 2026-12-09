@@ -3,8 +3,7 @@ use super::{DaemonEngine, EngineEffect, EngineError};
 use crate::persist::{StartupRecoveryError, StoreKind};
 use crate::remote::proto::{RemoteCommand, RemoteResponse};
 
-/// Only operations that do not change durable daemon state may continue after coherent
-/// persistence ownership has been lost. Unknown future commands default to rejection.
+/// Only non-mutating commands may run after losing persistence ownership; unknown commands return false.
 fn may_continue_read_only(command: &RemoteCommand) -> bool {
     matches!(
         command,
@@ -164,12 +163,8 @@ impl DaemonEngine {
         }
     }
 
-    /// Make every mutation currently visible in the daemon projections durable before a
-    /// detached personal-sync worker observes it.
-    ///
-    /// The exact enrolled device authors any synthesized operation. The live ledger and
-    /// projections are swapped only after the multi-store transaction is confirmed, so a
-    /// transient write failure leaves the user's in-memory mutation available for a later retry.
+    /// Flush live projections before a detached sync worker reads disk.
+    /// Live state swaps only after commit so a write failure leaves mutations available for retry.
     pub(super) fn persist_live_personal_state_for_sync(
         &mut self,
     ) -> Result<crate::personal_state::PersonalStateV2, crate::sync::service::SyncServiceError>
@@ -248,16 +243,8 @@ impl DaemonEngine {
         }
     }
 
-    /// Test seam: make every durable save a no-op for an engine built outside a real daemon.
-    ///
-    /// Under `#[cfg(test)]` every store resolves inside one process-wide sandbox, so an engine
-    /// constructed for a unit test writes the same files as every other test. A save that fails
-    /// there is not merely a lost write: `finish_remote_persistence` replaces the command's
-    /// success-shaped response with `durability_unconfirmed`, which reads as a behavioural
-    /// difference the test never intended to exercise.
-    ///
-    /// Deliberately not `remote_persistence_read_only`: `preflight_remote_persistence` resets that
-    /// on every command, so it cannot express a standing choice made once at construction.
+    /// Make durable saves no-ops in unit tests so shared sandbox write failures do not rewrite
+    /// responses to `durability_unconfirmed`. Distinct from per-command `remote_persistence_read_only`.
     #[cfg(test)]
     pub(in crate::daemon) fn silence_remote_persistence_for_test(&mut self) {
         self.persistence_disabled_for_test = true;
@@ -272,10 +259,8 @@ impl DaemonEngine {
         self.remote_persistence_command_active = false;
         if self.remote_persistence_write_failed {
             (
-                // Player commands and actor effects may already be visible. Preserve the
-                // applied owner projection and return a distinct result so clients know not
-                // to retry under a new request identity; stable request-id replay returns this
-                // same terminal response without executing the command again.
+                // Keep applied player/projection state and return a distinct error so clients do not retry
+                // under a new request ID; same-ID retries replay this terminal response.
                 RemoteResponse::err(DURABILITY_UNCONFIRMED_REASON),
                 shutdown,
                 effects,

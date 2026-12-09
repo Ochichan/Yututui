@@ -59,7 +59,6 @@ pub(super) fn parse_common(args: &mut Vec<&str>) -> Result<CommonFlags, String> 
     Ok(flags)
 }
 
-/// A Spotify playlist reference in any of the shapes people paste.
 pub(super) fn parse_spotify_playlist_id(s: &str) -> Option<String> {
     if let Some(rest) = s.strip_prefix("spotify:playlist:") {
         return Some(rest.to_owned());
@@ -121,8 +120,6 @@ pub(super) fn parse_import(args: &[&str]) -> Result<(JobSpec, bool), String> {
         }
     }
     let source_arg = source_arg.ok_or("missing source (Spotify URL/id, `liked`, or a file)")?;
-    // Deterministic source resolution: existing file → file import; `liked`; else it
-    // must parse as a Spotify playlist reference.
     let source = if Path::new(&source_arg).is_file() {
         TransferSource::File {
             path: PathBuf::from(&source_arg),

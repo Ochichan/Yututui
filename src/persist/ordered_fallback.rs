@@ -30,12 +30,7 @@ impl std::fmt::Display for PersistenceFallbackError {
 impl std::error::Error for PersistenceFallbackError {}
 
 impl PersistHandle {
-    /// Retry every newest operation still owned by the panic-time frontier.
-    ///
-    /// All writes are launched together so a contended store cannot prevent an unrelated store
-    /// from reaching its fallback. Successful operations are retired only at the exact journal
-    /// order this method observed. Failed or cancelled operations remain in the shadow and in the
-    /// actor maps for panic/recovery, preserving ownership when shutdown must report failure.
+    /// Retries all panic-frontier operations concurrently; failed writes stay owned for recovery.
     pub async fn fallback_newest_owned(&self) -> Result<(), PersistenceFallbackError> {
         ensure_persistence_writes_allowed().map_err(|error| PersistenceFallbackError {
             failures: vec![(StoreKind::Config, error.to_string())],
@@ -82,16 +77,8 @@ impl PersistHandle {
         }
     }
 
-    /// Persist one fresh fallback snapshot under a newly accepted journal order.
-    ///
-    /// This is the bounded-flush escape hatch for shutdown paths. Ownership is published to the
-    /// same pending/in-flight maps used by the actor before blocking I/O starts, and the write
-    /// takes the normal intent lock and journal supersession path. An older actor write therefore
-    /// either finishes before this snapshot or observes this snapshot's newer committed frontier
-    /// and becomes a no-op. On I/O failure the operation remains actor/panic owned; a concurrent
-    /// supersession leaves the strictly newer operation owned instead. The result stays truthful:
-    /// `Ok` means this order was written or durably superseded; `Err` means durability was not
-    /// confirmed by this call.
+    /// Shutdown escape hatch: publishes under a new journal order before blocking I/O so older actor
+    /// writes become no-ops. `Ok` means written or durably superseded; `Err` keeps ownership for recovery.
     pub async fn save_ordered_fallback(&self, snapshot: Snapshot) -> std::io::Result<()> {
         ensure_persistence_writes_allowed()?;
         let operation = PendingOperation::save(snapshot, self.order_source.accept());
@@ -118,8 +105,7 @@ impl PersistHandle {
         {
             Ok(()) => {}
             Err(PanicShadowSealed) => {
-                // The Pending form won publication before the seal and is therefore owned by
-                // the hook's one-shot snapshot. Continue the already-admitted ordered write.
+                // Pending form won publication before the seal; continue this admitted write.
             }
         }
 

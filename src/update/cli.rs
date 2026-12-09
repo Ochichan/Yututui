@@ -1,7 +1,3 @@
-//! `ytt update` — report whether a newer YuTuTui! release exists and how to upgrade for
-//! this machine's install method. One-shot, no terminal UI, like `ytt doctor`/`ytt tools`.
-//! It never downloads or replaces the binary; it only prints guidance.
-
 use crate::{config, i18n};
 
 use super::{is_newer, resolved_install_method, update_instructions};
@@ -77,7 +73,7 @@ pub fn run(args: &[String]) -> i32 {
         println!("  {}", ins.note);
     }
     println!("  {}", super::RELEASES_URL);
-    // A newer release existing is not a process failure; exit 0.
+    // Newer release available is not an error; exit 0.
     0
 }
 
@@ -88,7 +84,6 @@ fn help() {
     println!("for your install method. Does not download or replace the binary.");
 }
 
-/// A current-thread runtime for the single release lookup (precedent: `ytt tools`).
 fn block_on<F: std::future::Future>(fut: F) -> Option<F::Output> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -1,5 +1,3 @@
-//! Durable bounded progress for exact server-history imports.
-
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +7,6 @@ use super::{
     OpenSubsonicBridgeState, validate_identifier,
 };
 
-/// Resume point for a bounded exact-history importer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryCursor {
@@ -18,7 +15,6 @@ pub(crate) struct HistoryCursor {
     pub updated_at_unix: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<HistoryContinuation>,
-    /// Exact rows whose metadata must be resolved before scanning advances again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_metadata_rows: Vec<PendingNativeMetadataRow>,
 }
@@ -31,7 +27,6 @@ pub(crate) struct PendingNativeMetadataRow {
     pub observed_at_unix: i64,
 }
 
-/// Durable progress for a scan that exhausted one bounded refresh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryContinuation {
@@ -40,7 +35,7 @@ pub(crate) struct HistoryContinuation {
     pub through_unix: Option<u64>,
     #[serde(default)]
     pub reached_high_water: bool,
-    /// IDs from the preceding page that an inclusive timestamp boundary can return again.
+    /// Preceding-page IDs that an inclusive timestamp boundary can repeat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlap_row_ids: Vec<u64>,
     #[serde(default)]
@@ -57,7 +52,6 @@ pub(crate) struct HistoryContinuation {
     pub head_overlap_row_ids: Vec<u64>,
 }
 
-/// Redacted capability/health for the optional native-history bridge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeHistoryHealth {

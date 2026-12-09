@@ -27,12 +27,10 @@ impl PersistHandle {
         self.queue_snapshot(snapshot).map(|(receipt, _)| receipt)
     }
 
-    /// Reserve the monotonic persistence process epoch on a background worker after first paint.
     pub fn warm_process_epoch(&self) {
         let _ = self.order_source.ensure_allocated();
     }
 
-    /// Queue a snapshot and return its exact acceptance identity for targeted confirmation.
     pub(crate) fn save_tracked(
         &self,
         snapshot: Snapshot,
@@ -76,11 +74,7 @@ impl PersistHandle {
         Ok((receipt, target))
     }
 
-    /// Atomically close ordinary admission and publish the owner's final snapshots.
-    ///
-    /// A concurrent save either lands before this boundary and is superseded by the final
-    /// snapshot for its store, or observes the seal and cannot create undurable work after the
-    /// quit barrier. Ordered fallback writes remain available after sealing.
+    /// Closes ordinary admission and publishes final snapshots atomically; ordered fallback writes remain allowed.
     pub fn seal_with_snapshots<I>(
         &self,
         snapshots: I,
@@ -132,9 +126,7 @@ impl PersistHandle {
         Ok(())
     }
 
-    /// Make deletion the latest pending romanize-cache operation. The shared slot is
-    /// independent of the bounded control queue, so a saturated queue cannot lose the
-    /// intent; a later [`Self::flush`] only acknowledges after the actor applies it.
+    /// Writes through the shared pending slot, independent of the bounded control queue.
     pub fn delete_romanized_titles(&self) -> crate::util::delivery::DeliveryResult {
         self.queue_romanized_delete(PendingAction::DeleteRomanizedTitles)
     }
@@ -179,8 +171,6 @@ impl PersistHandle {
             .expect("test persistence admission is open");
     }
 
-    /// Drain every pending write, bounded by `budget`. Returns `false` on timeout or when a
-    /// failed write remains dirty for retry.
     pub async fn flush(&self, budget: Duration) -> bool {
         let (ack_tx, ack_rx) = oneshot::channel();
         let deadline = tokio::time::Instant::now() + budget;
@@ -194,8 +184,7 @@ impl PersistHandle {
         }
     }
 
-    /// Confirm only `target` within `budget`, without letting an unrelated store failure decide
-    /// the result. A newer same-store write is reported as supersession, never exact success.
+    /// Confirms only `target` within `budget`; a newer same-store write reports supersession, not exact success.
     pub(crate) async fn flush_target(
         &self,
         target: PersistTarget,
@@ -217,7 +206,6 @@ impl PersistHandle {
         }
     }
 
-    /// Opaque access to pending save/delete operations for [`install_panic_flush`].
     pub fn pending(&self) -> PanicPending {
         PanicPending {
             #[cfg(test)]

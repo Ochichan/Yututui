@@ -97,9 +97,7 @@ pub(super) fn reconcile_file_pair(
             .is_some_and(|stage_object| stage_object == destination.generation.identity());
         if destination_is_owned_stage {
             apply_publish_mode(&mut destination.generation, policy.publish_mode)?;
-            // Windows reopens the already-published generation read-only for recovery. The
-            // original write handle durably flushed it before the transaction advanced, while a
-            // second `FlushFileBuffers` through this recovery handle fails with ACCESS_DENIED.
+            // Windows reopens published generations read-only; FlushFileBuffers on it returns ACCESS_DENIED.
             #[cfg(not(windows))]
             destination.generation.sync_durable()?;
         } else if policy.verify_legacy_existing_mode {
@@ -171,9 +169,7 @@ pub(super) fn reconcile_file_pair(
             stage
         }
         (None, Some(_)) => {
-            // macOS can clone directly from the exact source handle into the final name. This is
-            // independent copy-on-write publication and leaves no destination stage. Filesystems
-            // without clone support fall through to the recoverable copy stage below.
+            // macOS clones directly from the source handle (COW); unsupported filesystems fall through.
             if policy.publish_mode.is_none() {
                 #[cfg(target_os = "macos")]
                 inject(policy.fault, policy.before_publish)?;

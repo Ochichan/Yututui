@@ -1,7 +1,4 @@
-//! Shared budget for `spawn_blocking` work.
-//!
-//! Tokio's blocking pool can grow under pressure. The app already keeps the async runtime small,
-//! so CPU-heavy image work and IO-heavy scans/saves get explicit process-wide budgets too.
+//! Process-wide semaphores bounding Tokio `spawn_blocking` concurrency for CPU and I/O.
 
 use std::sync::{Arc, LazyLock};
 

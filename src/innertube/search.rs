@@ -1,6 +1,3 @@
-//! Direct InnerTube `WEB` search client matching `www.youtube.com/results` ranking without
-//! spawning a `yt-dlp` subprocess.
-
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -24,8 +21,7 @@ pub struct InnerTubeVideo {
     pub duration: String,
 }
 
-/// Search public YouTube videos via the `WEB` InnerTube endpoint without a filter override so
-/// top-ranked official music videos match `www.youtube.com/results` 1-for-1.
+/// Queries InnerTube `WEB` without a filter override to match `www.youtube.com/results` ranking.
 pub async fn search_videos(query: &str, limit: usize) -> Result<Vec<InnerTubeVideo>> {
     let limit = limit.clamp(1, 50);
     let visitor_data = get_visitor_data(false).await;

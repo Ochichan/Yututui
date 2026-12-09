@@ -1,5 +1,3 @@
-//! Exact persistence confirmation for detached personal-sync candidates.
-
 use std::time::Duration;
 
 use super::task_set::RuntimeTaskEmitter;
@@ -98,7 +96,7 @@ async fn await_target(
         }
         match flush {
             TargetFlushOutcome::Superseded => return TargetResolution::Superseded,
-            // The special writer sets its mark only after the full cross-store transaction.
+            // CommittedExact is set only after the full cross-store transaction.
             TargetFlushOutcome::CommittedExact => return TargetResolution::InvalidExact,
             TargetFlushOutcome::Unconfirmed => {
                 tokio::time::sleep(UNCONFIRMED_RETRY_DELAY).await;

@@ -1,12 +1,3 @@
-//! Settings-screen state: tabs, editable fields, and a draft the user commits on close.
-//!
-//! The screen edits a [`SettingsDraft`] — a snapshot of the persisted [`Config`] plus the
-//! live audio state — without touching `App`'s committed state until the screen closes.
-//! Audio-affecting fields (speed, EQ, normalization) are applied to mpv *live* as they
-//! change; closing the screen copies the draft into `App` and persists. Rendering lives in
-//! [`crate::ui::views::settings`]; key handling in
-//! [`crate::app`].
-
 use std::path::{Path, PathBuf};
 
 use crate::ai::GeminiModel;
@@ -44,32 +35,19 @@ pub use color_picker::{
     color_picker_choice,
 };
 
-/// Per-band gain keyboard step (dB) for the EQ sliders. The gain limits and the clamp
-/// live in [`crate::eq`] (re-exported below) so band semantics have a single home.
 pub const BAND_GAIN_STEP: f64 = 1.0;
-/// Playback-speed step for the settings slider (←/→).
 pub const SPEED_STEP: f64 = 0.1;
-/// Seek-step slider step (seconds) for the Playback tab (←/→).
 pub const SEEK_SECONDS_STEP: f64 = 1.0;
-/// Animation frame-rate slider step (fps) for the Graphics tab (←/→). Values are clamped to
-/// [`crate::config::FPS_MIN`]..=[`crate::config::FPS_MAX`] on change.
 pub const ANIM_FPS_STEP: u16 = 5;
 
-/// The settings tabs, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
-    /// Playback controls + the EQ, shown as two sub-categories (see [`Self::sections`]).
     Playback,
-    /// The remappable-keybinding editor (its own render/navigation path).
     Keys,
-    /// Theme preset, color roles, and animation toggles grouped by feature and expected cost.
     Graphics,
     Ai,
-    /// External accounts: Last.fm / ListenBrainz scrobbling (and later Spotify), as
-    /// per-service sub-categories.
     Accounts,
-    /// Encrypted personal-state sync. This tab has its own render/navigation path.
     Sync,
 }
 
@@ -100,7 +78,6 @@ impl SettingsTab {
         Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
     }
 
-    /// The next/previous tab (wraps), for Tab / BackTab.
     pub fn stepped(self, forward: bool) -> Self {
         let n = Self::ALL.len();
         let i = self.index();
@@ -112,8 +89,6 @@ impl SettingsTab {
         Self::ALL[j]
     }
 
-    /// The ordered fields shown under this tab. Merged tabs concatenate their sub-categories'
-    /// fields in display order; [`Self::sections`] supplies the headers drawn between them.
     pub fn fields(self) -> Vec<Field> {
         match self {
             SettingsTab::General => vec![
@@ -145,7 +120,6 @@ impl SettingsTab {
                 Field::ResetKeybindings,
                 Field::ResetAll,
             ],
-            // "Now Playing" controls then the EQ (preset + ten bands + normalize).
             SettingsTab::Playback => {
                 let mut f = vec![
                     Field::Speed,
@@ -158,9 +132,7 @@ impl SettingsTab {
                     Field::VideoLayout,
                     Field::AlbumArtQuality,
                     Field::LocalCrossfade,
-                    // Radio-only entry (the recording popup); filtered out by
-                    // `SettingsState::fields` when not in radio mode. Keep it last in the
-                    // "Now Playing" section so the static count below stays partition-correct.
+                    // Keep last in "Now Playing" so section partition counts match.
                     Field::RadioRecording,
                 ];
                 f.extend(AtlasField::ALL.map(Field::Atlas));
@@ -174,7 +146,6 @@ impl SettingsTab {
                 f.push(Field::Normalize);
                 f
             }
-            // Theme/colors, then animation groups from low to high average render cost.
             SettingsTab::Graphics => {
                 let mut f = vec![Field::RetroMode, Field::ThemePreset, Field::BackgroundNone];
                 f.extend(ThemeRole::ALL.iter().copied().map(Field::ThemeColor));
@@ -236,7 +207,6 @@ impl SettingsTab {
                 Field::CuratingMode,
                 Field::StreamingMode,
             ],
-            // Per-service account sections; see `sections` for the headers.
             SettingsTab::Accounts => vec![
                 Field::LastfmEnabled,
                 Field::LastfmConnect,
@@ -250,15 +220,10 @@ impl SettingsTab {
                 Field::SpotifyImport,
                 Field::ScrobbleLocalFiles,
             ],
-            // The Keys tab is a list of remappable bindings, not `Field`s; it has its own
-            // navigation and rendering paths (see `crate::keymap::editable_entries`).
             SettingsTab::Keys | SettingsTab::Sync => Vec::new(),
         }
     }
 
-    /// Sub-category headers for tabs that group their fields, each as `(title, field_count)`
-    /// in field order; the counts partition [`Self::fields`] exactly. An empty result means the
-    /// tab renders as a flat list with no headers.
     pub fn sections(self) -> Vec<(&'static str, usize)> {
         match self {
             SettingsTab::General => general_sections(),
@@ -271,19 +236,12 @@ impl SettingsTab {
     }
 }
 
-/// One editable setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
-    /// Atlas globe rows (Playback tab, radio mode only).
     Atlas(AtlasField),
-    // General
-    /// Explanatory labels plus the interactive walkthrough on the next writable launch.
     BeginnerMode,
-    /// The UI language (English / 한국어), cycled like any other Select field.
     Language,
-    /// Default source selected in the search box.
     SearchSource,
-    /// Source used for autoplay/DJ Gem streaming candidate search.
     StreamingSource,
     SearchYoutube,
     SearchSoundCloud,
@@ -300,95 +258,52 @@ pub enum Field {
     LocalMusicRootRecursive,
     Mouse,
     AlbumArt,
-    /// Where the player control block sits (Top classic / Bottom docked on every screen).
     PlayerBarPosition,
     AutoplayOnStart,
-    /// Manual "add to queue" inserts immediately after the current track instead of at the end.
     EnqueueNext,
-    /// Check GitHub on startup for a newer YuTuTui! release (the About-card update notice).
     UpdateCheck,
-    /// A non-destructive button that exports the portable personal-data snapshot to Downloads.
     ExportPersonalData,
-    /// A button (not a value): restores all keybindings to their built-in defaults.
     ResetKeybindings,
-    /// A button (not a value): activates "reset every setting to defaults".
     ResetAll,
-    /// Text zoom to the mode's "big" level (150% via OSC 66, 200% via double-size
-    /// lines) — the one-toggle version of Ctrl+wheel for people who never learn chords.
     BigText,
-    // Playback
     Speed,
     SeekInterval,
     MouseWheelVolume,
     Gapless,
-    /// Publish playback to the OS media session (Now Playing / SMTC / MPRIS) and
-    /// accept media keys / widget control. Applied live on save.
     MediaControls,
-    /// When the `v` video overlay is open, auto-play the next queue track's video at the
-    /// end of the current one (TUI only).
     AutoContinueVideos,
-    /// Skip SponsorBlock `music_offtopic` segments of YouTube tracks (`streaming.skip_non_music`).
     SkipNonMusic,
-    /// Which layout the `v` video overlay opens in by default (Compact / Large / Fullscreen);
-    /// a Select field cycled like the others. `Shift+V` still cycles the live window.
     VideoLayout,
-    /// Detail level for remote album art rendered inside the terminal.
     AlbumArtQuality,
-    /// Crossfade between two local files, off to 3.0s.
     LocalCrossfade,
-    /// Opens the radio-recording settings popup. Radio-mode only — hidden outside it by
-    /// [`SettingsState::fields`]; lives in the "Now Playing" section.
     RadioRecording,
-    /// The selected audio backend. v1 exposes mpv as the only backend.
     AudioBackend,
-    /// Opens the automatically populated local audio-output picker.
     AudioOutput,
-    // Kept as internal draft/edit compatibility fields; no longer rendered as raw rows.
+    // Hidden compatibility fields; not rendered as rows.
     AudioMpvOutput,
     AudioMpvDevice,
-    /// Managed long-form seek policy. Auto remains explicitly experimental.
     LongFormSeekOptimization,
-    /// Hidden legacy advanced fields retained for config and old remote compatibility.
+    // Hidden legacy config/remote compatibility fields.
     AudioMpvCacheForward,
     AudioMpvCacheBack,
-    // EQ
     EqPreset,
     Band(usize),
     Normalize,
-    // DJ Gem
-    /// Master on/off for the DJ Gem assistant. Turning it off keeps the saved key but tears the
-    /// assistant down, so DJ Gem can be disabled without discarding the API key.
     AiEnabled,
     GeminiModel,
     ApiKey,
-    /// The language DJ Gem replies in (Auto / English / Korean / Japanese / Chinese), set
-    /// independently of the UI language. A Select field; retro mode pins it to English.
     DjGemLanguage,
-    /// Display Korean/Japanese/CJK track metadata as Latin-script overlays.
     RomanizedTitles,
-    /// Remove cached Latin-script display overlays without touching source metadata.
     ClearRomanizedTitleCache,
     AutoplayStreaming,
-    /// Who curates the autoplay stream: YouTube-native local engine, or DJ Gem's AI rerank.
     CuratingMode,
-    /// The streaming station's adventurousness (Focused / Balanced / Discovery).
     StreamingMode,
-    // Theme
-    /// Linux basic TTY compatibility: English UI, Retro theme, and ASCII-safe rendering.
     RetroMode,
     ThemePreset,
-    /// Toggle the background to "no color" (transparent), letting the terminal show through.
     BackgroundNone,
     ThemeColor(ThemeRole),
-    // Animations — `AnimMaster` is the global enable and `AnimFps` is the frame-rate slider; the
-    // rest are per-effect on/off toggles, each mapping to a flag in [`AnimationsConfig`] via
-    // `anim_flag`. `AnimFps` is the one non-toggle here (a `Slider`), so it is excluded from
-    // `anim_flag` and handled on its own in `kind`/`value_display`/`settings_change`.
     AnimMaster,
     AnimFps,
-    /// Behaviour knob (a toggle): pause the animation tick while the terminal is unfocused.
-    /// Maps to `AnimationsConfig::pause_unfocused`, handled explicitly (not via `anim_flag`,
-    /// which is for visual effects only).
     AnimPauseUnfocused,
     AnimTitle,
     AnimHeart,
@@ -397,7 +312,6 @@ pub enum Field {
     AnimEqBars,
     AnimControls,
     AnimBorder,
-    // Player one-shots (event feedback).
     AnimTrackIntro,
     AnimLyrics,
     AnimToast,
@@ -406,7 +320,6 @@ pub enum Field {
     AnimSeekFlash,
     AnimPauseFlash,
     AnimErrorShake,
-    // UI-wide effects (Search / Library / Settings / DJ Gem / popups).
     AnimSelection,
     AnimStagger,
     AnimCaret,
@@ -414,11 +327,9 @@ pub enum Field {
     AnimPopupFade,
     AnimActivity,
     AnimAboutFx,
-    // Second-wave Now Playing element effects.
     AnimTimeGlow,
     AnimProgressSparkle,
     AnimBorderChase,
-    // Filler-canvas effects.
     AnimRain,
     AnimDonut,
     AnimVisualizer,
@@ -430,36 +341,23 @@ pub enum Field {
     AnimCube,
     AnimAquarium,
     AnimWaves,
-    // Canvas showpieces (the heavy end of the filler family).
     AnimFireworks,
     AnimLife,
     AnimPipes,
     AnimPlasma,
-    // Accounts
-    /// Scrobble to Last.fm (kept separate from connecting, so the session survives an off).
     LastfmEnabled,
-    /// A button: starts the browser authorization flow, or disconnects when connected.
     LastfmConnect,
-    /// Mirror in-app like/unlike to Last.fm love/unlove.
     LastfmLoveSync,
     ListenBrainzEnabled,
-    /// The user token from listenbrainz.org/settings (masked like the API key).
     ListenBrainzToken,
-    /// Scrobble local files too (when they carry title + artist metadata).
     ScrobbleLocalFiles,
-    /// The user's own Spotify app Client ID (a public identifier, not a secret).
     SpotifyClientId,
-    /// Loopback port — must match the app's registered redirect URI.
     SpotifyRedirectPort,
-    /// A button: run the PKCE browser flow, or disconnect when connected.
     SpotifyConnect,
-    /// How TUI Spotify imports write local Library playlists.
     SpotifyImportMode,
-    /// A button: list Spotify playlists and import the picked one.
     SpotifyImport,
 }
 
-/// Settings actions that require an explicit confirmation before mutating state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsConfirm {
     RetroMode,
@@ -468,8 +366,7 @@ pub enum SettingsConfirm {
     ClearRomanizedTitleCache,
     LastfmDisconnect,
     SpotifyDisconnect,
-    /// Guard entering edit mode on the masked Gemini API key: activating the row clears the
-    /// buffer for a fresh key, so a stray Enter/click would otherwise blank the saved key.
+    /// Activating the row clears the buffer for a new key, so confirm before editing.
     EditApiKey,
 }
 
@@ -633,7 +530,6 @@ impl SettingsConfirm {
     }
 }
 
-/// A human label for band `i`'s center frequency (e.g. `1 kHz`).
 pub fn freq_label(i: usize) -> String {
     let hz = eq::BAND_FREQS.get(i).copied().unwrap_or(0);
     if hz >= 1000 {
@@ -643,13 +539,10 @@ pub fn freq_label(i: usize) -> String {
     }
 }
 
-/// The user-editable snapshot.
-// No `Debug`: holds the plaintext `gemini_api_key`, so it must not be `{:?}`-printable (see `Config`).
+// No Debug: holds plaintext gemini_api_key.
 #[derive(Clone)]
 pub struct SettingsDraft {
     pub beginner_mode: bool,
-    /// Internal save intent: re-enabling Beginner Mode and Reset All restart the walkthrough at
-    /// Welcome on the next launch. This is projected into `Config`, but is not itself persisted.
     pub restart_beginner_tutorial: bool,
     pub cookies_file: String,
     pub download_dir: String,
@@ -660,33 +553,21 @@ pub struct SettingsDraft {
     pub mouse: bool,
     pub album_art: bool,
     pub album_art_quality: AlbumArtQuality,
-    /// Where the player control block sits (previewed live while Settings is open).
     pub player_bar_position: crate::config::PlayerBarPosition,
     pub autoplay_on_start: bool,
     pub enqueue_next: bool,
-    /// Whether the startup app-update check runs (the About-card update notice).
     pub update_check_enabled: bool,
     pub atlas: crate::config::AtlasConfig,
     pub speed: f64,
-    /// Seek step (seconds) for the seek-back/-forward keys.
     pub seek_seconds: f64,
-    /// Local-file crossfade length.
     pub local_crossfade: crate::crossfade::LocalCrossfade,
-    /// The "large text" toggle (see [`Field::BigText`]). `big_text_percent` is the
-    /// level it enables — seeded from the detected zoom mode when Settings opens, since
-    /// the draft itself has no terminal access.
     pub big_text: bool,
     pub big_text_percent: u16,
-    /// Whether wheel events over the player volume cluster nudge volume.
     pub mouse_wheel_volume: bool,
     pub gapless: bool,
-    /// Publish playback to the OS media session (Now Playing / SMTC / MPRIS).
     pub media_controls: bool,
-    /// The video overlay auto-continues into the next queue track's video on EOF.
     pub auto_continue_videos: bool,
-    /// Skip non-music segments of YouTube tracks using SponsorBlock data.
     pub skip_non_music: bool,
-    /// Which layout the `v` video overlay opens in by default.
     pub video_layout: crate::config::VideoOverlay,
     pub audio_backend: crate::config::AudioBackend,
     pub audio_mpv_output: String,
@@ -695,73 +576,43 @@ pub struct SettingsDraft {
     pub audio_mpv_cache_forward: String,
     pub audio_mpv_cache_back: String,
     pub autoplay_streaming: bool,
-    /// Who curates the autoplay stream (YT Native vs DJ Gem); persists to `streaming.ai.enabled`.
     pub curating_mode: CuratingMode,
-    /// The streaming station's adventurousness (drives MMR λ, sampling temperature, artist spacing).
     pub streaming_mode: StreamingMode,
     pub eq_preset: EqPreset,
     pub eq_bands: [f64; eq::BANDS],
     pub normalize: bool,
     pub gemini_model: GeminiModel,
-    /// The Gemini key as stored in config (env `GEMINI_API_KEY` still overrides at launch).
     pub gemini_api_key: String,
-    /// Whether the DJ Gem assistant is enabled. Lets the user keep the key saved but turn DJ Gem off.
     pub ai_enabled: bool,
-    /// Whether CJK track names should be shown as Latin-script display overlays.
     pub romanized_titles: bool,
-    /// The language DJ Gem replies in, independent of `language`. Holds the *raw* choice
-    /// (including `Auto`); retro's English override is applied at read time in
-    /// [`Config::effective_dj_gem_language`], so toggling retro never discards the pick.
     pub dj_gem_language: crate::i18n::DjGemLanguage,
-    /// Color theme preset plus role overrides.
     pub theme: ThemeConfig,
-    /// Linux basic TTY compatibility: English UI + Retro theme + ASCII-safe rendering.
     pub retro_mode: bool,
-    /// UI language. Applied live (via [`crate::i18n::set_language`]) as the user cycles the
-    /// dropdown, and persisted on close.
     pub language: Language,
-    /// Player-view animation toggles (the Animations tab). Edited in place; the whole struct
-    /// is copied into `Config` on save. See [`AnimationsConfig`].
     pub animations: AnimationsConfig,
     pub lastfm_enabled: bool,
     pub lastfm_love_sync: bool,
-    /// The stored session key; not edited directly (the Connect flow / disconnect set it),
-    /// carried in the draft so closing the screen round-trips it via `apply_to`.
     pub lastfm_session_key: String,
-    /// Display-only: whose account the session belongs to (set by the Connect flow).
     pub lastfm_username: String,
     pub listenbrainz_enabled: bool,
-    /// The ListenBrainz user token (masked like the API key).
     pub listenbrainz_token: String,
     pub scrobble_local_files: bool,
     pub spotify_client_id: String,
-    /// Edited as text; validated + parsed on apply.
     pub spotify_redirect_port: String,
-    /// Spotify playlist import mode for the TUI picker.
     pub spotify_import_mode: SpotifyImportMode,
-    /// Display-only: whether a saved token exists (checked when the screen opens) /
-    /// the display name once a connect flow completes this session.
     pub spotify_connected: bool,
-    /// A saved token exists but the connection is *orphaned*: config lost the Client
-    /// ID (e.g. an older reset) or it no longer matches the token's. The row then
-    /// offers a one-press browser reconnect instead of disconnect.
+    /// Saved token exists, but Client ID is missing or mismatched.
     pub spotify_stale: bool,
     pub spotify_username: String,
-    /// Recording mode (Off / Decide / Save all); the `RadioRecording` button summarizes it.
     pub recording_mode: crate::recorder::RecordingMode,
     pub recording_min_seconds: u32,
     pub recording_max_seconds: u32,
-    /// Recordings folder ("" = the default). Edited inside the recording popup, not as a
-    /// top-level text field — so the Playback tab stays at one radio item.
     pub recording_dir: String,
     pub recording_past_tracks: usize,
     pub recording_notify: bool,
 }
 
 impl SettingsDraft {
-    /// The raw buffer backing a text field, for the view's caret/masking math (so a secret
-    /// field is masked by *its own* length rather than a hardcoded one). `None` for
-    /// non-text fields. Mirrors the editable routing in `App::settings_text_buf`.
     pub fn text_value(&self, field: Field) -> Option<&str> {
         match field {
             Field::CookiesFile => Some(&self.cookies_file),
@@ -786,8 +637,6 @@ impl SettingsDraft {
         }
     }
 
-    /// Merge the draft's persisted fields into `cfg` (called on save). Live audio fields
-    /// are also written so they survive a restart.
     pub fn apply_to(&self, cfg: &mut Config) {
         cfg.beginner_mode = self.beginner_mode;
         if self.beginner_mode && self.restart_beginner_tutorial {
@@ -808,9 +657,7 @@ impl SettingsDraft {
         cfg.speed = Some(self.speed);
         cfg.seek_seconds = Some(self.seek_seconds);
         cfg.local_crossfade_secs = Some(self.local_crossfade.as_secs_f64());
-        // Large text: ON keeps an existing custom zoom level (Ctrl+wheel may have set
-        // 250%, say) and otherwise enables the mode's big level; OFF always returns to
-        // normal size.
+        // ON preserves an existing custom zoom (>100%); OFF resets to 100%.
         cfg.text_zoom = Some(if self.big_text {
             cfg.text_zoom
                 .filter(|&p| p > 100)
@@ -834,7 +681,6 @@ impl SettingsDraft {
         cfg.audio.mpv.cache_back = blank_to_none(&self.audio_mpv_cache_back)
             .unwrap_or_else(|| MPV_CACHE_BACK_DEFAULT.to_owned());
         cfg.audio.mpv.mark_cache_defaults_current();
-        // Radio recording. Keep max strictly above min so the two sliders can't invert.
         cfg.recording.mode = self.recording_mode;
         cfg.recording.min_duration_secs = self.recording_min_seconds;
         cfg.recording.max_duration_secs = self
@@ -848,8 +694,6 @@ impl SettingsDraft {
         cfg.streaming.mode = self.streaming_mode;
         cfg.streaming.ai.enabled = self.curating_mode.uses_ai();
         cfg.eq_preset = self.eq_preset;
-        // Store the explicit band array only when it diverges from the preset's gains, so
-        // a plain preset choice stays compact in config.json.
         cfg.eq_bands = if self.eq_bands == self.eq_preset.gains() {
             None
         } else {
@@ -860,13 +704,10 @@ impl SettingsDraft {
         cfg.gemini_api_key = blank_to_none(&self.gemini_api_key);
         cfg.ai_enabled = Some(self.ai_enabled);
         cfg.romanized_titles = Some(self.romanized_titles);
-        // Persist the raw choice (including `Auto`); retro's English override lives in
-        // `Config::effective_dj_gem_language`, so a save under retro never wipes the pick.
+        // Persist raw choice; retro mode overrides to English at read time.
         cfg.dj_gem_language = self.dj_gem_language;
         cfg.retro_mode = self.retro_mode;
-        // The theme commits as edited even in retro mode (enabling retro only *seeds* the
-        // Retro preset in the draft); retro keeps forcing the English UI, since basic TTY
-        // console fonts are the whole point of the mode.
+        // Retro mode forces English UI for basic TTY fonts while keeping the edited theme.
         cfg.theme = self.theme.normalized();
         cfg.language = if self.retro_mode {
             Language::English
@@ -882,7 +723,6 @@ impl SettingsDraft {
         cfg.scrobble.listenbrainz.token = blank_to_none(&self.listenbrainz_token);
         cfg.scrobble.local_files = Some(self.scrobble_local_files);
         cfg.spotify.client_id = blank_to_none(&self.spotify_client_id);
-        // Invalid port text falls back to the default rather than persisting garbage.
         cfg.spotify.redirect_port = self.spotify_redirect_port.trim().parse::<u16>().ok();
         cfg.spotify.import_mode = self.spotify_import_mode;
     }
@@ -899,45 +739,27 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// The whole settings-screen state, boxed in `App` so it costs nothing when closed.
-// No `Debug`: carries `secret_restore` (a captured copy of the API key) and the `draft` above,
-// so it must not be `{:?}`-printable.
+// No Debug: holds secret_restore and draft.
 #[derive(Clone)]
 pub struct SettingsState {
     pub tab: SettingsTab,
     pub row: usize,
     pub draft: SettingsDraft,
-    /// Whether the focused text field is in character-entry mode.
     pub editing_text: bool,
-    /// Caret within whichever draft string backs the focused text field.
     pub text_cursor: TextCursor,
-    /// Open color picker for the focused theme role. Owned here (rather than the global overlay
-    /// mask) so closing Settings always drops it and does not consume an album-art mask bit.
+    /// Owned here rather than in the overlay mask so closing Settings drops it without using a mask bit.
     pub color_picker: Option<ColorPickerState>,
-    /// The masked secret's value captured when its editor opened. The buffer is cleared
-    /// on edit-start (blind-paste of a whole new key), so this lets a commit that typed
-    /// nothing restore the prior key instead of wiping it. `None` outside a secret edit.
+    /// Prior secret captured on edit start so committing an empty buffer restores it.
     pub secret_restore: Option<String>,
-    /// A working copy of the keymap edited on the Keys tab; committed to `App.keymap` and
-    /// persisted when settings closes.
     pub keymap: KeyMap,
-    /// Working copy of the safe mouse gesture presets edited after the keyboard rows.
     pub mousemap: MouseMap,
-    /// The binding being rebound (Keys tab), while waiting to capture its new key.
     pub capturing: Option<(KeyContext, Action)>,
-    /// Open Settings dropdown for the Spotify import mode. Holds the highlighted option index.
     pub spotify_import_mode_dropdown: Option<usize>,
-    /// Progress/result for the non-destructive personal-data export button.
     pub personal_data_export: PersonalDataExportStatus,
-    /// Whether the user was in a radio context when Settings opened — dedicated Radio mode OR
-    /// a radio station currently loaded/playing. Gates the radio-only `RadioRecording` item's
-    /// visibility. Captured once at open (neither input can change while Settings is open), so
-    /// it never goes stale mid-session.
     pub radio_mode: bool,
 }
 
 impl SettingsState {
-    /// The current tab's fields after applying draft/mode-dependent visibility rules.
     pub fn fields(&self) -> Vec<Field> {
         let mut fields = self.tab.fields();
         if self.tab == SettingsTab::Ai && self.draft.retro_mode {
@@ -949,21 +771,17 @@ impl SettingsState {
         fields
     }
 
-    /// Section headers whose counts partition [`Self::fields`] exactly, after applying the
-    /// same visibility rules. `render_fields` and the mouse scroll-length math walk these in
-    /// lockstep with `fields()`, so both MUST go through this (not `self.tab.sections()`) — a
-    /// hidden field otherwise desyncs the counts and `fields[i]` panics. This also fixes the
-    /// pre-existing Ai+retro desync (Assistant count) for free.
+    /// Use instead of `self.tab.sections()` so hidden fields stay aligned with `fields()`.
     pub fn sections(&self) -> Vec<(&'static str, usize)> {
         let mut sections = self.tab.sections();
         match self.tab {
-            // `RadioRecording` lives in "Now Playing" (section 0); hidden outside radio mode.
+            // RadioRecording and Atlas rows are in section 0.
             SettingsTab::Playback if !self.radio_mode => {
                 if let Some((_, n)) = sections.first_mut() {
                     *n = n.saturating_sub(1 + AtlasField::ALL.len());
                 }
             }
-            // `ClearRomanizedTitleCache` lives in "Assistant" (section 0); hidden in retro mode.
+            // ClearRomanizedTitleCache is in section 0.
             SettingsTab::Ai if self.draft.retro_mode => {
                 if let Some((_, n)) = sections.first_mut() {
                     *n = n.saturating_sub(1);
@@ -980,10 +798,6 @@ impl SettingsState {
         sections
     }
 
-    /// The field the cursor is on, or `None` when the tab has no `Field`s (Keys and Sync use
-    /// dedicated presentation paths). `saturating_sub` matches the view's row clamp; `get`
-    /// keeps this panic-free even for an empty tab, so callers reached on any tab (e.g. the
-    /// per-keystroke "is this a color row?" check) stay sound.
     pub fn current_field(&self) -> Option<Field> {
         let fields = self.fields();
         fields
@@ -1033,10 +847,6 @@ pub(crate) fn set_first_local_root(cfg: &mut Config, path: &str, recursive: bool
     }
 }
 
-// Band gain limits + clamp live in `eq`; speed/seek clamps live in `config`. Each is the
-// single source both the TUI controls and the headless daemon apply. Re-exported so
-// existing `settings::clamp_band` / `settings::clamp_speed` / `settings::clamp_seek_seconds`
-// call sites keep resolving.
 pub use crate::config::{clamp_seek_seconds, clamp_speed};
 pub use crate::eq::{BAND_GAIN_MAX, BAND_GAIN_MIN, clamp_band};
 

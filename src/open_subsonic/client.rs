@@ -1,5 +1,3 @@
-//! Bounded, redacted OpenSubsonic HTTP transport.
-
 use std::error::Error as _;
 use std::time::Duration;
 
@@ -40,11 +38,7 @@ pub enum ServerError {
     WrongAccountScope,
 }
 
-/// Delivery evidence for a non-idempotent server mutation.
-///
-/// Only failures which prove that the server did not apply the mutation may be retried
-/// automatically. Every other transport failure is ambiguous, even when its redacted public
-/// error is merely `Offline`.
+/// Only proven pre-commit failures may auto-retry; all other transport errors are ambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MutationDeliveryError {
     DefinitelyNotApplied(ServerError),
@@ -95,7 +89,6 @@ pub struct BinaryPayload {
     pub content_type: Option<String>,
 }
 
-/// DNS-pinned transport. Credentials remain in the caller/actor.
 pub struct OpenSubsonicClient {
     transport: PinnedOriginClient,
     backend_id: BackendId,
@@ -298,10 +291,8 @@ impl OpenSubsonicClient {
                 return Ok(response);
             }
             if matches!(endpoint, Endpoint::Scrobble | Endpoint::StartScan) {
-                // A non-conforming server could commit this GET-style mutation before returning
-                // its redirect. Following even a same-origin Location could submit it twice: a
-                // duplicated scrobble, or a second full library scan on a server that just
-                // started one.
+                // Server may commit a GET-style mutation before redirecting; following even a
+                // same-origin redirect can duplicate scrobbles or scans.
                 return Err(MutationDeliveryError::Ambiguous(
                     ServerError::OriginRejected,
                 ));
@@ -376,8 +367,7 @@ fn classify_mutation_request_error(error: reqwest::Error) -> MutationDeliveryErr
     if error.is_connect() || error.is_builder() || classified == ServerError::CertificateFailed {
         MutationDeliveryError::DefinitelyNotApplied(classified)
     } else {
-        // A timeout, request-body failure, or response-header loss can happen after the server
-        // committed a GET-style OpenSubsonic mutation.
+        // Timeout, body error, or header loss can happen after a GET-style mutation committed.
         MutationDeliveryError::Ambiguous(classified)
     }
 }
@@ -394,10 +384,8 @@ fn status_error_for(endpoint: Endpoint, response: &Response) -> ServerError {
                     | Endpoint::AlbumList2
                     | Endpoint::Artists
                     | Endpoint::Playlists
-                    // `startScan` predates OpenSubsonic and is absent from older Subsonic servers
-                    // and from proxies that expose only part of the API. Treating that as a
-                    // missing feature is what lets a publish degrade to an advisory instead of
-                    // reporting a failure for work that already succeeded.
+                    // Older Subsonic servers and partial proxies lack startScan; treat 404 as
+                    // unsupported so publish degrades to an advisory.
                     | Endpoint::StartScan
             ) =>
         {

@@ -21,7 +21,7 @@ use super::super::{
 use super::transition::{AnchorActivationKind, commit_with_anchor_transition};
 use super::{SyncServiceError, map_webdav_error, open_saved_webdav_transport};
 
-/// Secret-bearing setup input. It intentionally implements neither `Debug` nor `Clone`.
+/// Secret-bearing setup input; must not implement Debug or Clone.
 pub struct SetupRequest {
     pub endpoint: String,
     pub custom_ca_pem: Option<Vec<u8>>,
@@ -38,11 +38,7 @@ pub struct SetupResult {
     pub resumed: bool,
 }
 
-/// Redacted result of completing the remote setup handshake.
-///
-/// The WebDAV endpoint, credential, private device keys, and recovery-kit path remain only in
-/// their owner-only stores. This value is therefore safe to clone across the detached worker and
-/// primary-owner boundary, but intentionally has no `Debug` implementation.
+/// Must not implement Debug.
 #[derive(Clone)]
 pub struct PreparedSetup {
     observed_state: PersonalStateV2,
@@ -55,12 +51,10 @@ pub struct PreparedSetup {
 }
 
 impl PreparedSetup {
-    /// The exact local revision observed before the network handshake began.
     pub fn expected_local_revision(&self) -> u64 {
         self.observed_state.revision
     }
 
-    /// The pending private-store revision that must still be visible at activation.
     pub fn expected_private_revision(&self) -> u64 {
         self.expected_private_revision
     }
@@ -81,11 +75,6 @@ impl PreparedSetup {
         self.resumed
     }
 
-    /// Compute the exact owner candidate without performing any file or network I/O.
-    ///
-    /// Local personal-state operations recorded while setup was in flight are re-authored after
-    /// the signed bootstrap checkpoint. Only the contiguous, local, non-membership suffix owned
-    /// by this device is accepted.
     pub fn target_state(
         &self,
         current_state: &PersonalStateV2,
@@ -148,10 +137,6 @@ pub fn setup(
     )
 }
 
-/// Complete capability testing and the encrypted remote bootstrap without installing a ledger.
-///
-/// This is intended for a detached network worker. It durably retains the pending private keys,
-/// credential, profile, and confirmed recovery marker so an ambiguous response can be resumed.
 pub fn prepare_setup(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -205,11 +190,6 @@ pub fn prepare_setup(
     prepare_setup_with_transport(initial, sync_paths, &transport)
 }
 
-/// Resume an already-published setup using only owner-only durable state.
-///
-/// No form values or recovery path are required after a close or crash. The stored credential is
-/// used only to authenticate and revalidate the exact encrypted bootstrap selected by the remote
-/// manifest.
 pub fn resume_prepared_setup(
     current_state: &PersonalStateV2,
     playlist_revision: u64,
@@ -373,10 +353,7 @@ fn prepare_setup_with_transport<T: VaultTransport + ?Sized>(
     }) {
         Ok(candidate) => candidate,
         Err(error) => {
-            // Once the manifest may be visible, local keys and the confirmed recovery marker are
-            // the only safe way to finish the exact bootstrap. A conclusive missing read means no
-            // usable vault was published, so all newly created local setup artifacts can be
-            // removed immediately. An unavailable or ambiguous read deliberately retains them.
+            // Remove local setup artifacts only on a conclusive missing manifest; retain on ambiguous errors.
             if transport
                 .get(
                     &manifest_key(&initial.commit.state().dataset_id)?,
@@ -416,10 +393,6 @@ fn prepare_setup_with_transport<T: VaultTransport + ?Sized>(
     })
 }
 
-/// Install one previously prepared setup through the owner-only cross-store transaction.
-///
-/// The caller-provided current state must still be the exact durable ledger. A stale detached
-/// result is never allowed to overwrite a newer owner state.
 pub fn apply_prepared_setup(
     current_state: &PersonalStateV2,
     playlist_revision: u64,

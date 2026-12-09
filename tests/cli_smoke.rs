@@ -207,14 +207,8 @@ fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             if file_type.is_dir() {
                 visit(root, &path, out);
             } else if file_type.is_file() {
-                // Lock files are coordination artifacts, not data, and they are the one thing in
-                // here that cannot simply be read. A live owner holds a byte-range lock on its
-                // writer lease; Windows enforces those, so this read returns ERROR_LOCK_VIOLATION
-                // instead of bytes, while the same lock on Unix is advisory and reads fine. That
-                // asymmetry is what made `personal_data_import_preview_...` fail only on Windows.
-                // Excluding them is also more correct than including them: detecting contention
-                // means opening and try-locking the lease, so a lock file legitimately changes
-                // even when nothing about the data tree does.
+                // Exclude *.lock coordination files: Windows enforces byte-range locks (ERROR_LOCK_VIOLATION
+                // on read), and try-locking for contention checks can touch lock files.
                 let is_lock = path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().ends_with(".lock"));
@@ -661,9 +655,6 @@ fn personal_data_import_preview_runs_beside_owner_but_apply_requires_writer_leas
     .expect("open writer lease")
     .expect("hold simulated owner lease");
     let before = snapshot_tree(&data_dir);
-    // The lease this test is holding lives inside the tree being snapshotted. Windows enforces
-    // its byte-range lock, so a snapshot that tried to read it would fail here rather than in
-    // the comparison below. Pin the exclusion so restoring it cannot silently reintroduce that.
     assert!(
         data_dir.join(".ytt-persistence-writer.lock").exists(),
         "the simulated owner lease should exist on disk"
@@ -728,8 +719,7 @@ fn personal_data_export_recovers_from_a_stale_descriptor_without_deleting_it() {
 
     let runtime = root.join("runtime");
     create_private_dir_all(&runtime);
-    // Strict descriptor readers deliberately do not create or repair coordination state. Build
-    // the stale-owner fixture explicitly instead of relying on a read-only remote probe to do so.
+    // Strict descriptor readers never create coordination dirs; create the stale fixture explicitly.
     let app_dir = remote_app_dir(&root);
     create_private_dir_all(&app_dir);
     let endpoint = app_dir.join(format!("yututui-remote-{USER_TAG}.sock"));

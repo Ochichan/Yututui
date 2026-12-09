@@ -1,5 +1,3 @@
-//! Durable, idempotent accounting for retention loss and retired server scopes.
-
 use std::path::Path;
 
 use data_encoding::HEXLOWER;

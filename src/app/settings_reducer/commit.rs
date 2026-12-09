@@ -1,5 +1,3 @@
-//! Settings confirmations, text editing, resets, and committed-save reduction.
-
 use super::super::*;
 
 impl App {
@@ -43,18 +41,12 @@ impl App {
                 ]
             }
             SettingsConfirm::SpotifyDisconnect => {
-                // The actor deletes the token file and answers with `Disconnected`,
-                // which flips the draft's display state.
                 vec![Cmd::Transfer(
                     crate::transfer::actor::TransferCmd::Disconnect,
                 )]
             }
             SettingsConfirm::EditApiKey => {
-                // Confirmed: enter edit mode on the API-key row exactly as the (non-secret) text
-                // path would, including the secret-clear. The field cursor is still on `ApiKey`
-                // (the confirm is modal), so `settings_text_buf` targets `draft.gemini_api_key`.
-                // Clearing the masked buffer avoids blind append-corruption; the prior value is
-                // remembered in `secret_restore` so committing empty restores it (no accidental wipe).
+                // Clear masked secret buffer to avoid blind append; secret_restore restores it if left empty.
                 let st = self.settings_mut();
                 st.secret_restore = Self::settings_text_buf(st).map(|buf| {
                     let prev = buf.clone();
@@ -75,10 +67,6 @@ impl App {
         };
         st.draft.retro_mode = !st.draft.retro_mode;
         if st.draft.retro_mode {
-            // Seed the Retro preset as a starting point (keeping any color overrides) —
-            // unlike before, this is a one-time default: preset and colors stay freely
-            // editable while retro mode is on, and turning retro off keeps whatever
-            // theme is current instead of snapping back.
             st.draft.theme.set_preset(crate::theme::ThemePreset::Retro);
             st.draft.language = crate::i18n::Language::English;
             self.theme = st.draft.theme.normalized();
@@ -100,8 +88,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Restore only the working keymap in Settings to built-in defaults. Like individual
-    /// key edits, this is committed and persisted when the settings screen closes.
     pub(in crate::app) fn settings_reset_keybindings(&mut self) -> Vec<Cmd> {
         let Some(st) = self.settings.as_mut() else {
             return Vec::new();
@@ -119,8 +105,6 @@ impl App {
         Vec::new()
     }
 
-    /// Clear only the generated Latin-script display overlays. Source metadata, library rows,
-    /// settings, and the Gemini API key are left untouched.
     pub(in crate::app) fn settings_clear_romanized_title_cache(&mut self) -> Vec<Cmd> {
         self.romanization.cache.clear();
         self.romanization.pending.clear();
@@ -136,9 +120,6 @@ impl App {
         vec![Cmd::Persist(PersistCmd::ClearRomanizedTitles)]
     }
 
-    /// Feed one key into the focused text field's buffer. Committing the edit (Enter/Esc)
-    /// also persists free-text config fields immediately, so a typed value — notably the
-    /// Gemini API key — can never be lost by leaving the screen via Esc/q instead of `s`.
     pub(in crate::app) fn settings_edit_text(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let Some(field) = self.settings.as_ref().and_then(|s| s.current_field()) else {
             return Vec::new();
@@ -161,8 +142,6 @@ impl App {
                 }
                 if let Some(st) = self.settings.as_mut() {
                     st.editing_text = false;
-                    // Secret editor opened but left empty (no new key typed): restore the
-                    // prior value rather than wiping the saved key.
                     if let Some(prev) = st.secret_restore.take()
                         && let Some(buf) = Self::settings_text_buf(st)
                         && buf.is_empty()
@@ -217,7 +196,6 @@ impl App {
         Vec::new()
     }
 
-    /// The draft string backing the focused text field, if it is a text field.
     pub(in crate::app) fn settings_text_buf(st: &mut SettingsState) -> Option<&mut String> {
         match st.current_field()? {
             Field::CookiesFile => Some(&mut st.draft.cookies_file),
@@ -254,17 +232,12 @@ impl App {
         }
     }
 
-    /// Apply a Settings snapshot whose complete player-audio batch was already admitted.
     pub(in crate::app) fn apply_settings_save(&mut self, st: SettingsState) -> Vec<Cmd> {
         self.overlays.pending_settings_confirm = None;
-        // Drop the top-level overlays that live over the Settings screen so leaving it (Esc/q,
-        // or any early-return path below) can't strand them painting on top of the Player.
         self.overlays.recording_settings = None;
         self.overlays.recordings_browser = None;
         self.overlays.spotify_picker = None;
         self.overlays.audio_output_picker = None;
-        // A connection test may still be completing off-thread. Bump its generation and drop
-        // every move-only form before the Settings surface disappears; any late result is inert.
         self.cancel_music_server_session();
         self.settings = None;
         self.mode = Mode::Player;
@@ -280,8 +253,7 @@ impl App {
         let old_streaming_mode = self.config.streaming.mode;
         let old_streaming_ai_enabled = self.config.streaming.ai.enabled;
         let old_streaming_source = self.config.effective_search().streaming_source;
-        // This is the post-admission commit boundary only: do not reset the streaming failure
-        // counter or start a refill from here.
+        // Post-admission commit only: do not reset failure counters or trigger refills here.
         self.autoplay_streaming = d.autoplay_streaming;
         let model_changed = self.ai.model != d.gemini_model;
         self.ai.model = d.gemini_model;
@@ -328,18 +300,11 @@ impl App {
             self.streaming.ai_cache.clear();
         }
         let album_art_quality_changed = self.config.album_art_quality != old_album_art_quality;
-        // Push the resolved DJ Gem reply language to the AI actor. The UI language was set live
-        // as the user cycled it; this global isn't, so it's resolved and applied here on save
-        // (retro → English, `Auto` → the UI language, else the concrete pick).
         crate::i18n::set_dj_gem_language(self.config.effective_dj_gem_language());
-        // Push the (possibly toggled) large-text level to the renderer. The handle snaps
-        // to what this terminal's zoom mode can draw; a change forces the full-clear
-        // redraw path so nothing from the old grid survives.
         if self.zoom.supported() && self.zoom.set(self.config.effective_text_zoom()) != old_zoom {
             self.request_native_image_clear();
         }
         self.search.source = self.config.effective_search().source;
-        // Commit the edited keybindings (live + persisted as compact overrides).
         self.keymap = st.keymap.clone();
         self.config.keybindings = self.keymap.to_overrides();
         self.mousemap = st.mousemap.clone();
@@ -347,8 +312,6 @@ impl App {
         self.theme = st.draft.theme.normalized();
         if self.radio_dedicated_mode {
             self.radio_mode.radio_mode_theme = Some(self.theme.clone());
-            // Persist the radio theme in its own slot; `config.theme` stays the normal
-            // theme (below) so a radio-mode save can't clobber it.
             self.config.radio_theme = Some(self.theme.clone());
             if let Some(normal_theme) = normal_theme {
                 self.radio_mode.normal_mode_theme = Some(normal_theme.clone());
@@ -356,8 +319,7 @@ impl App {
             }
         } else if self.local_dedicated_mode {
             self.local_mode.local_mode_theme = Some(self.theme.clone());
-            // Persist the Local theme in its own slot. `SettingsDraft::apply_to` writes the
-            // visible draft into `config.theme`, so restore the stashed normal slot afterward.
+            // apply_to overwrites config.theme with the mode draft; restore the stashed normal theme.
             self.config.local_theme = Some(self.theme.clone());
             if let Some(normal_theme) = normal_theme {
                 self.local_mode.normal_mode_theme = Some(normal_theme.clone());
@@ -370,14 +332,11 @@ impl App {
         let key_changed = self.config.gemini_api_key != old_key;
         let ai_enabled_changed = self.config.effective_ai_enabled() != old_ai_enabled;
         let romanized_changed = self.config.effective_romanized_titles() != old_romanized_titles;
-        // Volume controls change the live value in place; fold it in so a save
-        // doesn't persist the stale startup value.
+        // Fold live volume changes in so saving does not overwrite with the startup value.
         self.config.volume = self.playback.volume;
         self.sync_playback_modes_to_config();
         self.status.text =
             t!("Settings saved", "설정을 저장했어요", "設定を保存しました").to_owned();
-        // Turning "large text" on in a terminal that can't render it deserves the why,
-        // not a silent no-op — override the generic saved-toast with the explanation.
         if !self.zoom.supported() && st.draft.big_text && old_zoom <= 100 {
             self.status.text = t!(
                 "Large text saved, but this terminal can't scale text (kitty 0.40+, Windows Terminal, …)",
@@ -386,8 +345,7 @@ impl App {
             )
             .to_owned();
         }
-        // The transition owns tutorial completion/restart and its user-facing toast. Keep it
-        // after the generic save message but before cloning the one persisted Config snapshot.
+        // Run after generic save toast and before cloning Config for persistence.
         self.apply_beginner_mode_settings_transition(
             old_beginner_mode,
             d.restart_beginner_tutorial,
@@ -395,13 +353,6 @@ impl App {
         let mut cmds = vec![Cmd::Persist(PersistCmd::Config(Box::new(
             self.config.clone(),
         )))];
-        // A changed key rebuilds the DJ Gem actor live (the client is otherwise built once
-        // at spawn) — so a key entered at runtime takes effect now, no relaunch. The
-        // rebuild already adopts the current model, so only hot-swap the model on the
-        // running actor when the key itself didn't change.
-        // A changed key *or* a flipped DJ Gem on/off switch rebuilds the actor: `effective_ai_key`
-        // returns `None` when DJ Gem is off, so turning it off tears the actor down (and back on
-        // respawns it) without discarding the saved key.
         if key_changed || ai_enabled_changed || romanized_changed {
             cmds.push(Cmd::ReloadAi {
                 key: self.config.effective_ai_service_key(),
@@ -423,21 +374,13 @@ impl App {
             cmds.extend(self.request_local_scan(false));
         }
         cmds.extend(self.reconcile_recorder());
-        // Hand the scrobble actor the committed account settings. Unconditional: the
-        // snapshot is a few strings and the actor's swap is trivial, so this is cheaper
-        // than tracking which of the scrobble fields changed.
         cmds.push(Cmd::Scrobble(ScrobbleCmd::Reconfigure(Box::new(
             self.config.scrobble_settings(),
         ))));
-        // React to an album-art toggle or quality change. Turning it off drops the held image
-        // (frees RAM). Turning it on or selecting a different quality fetches the current track's
-        // art live: the graphics protocol is probed unconditionally at startup, so the picker is
-        // always present and `artwork_source` resolves without a relaunch.
         if !self.config.effective_album_art() {
             self.clear_artwork();
         } else if let Some(song) = self.queue.current().cloned() {
-            // Local embedded covers keep the legacy 768px cap, so a remote-quality change must
-            // not re-read and decode the same local file.
+            // Local embedded covers use a fixed 768px cap, so remote quality changes skip re-decoding them.
             if album_art_quality_changed && song.local_path.is_none() {
                 self.clear_artwork();
             }

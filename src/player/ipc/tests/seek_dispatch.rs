@@ -151,8 +151,6 @@ fn interleaved_fast_completions_still_dispatch_only_first_and_latest_burst_targe
     gate.dispatched(&first, started);
     wire_targets.push(0_u64);
 
-    // Model mpv completing each possible seek before the next 25 ms arrival. The trailing gate
-    // remains actor-owned after completion, so arrivals still collapse into one latest target.
     for target in 1_u64..20 {
         let arrived = started + Duration::from_millis(target * 25);
         let command = PlayerCmd::interactive_seek(target as f64);

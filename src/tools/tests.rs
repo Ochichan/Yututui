@@ -2,14 +2,12 @@ use super::*;
 
 #[test]
 fn extraction_failure_classification() {
-    // What the reducer actually sees (ipc.rs wraps mpv's file_error).
     assert!(looks_like_extraction_failure(
         "mpv could not play this track (unrecognized file format)"
     ));
     assert!(looks_like_extraction_failure(
         "Failed to recognize file format."
     ));
-    // Network/HTTP/permission failures must NOT trigger a yt-dlp update.
     assert!(!looks_like_extraction_failure(
         "mpv could not play this track (HTTP error 403 Forbidden)"
     ));
@@ -125,9 +123,7 @@ fn js_runtime_support_enforces_current_yt_dlp_bounds() {
 mod selection {
     use super::super::*;
 
-    /// Point the probe cache at a per-process temp dir exactly once — these tests
-    /// must never write into the user's real `<data>/tools/ytdlp.json`. Shared by
-    /// all selection tests (entries are keyed by absolute path, so no conflicts).
+    /// Redirect probe cache to a per-process temp dir so tests never touch user `ytdlp.json`.
     fn isolate_tools_dir() {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
@@ -137,8 +133,6 @@ mod selection {
         });
     }
 
-    /// A fake yt-dlp that prints `version` for `--version` (same trick as the
-    /// resolver's tests).
     fn write_fake_ytdlp(dir: &std::path::Path, name: &str, version: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -167,7 +161,6 @@ mod selection {
         assert_eq!(sel.path, managed);
         assert_eq!(sel.version.as_deref(), Some("2026.07.01"));
 
-        // System newer (rolling distro / brew) → system wins, no forced managed.
         let newer_system = write_fake_ytdlp(&dir, "system2", "2027.01.01");
         let sel = select_candidates(Some(managed), Some(newer_system.clone()))
             .await
@@ -183,7 +176,6 @@ mod selection {
         isolate_tools_dir();
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp_dir("broken");
-        // A managed binary that can't run (exec format error stand-in: exits 1).
         let broken = dir.join("managed");
         std::fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -195,7 +187,6 @@ mod selection {
         assert_eq!(sel.source, YtdlpSource::System, "broken managed is skipped");
         assert_eq!(sel.path, system);
 
-        // Nothing usable at all → no selection.
         assert!(select_candidates(None, None).await.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

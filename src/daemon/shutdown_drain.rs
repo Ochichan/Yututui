@@ -1,5 +1,3 @@
-//! Final owner-lane drain after daemon producer admission closes.
-
 use std::collections::VecDeque;
 
 use tokio::sync::mpsc;
@@ -64,8 +62,6 @@ pub(super) fn playback_report_frontier_succeeded(
     }
 }
 
-/// Capture one fresh monotonic tail before retiring audio ownership. A saturated terminal lane
-/// retains this observation in the scrobble handle's shutdown-only retry slot.
 pub(super) fn seal_final_playback_observation(
     scrobble: &mut crate::scrobble::ScrobbleHandle,
     engine: &DaemonEngine,
@@ -78,9 +74,7 @@ pub(super) fn seal_final_playback_observation(
     }
 }
 
-/// Join the final playback-threshold producer while its owner lane remains live, then close
-/// admission and pump already-ready credential-owner receipts. Unresolved submissions stay in
-/// the scrobble journal instead of extending shutdown behind a network request.
+/// Join scrobble while owner lane is live; unresolved submissions stay in the journal.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain_playback_report_frontier(
     scrobble: &mut crate::scrobble::ScrobbleHandle,
@@ -168,9 +162,7 @@ async fn shutdown_scrobble_with_owner_pump(
     }
 }
 
-/// Drain every event whose admission linearized before shutdown. The receiver deliberately stays
-/// open until the deferred drainer reports idle; producer sender handles can outlive this barrier,
-/// so waiting on `recv()` would deadlock if the final send has already completed.
+/// Keep receiver open; producer senders may outlive this barrier, so `recv()` can deadlock.
 pub(super) async fn drain_daemon_shutdown_ingress(
     event_tx: &DaemonEventSender,
     event_rx: &mut mpsc::Receiver<DaemonEvent>,
@@ -225,8 +217,7 @@ pub(super) async fn drain_daemon_shutdown_ingress(
         tokio::task::yield_now().await;
     }
 
-    // A wake may have been retired by an actor while the keyed value remained buffered. Producer
-    // admission is closed, so this final generation is stable and can be retired exactly once.
+    // Admission is closed, so keyed values whose wakes were retired can be drained once here.
     for event in event_tx.drain_coalesced() {
         drain.coalesced_events += 1;
         settle_non_wake(publisher, personal_export, engine, event, &mut drain);

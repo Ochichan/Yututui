@@ -68,9 +68,8 @@ fn load_from_path_with_legacy_after_read(
     cfg
 }
 
-/// Replay as raw JSON, then migrate before typed recovery. This preserves unknown keys in both the
-/// primary config and a pending sidecar. A replay is cleared only after its effective raw object is
-/// atomically installed; any failed write leaves the old marker/journal available for retry.
+/// Replay raw JSON and migrate before typed recovery to preserve unknown keys.
+/// Replays clear only after atomic install; failed writes leave the journal for retry.
 #[derive(Clone, Copy)]
 enum InstallPolicy {
     Always,
@@ -122,8 +121,7 @@ fn prepare_recovery(
     migrate: impl FnOnce(&mut serde_json::Value) -> bool,
 ) -> PreparedConfigRecovery {
     let mut recovery = recovery.replay(base_value, MAX_CONFIG_BYTES);
-    // The persistence layer validates that a replay is an object before returning it, retaining
-    // a rejected scalar/array intent for a future compatible reader.
+    // Rejected non-object replays stay intact for future compatible readers.
     let replayed = recovery.has_replayed_candidate();
     let migrated = migrate(recovery.value_mut());
     let should_install = match policy {
@@ -182,9 +180,6 @@ fn recover_value_with_migration_and_writer(
 }
 
 fn decode_config(value: serde_json::Value) -> Config {
-    // Fast path when the schema is current; otherwise keep every field that still fits instead of
-    // resetting the whole config. The typed fallback mirrors the raw rule defensively for a value
-    // whose marker shape could not be interpreted above.
     let mut cfg = serde_json::from_value::<Config>(value.clone())
         .unwrap_or_else(|_| safe_fs::recover_lenient::<Config>(value));
     cfg.audio.mpv.migrate_cache_defaults();

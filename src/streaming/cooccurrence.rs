@@ -1,31 +1,19 @@
-//! A behavioral co-occurrence graph (SPPMI) built in-memory from the raw play log.
-//!
-//! The signal is "which tracks the user plays near each other" — the strongest available
-//! cue for what to play next. It is computed from the *raw* play sequence **with repeats**
-//! (not the recency-deduped history): de-duping would destroy the repeat-play affinity that
-//! dominates real listening. Edges are Shifted Positive PMI: `max(PMI − ln k, 0)` (k=1 is
-//! plain PPMI). Forward edges (earlier→later) carry full weight; reverse edges are damped.
-
 use std::collections::HashMap;
 use std::collections::VecDeque;
 
 use crate::streaming::config::CoocConfig;
 
-/// A directed SPPMI graph: `edges[a][b]` is the affinity of playing `b` given `a`.
 #[derive(Debug, Default)]
 pub struct Cooc {
     edges: HashMap<String, HashMap<String, f32>>,
 }
 
 impl Cooc {
-    /// Build the graph from the raw play log (ordered `(video_id, unix_ts)` events). The log
-    /// is split into sessions on inactivity gaps and bounded windows, co-occurrences are
-    /// distance-weighted (`1/distance`), then converted to SPPMI edges.
+    /// Requires the raw play log with repeats; deduplicating destroys repeat-play SPPMI affinity.
     pub fn build(play_log: &VecDeque<(String, i64)>, cfg: &CoocConfig) -> Self {
         let gap = cfg.session_gap_min.max(0).saturating_mul(60);
         let window = cfg.window.max(1);
 
-        // Weighted co-occurrence counts: co[a][b].
         let mut co: HashMap<String, HashMap<String, f32>> = HashMap::new();
         let add = |co: &mut HashMap<String, HashMap<String, f32>>, a: &str, b: &str, w: f32| {
             *co.entry(a.to_owned())
@@ -34,7 +22,6 @@ impl Cooc {
                 .or_insert(0.0) += w;
         };
 
-        // Walk sessions: a session breaks on a long idle gap or once it reaches session_max.
         let events: Vec<&(String, i64)> = play_log.iter().collect();
         let mut start = 0usize;
         while start < events.len() {
@@ -55,8 +42,8 @@ impl Cooc {
                     }
                     let dist = (off - i) as f32;
                     let w = 1.0 / dist;
-                    add(&mut co, a, b, w); // forward (a precedes b)
-                    add(&mut co, b, a, w * cfg.reverse.max(0.0)); // damped reverse
+                    add(&mut co, a, b, w);
+                    add(&mut co, b, a, w * cfg.reverse.max(0.0));
                 }
             }
             start = end;
@@ -65,7 +52,6 @@ impl Cooc {
         Self::from_counts(co, cfg.sppmi_k.max(1.0))
     }
 
-    /// Convert raw co-occurrence counts into SPPMI edges.
     fn from_counts(co: HashMap<String, HashMap<String, f32>>, k: f32) -> Self {
         let mut total = 0.0f32;
         let mut rowsum: HashMap<&str, f32> = HashMap::new();
@@ -86,7 +72,6 @@ impl Cooc {
                     if ra <= 0.0 || cb <= 0.0 {
                         continue;
                     }
-                    // PMI = ln( P(a,b) / (P(a)P(b)) ) = ln( w * total / (rowsum * colsum) ).
                     let pmi = (w * total / (ra * cb)).ln();
                     let sppmi = (pmi - shift).max(0.0);
                     if sppmi > 0.0 {
@@ -98,7 +83,6 @@ impl Cooc {
         Cooc { edges }
     }
 
-    /// The SPPMI affinity of playing `b` given `a` (0 if unknown).
     pub fn weight(&self, a: &str, b: &str) -> f32 {
         self.edges
             .get(a)
@@ -107,8 +91,6 @@ impl Cooc {
             .unwrap_or(0.0)
     }
 
-    /// Affinity of candidate `id` to a set of recent context tracks: the strongest forward
-    /// edge from any context track into `id` (context played first → `id` follows).
     pub fn affinity(&self, id: &str, context: &[String]) -> f32 {
         context
             .iter()
@@ -137,7 +119,6 @@ mod tests {
         let c = Cooc::build(&pl, &cfg);
         let direct = c.weight("seed", "target");
         assert!(direct > 0.0);
-        // affinity over a context containing the seed equals the seed→target edge.
         assert_eq!(
             c.affinity("target", &["seed".to_owned(), "other".to_owned()]),
             direct

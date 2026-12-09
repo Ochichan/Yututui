@@ -1,10 +1,3 @@
-//! Admission-atomic queue cursor moves and track loads.
-//!
-//! A transition is prepared from immutable queue/player state, admitted as one ordered mpv
-//! batch, and only then committed to the reducer. This keeps queue position, listening signals,
-//! history, playback epochs, art/lyrics, recorder state, persistence, and correlated remote
-//! replies aligned with the command lane's authoritative acceptance result.
-
 use super::*;
 use crate::queue::{QueueMutationPlan, QueueReplacementDraft};
 
@@ -58,17 +51,13 @@ pub(in crate::app) struct TrackPostCommit {
     pub(in crate::app) detached_refill: Option<Song>,
 }
 
-/// Caller-owned reducer projections which become valid only with an accepted queue replacement.
-/// Keeping these effects in the track plan prevents a rejected load from changing screens,
-/// consuming a romanization request id, or persisting a queue mode mpv never received.
 #[derive(Clone, Default)]
 pub(in crate::app) struct QueueReplacementOptions {
     pub(in crate::app) player_mode: bool,
     pub(in crate::app) romanize_all: bool,
     pub(in crate::app) persist_playback_modes: bool,
     pub(in crate::app) force_autoplay_extend: bool,
-    /// `None` clears all provenance with the replacement. Recommendation-owned replacements
-    /// provide exact per-video models and install them only after player admission.
+    /// None clears provenance on replacement; Some installs per-video models on admission.
     pub(in crate::app) why_gem: Option<Vec<super::why_gem::WhyGemPick>>,
 }
 
@@ -108,8 +97,7 @@ enum TrackTransitionKind {
         load: Box<PreparedTrackLoad>,
     },
     End {
-        /// `Some` when preparation exhausted invalid candidates and should leave the cursor on
-        /// the last one examined. A normal end-of-queue keeps the current cursor unchanged.
+        /// Some when invalid candidates were exhausted; None leaves cursor unchanged on normal queue end.
         target_cursor: Option<usize>,
     },
 }
@@ -121,7 +109,6 @@ enum VideoFollowUp {
     QueueEnded,
 }
 
-/// Reducer state that becomes valid only after the complete track command batch is accepted.
 #[derive(Clone)]
 pub struct TrackTransitionPlan {
     expected_queue_rev: u64,
@@ -152,9 +139,7 @@ impl TrackTransitionPlan {
 }
 
 impl App {
-    /// Verify every state guard used by [`Self::commit_track_transition`] without mutating or
-    /// panicking. Deferred startup/restart work crosses owner turns, so this check must happen
-    /// before its command batch is admitted to mpv.
+    /// Preflight guard before admitting deferred startup/restart batches to mpv.
     pub(crate) fn track_transition_is_current(&self, plan: &TrackTransitionPlan) -> bool {
         let target_cursor = match &plan.kind {
             TrackTransitionKind::Load { cursor, .. } => Some(cursor.target(plan.expected_cursor)),
@@ -188,7 +173,6 @@ impl App {
                 .is_some_and(|recorder| self.recorder_transition_is_current(recorder))
     }
 
-    /// Release only the token-scoped Local intent/continuation owned by this rejected batch.
     pub(crate) fn reject_track_transition(&mut self, plan: &TrackTransitionPlan) {
         if plan
             .post_commit
@@ -217,14 +201,11 @@ impl App {
         }
     }
 
-    /// Move forward without recording an outgoing preference signal. Playback-error and
-    /// late-streaming recovery paths use this: a track that failed to play is not a dislike.
+    /// Advances without recording an outgoing signal; playback errors are not dislikes.
     pub(in crate::app) fn advance(&mut self, auto: bool) -> Vec<Cmd> {
         self.prepare_track_transition(TrackMove::Next { auto }, None, TrackPostCommit::default())
     }
 
-    /// Move forward and defer the just-finished/just-skipped signal into the same accepted
-    /// commit as the new load.
     pub(in crate::app) fn advance_with_outgoing(&mut self, auto: bool, full: bool) -> Vec<Cmd> {
         self.prepare_track_transition(
             TrackMove::Next { auto },
@@ -237,14 +218,10 @@ impl App {
         self.prepare_track_transition(TrackMove::Previous, None, TrackPostCommit::default())
     }
 
-    /// Reload the current queue entry without projecting any load-side state until the player
-    /// batch is admitted. This is the cold play/resume primitive.
     pub(in crate::app) fn stay_on_current_track(&mut self) -> Vec<Cmd> {
         self.prepare_track_transition(TrackMove::Stay, None, TrackPostCommit::default())
     }
 
-    /// Resume the current queue entry and preserve the historical forced streaming refill, but
-    /// defer that refill until the load itself has been accepted.
     pub(in crate::app) fn resume_current_track(&mut self) -> Vec<Cmd> {
         self.prepare_track_transition(
             TrackMove::Stay,
@@ -256,8 +233,6 @@ impl App {
         )
     }
 
-    /// Reload a self-healed track from its freshly resolved direct URL, retaining the pending
-    /// heal marker until the complete track batch is admitted.
     pub(in crate::app) fn reload_healed_track(&mut self, video_id: String) -> Vec<Cmd> {
         self.prepare_track_transition(
             TrackMove::Stay,
@@ -269,8 +244,6 @@ impl App {
         )
     }
 
-    /// Jump to an existing queue order position. Cursor and popup state are committed together
-    /// only after the selected load batch is admitted.
     pub(in crate::app) fn move_to_queue_track(&mut self, cursor: usize) -> Vec<Cmd> {
         self.prepare_track_transition(
             TrackMove::MoveTo { cursor },
@@ -329,7 +302,7 @@ impl App {
 
         let mut skipped = Vec::new();
         let mut last_cursor = cursor;
-        // Exactly one pass: repeat-all may wrap, but an all-invalid queue must terminate.
+        // Bounded to one pass so repeat-all cannot loop forever on an all-invalid queue.
         for _ in 0..self.queue.len() {
             let Some(song) = self.queue.song_at_cursor(cursor).cloned() else {
                 break;
@@ -381,9 +354,7 @@ impl App {
         })
     }
 
-    /// Replace the queue and load its selected entry as one admission transaction. Preparation
-    /// advances only a cloned queue RNG; every live projection is deferred to the accepted
-    /// [`PlayerCommit::Track`].
+    /// Preparation advances only a cloned queue RNG; live state commits on PlayerCommit::Track.
     pub(in crate::app) fn replace_queue_and_load(
         &mut self,
         songs: Vec<Song>,
@@ -418,9 +389,7 @@ impl App {
         )
     }
 
-    /// Swap a cached dedicated-mode queue and its active track under one player admission.
-    /// A non-empty restore preserves the historical Stop-before-Load barrier; empty/all-invalid
-    /// restores already carry their single Stop from the ordinary track transition.
+    /// Non-empty restores emit Stop before Load; empty restores already emit Stop.
     pub(in crate::app) fn load_mode_switch_queue(
         &mut self,
         mutation: QueueMutationPlan,
@@ -450,8 +419,7 @@ impl App {
             intent.commands.insert(load_at, PlayerCmd::Stop);
         }
         if release_video_pause {
-            // mpv's pause property survives Stop/loadfile. Releasing overlay ownership must
-            // therefore be part of the same admitted transaction as the mode switch.
+            // mpv pause state survives Stop/loadfile; release overlay pause in the same batch.
             intent.commands.push(PlayerCmd::SetProperty {
                 name: "pause".to_owned(),
                 value: serde_json::Value::Bool(false),
@@ -499,9 +467,7 @@ impl App {
         )))]
     }
 
-    /// Defer the video-overlay side of a queue move until the audio load has committed. A real
-    /// video continuation also adds its pause command to the same ordered player batch, after
-    /// recorder-clear → Load → AF.
+    /// Appends video pause after recorder-clear -> Load -> AF in the same ordered batch.
     pub(in crate::app) fn attach_video_track_follow_up(
         &mut self,
         cmds: &mut [Cmd],
@@ -549,8 +515,6 @@ impl App {
         true
     }
 
-    /// Preserve a caller-specific post-load status (for example, the categorized reason an
-    /// automatic playback-error skip occurred) without committing it before admission.
     pub(in crate::app) fn attach_track_commit_status(
         cmds: &mut [Cmd],
         kind: StatusKind,
@@ -590,9 +554,7 @@ impl App {
             TrackTransitionKind::Load { cursor, .. } => Some(cursor.target(expected_cursor)),
             TrackTransitionKind::End { target_cursor } => *target_cursor,
         };
-        // Establish the complete stale-plan guard before *any* reducer mutation. In particular,
-        // `record_outgoing` updates listening signals/session state for the old current track and
-        // must never run for a plan prepared against a queue that has since changed.
+        // Check stale-plan guard before any mutation (including record_outgoing).
         if let Some(plan) = mutation.as_ref() {
             self.queue.validate_mutation(plan);
         } else {
@@ -673,8 +635,7 @@ impl App {
             }
         }
 
-        // An ordinary load (or queue end) supersedes any in-flight heal, so a late resolver
-        // result cannot restart a track the user has already re-played or replaced.
+        // Ordinary loads supersede in-flight heals so late resolver replies cannot restart old tracks.
         if post_commit.clear_heal_video_id.is_none() {
             self.heal.pending_video_id = None;
         }
@@ -722,8 +683,7 @@ impl App {
         if let Some((kind, text)) = status_after_commit {
             self.status.kind = kind;
             self.status.text = text;
-            // The cookie notice is attached before admission. Consume it only once this
-            // healed reload is accepted; a rejected batch overwrites status and retries.
+            // Consume cookie notice only after the healed reload is admitted.
             if completed_heal {
                 self.heal.cookies_rejected_unshown = false;
             }

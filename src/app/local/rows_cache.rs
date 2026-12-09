@@ -1,5 +1,3 @@
-//! Cached Local Deck row projections and sparse formatted values.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
@@ -12,8 +10,7 @@ use super::super::local_import_helpers::import_session_row_status_label;
 use super::super::*;
 use super::import_fingerprint::{local_import_files_fingerprint, stable_import_cache_key};
 
-/// Sentinel for a row whose track is no longer in the index: deliberately out of range so
-/// `tracks().get(idx)` misses and readers fall back to the uncached per-row path.
+/// Out-of-range sentinel so tracks().get(idx) misses and falls back to the uncached path.
 const MISSING_LOCAL_TRACK_INDEX: usize = usize::MAX;
 const LOCAL_VISIBLE_VALUE_CACHE_CAP: usize = 512;
 const LOCAL_SELECTED_VALUE_CACHE_CAP: usize = 64;
@@ -72,9 +69,6 @@ enum LocalRowsKind {
     ScanErrors,
 }
 
-/// Immutable row ids + compact data needed to format them without rebuilding the LocalIndex's
-/// album/artist/group projections. String/detail caches are sparse: only rows that actually become
-/// visible (or selected) allocate formatted output.
 pub(in crate::app) struct LocalRowsData {
     pub(in crate::app) rows: Arc<[crate::local::LocalRowId]>,
     kind: LocalRowsKind,
@@ -84,8 +78,6 @@ pub(in crate::app) struct LocalRowsData {
     import_action_hint: RefCell<HashMap<usize, Option<Arc<str>>>>,
 }
 
-/// The Local Deck only renders one section/query/drill path at a time, so retaining one entry keeps
-/// memory bounded while making all repeated reads in that state O(1).
 pub(in crate::app) struct LocalRowsCache {
     revision: u64,
     section: LocalSection,
@@ -98,7 +90,6 @@ pub(in crate::app) struct LocalRowsCache {
     config: u64,
     romanize: u64,
     import_files: Option<u64>,
-    /// Set only after a full terminal draw successfully presented this exact cached projection.
     rendered: Cell<bool>,
     data: Rc<LocalRowsData>,
     total_len: usize,
@@ -177,10 +168,7 @@ impl App {
         snapshot
     }
 
-    /// Record that the current import-backed Local rows cache reached the terminal in a successful
-    /// full draw. This intentionally does not touch the filesystem again: the fast-path freshness
-    /// probe compares the recorded cache digest with a new reliable fingerprint immediately before
-    /// every scrub, catching writes performed later in the same render (such as action hints).
+    /// Marks the cache presented without touching the filesystem; scrub re-checks the fingerprint.
     pub(crate) fn mark_local_rows_rendered(&self) {
         if !self.local_import_rows_view_active() {
             return;
@@ -196,11 +184,8 @@ impl App {
         }
     }
 
-    /// Whether terminal-only IME scrubbing may reuse the currently displayed Local projection.
-    /// Import artifacts are external mutable state, so this fails closed unless a reliable current
-    /// fingerprint matches a row cache that a successful full draw has already presented. The
-    /// runner calls this only after its reducer-turn/dirty/clear gates prove owner-loop state could
-    /// not have changed, avoiding repeated in-memory projection fingerprints on the 80 ms clock.
+    /// External import artifacts are mutable; allow scrub reuse only when a current reliable
+    /// fingerprint matches a presented cache. Caller must verify owner-loop state is clean first.
     pub(crate) fn ime_scrub_local_projection_fresh(&self) -> bool {
         if !self.local_import_rows_view_active() {
             return true;
@@ -292,8 +277,6 @@ impl App {
         LocalRowsSnapshot {
             data: Rc::new(LocalRowsData {
                 rows: Arc::from(rows),
-                // Empty deliberately routes formatting/details through the exact legacy lookup
-                // paths; equivalence tests compare that surface with the cached projections.
                 kind: LocalRowsKind::Empty,
                 row_text: RefCell::new(HashMap::new()),
                 row_details: RefCell::new(HashMap::new()),
@@ -304,9 +287,6 @@ impl App {
         }
     }
 
-    /// Classify a rows list by its first entry. Lists are produced one kind at a time, so the
-    /// first row decides; any row of another variant maps to [`MISSING_LOCAL_TRACK_INDEX`]
-    /// and simply takes the uncached path.
     fn local_rows_kind(&self, rows: &[crate::local::LocalRowId]) -> LocalRowsKind {
         let Some(first) = rows.first() else {
             return LocalRowsKind::Empty;

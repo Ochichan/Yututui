@@ -1,8 +1,4 @@
-//! Internal library crate for the `ytt` binary and the optional `yututray` helper.
-//!
-//! The whole module tree is `pub` so the binaries and the unit-test harness can reach
-//! it. It is NOT a stable public API: no semver guarantees apply to anything in here —
-//! this crate ships binaries, not a library surface.
+//! Internal crate backing `ytt` and `yututray`; module exports are not a stable public API.
 
 mod age_compat;
 pub mod ai;

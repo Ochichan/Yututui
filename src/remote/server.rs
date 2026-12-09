@@ -1,14 +1,3 @@
-//! The control-socket server, run inside the TUI process.
-//!
-//! Two jobs:
-//!   1. **Single-instance guard** ([`bind_or_detect`]): a connect-probe decides whether a
-//!      live instance already owns the socket. If so the new launch bows out; otherwise it
-//!      clears any stale socket and binds. Listener-side name reclamation is disabled so the
-//!      single [`InstanceGuard`] cleanup path can release descriptor and socket in one order.
-//!   2. **Accept loop** (`serve_loop`): one line in, one line out per connection. Each request
-//!      is forwarded to the runtime with a [`RemoteReply`], so the response reflects the real
-//!      outcome. Persistent-session replies are enqueued synchronously before same-turn pushes.
-
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,47 +38,28 @@ use one_shot::{
 #[cfg(all(test, unix))]
 use one_shot::{build_response, write_response_to};
 
-/// How long the single-instance probe waits for the existing server to answer a connect.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-/// How long a connection may take to deliver its one request line before we drop it.
 const READ_TIMEOUT: Duration = Duration::from_millis(500);
-/// Normal remote requests are tiny JSON objects. Bound one line to avoid unbounded buffering.
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
-/// Cap on connections still in the pre-handshake window (before a one-shot reply or a session
-/// `hello`). Established sessions release their slot at handoff and are then bounded separately
-/// by the session cap, so this only limits a transient same-user connect burst — set well above
-/// the session cap plus a realistic client fleet.
+/// Caps pre-handshake connections; slots release on one-shot reply or session handoff.
 const PREHANDSHAKE_MAX: usize = 32;
-/// The first line is always a small one-shot request or a `hello` handshake; bound it far below
-/// the 256 KB session-frame size so a pre-handshake peer can't make the server buffer a large
-/// line before it is even parsed. Subsequent session frames keep the larger cap.
+/// Smaller cap for the first line (`RemoteRequest` or `HelloRequest`); later session frames use 256 KiB.
 const PREHANDSHAKE_MAX_LINE: usize = 32 * 1024;
-/// A run of this many listener errors means the accept owner is no longer usable.
 const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 16;
 
-/// Outcome of trying to become the controllable instance.
 pub enum BindOutcome {
-    /// A live instance already owns the socket — the new launch should bow out.
     AlreadyRunning,
-    /// We own the socket; spawn [`RemoteServer::start`] and keep its guard alive.
     Bound(Box<RemoteServer>),
-    /// Could not bind (e.g. unwritable runtime dir). Run the TUI without remote control.
     Unavailable,
 }
 
-/// Events emitted by the remote-control server.
 pub enum RemoteEvent {
     Command(RemoteCommand, RemoteReply),
-    /// A long-lived session command with its requester lifetime preserved end to end.
     SessionCommand {
         command: RemoteCommand,
         origin: super::RemoteSessionScope,
         reply: RemoteReply,
     },
-    /// A session sent `Subscribe`. Handled on the owner loop — never the reducer — by
-    /// the [`crate::remote::publish::Publisher`]: it records the subscriptions, emits
-    /// one initial snapshot per newly subscribed topic, then the `Reply`, all in order
-    /// into this session's outbound queue.
     SessionSubscribe {
         session: RemoteSessionRef,
         frame_id: u64,
@@ -99,12 +69,7 @@ pub enum RemoteEvent {
     },
 }
 
-/// The owner-loop half of a remote command response.
-///
-/// One-shot v7/v8 requests still use a Tokio oneshot internally. Persistent v8 sessions install
-/// a direct callback that synchronously enqueues `ServerFrame::Reply` into that session's outbound
-/// lane. Consequently, the existing owner loops' `reply.send(response)` call is the ordering
-/// barrier: every same-turn [`crate::remote::publish::Publisher::observe`] happens afterwards.
+/// Session replies enqueue synchronously inside `send()`, ordering `Reply` before same-turn pushes.
 pub struct RemoteReply(RemoteReplyInner);
 
 enum RemoteReplyInner {
@@ -113,7 +78,6 @@ enum RemoteReplyInner {
 }
 
 impl RemoteReply {
-    /// Complete a remote command exactly once.
     pub fn send(self, response: RemoteResponse) -> bool {
         match self.0 {
             RemoteReplyInner::OneShot(reply) => reply.send(response).is_ok(),
@@ -134,21 +98,13 @@ impl From<oneshot::Sender<RemoteResponse>> for RemoteReply {
 
 pub(crate) type EventSink = Arc<dyn Fn(RemoteEvent) -> bool + Send + Sync>;
 
-/// A bound server ready to start serving. Hands back an [`InstanceGuard`] on
-/// [`RemoteServer::start`].
 pub struct RemoteServer {
     listener: Option<Listener>,
     token: Arc<str>,
-    /// The bound socket path/name — kept so the descriptor and cleanup guard can be built at
-    /// [`start`] time rather than at bind time.
     endpoint: String,
-    /// Whether this server publishes the *shared* instance descriptor. A `--new-instance`
-    /// secondary binds a private socket and never advertises itself to `ytt -r`.
     owns_instance_file: bool,
     mode: InstanceMode,
     capabilities: Vec<String>,
-    /// Terminal identity advertised in the descriptor so a second launch can try to focus
-    /// the hosting window. Only the interactive TUI attaches one; daemons stay `None`.
     host_terminal: Option<HostTerminalHint>,
 }
 
@@ -164,14 +120,7 @@ impl RemoteServer {
         self
     }
 
-    /// Spawn the accept loop, **then** publish the instance descriptor, and return the cleanup
-    /// guard. Publishing only after the accept loop exists — and only when the caller is about
-    /// to enter the reducer loop — closes the startup race where the descriptor advertised an
-    /// endpoint that nothing was yet accepting on, so a `ytt -r` fired during cold start saw a
-    /// live descriptor but got no reply. Keep the returned guard alive for the whole session;
-    /// dropping it removes the descriptor (and best-effort the socket).
-    /// Returns the cleanup guard plus the session hub the host hands to its
-    /// [`crate::remote::publish::Publisher`].
+    /// Spawn accept loop before publishing descriptor so clients never see an unserviced endpoint.
     pub fn start<F>(mut self, emit: F) -> (InstanceGuard, Arc<RemoteSessionHub>)
     where
         F: Fn(RemoteEvent) -> bool + Send + Sync + 'static,
@@ -235,8 +184,7 @@ impl Drop for RemoteServer {
         };
         #[cfg(unix)]
         let identity = socket_file_identity(&self.endpoint).ok();
-        // Close the listener before unlinking its exact socket. This is the early-startup cleanup
-        // path used when writer-lease or recovery preflight fails after single-instance binding.
+        // Close listener before unlinking its socket.
         drop(listener);
         #[cfg(unix)]
         if let Err(error) = remove_socket_file_if_matches(&self.endpoint, identity.as_ref()) {
@@ -257,8 +205,7 @@ struct SocketFileIdentity {
     inode: u64,
     change_seconds: i64,
     change_nanoseconds: i64,
-    // Keep the old inode allocated after its listener closes so Linux cannot immediately reuse
-    // the same identity for a rebound successor before this lease finishes cleanup.
+    // Keep old inode allocated until cleanup finishes to prevent immediate Linux inode reuse.
     #[cfg(target_os = "linux")]
     _generation_guard: std::fs::File,
 }
@@ -298,9 +245,7 @@ fn socket_file_identity(path: &str) -> io::Result<SocketFileIdentity> {
     Ok(SocketFileIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
-        // Linux can immediately reuse a just-unlinked socket inode. Pair the stable inode key
-        // with its change generation so a late owner cannot mistake the rebound socket for its
-        // own (an ABA collision on device + inode alone).
+        // Include ctime alongside dev/ino to prevent ABA collisions on reused Linux socket inodes.
         change_seconds: metadata.ctime(),
         change_nanoseconds: metadata.ctime_nsec(),
         #[cfg(target_os = "linux")]
@@ -331,39 +276,26 @@ fn remove_socket_file_if_matches(
     }
 }
 
-/// Owns the advertised endpoint and the complete accept/connection task tree.
 pub struct InstanceGuard {
-    /// Shared with the accept task so an unrecoverable listener can revoke its own exact endpoint
-    /// without waiting for the application owner to begin shutdown.
     endpoint_lease: Arc<EndpointLease>,
-    /// The guard is the accept loop's final owner. Normal cleanup first wakes it through `hub`;
-    /// abort remains the synchronous fallback when the caller drops the guard abruptly.
     hub: Arc<RemoteSessionHub>,
     serve_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl InstanceGuard {
-    /// Stop new connection/owner-event admission without cancelling established writers.
     pub fn quiesce_owner_admission(&self) {
         self.hub.quiesce_owner_admission();
     }
 
-    /// Stop advertising this owner while its listener still owns the bound endpoint.
-    ///
-    /// Unix permits unlinking a bound socket. Doing that exactly once, before waking/dropping the
-    /// listener, lets a successor bind immediately and makes every later cleanup path inert toward
-    /// the successor's path. Existing accepted connections remain alive for the shutdown notice.
+    /// Unlink descriptor and socket while the listener owns the path so a successor cannot be deleted.
     pub fn release_endpoint(&mut self) {
         self.endpoint_lease.release();
     }
 
-    /// Whether the accept owner exhausted its listener-error budget and self-revoked.
     pub fn accept_owner_failed(&self) -> bool {
         self.endpoint_lease.accept_owner_failed()
     }
 
-    /// Latch session shutdown and join the accept owner, which aborts and joins all connection
-    /// children before returning. Repeated calls are harmless.
     pub async fn shutdown(&mut self) {
         self.release_endpoint();
         self.hub.shutdown_all();
@@ -371,8 +303,7 @@ impl InstanceGuard {
             Some(serve_task) => serve_task.await,
             None => return,
         };
-        // Keep the handle in the guard while it is awaited. If this future is cancelled, Drop
-        // can still abort the accept owner rather than silently detaching it.
+        // Retain handle across await so future cancellation still aborts the accept task in `Drop`.
         self.serve_task.take();
         match result {
             Ok(()) => {}
@@ -384,8 +315,6 @@ impl InstanceGuard {
 
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        // Synchronous fallback for setup errors/panics. Release paths while the listener task is
-        // still owned, then abort it; graceful callers use `shutdown` and leave this path inert.
         self.release_endpoint();
         self.hub.shutdown_all();
         if let Some(serve_task) = self.serve_task.take() {
@@ -394,7 +323,6 @@ impl Drop for InstanceGuard {
     }
 }
 
-/// Probe whether a live server is listening on `endpoint_name`.
 async fn probe_alive(endpoint_name: &str) -> bool {
     let Ok(name) = endpoint_name.to_fs_name::<GenericFilePath>() else {
         return false;
@@ -405,11 +333,7 @@ async fn probe_alive(endpoint_name: &str) -> bool {
     )
 }
 
-/// `reclaim_name(false)` disables `interprocess`'s default unlink-on-listener-drop: otherwise
-/// the listener (owned by the `serve` task, dropped only when the runtime is) and
-/// [`InstanceGuard`] (dropped at end of `run`) are two independent unlinkers of the same path.
-/// If a fast restart rebinds the path between those two drops, the late listener-drop would
-/// unlink the *new* instance's socket. [`InstanceGuard`] is the single cleanup path instead.
+/// Disable `interprocess` reclaim-on-drop so `InstanceGuard` is the sole unlinker.
 fn bind(endpoint_name: &str) -> io::Result<Listener> {
     let name = endpoint_name.to_fs_name::<GenericFilePath>()?;
     ListenerOptions::new()
@@ -418,11 +342,6 @@ fn bind(endpoint_name: &str) -> io::Result<Listener> {
         .create_tokio()
 }
 
-/// Decide whether to run as the controllable instance, and bind the socket if so.
-///
-/// `new_instance` (from `ytt --new-instance`) skips detection entirely: it binds a
-/// pid-qualified endpoint and does **not** publish the shared descriptor, so `ytt -r`
-/// keeps targeting the primary.
 pub async fn bind_or_detect(new_instance: bool) -> BindOutcome {
     if new_instance {
         let ep = match endpoint::alt_socket_endpoint(std::process::id()) {
@@ -465,16 +384,13 @@ pub async fn bind_or_detect(new_instance: bool) -> BindOutcome {
     if legacy_ep != ep && probe_alive(&legacy_ep).await {
         return BindOutcome::AlreadyRunning;
     }
-    // Stale or absent: best-effort clear the leftover socket file, then bind.
     #[cfg(unix)]
     let _ = std::fs::remove_file(&ep);
 
     let listener = match bind(&ep) {
         Ok(l) => l,
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-            // Lost a bind race. Re-probe: a live answerer means someone beat us here;
-            // otherwise the file is stale — unlink and retry once (not `try_overwrite`,
-            // which would also displace a *live* server).
+            // Lost bind race: re-probe before unlinking so we never displace a live server.
             if probe_alive(&ep).await {
                 return BindOutcome::AlreadyRunning;
             }
@@ -494,10 +410,7 @@ pub async fn bind_or_detect(new_instance: bool) -> BindOutcome {
         }
     };
 
-    // Note: the instance descriptor is published in `RemoteServer::start`, after the accept
-    // loop is spawned — not here — so `ytt -r` never finds a descriptor before anything is
-    // accepting on it. We only bind the socket now (which is what the single-instance probe
-    // checks); the socket alone, with no descriptor, is invisible to clients.
+    // Descriptor publication is deferred to `RemoteServer::start` after the accept loop spawns.
     let token = match endpoint::gen_token() {
         Ok(token) => token,
         Err(e) => {
@@ -516,10 +429,6 @@ pub async fn bind_or_detect(new_instance: bool) -> BindOutcome {
     }))
 }
 
-/// Wait (bounded) for the primary endpoint to stop answering, polling every 250ms.
-///
-/// Used by the second-launch restart path after sending `Quit`: `true` means the old
-/// owner's socket went quiet within `deadline`. This keeps [`probe_alive`] private.
 pub async fn await_primary_release(deadline: Duration) -> bool {
     let Ok(ep) = endpoint::socket_endpoint() else {
         return false;
@@ -550,8 +459,6 @@ fn default_capabilities() -> Vec<String> {
         super::CHAPTER_JUMP_CAPABILITY.to_string(),
         super::AB_LOOP_CAPABILITY.to_string(),
         RETAINED_REQUEST_OUTCOMES_CAPABILITY.to_string(),
-        // v8 sessions with live push — advertised now that subscribe
-        // delivers initial snapshots through the owner-lane Publisher.
         "events-v8".to_string(),
     ]
 }
@@ -640,7 +547,6 @@ fn spawn_accept_owner_with_faults(
     })
 }
 
-/// Accept connections until the session hub latches shutdown, owning every connection task.
 #[cfg(test)]
 pub(crate) async fn serve(
     listener: Listener,
@@ -658,11 +564,8 @@ async fn serve_loop(
     hub: Arc<RemoteSessionHub>,
     mut faults: AcceptFaults,
 ) -> AcceptLoopExit {
-    // A healthy listener only errors transiently. If `accept` fails repeatedly the listener is
-    // wedged and a bare `continue` becomes a hot spin (one CPU pegged for nothing) — bail after
-    // a short run of consecutive failures. Remote control degrades; the player keeps running.
+    // Bail after consecutive accept errors to avoid spinning a wedged listener.
     let mut errors: u32 = 0;
-    // Bounds concurrent connections still in the pre-handshake window (see PREHANDSHAKE_MAX).
     let gate = Arc::new(tokio::sync::Semaphore::new(PREHANDSHAKE_MAX));
     let mut connections = JoinSet::new();
     let exit = loop {
@@ -692,9 +595,6 @@ async fn serve_loop(
                 continue;
             }
         };
-        // Refuse to spawn beyond the pre-handshake cap so a burst of same-user connects can't
-        // pile unbounded tasks (each buffering a first line). The permit is released at the
-        // one-shot reply or the session handoff, so long-lived sessions don't hold a slot.
         let Ok(permit) = Arc::clone(&gate).try_acquire_owned() else {
             tracing::debug!("remote: pre-handshake connection cap reached; dropping connection");
             drop(conn);
@@ -703,8 +603,7 @@ async fn serve_loop(
         let emit = emit.clone();
         let token = token.clone();
         let connection_hub = Arc::clone(&hub);
-        // Linearize task creation against the hub latch. A connection is either owned by this
-        // JoinSet before shutdown begins, or it is dropped without ever polling `handle_conn`.
+        // Linearize task spawn against the hub shutdown latch so no task escapes the JoinSet.
         if hub
             .run_if_owner_admission_open(|| {
                 connections.spawn(async move {
@@ -718,9 +617,7 @@ async fn serve_loop(
             break AcceptLoopExit::Quiesced;
         }
     };
-    // Quiesce stops new connections but deliberately preserves the accepted connection tree until
-    // the owner confirms every pre-frontier reply reached its writer. Listener failure still
-    // promotes directly to full shutdown because no healthy accept owner remains.
+    // Quiesce keeps accepted writers alive until wire settlement; listener failure shuts down immediately.
     match exit {
         AcceptLoopExit::Quiesced => hub.wait_for_shutdown().await,
         AcceptLoopExit::RepeatedErrors => hub.shutdown_all(),
@@ -751,14 +648,7 @@ fn log_connection_task_result(result: Result<(), JoinError>) {
     }
 }
 
-/// Read the first line and discriminate the connection mode:
-/// a one-shot `RemoteRequest` (`command` key) is answered and closed; a `HelloRequest`
-/// (`hello` key) upgrades into a long-lived session. The two shapes are structurally
-/// unambiguous, so this is two explicit parse attempts, never `untagged`.
-///
-/// The connection is split up front and read through one shared `BufReader`, which is handed
-/// directly to [`run_session`] on upgrade so bytes sent right after `Hello` are never lost while
-/// one-shot and session handshakes both read in a single syscall instead of byte-by-byte.
+/// Shared `BufReader` carries pipelined bytes into `run_session` on `HelloRequest` upgrade.
 async fn handle_conn(
     conn: Stream,
     token: &str,
@@ -780,7 +670,6 @@ async fn handle_conn(
             write_response(&mut write_half, &RemoteResponse::err("bad_request")).await?;
             return Ok(());
         }
-        // EOF, read error, or timeout: drop the connection silently.
         _ => return Ok(()),
     }
 
@@ -793,8 +682,7 @@ async fn handle_conn(
     };
 
     if let Ok(req) = serde_json::from_str::<RemoteRequest>(text) {
-        // One-shot mode keeps its historical 4 KB bound, enforced after the parse
-        // (the shared first-line buffer had to be session-sized).
+        // Enforce the 4 KiB one-shot limit after reading into the larger pre-handshake buffer.
         let tracked = if line.len() > MAX_REQUEST_BYTES {
             TrackedRemoteResponse::untracked(RemoteResponse::err("bad_request"))
         } else {
@@ -804,8 +692,6 @@ async fn handle_conn(
         return Ok(());
     }
     if let Ok(hello) = serde_json::from_str::<HelloRequest>(text) {
-        // Handshake done: release the pre-handshake slot before the long-lived session, which
-        // is bounded for the rest of its life by the separate session cap.
         drop(permit);
         return run_session(reader, write_half, hello, token, hub, emit).await;
     }
@@ -818,8 +704,6 @@ pub(crate) enum ReadLineOutcome {
     TooLarge,
 }
 
-/// Fast buffered wrapper over [`crate::util::io::read_bounded_line_buf`] preserving remote EOF
-/// semantics.
 pub(crate) async fn read_bounded_line_buf<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     line: &mut Vec<u8>,
@@ -851,9 +735,7 @@ fn test_hub_with(tuning: SessionTuning) -> Arc<RemoteSessionHub> {
 #[cfg(all(test, unix))]
 mod one_shot_tests;
 
-/// Session-mode socket tests. Deliberately NOT unix-gated: on the Windows CI leg these
-/// run over a real named pipe, which makes them the standing long-lived-duplex smoke the
-/// v8 design calls out as its one genuinely new transport risk.
+/// Runs on Windows named pipes as well as Unix sockets; do not cfg(unix)-gate.
 #[cfg(test)]
 mod session_socket_tests;
 

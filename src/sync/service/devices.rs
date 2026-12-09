@@ -87,8 +87,6 @@ pub(super) fn revoke_device_guarded<G: LocalRevisionGuard>(
         .credential()
         .ok_or(SyncServiceError::MissingCredential)?;
     let transport = open_saved_webdav_transport(&profile, credential)?;
-    // The persisted profile was capability-tested during setup or the fresh pairing join.
-    // Revocation shares the normal sync transport and must not rewrite the probe marker.
     revoke_with_transport_guarded(current_state, target, &private, &transport, revision_guard)
 }
 
@@ -249,9 +247,7 @@ fn revoke_with_transport_and_budget_guarded<T: VaultTransport + ?Sized, G: Local
 ) -> Result<PreparedManualSync, SyncServiceError> {
     let mut completed_summary = super::super::manual::ManualSyncSummary::default();
     for attempt in 1..=MAX_REVOKE_RACE_ATTEMPTS {
-        // Establish the target's latest authenticated high-water before freezing the revocation
-        // cutoff. Revoking directly from the caller's snapshot can strand a valid unseen segment:
-        // the resulting checkpoint must attest the exact accepted sequence.
+        // Sync target's latest high-water before freezing cutoff so unseen valid segments are not stranded.
         let synced = prepare_manual_sync_with_budget_guarded(
             current_state,
             private,
@@ -285,9 +281,7 @@ fn revoke_with_transport_and_budget_guarded<T: VaultTransport + ?Sized, G: Local
                 candidate.summary = completed_summary;
                 return Ok(candidate);
             }
-            // A still-active target may publish after the first merge and before the conditional
-            // revocation manifest. Nothing has made the stale cutoff visible in that case; fetch
-            // the new high-water and rebuild the signed membership change.
+            // Target may have published before manifest CAS; refetch its new high-water and rebuild.
             Err(SyncServiceError::InvalidRemoteData | SyncServiceError::Revoked)
                 if attempt < MAX_REVOKE_RACE_ATTEMPTS => {}
             Err(error) => return Err(error),

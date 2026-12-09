@@ -212,12 +212,10 @@ fn music_server_download_is_rejected_before_queueing() {
 fn bulk_download_confirm_flow_queues_and_emits() {
     let mut app = App::new(100);
 
-    // A fully-skipped selection opens no modal and emits no downloads.
     let cmds = app.open_confirm_download(vec![bare_local("/dl/x.m4a", "X")]);
     assert!(cmds.is_empty());
     assert!(app.library_ui.confirm_download.is_none());
 
-    // A real batch raises the confirm popup carrying the deduped count — still no downloads yet.
     let cmds = app.open_confirm_download(vec![fsong("a", "A", "x"), fsong("b", "B", "y")]);
     assert!(cmds.is_empty());
     assert_eq!(
@@ -225,7 +223,6 @@ fn bulk_download_confirm_flow_queues_and_emits() {
         Some(2)
     );
 
-    // Confirming clears the modal, queues the batch, and emits one DownloadCmd::Start per track.
     let cmds = app.confirm_download_apply();
     let downloads = cmds
         .iter()
@@ -346,7 +343,6 @@ fn bulk_download_backlog_overflow_is_retained_for_explicit_retry() {
 #[test]
 fn enrich_downloads_restores_id_from_manifest_then_title_match() {
     let mut app = App::new(100);
-    // Manifest remembers an enriched download (real artist + YouTube id), keyed by video_id.
     let rich = Song::remote("dQw4w9WgXcQ", "Title", "Real Artist", "3:00")
         .with_local_path(PathBuf::from("/tmp/whatever.m4a"));
     app.download_store.record(&rich);
@@ -354,13 +350,10 @@ fn enrich_downloads_restores_id_from_manifest_then_title_match() {
     assert_eq!(from_manifest[0].artist, "Real Artist");
     assert_eq!(from_manifest[0].youtube_id(), Some("dQw4w9WgXcQ"));
 
-    // Legacy best-effort: an id-less scanned file borrows the id of a remote favorite with the
-    // same normalized title.
     app.library_mut().favorites = vec![Song::remote("favmatch1234", "My Tune", "A", "3:00")];
     let from_title = app.enrich_downloads(vec![bare_local("/tmp/plain.m4a", "my tune")]);
     assert_eq!(from_title[0].youtube_id(), Some("favmatch1234"));
 
-    // A *local-only* favorite (no YouTube origin) must NOT be borrowed from.
     app.library_mut().favorites = vec![bare_local("/tmp/other.m4a", "Lonely")];
     let unmatched = app.enrich_downloads(vec![bare_local("/tmp/lonely.m4a", "Lonely")]);
     assert_eq!(unmatched[0].youtube_id(), None);
@@ -370,7 +363,6 @@ fn enrich_downloads_restores_id_from_manifest_then_title_match() {
 fn copy_link_recovers_id_from_filename_for_bare_local_track() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = App::new(100);
-    // A bare queue entry (no yt id) whose on-disk file carries the `[id]` tag.
     app.queue.set(
         vec![bare_local(
             "/tmp/Great Song [dQw4w9WgXcQ].m4a",
@@ -505,8 +497,6 @@ fn import_batch_auto_organize_failure_keeps_inbox_and_points_to_manual_retry() {
     fixture.cleanup();
 }
 
-/// A real, empty audio file in the temp dir, named uniquely so parallel tests don't clash.
-
 #[test]
 fn library_delete_range_removes_from_history() {
     let mut app = App::new(100);
@@ -515,10 +505,10 @@ fn library_delete_range_removes_from_history() {
     app.library_mut()
         .record_play(&Song::remote("b", "tb", "x", "0:10"));
     app.library_mut()
-        .record_play(&Song::remote("c", "tc", "x", "0:10")); // front->back: c, b, a
+        .record_play(&Song::remote("c", "tc", "x", "0:10"));
     open_library_tab(&mut app, LibraryTab::History);
     app.library_ui.selected = 1;
-    app.library_ui.anchor = 2; // rows 1..=2 = b, a
+    app.library_ui.anchor = 2;
     let cmds = app.update(Msg::Key(key(KeyCode::Delete)));
     assert!(
         cmds.iter()
@@ -549,7 +539,6 @@ fn library_page_and_jump_keys_move_the_cursor() {
     assert_eq!(len, 30);
     app.library_ui.selected = 0;
     app.library_ui.anchor = 0;
-    // A 12-row viewport pages by 11 (one row of overlap).
     app.bridges.list_viewport_rows.set(12);
 
     app.update(Msg::Key(key(KeyCode::PageDown)));
@@ -607,12 +596,10 @@ fn downloads_delete_confirms_then_removes_file() {
     app.config.download_dir = file.parent().map(PathBuf::from);
     app.library_ui.downloaded = vec![Song::local_file(file.clone())];
     open_library_tab(&mut app, LibraryTab::Downloads);
-    // Delete opens the confirmation modal rather than deleting outright.
     let cmds = app.update(Msg::Key(key(KeyCode::Delete)));
     assert!(cmds.is_empty());
     assert!(app.library_ui.confirm_delete.is_some());
     assert!(file.exists());
-    // Confirming only transfers ownership to the runtime; reducer code cannot unlink first.
     let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(app.library_ui.confirm_delete.is_none());
     assert!(file.exists());
@@ -683,7 +670,6 @@ fn downloads_delete_cancel_keeps_file() {
     open_library_tab(&mut app, LibraryTab::Downloads);
     app.update(Msg::Key(key(KeyCode::Delete)));
     assert!(app.library_ui.confirm_delete.is_some());
-    // Any non-confirming key backs out and leaves the file alone.
     let cmds = app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(app.library_ui.confirm_delete.is_none());
     assert!(file.exists());

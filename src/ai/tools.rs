@@ -1,12 +1,3 @@
-//! The 13 assistant tools: their Gemini `functionDeclarations` and an async dispatcher.
-//!
-//! Ported from `youtube-music-cli`'s tool layer, adapted to the owner architecture: a tool
-//! cannot mutate an owner, so a *mutation* tool emits an [`AiEvent`] through the event sink
-//! for the active owner to reduce, and reports the intended outcome in its `functionResponse`;
-//! a *read* tool answers from the
-//! [`AiContext`] snapshot; *search/resolve* tools shell out to yt-dlp (the same backend
-//! anonymous search uses) and cache `videoId → Song` so later tools can act on bare ids.
-
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
@@ -15,24 +6,18 @@ use super::{AiContext, AiEvent, EventSink};
 use crate::api::Song;
 use crate::api::ytmusic::{related_tracks_from_source, ytdlp_search};
 
-/// Default number of tracks a query resolves to when the model doesn't ask for a count.
 const DEFAULT_RESOLVE: usize = 1;
-/// How many related tracks streaming / suggestions pull in.
 const RELATED_COUNT: usize = 8;
-/// Per-conversation tool-result cache cap.
 const TOOL_CACHE_MAX: usize = 999;
 
-/// What a tool call needs to do its work.
 pub struct ToolDeps<'a> {
     pub ctx: &'a AiContext,
-    /// `videoId → Song`, populated by searches so later tools resolve bare ids.
     pub cache: &'a mut HashMap<String, Song>,
     pub emit: &'a EventSink,
-    /// Set true once any playback/queue/playlist mutation has run (disables model fallback).
+    /// Set after any playback/queue/playlist mutation to disable model fallback.
     pub side_effected: &'a mut bool,
 }
 
-/// The full set of tool schemas to advertise to Gemini.
 pub fn declarations() -> Vec<Value> {
     vec![
         decl(
@@ -176,7 +161,6 @@ fn decl(name: &str, description: &str, parameters: Value) -> Value {
     json!({ "name": name, "description": description, "parameters": parameters })
 }
 
-/// Execute one tool call, returning the JSON `result` to report back to the model.
 pub async fn execute_tool(name: &str, args: &Value, deps: &mut ToolDeps<'_>) -> Value {
     match name {
         "search_tracks" => {
@@ -221,9 +205,7 @@ pub async fn execute_tool(name: &str, args: &Value, deps: &mut ToolDeps<'_>) -> 
         }),
 
         "start_streaming" => {
-            // Reject from the owner snapshot before resolving related tracks or emitting ANY
-            // mutation. The owner reducer revalidates too, covering a mode change while this AI
-            // turn is in flight.
+            // Fast-reject from the snapshot before network work; the owner reducer revalidates on reduction.
             if deps.ctx.repeat_on {
                 return json!({ "started": false, "error": "repeat_is_on" });
             }
@@ -233,9 +215,6 @@ pub async fn execute_tool(name: &str, args: &Value, deps: &mut ToolDeps<'_>) -> 
             let songs = tool_related_tracks(&seed, RELATED_COUNT, deps.ctx).await;
             cache_all(deps, &songs);
             let count = songs.len();
-            // A vibe-shaped station carries an explore level and/or artists to avoid → persist it
-            // as a profile the engine applies to every refill. A plain "start streaming" (no shaping
-            // hints) leaves any existing station untouched.
             let explore = str_arg(args, "explore");
             let avoid = str_list_arg(args, "avoid_artists");
             if explore.is_some() || !avoid.is_empty() {
@@ -265,7 +244,7 @@ pub async fn execute_tool(name: &str, args: &Value, deps: &mut ToolDeps<'_>) -> 
             let songs = tool_related_tracks(&seed, RELATED_COUNT, deps.ctx).await;
             cache_all(deps, &songs);
             let labels: Vec<String> = songs.iter().map(fmt_song).collect();
-            // Populating the pickable list is not a playback mutation → no side-effect flag.
+            // Suggestions do not mutate playback, so leave `side_effected` unset.
             (deps.emit)(AiEvent::Suggestions(songs));
             json!({ "suggestions": labels })
         }
@@ -373,9 +352,6 @@ async fn tool_related_tracks(seed: &str, limit: usize, ctx: &AiContext) -> Vec<S
     out
 }
 
-/// Resolve a tool's track argument(s) to concrete songs: a `videoIds` list, a single
-/// `videoId`, or a `query` (searched). Bare ids not in the cache become minimal songs so
-/// playback still works when the model supplies an id from its own knowledge.
 async fn resolve_songs(args: &Value, deps: &mut ToolDeps<'_>, default_limit: usize) -> Vec<Song> {
     if let Some(ids) = args.get("videoIds").and_then(Value::as_array) {
         let out: Vec<Song> = ids
@@ -449,7 +425,6 @@ fn uint_arg(args: &Value, key: &str) -> Option<usize> {
     args.get(key).and_then(Value::as_u64).map(|n| n as usize)
 }
 
-/// Read a string-array argument, trimming and dropping blanks (empty when absent or not an array).
 fn str_list_arg(args: &Value, key: &str) -> Vec<String> {
     args.get(key)
         .and_then(Value::as_array)

@@ -1,17 +1,7 @@
-//! The "what's playing" (지듣노) card reducer: the open flow (populated synchronously from
-//! the live radio stream's own ICY metadata — no API call, so it works with DJ Gem off),
-//! the card's two actions (save the song to the music favorites, or hand off to DJ Gem for
-//! the story), and live re-population when the stream's title changes under an open card.
-
 use super::now_playing::{self};
 use super::*;
 
 impl App {
-    /// Open (or toggle-close) the "what's playing" card. It reads the current radio
-    /// stream's ICY title straight from `playback.stream_now_playing` and fills the card
-    /// synchronously — no identify call, so it always works, DJ Gem or not. A light local
-    /// heuristic routes obvious ads/station-ids to `StationContent`; a missing or
-    /// station-name-echo title to `NoMetadata`; anything else is the playing song.
     pub(in crate::app) fn open_now_playing_overlay(&mut self) -> Vec<Cmd> {
         if self.overlays.now_playing_overlay.is_some() {
             self.close_now_playing_overlay();
@@ -57,9 +47,7 @@ impl App {
             if now_playing::looks_like_station_content(&sanitized) {
                 overlay.state = NowPlayingOverlayState::StationContent;
             } else {
-                // Sanitize the already-parsed split for display too: the parser's
-                // title/artist are space/quote-cleaned but NOT ANSI/control/wrapper-tag
-                // defused — the raw ICY string is the only untrusted terminal input.
+                // Parser split cleans spacing/quotes only; sanitize here against ANSI/control/wrapper tags.
                 let title = stream_np
                     .as_ref()
                     .and_then(|np| np.title.as_deref())
@@ -71,7 +59,6 @@ impl App {
                     .and_then(|np| np.artist.as_deref())
                     .map(now_playing::sanitize_stream_title)
                     .filter(|s| !s.is_empty());
-                // Reuse a prior favorite-resolution for this exact title, if cached.
                 let key = now_playing::cache_key(&overlay.station_id, &sanitized);
                 overlay.resolved = self.overlays.now_playing_cache.get(&key).cloned();
                 overlay.state = NowPlayingOverlayState::Playing { artist, title };
@@ -83,15 +70,11 @@ impl App {
 
     pub(in crate::app) fn close_now_playing_overlay(&mut self) {
         self.overlays.now_playing_overlay = None;
-        // Invalidate a favorite-resolve still in flight so a late reply can't reopen state.
+        // Invalidate any in-flight favorite-resolve so a late reply is dropped.
         self.overlays.now_playing_seq = self.overlays.now_playing_seq.wrapping_add(1);
         self.dirty = true;
     }
 
-    /// The ICY title changed under an open card: re-populate it from the fresh (free,
-    /// synchronous) metadata. This also fills in the very first title after tuning in,
-    /// since mpv only surfaces ICY metadata once it first changes. The seq bump
-    /// invalidates any favorite-resolve still in flight for the old title.
     pub(in crate::app) fn on_stream_title_changed(&mut self) -> Vec<Cmd> {
         if self.overlays.now_playing_overlay.is_none() {
             return Vec::new();
@@ -101,8 +84,6 @@ impl App {
         self.open_now_playing_overlay()
     }
 
-    /// Whether the card's favorite action applies (a playing song to search for). `pub` —
-    /// the overlay view mirrors it.
     pub fn now_playing_can_favorite(&self) -> bool {
         matches!(
             self.overlays.now_playing_overlay.as_ref().map(|o| &o.state),
@@ -110,9 +91,6 @@ impl App {
         )
     }
 
-    /// Whether the card's resolved track is actually in the music favorites right now — the
-    /// truth for the filled-vs-empty heart. Keyed off the live library (not `resolved.is_some()`,
-    /// which only means "we found the YouTube track"). `pub` — the overlay view mirrors it.
     pub fn now_playing_is_favorited(&self) -> bool {
         self.overlays
             .now_playing_overlay
@@ -121,8 +99,6 @@ impl App {
             .is_some_and(|song| self.library.is_favorite(&song.video_id))
     }
 
-    /// Whether the card's "tell me more" action applies. Gated on DJ Gem being connected,
-    /// so the button is hidden entirely when it isn't. `pub` — the overlay view mirrors it.
     pub fn now_playing_can_ask(&self) -> bool {
         self.ai.available
             && matches!(
@@ -131,10 +107,6 @@ impl App {
             )
     }
 
-    /// "Save to favorites": favorites are keyed by `video_id`, and a radio title has
-    /// none — so the artist/title is first resolved to a real YouTube track (the resolved
-    /// `Song` then rides the overlay AND the cache, so repeat favorites and re-opens never
-    /// re-search).
     pub(in crate::app) fn now_playing_favorite(&mut self) -> Vec<Cmd> {
         if !self.now_playing_can_favorite() {
             return Vec::new();
@@ -172,8 +144,6 @@ impl App {
         }]
     }
 
-    /// Fold a track-resolve reply into the overlay: attach the best match (overlay +
-    /// cache) and complete the favorite add. Stale/duplicate replies are dropped.
     pub(in crate::app) fn on_track_resolved(
         &mut self,
         seq: u64,
@@ -214,7 +184,6 @@ impl App {
         }
     }
 
-    /// Add a resolved YouTube track to the music-mode favorites, idempotently.
     fn add_resolved_favorite(&mut self, song: Song) -> Vec<Cmd> {
         self.status.kind = StatusKind::Info;
         self.dirty = true;
@@ -242,13 +211,7 @@ impl App {
         commands
     }
 
-    /// "Tell me more": close the card and hand off to the DJ Gem view, seeding the normal
-    /// chat path (session model — follow-ups ride the same conversation) with a labeled
-    /// context block and a request for a rich, structured rundown. The stream-derived
-    /// strings stay inside the `<now_playing>` block as untrusted DATA (never an imperative
-    /// sentence), with a standing caution that a stream title may be mislabeled — so a bad
-    /// title can't cascade into a confident essay about the wrong song. The transcript
-    /// shows a compact line; the full block goes to the model.
+    /// Keeps stream strings inside `<now_playing>` as untrusted data, never imperative text.
     pub(in crate::app) fn now_playing_ask_ai(&mut self) -> Vec<Cmd> {
         if !self.now_playing_can_ask() {
             return Vec::new();
@@ -267,7 +230,6 @@ impl App {
         let Some(overlay) = self.overlays.now_playing_overlay.take() else {
             return Vec::new();
         };
-        // The card is gone; any favorite-resolve still in flight for it is stale.
         self.overlays.now_playing_seq = self.overlays.now_playing_seq.wrapping_add(1);
         let NowPlayingOverlayState::Playing { artist, title } = &overlay.state else {
             return Vec::new();

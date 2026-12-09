@@ -1,13 +1,3 @@
-//! Lightweight runtime internationalization.
-//!
-//! A single process-wide language (set once at startup from [`crate::config::Config`], and
-//! again whenever the user changes the Settings → General language dropdown) drives a
-//! [`t!`](crate::t) macro that returns the right `&'static str`. Keeping the English, Korean,
-//! and Japanese strings side-by-side at each call site keeps translations reviewable and —
-//! crucially — avoids threading a language parameter through every `label()`/render function.
-//! The few `format!` sites that can't wrap a string literal pick a whole translated string by
-//! matching on [`current`] instead.
-
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(test)]
@@ -15,7 +5,6 @@ use std::cell::Cell;
 
 use serde::{Deserialize, Serialize};
 
-/// The UI language. `English` is the default; the value persists in `config.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -26,11 +15,8 @@ pub enum Language {
 }
 
 impl Language {
-    /// All languages in the settings dropdown order.
     pub const CYCLE: [Language; 3] = [Language::English, Language::Korean, Language::Japanese];
 
-    /// The language's own native name, shown in the settings dropdown. Never translated —
-    /// each language names itself the same way regardless of the active UI language.
     pub fn native_name(self) -> &'static str {
         match self {
             Language::English => "English",
@@ -39,7 +25,6 @@ impl Language {
         }
     }
 
-    /// The next language when stepping the dropdown forward/backward (wraps both ways).
     pub fn cycled(self, forward: bool) -> Self {
         let i = Self::CYCLE.iter().position(|&l| l == self).unwrap_or(0);
         let n = Self::CYCLE.len();
@@ -60,13 +45,6 @@ impl Language {
     }
 }
 
-/// The language DJ Gem replies in, set in Settings → DJ Gem *independently* of the UI
-/// [`Language`]. [`Auto`](Self::Auto) reproduces the historical behavior — it follows the UI
-/// language (Korean UI → Korean replies, otherwise the model answers in whatever language the
-/// user writes in). Each concrete variant forces that language regardless of what the user
-/// types. Retro mode overrides all of this to English; that resolution happens once in
-/// [`crate::config::Config::effective_dj_gem_language`], and the *resolved* value is what the
-/// AI actor reads back via [`dj_gem_language`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DjGemLanguage {
@@ -80,7 +58,6 @@ pub enum DjGemLanguage {
 }
 
 impl DjGemLanguage {
-    /// All choices in the settings dropdown order (Auto first, then concrete languages).
     pub const CYCLE: [DjGemLanguage; 6] = [
         DjGemLanguage::Auto,
         DjGemLanguage::English,
@@ -90,9 +67,6 @@ impl DjGemLanguage {
         DjGemLanguage::ChineseTraditional,
     ];
 
-    /// The label shown in the settings picker. Only [`Auto`](Self::Auto) is translated (it
-    /// isn't a language); every concrete language names itself in its own script, so the row
-    /// reads the same regardless of the active UI language.
     pub fn picker_label(self) -> &'static str {
         match self {
             DjGemLanguage::Auto => {
@@ -110,7 +84,6 @@ impl DjGemLanguage {
         }
     }
 
-    /// The next choice when stepping the dropdown forward/backward (wraps both ways).
     pub fn cycled(self, forward: bool) -> Self {
         let i = Self::CYCLE.iter().position(|&l| l == self).unwrap_or(0);
         let n = Self::CYCLE.len();
@@ -122,11 +95,6 @@ impl DjGemLanguage {
         Self::CYCLE[j]
     }
 
-    /// The system-prompt line that forces the assistant to reply in this language, or `None`
-    /// to leave the base prompt's "reply in the user's language" in charge (the resolved
-    /// [`Auto`](Self::Auto) case). Concrete languages keep their native script in parentheses so
-    /// the model is unambiguous. The Korean line is byte-for-byte what the app sent before this
-    /// setting existed, so a Korean UI keeps its exact prior behavior.
     pub fn reply_directive(self) -> Option<String> {
         let named = match self {
             DjGemLanguage::Auto => return None,
@@ -153,22 +121,14 @@ impl DjGemLanguage {
     }
 }
 
-/// The process-wide current language. An atomic (not a lock) so [`current`] is cheap to call
-/// from every render path; relaxed ordering is fine since it's a lone value nothing else
-/// synchronizes against.
 static CURRENT: AtomicU8 = AtomicU8::new(Language::English as u8);
 
-// Tests that deliberately select a language need a scoped value: unrelated reducer tests can
-// call `apply_config` in parallel, which also publishes the configured language process-wide.
-// The production global remains the fallback so tests without an explicit language scope keep
-// exercising the real behavior.
+// Per-thread override so parallel tests calling `apply_config` cannot race language-sensitive tests.
 #[cfg(test)]
 std::thread_local! {
     static TEST_CURRENT: Cell<Option<Language>> = const { Cell::new(None) };
 }
 
-/// Set the active UI language. Called once at startup from config and again whenever the user
-/// changes the Settings dropdown, so the whole UI re-renders translated on the next frame.
 pub fn set_language(lang: Language) {
     #[cfg(test)]
     if TEST_CURRENT.with(|current| {
@@ -184,7 +144,6 @@ pub fn set_language(lang: Language) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
-/// The active UI language.
 pub fn current() -> Language {
     #[cfg(test)]
     if let Some(lang) = TEST_CURRENT.with(Cell::get) {
@@ -193,30 +152,16 @@ pub fn current() -> Language {
     Language::from_u8(CURRENT.load(Ordering::Relaxed))
 }
 
-/// The process-wide *resolved* DJ Gem reply language. Stored resolved (retro already folded to
-/// English, and `Auto` resolved against the UI language in
-/// [`crate::config::Config::effective_dj_gem_language`]) so the AI actor can read it with no
-/// knowledge of retro/UI state. Set at startup and on every settings save. Defaults to `Auto`,
-/// matching the config default, so any read before the first apply is still sane.
 static DJ_GEM: AtomicU8 = AtomicU8::new(DjGemLanguage::Auto as u8);
 
-/// Set the resolved DJ Gem reply language (see [`DjGemLanguage`]).
 pub fn set_dj_gem_language(lang: DjGemLanguage) {
     DJ_GEM.store(lang as u8, Ordering::Relaxed);
 }
 
-/// The resolved DJ Gem reply language the assistant should answer in.
 pub fn dj_gem_language() -> DjGemLanguage {
     DjGemLanguage::from_u8(DJ_GEM.load(Ordering::Relaxed))
 }
 
-/// Pick a `&'static str` by the active language:
-/// `t!("English text", "한국어 텍스트", "日本語テキスト")`. All arms must be string literals (or
-/// `&'static str` consts) so the result stays `&'static str` and the macro drops cleanly into
-/// existing `match self => "…"` label functions.
-///
-/// All three arms are REQUIRED — the macro is the completeness gate: a call site missing a
-/// translation fails to compile instead of silently rendering a fallback.
 #[macro_export]
 macro_rules! t {
     ($en:expr, $ko:expr, $ja:expr $(,)?) => {
@@ -228,33 +173,24 @@ macro_rules! t {
     };
 }
 
-/// Localized copy for the per-track WhyGem card.
-///
-/// The wire model deliberately keeps compact, language-neutral slot/role/reason codes. Keeping
-/// their presentation here gives the TUI one trust boundary: known values become full localized
-/// copy, while unknown model output can be omitted instead of reaching the terminal verbatim.
+/// Trust boundary mapping wire WhyGem codes to localized copy; unknown model values are omitted.
 pub mod why_gem {
-    /// Card title and keymap action label.
     pub fn title() -> &'static str {
         crate::t!("Why this pick", "이 곡을 고른 이유", "この曲を選んだ理由")
     }
 
-    /// Label before the recommendation source.
     pub fn origin_label() -> &'static str {
         crate::t!("Source", "선곡 출처", "選曲元")
     }
 
-    /// Label before an optional DJ Gem role.
     pub fn role_label() -> &'static str {
         crate::t!("Role", "역할", "役割")
     }
 
-    /// Label before an optional model confidence percentage.
     pub fn confidence_label() -> &'static str {
         crate::t!("Confidence", "확신도", "確信度")
     }
 
-    /// Info toast shown when the contextual queue/current track has no recommendation provenance.
     pub fn no_provenance() -> &'static str {
         crate::t!(
             "No recommendation reason is available for this track.",
@@ -263,12 +199,7 @@ pub mod why_gem {
         )
     }
 
-    /// Human copy for a stable WhyGem source slot.
-    ///
-    /// `StreamingMode` currently serializes with title-case variant names, while older callers
-    /// and fixtures may use lowercase wire names. Both forms intentionally render identically.
-    /// An unknown slot is still recommendation provenance, but is not trusted as terminal copy;
-    /// it falls back to the generic DJ Gem source.
+    /// Accepts both title-case and lowercase wire names; unknown values fall back generically.
     pub fn origin(slot: &str) -> &'static str {
         match slot {
             "Focused" | "focused" => {
@@ -287,7 +218,6 @@ pub mod why_gem {
         }
     }
 
-    /// Localized model role, or `None` when a model returned an unknown value.
     pub fn role(role: &str) -> Option<&'static str> {
         Some(match role {
             "core" => crate::t!("Core", "핵심", "中核"),
@@ -300,7 +230,6 @@ pub mod why_gem {
         })
     }
 
-    /// Full localized sentence for one model evidence code.
     pub fn reason(code: &str) -> Option<&'static str> {
         Some(match code {
             "co" => crate::t!(
@@ -343,13 +272,6 @@ pub mod why_gem {
     }
 }
 
-/// Serializes tests that explicitly select a language and installs a scoped per-thread value.
-///
-/// Reducer tests that exercise config application can publish the configured language through
-/// the production setter without caring about translated output. Keeping this scope separate
-/// prevents those concurrent writes from changing a render halfway through. Poison is ignored
-/// (a panicking test only leaves the unit `()` behind), and dropping the guard restores any
-/// surrounding scope.
 #[cfg(test)]
 pub(crate) struct TestLanguageGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -398,15 +320,13 @@ mod tests {
     fn cycle_wraps_both_ways() {
         assert_eq!(Language::English.cycled(true), Language::Korean);
         assert_eq!(Language::Korean.cycled(true), Language::Japanese);
-        assert_eq!(Language::Japanese.cycled(true), Language::English); // wraps
-        assert_eq!(Language::English.cycled(false), Language::Japanese); // wraps back
+        assert_eq!(Language::Japanese.cycled(true), Language::English);
+        assert_eq!(Language::English.cycled(false), Language::Japanese);
         assert_eq!(Language::Japanese.cycled(false), Language::Korean);
     }
 
     #[test]
     fn language_u8_mapping_round_trips() {
-        // The process-wide global is an `AtomicU8`; every variant must survive the
-        // `as u8` / `from_u8` round-trip the setter/getter rely on.
         for lang in Language::CYCLE {
             assert_eq!(Language::from_u8(lang as u8), lang);
         }
@@ -414,10 +334,7 @@ mod tests {
 
     #[test]
     fn dj_gem_reply_directive_matches_legacy_and_is_absent_for_auto() {
-        // Auto → no directive (the base prompt's "reply in the user's language" stays in charge).
         assert!(DjGemLanguage::Auto.reply_directive().is_none());
-        // The Korean line must be byte-for-byte the string the app used before this setting, so a
-        // Korean UI keeps its exact prior behavior.
         assert_eq!(
             DjGemLanguage::Korean.reply_directive().unwrap(),
             "Respond in Korean (한국어) regardless of the language the user writes in."
@@ -430,9 +347,6 @@ mod tests {
 
     #[test]
     fn dj_gem_language_u8_mapping_round_trips() {
-        // The global is an `AtomicU8`; every variant must survive the `as u8` / `from_u8`
-        // round-trip the setter/getter rely on. Pure (no shared global) so it can't flake
-        // against parallel tests that touch the process-wide value.
         for lang in DjGemLanguage::CYCLE {
             assert_eq!(DjGemLanguage::from_u8(lang as u8), lang);
         }

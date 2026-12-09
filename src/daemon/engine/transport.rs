@@ -9,23 +9,13 @@ pub(super) struct TransportRecovery {
     pub(super) attempts: u8,
 }
 
-/// Physical replay semantics for a daemon-owned replacement transport.
-///
-/// A generic disconnect has no trustworthy resume position. A cache-safety recycle must force the
-/// replacement media to RAM-only mode and may or may not have observed a position yet. Keeping
-/// those payloads in separate variants prevents a generic reload from accidentally carrying a
-/// resume position while preserving the valid RAM-only-without-position case.
+/// Generic disconnects carry no resume position; cache-safety recycles force RAM-only with optional position.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum TransportRecoveryMode {
     Reload,
     ResumeRamOnly { position_secs: Option<f64> },
 }
 
-/// Owner-loop lifecycle for automatic player replacement.
-///
-/// The former `Option<TransportRecovery>` plus `transport_auto_recovery_armed` boolean allowed
-/// tests and future call sites to construct contradictory combinations.  Keeping the payload in
-/// the state which owns it makes every gate transition exhaustive and keeps shutdown absorbing.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum TransportRecoveryState {
     Armed,
@@ -35,8 +25,7 @@ pub(super) enum TransportRecoveryState {
 }
 
 impl TransportRecoveryState {
-    /// Consume the one-shot arm when a loaded item exists. A close from a replacement lifetime
-    /// retires any pending payload and remains disarmed; shutdown is permanently absorbing.
+    /// Consume the one-shot arm for a loaded item; replacement closes stay disarmed and shutdown is absorbing.
     fn begin(&mut self, recovery: Option<TransportRecovery>) -> bool {
         let previous = std::mem::replace(self, Self::Disarmed);
         let (next, started) = match previous {
@@ -90,8 +79,7 @@ impl DaemonEngine {
             .begin_logical_item(self.source_logical_generation);
     }
 
-    /// Admit one same-item source replacement without logging either the failed or replacement
-    /// URL. The player actor owns the correlated `file-loaded` boundary and deferred exact seek.
+    /// Admit one same-item source replacement without logging URLs; the actor owns `file-loaded` and deferred seek.
     pub(super) fn try_source_recovery(&mut self, error: &str) -> bool {
         let Some(failure) = crate::player::recovery::classify_source_failure(error) else {
             return false;
@@ -159,9 +147,7 @@ impl DaemonEngine {
         true
     }
 
-    /// Permanently disarm transport replacement for process teardown and retire any live player.
-    /// External signal handling calls this from the owner loop after the out-of-band latch wins,
-    /// so a TransportClosed already waiting in the bounded event lane cannot recreate mpv.
+    /// Permanently disarm recovery and retire any live player so a queued TransportClosed cannot respawn mpv.
     pub(crate) fn suppress_transport_recovery_for_shutdown(&mut self) {
         self.transport_recovery.suppress_for_shutdown();
         if let Some(player) = self.player.take() {
@@ -171,9 +157,7 @@ impl DaemonEngine {
         }
     }
 
-    /// Retire the sole active player after its actor's final event and arm one bounded
-    /// automatic restart. A normal user-driven/track-transition load must commit before
-    /// another automatic restart is allowed; late telemetry cannot accidentally rearm it.
+    /// Retire the active player and arm one automatic restart; only an ordinary load rearms it.
     pub(super) fn handle_transport_closed(&mut self, reason: String) -> Option<u64> {
         self.source_recovery.supersede_transport();
         let Some(player) = self.player.take() else {
@@ -181,8 +165,7 @@ impl DaemonEngine {
             return None;
         };
 
-        // Close actor command senders before killing the guard. This makes teardown
-        // intentional from the actor's perspective even when mpv has not exited yet.
+        // Drop command handle before process guard so the actor treats the close as intentional.
         let PlayerRuntime { handle, _guard } = player;
         drop(handle);
         drop(_guard);
@@ -213,15 +196,14 @@ impl DaemonEngine {
             .clock
             .jump(Discontinuity::TransportRecovery, None, None);
         self.playback.duration = None;
-        // Pause is user intent, not a report owned by the dead transport.
+        // Preserve user pause intent across dead-transport cleanup.
         self.playback.paused = paused;
         self.last_error = Some(format!("mpv transport closed: {reason}"));
         should_recover.then_some(generation)
     }
 
-    /// Retire a cache-unsafe actor and arm a single same-item, exact RAM-only resume. Unlike a
-    /// generic transport loss, the captured position remains visible and the sole epoch bump is
-    /// committed when the unsafe transport is frozen, even if replacement startup later fails.
+    /// Arm one RAM-only exact resume; keep the captured position visible and bump the epoch
+    /// once on freeze even if replacement startup later fails.
     pub(super) fn handle_cache_emergency(
         &mut self,
         position_secs: f64,
@@ -231,8 +213,7 @@ impl DaemonEngine {
         self.handle_cache_safety_recycle(Some(position_secs), paused, reason)
     }
 
-    /// Recover the destination already committed by the daemon owner. The old actor's position
-    /// is intentionally unavailable at this boundary, preventing cross-item resume corruption.
+    /// Omit the old actor's position to avoid cross-item resume.
     pub(super) fn handle_cache_replacement_emergency(
         &mut self,
         reason: crate::player::long_form_seek::CacheReason,
@@ -280,8 +261,6 @@ impl DaemonEngine {
         should_recover.then_some(generation)
     }
 
-    /// Try to recreate the transport and replay the current track. The initial attempt runs
-    /// immediately; at most one later attempt is scheduled through the daemon owner lane.
     pub(crate) async fn attempt_transport_recovery(
         &mut self,
         generation: u64,
@@ -463,7 +442,6 @@ impl DaemonEngine {
                 self.begin_source_logical_item();
                 self.library.record_play(&song);
                 self.save_library("daemon library history");
-                // History changed: a subscribed GUI's paged library view is stale.
                 self.library_invalidations = self.library_invalidations.wrapping_add(1);
             }
             LoadCurrentIntent::TransportRecovery => {

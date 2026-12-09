@@ -1,7 +1,4 @@
-//! Terminal setup/teardown. Unix uses an independently reopened, nonblocking TTY; Windows keeps
-//! ratatui's native console setup and restoration.
-//! Mouse capture is opt-in (config `mouse`, default on) and drives buttons + seekbar.
-//! `player::lifetime` wraps the panic hook to kill mpv before restoring the terminal.
+//! Terminal setup/teardown; Unix uses a reopened nonblocking TTY, Windows uses ratatui's native console.
 
 use std::io::{self, Write};
 use std::ops::{Deref, DerefMut};
@@ -43,12 +40,7 @@ use crate::zoom::{ZoomBackend, ZoomHandle};
 mod terminal_io;
 pub(crate) use terminal_io::{OutputOperationPhase, OutputOperationSnapshot, PreTuiOutput};
 
-/// Reusable terminal output buffer that never leaks a partial frame after terminal restoration.
-///
-/// An unfenced normal drop retains `BufWriter`'s best-effort flush. [`AppTerminal`] arms its
-/// instance fence before Ratatui runs its cursor-restoring destructor; panic unwinding is fenced
-/// implicitly. In both cases pending bytes are detached and discarded instead of being emitted
-/// after the bounded restore owner has taken over.
+/// Buffered writer that discards pending bytes when fenced or unwinding instead of flushing past restore.
 pub struct PanicSafeBufWriter<W: Write> {
     inner: Option<io::BufWriter<W>>,
     drop_fence: Arc<AtomicBool>,
@@ -107,19 +99,10 @@ impl<W: Write> Drop for PanicSafeBufWriter<W> {
     }
 }
 
-/// The inner terminal type owned by [`AppTerminal`].
 #[doc(hidden)]
 pub type AppTerminalInner =
     Terminal<ZoomBackend<PanicSafeBufWriter<Box<dyn Write + Send + 'static>>>>;
 
-/// The app's terminal: a buffered [`CrosstermBackend`] wrapped in the OSC 66 text-zoom layer.
-/// Ratatui's terminal flush remains the frame boundary while the reusable buffer coalesces the
-/// backend's many small writes. At zoom 1 the zoom wrapper is a transparent pass-through.
-///
-/// Dropping this owner first fences its buffered backend. Ratatui's destructor may then update its
-/// internal cursor state, but that update and any failed-frame remainder are acknowledged without
-/// terminal I/O. [`restore`] is the sole physical teardown writer and retains its bounded,
-/// cancellation-insensitive output generation.
 pub struct AppTerminal {
     inner: AppTerminalInner,
     drop_fence: Arc<AtomicBool>,
@@ -147,26 +130,20 @@ impl DerefMut for AppTerminal {
 
 impl Drop for AppTerminal {
     fn drop(&mut self) {
-        // This runs before Rust drops `inner`, so Ratatui's cursor-restoring Drop and the
-        // BufWriter destructor cannot bypass the bounded restore owner or flush a failed frame.
+        // Fence before inner drops so Ratatui's Drop cannot write past restore().
         self.drop_fence.store(true, Ordering::Release);
     }
 }
 
-/// Outcome of the low-cost terminal-owned IME preedit scrub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImeScrubResult {
-    /// The unchanged terminal apply sequence completed successfully.
     Fast,
-    /// The backend size differs from ratatui's current frame; render a full frame immediately.
     Resized,
 }
 
 const ACTIVE_KEYBOARD_NONE: u8 = 0;
 const ACTIVE_KEYBOARD_KITTY: u8 = 1;
 const ACTIVE_KEYBOARD_WIN32: u8 = 2;
-// The two-phase cleaning states exist only for the Unix teardown path; the non-Unix branch of
-// `disable_keyboard_input_with` swaps straight back to `ACTIVE_KEYBOARD_NONE`.
 #[cfg_attr(not(unix), allow(dead_code))]
 const ACTIVE_KEYBOARD_KITTY_CLEANING: u8 = 3;
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -182,12 +159,7 @@ static RAW_MODE_INHIBITED: AtomicBool = AtomicBool::new(false);
 const ENABLE_WIN32_INPUT: &[u8] = b"\x1b[?9001h";
 const DISABLE_WIN32_INPUT: &[u8] = b"\x1b[?9001l";
 
-/// Initialise the terminal. When `mouse` is true, mouse events are captured.
-///
-/// Also detects the terminal's text-zoom mechanism into `zoom` — done here because the
-/// probes must run after the alternate screen is entered (so probe glyphs land on a
-/// throwaway screen) and before the exclusive terminal event worker starts reading stdin
-/// (the probes read their own cursor-position replies).
+/// Runs zoom/keyboard probes after entering alternate screen and before the event worker starts.
 pub fn init(mouse: bool, zoom: ZoomHandle) -> io::Result<(AppTerminal, KeyboardInputMode)> {
     #[cfg(unix)]
     return init_until(mouse, zoom, Instant::now() + STARTUP_OUTPUT_BUDGET);
@@ -196,7 +168,6 @@ pub fn init(mouse: bool, zoom: ZoomHandle) -> io::Result<(AppTerminal, KeyboardI
     init_platform(mouse, zoom)
 }
 
-/// Share one Unix startup deadline; Windows retains its existing console initialization.
 pub fn init_until(
     mouse: bool,
     zoom: ZoomHandle,
@@ -212,14 +183,11 @@ pub fn init_until(
     }
 }
 
-/// Validate the interactive input/output TTY pair before any probe changes termios or emits bytes.
 pub fn preflight_interactive_terminal() -> io::Result<()> {
     terminal_io::preflight_interactive_terminal()
 }
 
-/// Enter raw mode only while a second-signal hard exit has not permanently inhibited new
-/// terminal activation. Holding the transition mutex across the ioctl lets hard-exit restoration
-/// run strictly after an already-admitted activation, never just before it.
+/// Holds the transition mutex across the ioctl so hard-exit restore runs strictly after any admitted enable.
 pub(crate) fn enable_interactive_raw_mode() -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -265,12 +233,12 @@ fn init_unix(
     terminal_io::reset_active_output();
     let emergency = writer.emergency(EMERGENCY_RESTORE_BUDGET);
     let startup_budget = deadline.saturating_duration_since(Instant::now());
-    // An expired negotiation budget must fail before raw mode or alternate-screen output.
+    // Fail an expired budget before entering raw mode or alternate screen.
     let _operation = writer.begin_operation("terminal startup", startup_budget)?;
     let mut control = writer.clone();
 
     enable_interactive_raw_mode()?;
-    // Mark active first so a partial alternate-screen write still runs bounded restoration.
+    // Mark active before EnterAlternateScreen so partial startup still restores.
     TERMINAL_ACTIVE.store(true, Ordering::Release);
     if let Err(error) = execute!(control, EnterAlternateScreen) {
         let restored = bounded_restore_with(
@@ -301,7 +269,6 @@ fn init_unix(
             queue!(init_buf, EnableMouseCapture)?;
         }
         queue!(init_buf, DisableBracketedPaste)?;
-        // Focus reports let the reducer park hidden animations; unsupported terminals ignore it.
         let _ = queue!(init_buf, EnableFocusChange);
         control.write_all(&init_buf)?;
         control.flush()?;
@@ -311,8 +278,7 @@ fn init_unix(
             deadline,
         ));
         flush_pending_input_until(Some(deadline));
-        // `TerminalWriter::flush` is also a no-syscall deadline check. Keep it immediately before
-        // success so serial setup work cannot silently overrun the shared startup budget.
+        // TerminalWriter::flush checks the shared startup deadline even with no buffered bytes.
         control.flush()?;
         Ok((terminal, keyboard_mode))
     })();
@@ -336,15 +302,11 @@ fn init_unix(
 
 #[cfg(not(unix))]
 fn init_platform(mouse: bool, zoom: ZoomHandle) -> io::Result<(AppTerminal, KeyboardInputMode)> {
-    // `try_init` = panic hook + raw mode + alternate screen + a `DefaultTerminal` we
-    // don't want. Drop the terminal (it has no teardown Drop) and rebuild on the zoom
-    // backend, keeping ratatui's hook/raw-mode/alt-screen setup — and `ratatui::restore`
-    // in `restore()` — exactly as they were.
+    // Drop ratatui's DefaultTerminal (no teardown Drop) and rebuild on ZoomBackend.
     let default_terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
         Err(error) => {
-            // `try_init` installs its panic hook before entering raw/alternate mode, but an I/O
-            // error is returned rather than panicked. Best-effort restoration closes that gap.
+            // try_init returns I/O errors without panicking after partial terminal setup.
             let _ = ratatui::try_restore();
             return Err(error);
         }
@@ -370,32 +332,21 @@ fn init_platform(mouse: bool, zoom: ZoomHandle) -> io::Result<(AppTerminal, Keyb
         if mouse {
             execute!(io::stdout(), EnableMouseCapture)?;
         }
-        // Ask the terminal to report focus in/out (DECSET ?1004) so the reducer can park
-        // animations while we're hidden. Independent of mouse capture; a no-op on terminals that
-        // don't support it (they simply never send the events, and `App.focused` stays `true`).
         let _ = execute!(io::stdout(), EnableFocusChange);
         let keyboard_mode = enable_keyboard_input();
         zoom.set_mode(crate::zoom::detect_mode());
-        // Discard input buffered by setup probes before the exclusive event worker starts. This
-        // also drains DA1 replies left by a terminal that declined the Kitty query.
+        // Drain setup probe replies (including DA1 fallbacks) before the event worker starts.
         flush_pending_input_until(None);
         Ok((terminal, keyboard_mode))
     })();
 
     if initialized.is_err() {
-        // `try_init` has already entered raw mode and the alternate screen. The caller cannot run
-        // its ordinary teardown when this function returns Err, so restore here as well.
         let _ = restore(mouse);
     }
     initialized
 }
 
-/// Draw one frame wrapped in a synchronized update (DECSET ?2026), so the terminal swaps the
-/// whole frame atomically instead of revealing it mid-paint. This removes tearing on the
-/// full-screen canvas effects (matrix rain / donut / visualizer), which touch most of the screen
-/// each frame. `Begin`/`End` are unsupported-terminal-safe — a terminal that doesn't grok the
-/// private mode simply ignores both, leaving behaviour identical to a bare `draw`. `End` is always
-/// emitted, even if `draw` errors, so a failed frame can't leave the terminal stuck mid-update.
+/// Wraps the frame in DECSET ?2026 synchronized update; always emits End even on draw error.
 pub fn draw_synced<F>(terminal: &mut AppTerminal, render: F) -> io::Result<()>
 where
     F: FnOnce(&mut Frame),
@@ -405,8 +356,6 @@ where
     draw_frame_buffered(terminal, true, false, render)
 }
 
-/// Draw one frame, using synchronized update only when the caller expects large image/canvas
-/// damage. This keeps ordinary one-line redraws from emitting DECSET ?2026 wrappers.
 pub fn draw_frame<F>(
     terminal: &mut AppTerminal,
     synchronized: bool,
@@ -504,9 +453,7 @@ where
 
 #[cfg(test)]
 fn write_vt_clear_for_native_images(output: &mut impl Write) -> io::Result<()> {
-    // Clear native terminal graphics directly. We deliberately do not use `Terminal::clear()` for
-    // this path: ratatui preserves the cursor by querying crossterm's cursor position, which can
-    // race the event stream on Unix and fail after a 2s ESC[6n timeout during image-heavy redraws.
+    // Avoid Terminal::clear(): its ESC[6n] cursor query can race the Unix event stream (2s timeout).
     output.write_all(b"\x1b[2J\x1b[H")?;
     output.flush()
 }
@@ -528,10 +475,7 @@ where
     }
 }
 
-/// Re-emit ratatui's exact successful unchanged-frame terminal sequence without invoking the UI
-/// render callback or swapping its buffers. In particular, this deliberately does not call
-/// `Terminal::flush()`: after a successful full draw ratatui's current buffer is the reset/blank
-/// one, so diffing it against the displayed previous buffer can emit cells that erase the UI.
+/// Do not call `Terminal::flush()`: after a draw the current buffer is blank and diffing it erases the UI.
 fn scrub_unchanged_terminal<B>(terminal: &mut Terminal<B>) -> Result<(), B::Error>
 where
     B: Backend,
@@ -559,9 +503,7 @@ where
     B: Backend<Error = io::Error>,
     W: Write,
 {
-    // `Terminal::autoresize()` can clear and flush the visible surface. Merely observe the
-    // backend here; the immediately-following normal full draw performs autoresize inside its
-    // synchronized-update wrapper. Fixed viewports deliberately opt out, matching ratatui.
+    // Observe size without calling autoresize(), which can clear and flush outside the sync wrapper.
     if fullscreen && fullscreen_size_changed(terminal)? {
         return Ok(ImeScrubResult::Resized);
     }
@@ -573,9 +515,6 @@ where
     Ok(ImeScrubResult::Fast)
 }
 
-/// Scrub terminal-owned IME preedit while preserving the exact output stream of an unchanged full
-/// draw. A detected resize is reported before any fast-path output so the caller can immediately
-/// perform the normal full render.
 pub fn scrub_ime_preedit(
     terminal: &mut AppTerminal,
     synchronized: bool,
@@ -588,7 +527,6 @@ pub(crate) fn scrub_ime_preedit_until(
     synchronized: bool,
     deadline: Instant,
 ) -> io::Result<ImeScrubResult> {
-    // `init` always constructs this AppTerminal with ratatui's fullscreen viewport.
     let output = terminal_io::active_writer()?;
     let _operation = output.begin_operation_until("IME preedit scrub", deadline)?;
     if fullscreen_size_changed(terminal)? {
@@ -624,9 +562,7 @@ where
     F: FnOnce(&mut Frame),
 {
     terminal.autoresize()?;
-    // After the explicit VT clear, reset ratatui's previous-screen buffer without calling
-    // `Terminal::clear()`. The next flush then treats the screen as empty and re-emits the full
-    // frame, including native-image anchor cells.
+    // Reset ratatui's previous buffer after the VT clear without calling Terminal::clear().
     terminal.swap_buffers();
     {
         let mut frame = terminal.get_frame();
@@ -635,8 +571,7 @@ where
     terminal.apply_buffer_with_cursor(None).map(|_| ())
 }
 
-/// Drain and discard any events already buffered before the main event loop begins. Bounded so a
-/// user holding a key at launch can't make this spin.
+/// Bounded drain of pre-loop input so a held key at launch cannot spin.
 fn flush_pending_input_until(deadline: Option<Instant>) {
     use std::time::Duration;
     for _ in 0..1024 {
@@ -654,7 +589,6 @@ fn flush_pending_input_until(deadline: Option<Instant>) {
     }
 }
 
-/// Restore the terminal to its original state. Safe to call more than once.
 pub fn restore(mouse: bool) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -687,7 +621,6 @@ pub fn restore(mouse: bool) -> io::Result<()> {
     }
 }
 
-/// Synchronous second-signal restore: 150 ms on Unix, existing best-effort elsewhere.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn emergency_restore(mouse: bool) -> io::Result<()> {
     #[cfg(unix)]
@@ -748,8 +681,7 @@ fn enable_keyboard_input_with(
         return if enable_kitty_keyboard_unix(output) {
             KeyboardInputMode::Kitty
         } else {
-            // The push may have reached the terminal even when its final flush failed. Preserve
-            // the Kitty marker for teardown instead of overwriting it with a Win32 fallback.
+            // Keep Kitty marker for teardown if flush failed; do not overwrite with Win32 fallback.
             KeyboardInputMode::Legacy
         };
     }
@@ -790,20 +722,13 @@ fn enable_kitty_keyboard_with(output: &mut impl Write) -> bool {
 
 #[cfg(any(test, not(unix)))]
 fn enable_kitty_keyboard_with_state(active: &AtomicU8, output: &mut impl Write) -> bool {
-    // Deliberately *without* REPORT_ALL_KEYS_AS_ESCAPE_CODES: under that flag kitty (and other
-    // strict implementers) route every keystroke — including plain text — as an escape code and
-    // turn off the terminal's IME, so Hangul/CJK jamo never compose into syllables in the search
-    // and DJ Gem input boxes. (ghostty was lenient enough to keep composing, which is why this only
-    // broke in kitty.) The remaining flags disambiguate modified keys without touching text input.
-    // Ctrl+Shift character chords work when the terminal reports distinct enhanced key events;
-    // legacy encodings may still collapse them to the matching Ctrl+key before we see them.
     let flags = kitty_keyboard_flags();
-    // Non-Unix writers can buffer, so retain the cleanup marker before `execute!`: the control
-    // may have been delivered even when the writer reports a later flush failure.
+    // Store marker before execute! so teardown pops even if flush fails.
     active.store(ACTIVE_KEYBOARD_KITTY, Ordering::Release);
     execute!(output, PushKeyboardEnhancementFlags(flags)).is_ok()
 }
 
+// Omit REPORT_ALL_KEYS_AS_ESCAPE_CODES: strict terminals (e.g. kitty) disable IME and break Hangul/CJK composition.
 fn kitty_keyboard_flags() -> KeyboardEnhancementFlags {
     KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
@@ -821,9 +746,7 @@ fn enable_kitty_keyboard_unix(output: &mut terminal_io::TerminalWriter) -> bool 
     {
         return false;
     }
-    // Publish the cleanup marker under the same per-syscall fence as the final command byte.
-    // Emergency generation replacement can therefore observe either no push or a retryable pop,
-    // never a push that arrives after cleanup.
+    // Publish cleanup marker under the same syscall fence as the final byte so takeover sees no push or a retryable pop.
     if output
         .write_all_then(&command, || {
             ACTIVE_KEYBOARD_PROTOCOL.store(ACTIVE_KEYBOARD_KITTY, Ordering::Release);
@@ -842,7 +765,6 @@ fn enable_win32_keyboard() -> bool {
 
 #[cfg(not(unix))]
 fn enable_win32_keyboard_with(output: &mut impl Write) -> bool {
-    // As above, preserve enough state to undo a control sequence whose final flush failed.
     ACTIVE_KEYBOARD_PROTOCOL.store(ACTIVE_KEYBOARD_WIN32, Ordering::Release);
     write_win32_input_sequence(output, ENABLE_WIN32_INPUT).is_ok()
 }
@@ -902,9 +824,7 @@ fn disable_keyboard_input_with(active: &AtomicU8, output: &mut impl Write) -> io
             }
         };
         let queued = match protocol {
-            // `queue!` deliberately omits the final flush. Once all command bytes have been accepted
-            // by the writer, a later replacement at the no-op TTY flush must not make a repeat signal
-            // pop Kitty's stack twice. Conversely, a failed write retains the marker for takeover.
+            // Use queue! (no flush) so a late flush failure does not re-pop Kitty's stack twice.
             ACTIVE_KEYBOARD_KITTY => crossterm::queue!(output, PopKeyboardEnhancementFlags),
             ACTIVE_KEYBOARD_WIN32 => output.write_all(DISABLE_WIN32_INPUT),
             _ => unreachable!("only active keyboard protocols can be claimed"),
@@ -928,8 +848,7 @@ fn disable_keyboard_input_with(active: &AtomicU8, output: &mut impl Write) -> io
 fn install_keyboard_protocol_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Installed outside ratatui's hook, so protocol state is popped while the terminal is
-        // still raw/alternate. The later player hook wraps this one and kills media first.
+        // Pop keyboard protocol before ratatui's hook leaves raw/alt-screen mode.
         let _ = disable_keyboard_input();
         previous(info);
     }));
@@ -946,18 +865,14 @@ fn emergency_restore_with(
     let (_restore_operation, mut first_error) = match output.begin_operation_until(label, deadline)
     {
         Ok(operation) => {
-            // Generation replacement prevents not-yet-started old writes. The fence additionally
-            // waits for a syscall already admitted by the old generation and its protocol-marker
-            // callback, so inverse controls follow the activation they undo.
+            // Wait for any admitted old-generation write and its protocol callback before inverse controls.
             let barrier_error = output.takeover_barrier_until(deadline).err();
             (Some(operation), barrier_error)
         }
-        // A delayed worker must not replace a newer restore generation after its original
-        // absolute deadline. Raw-mode cleanup below remains best effort and idempotent.
+        // Do not replace a newer restore generation past deadline; raw-mode restore below still runs.
         Err(error) => (None, Some(error)),
     };
-    // Do not replace an older restore between its successful keyboard-pop write and marker clear.
-    // A claimed command either completes exactly once or restores the retryable marker first.
+    // Wait for an in-flight keyboard-pop claim to finish or restore its retryable marker.
     while matches!(
         ACTIVE_KEYBOARD_PROTOCOL.load(Ordering::Acquire),
         ACTIVE_KEYBOARD_KITTY_CLEANING | ACTIVE_KEYBOARD_WIN32_CLEANING
@@ -965,9 +880,7 @@ fn emergency_restore_with(
     {
         std::thread::sleep(Duration::from_millis(1));
     }
-    // Observe the cleanup obligation after the fenced takeover. If a second signal replaces an
-    // ordinary restore, both callers retain `true`; the fresh emergency writer can therefore emit
-    // the complete leave-alt/focus/mouse sequence after the older generation fails.
+    // Read after the fence; stays true until restore succeeds so a second signal can retry.
     let was_active = TERMINAL_ACTIVE.load(Ordering::Acquire);
     let restored = restore_terminal_state_with(
         &ACTIVE_KEYBOARD_PROTOCOL,
@@ -1091,8 +1004,7 @@ fn restore_terminal_state_with(
         }
         remember_restore_error(&mut first_error, execute!(output, crossterm::cursor::Show));
     }
-    // Termios restoration is an ioctl on stdin and must not be skipped merely because the
-    // terminal emulator stopped draining output.
+    // Always run termios disable_raw_mode ioctl even if terminal output stalled.
     remember_restore_error(&mut first_error, disable_raw_mode());
     if was_active {
         remember_restore_error(&mut first_error, execute!(output, LeaveAlternateScreen));
@@ -1133,15 +1045,12 @@ fn install_terminal_panic_hook(mouse: bool, emergency: terminal_io::EmergencyWri
     }));
 }
 
-/// Wake bounded writes promptly once runtime shutdown has become authoritative. The liveness
-/// coordinator calls this before media teardown; emergency terminal restoration ignores it and
-/// retains its own short absolute deadline.
+/// Cancels normal bounded writes on shutdown; emergency restore keeps its own deadline.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn cancel_output() {
     terminal_io::cancel_active_output();
 }
 
-/// Return the active terminal-output operation without coupling the writer to liveness states.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn output_operation_snapshot() -> Option<OutputOperationSnapshot> {
     terminal_io::active_operation_snapshot()
@@ -1157,9 +1066,6 @@ pub(crate) fn write_control_until<T>(
     operation(&mut output)
 }
 
-/// Run a CPR on the exclusive event worker while routing its request through the independently
-/// reopened output descriptor. The request write has a short budget; crossterm applies
-/// `total_timeout` as one absolute response deadline.
 pub(crate) fn probe_cursor_position(
     total_timeout: Duration,
 ) -> io::Result<crossterm::cursor::CursorPositionProbe> {

@@ -1,8 +1,3 @@
-//! Latin-script display names for tracks whose original metadata is hard to read in Retro mode.
-//!
-//! The original [`crate::api::Song`] title/artist are never mutated. Search, streaming, downloads, and
-//! lyrics keep using source metadata; this module only supplies a cached display overlay.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,12 +8,7 @@ use crate::api::Song;
 use crate::util::safe_fs;
 
 const CACHE_FILE: &str = "romanized_titles.json";
-/// Cap the on-disk read so a bloated/corrupt/synced cache can't be slurped whole at startup;
-/// an oversize file is moved to `*.too-large.bak` and the cache falls back to empty.
 const CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// Cap on cached romanizations (one per distinct non-Latin song). Generous — a very large
-/// library stays well under it — but bounds the cache on an unusually long-lived install; the
-/// cache is cheaply rebuildable, so evicting the oldest-by-key entry past the cap is harmless.
 const CACHE_ENTRIES_MAX: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -35,8 +25,6 @@ pub struct RomanizedEntry {
     pub title: String,
     pub artist: String,
     pub quality: RomanizeQuality,
-    /// True once Gemini has supplied an upgraded result for this exact key. Local entries with
-    /// `false` can be retried later when an API key becomes available or is corrected.
     pub gemini_checked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
@@ -73,19 +61,13 @@ pub struct RomanizedResult {
 #[serde(default)]
 pub struct RomanizeCache {
     entries: BTreeMap<String, RomanizedEntry>,
-    /// Mutation counter so display-dependent caches (the library row cache filters on
-    /// romanized titles) can key on cache content without hashing it.
     #[serde(skip)]
     rev: u64,
-    /// Reusable key buffer for [`Self::entry_for`] — it runs twice per list row per
-    /// frame when romanized titles are on, and the joined key was a fresh `String` each
-    /// time. `RefCell` because lookups come through `&self` from the render path.
+    /// Reusable key buffer to avoid per-row allocations during `&self` render lookups.
     #[serde(skip)]
     key_scratch: std::cell::RefCell<String>,
 }
 
-/// Immutable, thread-shareable representation used by background persistence.
-/// Render-only revision and scratch state are deliberately absent (both are serde-skipped).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RomanizePersistSnapshot {
     entries: BTreeMap<String, RomanizedEntry>,
@@ -114,7 +96,6 @@ impl RomanizeCache {
         let Some(path) = cache_path() else {
             return Self::default();
         };
-        // Schema-drift tolerant: keeps cached romanizations across incompatible changes.
         crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::RomanizedTitles,
             &path,
@@ -152,7 +133,6 @@ impl RomanizeCache {
         self.entries.clear();
     }
 
-    /// Content revision — changes whenever an overlay entry is added/replaced/cleared.
     pub fn rev(&self) -> u64 {
         self.rev
     }
@@ -175,8 +155,6 @@ impl RomanizeCache {
         let mut buf = self.key_scratch.borrow_mut();
         buf.clear();
         write_key(&mut buf, song);
-        // The returned reference borrows `entries`, not the scratch buffer, so the
-        // RefCell borrow ends here.
         self.entries.get(buf.as_str())
     }
 
@@ -191,7 +169,6 @@ impl RomanizeCache {
         let title = clean_display(&romanize_text(&song.title));
         let artist = clean_display(&romanize_text(&song.artist));
         self.rev = self.rev.wrapping_add(1);
-        // Bound the cache; the key is new here (checked above), so evict oldest-by-key first.
         while self.entries.len() >= CACHE_ENTRIES_MAX {
             self.entries.pop_first();
         }
@@ -274,9 +251,7 @@ pub fn key_for_song(song: &Song) -> String {
     key
 }
 
-/// The persisted cache-key format (`\u{1f}`-joined fields) written into a caller-owned
-/// buffer — [`RomanizeCache::entry_for`] reuses one across lookups. Must stay in sync
-/// with what older versions produced via `join`, since keys live in the cache file.
+/// Persisted `\u{1f}`-delimited cache key format; keep stable across versions.
 fn write_key(buf: &mut String, song: &Song) {
     let stable_id = song.youtube_id().unwrap_or(song.video_id.as_str());
     buf.push_str(song.source.code());

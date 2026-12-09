@@ -1,9 +1,6 @@
-//! Checkpoint-preserving provider error classification for resumable transfers.
-
 use super::*;
 use crate::transfer::checkpoint::JobDeferReason;
 
-/// Persist the checkpoint before surfacing an error — the resume story depends on it.
 pub(super) fn checkpointed(cp: &mut Checkpoint, err: JobError) -> JobError {
     if let Err(error) = cp.save() {
         tracing::warn!(error = %error, "could not save checkpoint while failing");
@@ -93,8 +90,7 @@ pub(super) fn defer_ytm_match_error(
 }
 
 pub(super) fn ytm_job_error(error: anyhow::Error) -> JobError {
-    // Mid-job YTM/yt-dlp failures are resumable. Do not blame cookies when the cause is
-    // clearly a public yt-dlp search / YouTube API rejection.
+    // Do not misclassify public yt-dlp / YouTube API rejections as cookie expiry.
     let detail = format!("{error:#}");
     let context = if detail.contains("provider budget") {
         "YouTube matching exceeded its bounded provider budget — resume this job to retry pending tracks"

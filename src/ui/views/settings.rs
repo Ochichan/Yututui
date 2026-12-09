@@ -1,7 +1,3 @@
-//! The settings view: a tab bar over a list of editable
-//! field rows. State lives in `App.settings`; like the library view, the `ListState`
-//! that highlights the focused row is rebuilt fresh each frame from a `usize` index.
-
 mod dialogs;
 mod footer;
 mod keys;
@@ -43,7 +39,6 @@ use footer::{FOOTER_MAX_ROWS, fit_footer, footer_hints, footer_width, help_hint}
 use keys::render_keys;
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
-    // No screen without state — but render defensively rather than panic.
     let Some(st) = app.settings.as_deref() else {
         return;
     };
@@ -57,8 +52,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // The nav strip rides the top border line itself; `render_nav` overlays only the cells
-    // its text covers, so the border keeps drawing on either side of it.
     buttons::render_nav(
         frame,
         app,
@@ -70,9 +63,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    // The footer takes a second row only when even its essential hints cannot share one line.
-    // Sized with the optional scroll hint assumed, which never changes how the essential hints
-    // wrap, so the hints drawn below always fit the rows reserved here.
     let text_width = footer_width(app, inner.width);
     let status_active = crate::ui::status_band_active(app);
     let help = if status_active {
@@ -89,15 +79,15 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         .as_ref()
         .map_or(1, |lines| lines.len().clamp(1, FOOTER_MAX_ROWS) as u16);
     let rows = Layout::vertical([
-        Constraint::Length(1),                                        // tab bar
-        Constraint::Length(1),                                        // spacer
-        Constraint::Min(0),                                           // field list
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
-        Constraint::Length(footer_rows),                              // help
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
+        Constraint::Length(footer_rows),
     ])
     .split(inner);
 
-    // Each list renderer below records its length and focus; the Keys tab records neither.
+    // Reset per-frame list bridges; Keys tab leaves both None.
     app.bridges.settings_list_len.set(None);
     app.bridges.settings_focus.set(None);
     render_tabs(frame, app, st, rows[0]);
@@ -107,8 +97,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     if st.tab == SettingsTab::Keys {
         render_keys(frame, app, st, rows[2]);
     } else if st.tab == SettingsTab::Sync {
-        // The area selector takes the spacer row, so the pane leaves one blank row under it.
-        // Each pane is a list whose marker gutter lines its text up with the field tabs.
         let pane = Rect {
             y: rows[2].y.saturating_add(1),
             height: rows[2].height.saturating_sub(1),
@@ -131,13 +119,7 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     }
     crate::ui::control_box::render_docked(frame, app, rows[3]);
 
-    // The list was drawn above, so the overflow check reads this frame's numbers.
-    // The footer row doubles as the status/toast surface. An active status message (Spotify
-    // connect/import feedback, errors, the browser/clipboard-fallback hint) takes the row so it
-    // is visible without leaving Settings; otherwise the keybinding hint shows. Every other view
-    // renders `app.status` — Settings must too, or account actions look like silent no-ops.
-    // With the docked control box on screen its title row already shows the same status, so
-    // the footer keeps the keybinding hint instead of doubling the message.
+    // Footer shows app.status when no docked control box is visible so Settings actions stay observable.
     if status_active {
         crate::ui::render_status_band(frame, app, rows[4]);
     } else {
@@ -157,8 +139,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             rows[4],
         );
     }
-    // Settings rolls its own footer (no `render_help_button`), so the docked-bar collapse
-    // toggle rides the row's right edge here — same target and glyphs as the shared footer.
     if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom && rows[4].width >= 2 {
         let glyph = match (app.config.control_box_collapsed(), app.retro_mode()) {
             (false, false) => "▼",
@@ -188,13 +168,9 @@ fn render_tabs(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     tabs::render(frame, app, st, area);
 }
 
-/// The list's selection marker. `HighlightSpacing::Always` reserves its width on *every* row
-/// (selected or not), so control hit-rects can assume a fixed content x-offset.
+/// `HighlightSpacing::Always` reserves this width on every row so control hit rects stay at a fixed x.
 const HL_SYMBOL: &str = "▶ ";
 
-/// Width of the label column for ordinary (non-color) rows: the widest label in the tab,
-/// floored at 20, plus a 2-cell gutter. Defined once so `field_row` and the click-target math
-/// agree on where each value column begins.
 fn other_label_width(tab: SettingsTab) -> usize {
     tab.fields()
         .iter()
@@ -206,8 +182,6 @@ fn other_label_width(tab: SettingsTab) -> usize {
         + 2
 }
 
-/// Width of the label column for color-role rows (the widest role label by display width, so
-/// two-cell Korean labels still line the swatch/hex/description columns up).
 fn color_label_width() -> usize {
     R::ALL
         .iter()
@@ -216,20 +190,15 @@ fn color_label_width() -> usize {
         .unwrap_or(22)
 }
 
-/// A slider value as it appears in a row: `‹ {bar}  {num} ›`. The `‹`/`›` are the clickable
-/// decrease/increase arrows (their hit-rects are published by [`register_field_controls`]).
 fn slider_str(bar: &str, num: &str) -> String {
     format!("‹ {bar}  {num} ›")
 }
 
-/// A toggle's state, read directly from `SettingsDraft::toggle_value` without allocating.
 fn toggle_on(st: &SettingsState, field: Field) -> bool {
     st.draft.toggle_value(field).unwrap_or(false)
 }
 
-/// A toggle drawn as a 3-cell switch: the knob sits right and the track is heavy when on.
-/// The shape alone carries the state, because the focused row repaints every span in one
-/// color. Retro keeps the `[x]` checkbox, which reads better on a console font.
+/// Shape carries toggle state because focused rows repaint all spans in one color; retro keeps `[x]`.
 fn switch_str(on: bool, retro: bool) -> &'static str {
     match (on, retro) {
         (true, false) => "━━●",
@@ -239,7 +208,6 @@ fn switch_str(on: bool, retro: bool) -> &'static str {
     }
 }
 
-/// Value text shared by rendering and click-target measurement.
 fn field_value_text(
     app: &App,
     st: &SettingsState,
@@ -312,9 +280,7 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
 
     let theme = &st.draft.theme;
     let fields = st.fields();
-    // Must use `st.sections()` (not `st.tab.sections()`): it applies the same visibility
-    // filter as `st.fields()`, so the per-section counts stay a valid partition and the
-    // `fields[i]` walk below never runs past the end.
+    // Use `st.sections()` (not `st.tab.sections()`) so counts match `st.fields()` visibility filtering.
     let sections = st.sections();
     let focused_field = st.row.min(fields.len().saturating_sub(1));
     let other_lw = other_label_width(st.tab);
@@ -326,18 +292,12 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     let hl_w = UnicodeWidthStr::width(HL_SYMBOL);
     let value_width = (area.width as usize).saturating_sub(hl_w + other_lw);
 
-    // The focused row expands in place: its whole value (when the row cuts it off), its cost
-    // meter, and its description follow it as unselectable rows. They scroll with the list, so
-    // the wheel, the scrollbar, and keyboard navigation reach every line on any screen size.
     let mut detail = fields
         .get(focused_field)
         .map(|&field| detail_rows(app, st, field, area.width, value_width))
         .unwrap_or_default();
     let detail_len = detail.len();
 
-    // Build lightweight row metadata first so only rows inside the visible viewport allocate
-    // `ListItem`s and formatted spans. `stagger_row` excludes detail rows to preserve the
-    // original cascade timing for fields after the focused row.
     let est_rows = fields.len() + sections.len() * 2 + detail_len;
     let mut rows: Vec<DisplayRow> = Vec::with_capacity(est_rows);
     let mut display_to_field: Vec<Option<usize>> = Vec::with_capacity(est_rows);
@@ -410,14 +370,6 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
         .settings_focus
         .set(Some((first, selected, selected + detail_len)));
 
-    // Keep the scroll offset across frames so a click on a visible row focuses it *in place*.
-    // (A fresh `ListState::default()` let ratatui re-derive the offset from 0 every frame and
-    // pin the selection to an edge, so clicking the top/bottom row snapped the whole viewport.)
-    // An already-visible cursor never moves the offset. Moving onto a row scrolls just far
-    // enough to show its detail rows too (`resolve` caps that margin at half the viewport, and
-    // the wheel reaches the rest). A wheel scroll may carry the focused row off-screen to read
-    // long detail rows, so the row is selected only while it is inside the window: ratatui
-    // would otherwise scroll it straight back into view.
     let offset = resolve_keeping_cursor_on_resize(
         &app.bridges.settings_scroll,
         selected,
@@ -431,8 +383,6 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
         match *row {
             DisplayRow::Spacer => visible_items.push(ListItem::new(Line::from(""))),
             DisplayRow::Header { title, stagger_row } => {
-                // The header runs a light rule to the right edge so each group reads as its own
-                // block. The list reserves the marker gutter on this row too.
                 let fade = |s: Style| {
                     crate::ui::anim::stagger_style(app, crate::app::Mode::Settings, stagger_row, s)
                 };
@@ -476,7 +426,6 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol(HL_SYMBOL)
-        // Reserve the marker gutter on every row so control hit-rects sit at a fixed x.
         .highlight_spacing(HighlightSpacing::Always);
 
     let mut state = ListState::default();
@@ -485,12 +434,10 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     }
     frame.render_stateful_widget(list, area, &mut state);
 
-    // Whole-row clicks select the field; header/blank rows aren't targets.
     buttons::register_list_rows(app, area, offset, display_to_field.len(), |d| {
         display_to_field.get(d).copied().flatten()
     });
-    // Per-control click targets (checkbox / arrows / button / text) on top of the row rects, so
-    // they win where they overlap (`mouse_target_at` takes the last-registered match).
+    // Register per-control targets after row rects so controls win overlap.
     register_field_controls(
         app,
         st,
@@ -501,7 +448,6 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
         color_lw as u16,
     );
     spotify::render_spotify_import_mode_dropdown(frame, app, st, area, offset, &display_to_field);
-    // Right-border scrollbar tracking the viewport; a no-op when every row fits.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -518,11 +464,7 @@ fn render_fields(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     );
 }
 
-/// [`ScrollState::resolve`](crate::ui::scroll::ScrollState::resolve), plus one rule: when the
-/// viewport height changed since the last frame (a resize, zoom, or the docked bar toggling)
-/// and the cursor ended up outside the window, scroll it back in. Only a wheel or scrollbar
-/// move may leave the cursor off-screen, and the Settings lists rely on that to reach long
-/// detail text.
+/// Extends `ScrollState::resolve` to pull an off-screen cursor back in when viewport height changes.
 pub(super) fn resolve_keeping_cursor_on_resize(
     scroll: &crate::ui::scroll::ScrollState,
     selected: usize,
@@ -545,10 +487,6 @@ pub(super) fn resolve_keeping_cursor_on_resize(
     scroll.offset()
 }
 
-/// Publish a hit rect for each visible field row's interactive control, layered over the row's
-/// select rect. Toggles get a rect over the `[x]` checkbox (→ flip); Select/Slider get rects
-/// over their `<`/`‹` and `>`/`›` arrows (→ −1 / +1); Buttons and text fields get a rect over
-/// their value (→ activate, i.e. press / enter edit mode).
 fn register_field_controls(
     app: &App,
     st: &SettingsState,
@@ -563,7 +501,6 @@ fn register_field_controls(
     let gutter = buttons::text_width(HL_SYMBOL);
     let right = area.right();
 
-    // Register a clamped 1-row rect, skipping anything that starts past the visible width.
     let put = |x: u16, w: u16, y: u16, target: MouseTarget| {
         if w == 0 || x >= right {
             return;
@@ -592,15 +529,13 @@ fn register_field_controls(
         let focused = i == focused_field;
 
         if let Field::ThemeColor(_) = field {
-            // The swatch opens the palette; the hex value retains the inline editor.
-            let vx = area.x + gutter + color_lw + 1; // gutter + label + leading space
+            let vx = area.x + gutter + color_lw + 1;
             put(vx, 2, y, MouseTarget::SettingsColorSwatch(i));
             put(vx + 4, 9, y, MouseTarget::SettingsActivate(i));
             continue;
         }
 
         let vx = area.x + gutter + other_lw;
-        // Text/Button rows use one whole-value target; slider arrow positions remain stable.
         match field.kind() {
             FieldKind::Toggle => {
                 put(vx, 3, y, MouseTarget::SettingsChange { row: i, delta: 1 });
@@ -608,8 +543,7 @@ fn register_field_controls(
             FieldKind::Button
                 if field == Field::ExportPersonalData && st.personal_data_export.is_busy() =>
             {
-                // Keep the row focusable while work is running, but do not publish an action
-                // target that could enqueue a duplicate export from a second click.
+                // Keep row focusable while running, but omit action target to block duplicate clicks.
             }
             FieldKind::Select | FieldKind::Slider => {
                 let value =
@@ -632,10 +566,6 @@ fn register_field_controls(
     }
 }
 
-/// One field row: a left-aligned label and its current value (with a slider bar for numeric
-/// fields, `< … >` arrows for cycles, and a caret for the text field being edited).
-/// `display_row` is the row's position in the rendered list, used by the cascade reveal —
-/// every span's style passes through `stagger_style`, an identity outside its window.
 #[allow(clippy::too_many_arguments)]
 fn field_row<'a>(
     app: &App,
@@ -664,8 +594,6 @@ fn field_row<'a>(
         } else {
             R::SettingsValue
         };
-        // Transparent roles have no fill — show a hatched marker so it reads as "terminal
-        // background shows through" rather than a missing/black swatch.
         let swatch = if theme.is_role_transparent(role) {
             Span::styled("▒▒", fade(theme.style(R::TextMuted)))
         } else {
@@ -680,15 +608,9 @@ fn field_row<'a>(
             Span::styled(role.description(), fade(theme.style(R::TextMuted))),
         ]));
     }
-    // Pad every label in this tab to the widest one (+ a 2-space gutter, min 20) so the value
-    // column lines up regardless of label length. The value text itself is produced by the
-    // shared `field_value_text`, so the click-target math stays in lockstep with the glyphs.
     let label = pad_to_width(field.label_cow().as_ref(), other_lw);
     let kind = field.kind();
     let toggle_state = (kind == FieldKind::Toggle).then(|| toggle_on(st, field));
-    // An unset text field shows its default or "(none)" as a placeholder, muted so it does not
-    // read as a value the user typed. Buttons take an action color; the resets that wipe
-    // settings are red.
     let placeholder = kind == FieldKind::Text
         && !(focused && st.editing_text)
         && st
@@ -719,10 +641,7 @@ fn field_row<'a>(
             ),
         ]));
     }
-    // The frame-rate slider is the one row whose value isn't a single flat span: the track cells
-    // above the 30-fps mark are always red (a "this is heavy" danger zone) and the number reddens
-    // once fps > 30. The glyphs are byte-identical to `field_value_text`'s `AnimFps` arm, so the
-    // arrow hit-rects from `register_field_controls` stay in lockstep.
+    // Keep glyphs identical to `field_value_text` so arrow hit rects stay aligned.
     if field == Field::AnimFps {
         let fps = st.draft.animations.effective_fps();
         let track = bar(
@@ -731,7 +650,6 @@ fn field_row<'a>(
             f64::from(FPS_MAX),
             app.retro_mode(),
         );
-        // Every track cell past the 30-fps thumb is the red zone.
         let width = track.chars().count().max(1);
         let mark = ((f64::from(FPS_DEFAULT - FPS_MIN) / f64::from(FPS_MAX - FPS_MIN))
             * (width - 1) as f64)
@@ -739,7 +657,6 @@ fn field_row<'a>(
         let normal: String = track.chars().take(mark + 1).collect();
         let hot: String = track.chars().skip(mark + 1).collect();
         let val_style = fade(theme.style(value_role));
-        // Keep a literal red foreground while preserving the value role's background.
         let hot_style = fade(theme.style(value_role).fg(Color::Red));
         let num = format!("{fps} fps");
         let num_style = if fps > FPS_DEFAULT {
@@ -764,10 +681,6 @@ fn field_row<'a>(
     ]))
 }
 
-/// The focused field's detail rows, indented under its label: the whole value when the row had
-/// to cut it off (a long path, a wide select label, the text being edited), the render-cost
-/// meter for an animation effect, then the whole description. Everything wraps to the list
-/// width, so no line runs past the edge.
 fn detail_rows(
     app: &App,
     st: &SettingsState,
@@ -783,8 +696,6 @@ fn detail_rows(
         .max(1);
     let mut lines = Vec::new();
     if !matches!(field, Field::ThemeColor(_)) {
-        // `usize::MAX` asks the editor window for the whole buffer; secrets stay masked
-        // because `field_value_text` masks them at every width.
         let value = field_value_text(app, st, field, true, usize::MAX);
         if UnicodeWidthStr::width(value.as_str()) > value_width {
             let marker = if retro { "> " } else { "› " };
@@ -824,7 +735,6 @@ fn detail_rows(
     lines
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
@@ -836,10 +746,8 @@ fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
-/// Cell count of every slider track.
 const BAR_WIDTH: usize = 11;
 
-/// The knob cell for `value` in `[min, max]` on a [`BAR_WIDTH`] track.
 fn bar_pos(value: f64, min: f64, max: f64) -> usize {
     let frac = if max > min {
         ((value - min) / (max - min)).clamp(0.0, 1.0)
@@ -849,8 +757,7 @@ fn bar_pos(value: f64, min: f64, max: f64) -> usize {
     (frac * (BAR_WIDTH - 1) as f64).round() as usize
 }
 
-/// Draw a track whose cells in `filled` are heavy and the rest light, with the knob at `pos`.
-/// Retro uses `=`/`-` because the console scrub folds both line weights into `-`.
+/// Retro uses `=`/`-` because the retro scrubber folds both heavy and light box lines into `-`.
 fn track(pos: usize, filled: std::ops::RangeInclusive<usize>, retro: bool) -> String {
     let (heavy, light) = if retro { ('=', '-') } else { ('━', '─') };
     (0..BAR_WIDTH)
@@ -866,14 +773,11 @@ fn track(pos: usize, filled: std::ops::RangeInclusive<usize>, retro: bool) -> St
         .collect()
 }
 
-/// A compact slider track filled from the left edge up to `value`'s knob.
 fn bar(value: f64, min: f64, max: f64, retro: bool) -> String {
     let pos = bar_pos(value, min, max);
     track(pos, 0..=pos, retro)
 }
 
-/// A slider track for a signed range (EQ gain): the fill runs from the centre to the knob, so a
-/// boost and a cut read as opposite directions at a glance.
 fn centered_bar(value: f64, min: f64, max: f64, retro: bool) -> String {
     let pos = bar_pos(value, min, max);
     let mid = bar_pos((min + max) / 2.0, min, max);

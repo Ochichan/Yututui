@@ -1,8 +1,3 @@
-//! Small native-shell clipboard adapter for WebView operations.
-//!
-//! The desktop targets already ship an OS clipboard utility. Invoke it directly with a piped
-//! stdin (never a shell command), keeping clipboard support dependency- and lockfile-neutral.
-
 use std::io;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::io::Write;

@@ -1,6 +1,5 @@
 use super::*;
 
-/// A search-results screen with one artist row selected.
 fn app_with_artist_row() -> App {
     let mut app = App::new(100);
     app.mode = Mode::Search;
@@ -35,7 +34,7 @@ fn artist_page() -> crate::api::ArtistPage {
 fn ctrl_p_cycles_songs_playlists_artists_and_routes_submit() {
     let _guard = crate::i18n::lock_for_test();
     let mut app = App::new(100);
-    app.update(Msg::Key(key(KeyCode::Char('s')))); // Search screen, input focus
+    app.update(Msg::Key(key(KeyCode::Char('s'))));
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
     assert_eq!(app.search.kind, SearchKind::Playlists);
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
@@ -52,7 +51,6 @@ fn ctrl_p_cycles_songs_playlists_artists_and_routes_submit() {
     );
     assert!(app.search.searching);
 
-    // A third toggle completes the cycle back to ordinary source-routed search.
     app.update(Msg::Key(ctrl(KeyCode::Char('p'))));
     assert_eq!(app.search.kind, SearchKind::Songs);
     let cmds = app.update(Msg::Key(key(KeyCode::Enter)));
@@ -143,7 +141,6 @@ fn artist_screen_album_row_fetches_the_album_to_play() {
         app.search.artist.as_ref().map(|st| st.section),
         Some(ArtistSection::Songs)
     );
-    // Tab hops to the albums section; Enter fetches the album through the playlist path.
     app.update(Msg::Key(key(KeyCode::Tab)));
     assert_eq!(
         app.search.artist.as_ref().map(|st| st.section),

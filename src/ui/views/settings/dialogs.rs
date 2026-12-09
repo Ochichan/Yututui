@@ -1,5 +1,3 @@
-//! Confirmation and conflict dialogs owned by the settings view.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -14,9 +12,6 @@ use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
 
-/// A modal warning shown when a rebind on the Keys tab collides with an existing binding.
-/// Names the offending chord, the action already holding it, and where it lives, so the
-/// failure is loud and actionable rather than a silently-dropped remap.
 pub fn render_conflict(frame: &mut Frame, app: &App, area: Rect, conflict: &Conflict) {
     let popup = centered_fixed(area, 54, 9);
     crate::ui::render_modal_background(frame, app, popup);
@@ -83,7 +78,6 @@ pub fn render_conflict(frame: &mut Frame, app: &App, area: Rect, conflict: &Conf
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A modal confirmation for settings actions that have broad side effects.
 pub fn render_confirm(frame: &mut Frame, app: &App, area: Rect, confirm: SettingsConfirm) {
     let popup = centered_fixed(area, 56, 9);
     crate::ui::render_modal_background(frame, app, popup);

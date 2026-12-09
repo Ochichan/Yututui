@@ -58,13 +58,7 @@ impl PendingPlayerCmds {
     }
 }
 
-/// One user-visible player transaction awaiting the first usable player actor.
-///
-/// Keep the intent whole until the real [`crate::player::PlayerHandle`] admits its command
-/// batch. A second action cannot be planned faithfully from the uncommitted first action's
-/// projected state (two quick `Next` presses would otherwise carry the same queue snapshot), so
-/// startup/restart admits one complete transaction and explicitly rejects later work as Busy.
-/// The command-count bound still prevents one large batch from bypassing the memory limit.
+/// Holds at most one deferred player transaction while startup/restart runs; later actions return Busy.
 #[derive(Default)]
 pub(super) struct PendingPlayerIntents {
     intents: VecDeque<PlayerIntent>,
@@ -125,9 +119,6 @@ pub(super) fn report_player_delivery(app: &mut App, command: &'static str, resul
     }
 }
 
-/// Complete the reducer half of a player intent from the one authoritative admission result.
-/// Accepted means admitted to the bounded in-process lane (not acknowledged by mpv); rejected
-/// leaves reducer state untouched and gives a correlated remote caller a truthful error.
 pub(crate) fn settle_player_intent(
     app: &mut App,
     intent: PlayerIntent,
@@ -176,8 +167,6 @@ pub(crate) fn settle_player_intent(
     }
 }
 
-/// Submit one complete intent to a live player and settle it from that authoritative result.
-/// The returned commands remain causally after the commit and must be dispatched by the caller.
 pub(crate) fn admit_player_intent(
     player: &crate::player::PlayerHandle,
     app: &mut App,
@@ -206,11 +195,7 @@ pub(super) fn reject_pending_player_intents(
         .collect()
 }
 
-/// Admit replacement restore as one barrier before the user transaction deferred during startup.
-///
-/// `PendingPlayerIntents` admits at most one whole transaction, so collecting its follow-ups
-/// preserves the same reducer/dispatch order while making the recovery-before-user boundary one
-/// directly testable operation.
+/// Admit replacement restore commands as a barrier before any deferred user transaction.
 pub(super) fn admit_ready_player_work(
     player: &crate::player::PlayerHandle,
     app: &mut App,
@@ -227,12 +212,7 @@ pub(super) fn admit_ready_player_work(
         .collect()
 }
 
-/// Atomically close the owner-side player admission boundary for process teardown.
-///
-/// The handle must drop before the process guard: closing the command lane first tells the IPC
-/// actor that the ensuing transport EOF is intentional. Pending typed intents are then settled as
-/// unavailable so correlated remote callers do not wait through the slower actor/persistence
-/// cleanup which follows owner-loop exit.
+/// Drop handle before process guard so the IPC actor sees intentional teardown, then reject pending intents.
 pub(super) fn begin_player_shutdown_state<H, G>(
     player: &mut RuntimePlayerLifecycle<H, G>,
     pending_intents: &mut PendingPlayerIntents,
@@ -254,18 +234,13 @@ impl<H, G> ActivePlayer<H, G> {
         Self { handle, guard }
     }
 
-    /// Close actor ingress before dropping the process guard which kills mpv.
+    /// Drop handle before process guard so mpv EOF is treated as intentional.
     pub(super) fn retire(self) {
         drop(self.handle);
         drop(self.guard);
     }
 }
 
-/// Complete runtime ownership for the primary audio player.
-///
-/// Each variant is one reachable owner-loop phase. Keeping the live handle and process guard in
-/// `ActivePlayer`, and the restore batch inside replacement startup, makes invalid flag/Option
-/// combinations unrepresentable.
 #[derive(Default)]
 pub(super) enum RuntimePlayerLifecycle<H, G> {
     #[default]
@@ -447,7 +422,6 @@ impl<H, G> RuntimePlayerLifecycle<H, G> {
         }
     }
 
-    /// Permanently close admission and retire any live player in handle-before-guard order.
     pub(super) fn begin_shutdown(&mut self) {
         let state = std::mem::replace(self, Self::Shutdown);
         match state {
@@ -463,9 +437,7 @@ impl<H, G> RuntimePlayerLifecycle<H, G> {
 }
 
 impl super::RuntimeHandles {
-    /// Cache safety terminals are process-scoped. Project them against the latest synchronous
-    /// admission immediately before reduction: same generation resumes the captured media,
-    /// while a newer Load/Stop must recover solely from the owner's committed destination.
+    /// Match cache safety events against latest admission so newer loads do not resume old tracks.
     pub fn reconcile_cache_safety_event(&self, event: &mut crate::player::PlayerEvent) {
         let current_generation = self
             .player
@@ -536,9 +508,7 @@ impl super::RuntimeHandles {
         match self.player.complete_start(result) {
             PlayerStartupCompletion::Ready { kind, restore } => {
                 let was_recovery = kind.is_replacement();
-                // The lifecycle installs the live actor before settling any deferred intent. A
-                // commit may produce a follow-up player command, which must target this actor
-                // immediately instead of being re-deferred behind later startup work.
+                // Live actor is already installed so follow-up commands from deferred commits target it immediately.
                 if was_recovery {
                     app.set_status_info(crate::t!(
                         "Player connection restored",
@@ -604,17 +574,12 @@ impl super::RuntimeHandles {
                     self.dispatch(app, follow_up);
                 }
                 if was_recovery {
-                    // Only this readiness result can retire the recorder failure latch: the
-                    // lifecycle proves it belongs to the replacement generation, and all
-                    // queued restore work has already been admitted to that live actor.
                     app.recorder_player_restart_completed(true);
                 }
             }
             PlayerStartupCompletion::Failed { kind, error: e } => {
                 let was_recovery = kind.is_replacement();
                 tracing::error!(error = %e, "failed to start mpv");
-                // Every deferred caller receives the same authoritative terminal result. No
-                // reducer state or remote success was published while readiness was unknown.
                 self.reject_pending_player_intents(app);
                 if was_recovery {
                     app.recorder_player_restart_completed(false);
@@ -653,8 +618,6 @@ impl super::RuntimeHandles {
         app: &mut App,
         restore: Vec<PlayerCmd>,
     ) -> bool {
-        // Requesting replacement retires any live player in handle-before-guard order and moves
-        // the ordered restore batch into the same lifecycle transition.
         let (decision, restore_delivery) = self.player.request_restart(restore);
         for effect in app.settle_recorder_player_retired() {
             self.dispatch(app, effect);
@@ -687,33 +650,22 @@ impl super::RuntimeHandles {
         }
     }
 
-    /// Close player/background admission and retire the active process before slower shutdown.
-    /// Repeated calls are harmless, which lets every owner-exit branch latch teardown eagerly and
-    /// the common cleanup path enforce it once more defensively.
     pub fn begin_player_shutdown(&mut self, app: &mut App) {
-        // Manual WebDAV preparation is deliberately detached from the joined runtime task set.
-        // Settle its retained caller before remote wire shutdown; a late candidate is discarded by
-        // the reducer and cannot install after this owner boundary.
+        // Settle detached manual WebDAV sync before wire shutdown; late candidates are discarded.
         app.settle_personal_sync_shutdown();
         let follow_ups =
             begin_player_shutdown_state(&mut self.player, &mut self.pending_player_intents, app);
         for follow_up in follow_ups {
             self.dispatch(app, follow_up);
         }
-        // A first-pass automatic Save can itself fail synchronously before journal acceptance.
-        // Give that sole protected row the shutdown-only bounded bypass before closing admission.
+        // Give a synchronously failed auto-save the shutdown-only bypass before closing admission.
         for follow_up in app.settle_recorder_owner_shutdown() {
             self.dispatch(app, follow_up);
         }
-        // Automatic recorder Saves cross their synchronous journal boundary above. Closing the
-        // pool rejects any later worker while accepted completions retain their terminal outbox.
-        // The shared owner ingress and credential runtime stay live until the scrobble producer is
-        // joined and its final playback report crosses local durability.
+        // Close task pool after auto-saves journal; keep owner ingress live until scrobble joins.
         self.background_tasks.close_admission();
     }
 
-    /// Consume the one automatic restart request. The runner replaces its readiness slot,
-    /// which drops any obsolete startup result before launching the sole replacement actor.
     pub fn take_player_restart_request(&mut self) -> bool {
         self.player.take_restart_request()
     }

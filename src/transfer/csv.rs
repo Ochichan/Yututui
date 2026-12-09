@@ -1,11 +1,4 @@
-//! CSV playlist codec, Exportify-compatible.
-//!
-//! Export header: the first six columns carry Exportify's exact names and semantics
-//! (artists joined `", "`, duration in ms; Track URI/ISRC empty on YTM-sourced rows),
-//! plus a trailing `"YouTube ID"` column of our own — extra columns don't bother
-//! Exportify-style consumers, and reading it back gives lossless-enough restores (a
-//! present id skips matching entirely). Import locates columns by header name, so plain
-//! Exportify files and ours both parse regardless of column order.
+//! Exportify-compatible CSV codec with an appended "YouTube ID" column for lossless restores.
 
 use std::path::Path;
 
@@ -24,13 +17,8 @@ pub const HEADER: [&str; 7] = [
     "YouTube ID",
 ];
 
-/// Neutralize spreadsheet formula injection. A cell beginning with `= + - @` (or a leading
-/// tab/CR that some parsers fold into the next field) is executed as a formula by
-/// Excel/Sheets/LibreOffice, so a hostile track title like `=HYPERLINK(...)` sourced from
-/// YouTube Music would run when the user opens their export. Prefixing a single quote makes
-/// the cell literal text (spreadsheets strip the quote on display). Only user-controlled text
-/// fields (title/artist/album) need this; the numeric duration and id columns can't start
-/// with a trigger char.
+/// Neutralize spreadsheet formula injection by prefixing a single quote on cells
+/// starting with =, +, -, @, tab, or CR.
 fn formula_safe(s: &str) -> std::borrow::Cow<'_, str> {
     if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         std::borrow::Cow::Owned(format!("'{s}"))
@@ -39,7 +27,6 @@ fn formula_safe(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Write YTM songs as CSV. Plain `std::fs` — exports are user documents, not private state.
 pub fn write_songs(path: &Path, songs: &[Song]) -> Result<()> {
     let mut writer =
         csv::Writer::from_path(path).with_context(|| format!("creating {}", path.display()))?;
@@ -54,12 +41,12 @@ pub fn write_songs(path: &Path, songs: &[Song]) -> Result<()> {
         let artist = formula_safe(&song.artist);
         let album = formula_safe(song.album.as_deref().unwrap_or(""));
         writer.write_record([
-            "", // Track URI: unknown on the YTM side
+            "",
             title.as_ref(),
             artist.as_ref(),
             album.as_ref(),
             duration_ms.as_str(),
-            "", // ISRC: unknown on the YTM side
+            "",
             song.youtube_id().unwrap_or(""),
         ])?;
     }
@@ -67,7 +54,6 @@ pub fn write_songs(path: &Path, songs: &[Song]) -> Result<()> {
     Ok(())
 }
 
-/// Read a playlist CSV (Exportify or ours) into match inputs.
 pub fn read_tracks(path: &Path) -> Result<Vec<TrackInput>> {
     let mut reader =
         csv::Reader::from_path(path).with_context(|| format!("reading {}", path.display()))?;
@@ -99,7 +85,7 @@ pub fn read_tracks(path: &Path) -> Result<Vec<TrackInput>> {
                 .map(str::to_owned)
         };
         let Some(title) = field(Some(title_col)) else {
-            continue; // blank row
+            continue;
         };
         let artists: Vec<String> = field(Some(artist_col))
             .map(|a| a.split(", ").map(str::to_owned).collect())
@@ -120,7 +106,7 @@ pub fn read_tracks(path: &Path) -> Result<Vec<TrackInput>> {
             track_number: None,
             duration_secs: field(duration_col)
                 .and_then(|ms| ms.parse::<u64>().ok())
-                // `try_from` drops an absurd (hostile) value instead of wrapping `as u32`.
+                // Drop out-of-range durations instead of wrapping with as u32.
                 .and_then(|ms| u32::try_from(ms / 1000).ok())
                 .filter(|s| *s > 0),
             isrc: field(isrc_col),

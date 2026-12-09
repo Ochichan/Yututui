@@ -1,9 +1,3 @@
-//! No-orphan process lifetime: mpv must die with the app, on every exit path.
-//!
-//! Every mpv is launched by [`super::guardian`]. A heartbeat, fixed-slot emergency registry,
-//! process-group/Job ownership, inherited POSIX lease, and parent-death protection ensure signals,
-//! panics, terminal loss, owner death, and runtime freezes converge on one stable boundary.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,11 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::util::safe_fs;
 
-/// Every live media process, packed as `(guardian_pid << 32) | mpv_pid`.
-///
-/// Out-of-band paths target only the direct-child guardian, whose pid cannot be reused before reap.
-/// Unix asks it to kill/reap mpv; Windows closes the inner Job handle to kill all descendants. The
-/// fixed array keeps panic/signal teardown allocation-free for concurrent audio/overlay instances.
+// Fixed lock-free slots packed as (guardian_pid << 32) | mpv_pid for panic/signal teardown.
 const MEDIA_PID_SLOTS: usize = 16;
 const SLOT_FREE: u8 = 0;
 const SLOT_PUBLISHING: u8 = 1;
@@ -24,8 +14,6 @@ const SLOT_LIVE: u8 = 2;
 const SLOT_OWNER_CLEANUP: u8 = 3;
 const SLOT_EMERGENCY_KILL: u8 = 4;
 
-/// The state word hands off the guardian pid between normal and emergency teardown. Either side
-/// must claim its transition before using it, keeping the direct-child handle live through signal.
 struct MediaPidSlot {
     state: AtomicU8,
     packed: AtomicU64,
@@ -42,8 +30,7 @@ impl MediaPidSlot {
 
 static MEDIA_PIDS: [MediaPidSlot; MEDIA_PID_SLOTS] =
     [const { MediaPidSlot::new() }; MEDIA_PID_SLOTS];
-/// Monotonic fail-closed gate: once shutdown starts, no racing recovery path may publish a new
-/// guardian after the kill-all scan has passed its slot.
+// Monotonic gate preventing a racing spawn from publishing after kill_mpv_now scans slots.
 static MEDIA_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 fn pack_media_pid(mpv_pid: u32, termination_pid: u32) -> Option<u64> {
@@ -61,13 +48,10 @@ fn unpack_termination_pid(packed: u64) -> u32 {
     (packed >> 32) as u32
 }
 
-/// RAII ownership of one fixed-capacity media registry slot.
 pub(crate) struct MediaPidRegistration {
     slot: usize,
     packed: u64,
-    /// False once ownership has been transferred to emergency teardown or this registration has
-    /// permanently freed its slot. A stale value may outlive that handoff while another media
-    /// owner reuses the fixed slot, so `Drop` must never identify ownership by slot index alone.
+    // Cleared before freeing the slot so Drop cannot release a slot reused by another owner.
     active: bool,
 }
 
@@ -81,18 +65,10 @@ impl Drop for MediaPidRegistration {
 
 impl MediaPidRegistration {
     fn terminate_claimed_slot(&mut self, entry: &MediaPidSlot, packed: u64) {
-        // Invalidate the old registration before publishing SLOT_FREE. Another media owner may
-        // reuse this slot immediately after the store in `kill_owner_claimed_slot`; the eventual
-        // Drop of this value must already be inert by then.
         self.active = false;
         kill_owner_claimed_slot(entry, packed);
     }
 
-    /// Atomically replace a blocked guardian's temporary low word with the actual mpv pid.
-    ///
-    /// The guardian pid in the high word never changes. If global shutdown wins before, during,
-    /// or immediately after this CAS, one side removes the slot and synchronously terminates the
-    /// tree; callers must treat the error as a failed spawn and revoke their guardian lease.
     pub(crate) fn publish_mpv_pid(&mut self, mpv_pid: u32) -> std::io::Result<()> {
         let guardian_pid = unpack_termination_pid(self.packed);
         let replacement = pack_media_pid(mpv_pid, guardian_pid)
@@ -124,11 +100,8 @@ impl MediaPidRegistration {
             ));
         }
         entry.state.store(SLOT_LIVE, Ordering::SeqCst);
-        // If the shutdown scan passed while this slot was privately updating, take responsibility
-        // for the process here. Otherwise the scan will claim the now-live slot itself.
+        // Re-check MEDIA_SHUTDOWN after exposing SLOT_LIVE to close the race with kill_mpv_now.
         if MEDIA_SHUTDOWN.load(Ordering::SeqCst) {
-            // Emergency teardown may publish SLOT_FREE before returning, so make this stale owner
-            // inert first. If the emergency scan already won, it owns the same cleanup.
             self.active = false;
             claim_and_kill_media_slot(entry);
             return Err(std::io::Error::other(
@@ -138,7 +111,6 @@ impl MediaPidRegistration {
         Ok(())
     }
 
-    /// Remove and synchronously terminate exactly this registered media tree.
     pub(crate) fn terminate_now(mut self) {
         let entry = &MEDIA_PIDS[self.slot];
         match entry.state.compare_exchange(
@@ -181,9 +153,6 @@ fn release_media_slot_for_owner(slot: usize) {
             Err(SLOT_EMERGENCY_KILL) => wait_for_emergency_kill(entry),
             Err(SLOT_FREE) | Err(SLOT_OWNER_CLEANUP) => return,
             Err(SLOT_PUBLISHING) => {
-                // A registration cannot be dropped by another thread while it is being published.
-                // Treat this defensively like a short ownership handoff rather than releasing data
-                // which a publisher still owns.
                 std::hint::spin_loop();
                 std::thread::yield_now();
             }
@@ -220,8 +189,6 @@ fn claim_and_kill_media_slot(entry: &MediaPidSlot) -> bool {
     true
 }
 
-/// Register an actual mpv pid and the platform-specific process which synchronously owns its
-/// whole tree. Playback fails closed if the bounded registry is unexpectedly exhausted.
 pub(crate) fn register_live_mpv(
     mpv_pid: u32,
     termination_pid: u32,
@@ -246,8 +213,7 @@ pub(crate) fn register_live_mpv(
         {
             entry.packed.store(packed, Ordering::SeqCst);
             entry.state.store(SLOT_LIVE, Ordering::SeqCst);
-            // Pair with kill_mpv_now's store-before-scan. If shutdown raced the CAS, revoke this
-            // exact process ourselves; either side wins, but the process can never survive.
+            // Re-check MEDIA_SHUTDOWN after exposing SLOT_LIVE to close the race with kill_mpv_now.
             if MEDIA_SHUTDOWN.load(Ordering::SeqCst) {
                 claim_and_kill_media_slot(entry);
                 return Err(std::io::Error::other(
@@ -293,7 +259,6 @@ fn reset_media_registry_for_test() {
     MEDIA_SHUTDOWN.store(false, Ordering::SeqCst);
 }
 
-/// Monotonic shutdown signal independent of bounded owner queues.
 #[derive(Clone)]
 pub struct ShutdownLatch {
     inner: Arc<ShutdownLatchInner>,
@@ -321,18 +286,14 @@ impl ShutdownLatch {
         }
     }
 
-    /// Set the latch once and wake every current or future waiter.
     pub fn trigger(&self) {
         self.trigger_with_emergency(|| {});
     }
 
-    /// Set the latch, run an emergency action, then wake async waiters.
     pub(crate) fn trigger_with_emergency(&self, emergency: impl FnOnce()) {
         let _ = self.try_trigger_with_before_publish(|| {}, emergency);
     }
 
-    /// Claim, publish the cause, expose shutdown, run emergency work, then wake async waiters.
-    /// A loser cannot publish a competing cause or repeat the winner's emergency action.
     pub(crate) fn try_trigger_with_before_publish(
         &self,
         before_publish: impl FnOnce(),
@@ -364,12 +325,10 @@ impl ShutdownLatch {
         self.inner.state.load(Ordering::Acquire) == SHUTDOWN_TRIGGERED
     }
 
-    /// Whether an OS termination signal won the one-shot shutdown arbitration.
     pub fn was_triggered_by_signal(&self) -> bool {
         self.inner.signal_won.load(Ordering::Acquire)
     }
 
-    /// Wait until shutdown is requested without losing a trigger that races registration.
     pub async fn wait(&self) {
         if self.is_triggered() {
             return;
@@ -379,7 +338,6 @@ impl ShutdownLatch {
             if self.is_triggered() {
                 return;
             }
-            // Sender closure is impossible while this Arc is live; handle it defensively anyway.
             if changed.changed().await.is_err() {
                 return;
             }
@@ -393,7 +351,6 @@ impl Default for ShutdownLatch {
     }
 }
 
-/// Process-lifetime events emitted by signal handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalEvent {
     Quit,
@@ -403,7 +360,7 @@ fn request_signal_shutdown<F>(shutdown: &ShutdownLatch, emit: &F)
 where
     F: Fn(SignalEvent),
 {
-    // Publish provenance and suppress recovery before killing mpv can enqueue TransportClosed.
+    // Set signal_won and latch before killing mpv can emit TransportClosed.
     shutdown.try_trigger_with_before_publish(
         || shutdown.inner.signal_won.store(true, Ordering::Release),
         kill_mpv_now,
@@ -411,22 +368,12 @@ where
     emit(SignalEvent::Quit);
 }
 
-/// Escalation state for the termination-signal task: the first signal starts the cooperative
-/// shutdown, every later one demands a hard exit.
 enum SignalPhase {
     Cooperative,
     Escalated,
 }
 
-/// Advance the two-phase signal lifecycle, shared by the Unix and Windows handlers and factored
-/// out of the stream wiring so escalation ordering is unit-testable.
-///
-/// The first signal runs the cooperative path (latch + mpv kill + owner Quit event) and returns
-/// `None`. That path depends on the owner loop actually observing the latch; if the owner is
-/// wedged (deadlock, a blocked call), the process would otherwise ignore every later signal —
-/// tokio keeps its low-level handlers installed, so once nothing consumes the streams the
-/// signals are swallowed and only SIGKILL remains. A repeat signal therefore returns
-/// `Some(exit_code)` and the caller must hard-exit.
+/// First signal starts cooperative shutdown; a repeat escalates to hard exit in case the loop is wedged.
 fn advance_signal_phase<F>(
     phase: &mut SignalPhase,
     shutdown: &ShutdownLatch,
@@ -454,7 +401,6 @@ where
     }
 }
 
-/// Atomically take the recorded pid (leaving 0), so we kill it at most once.
 #[cfg(test)]
 fn take_mpv_pid() -> Option<u32> {
     for entry in &MEDIA_PIDS {
@@ -478,7 +424,6 @@ fn take_mpv_pid() -> Option<u32> {
     None
 }
 
-/// Kill the recorded mpv immediately, if any. Safe to call repeatedly.
 pub fn kill_mpv_now() {
     MEDIA_SHUTDOWN.store(true, Ordering::SeqCst);
     for entry in &MEDIA_PIDS {
@@ -491,23 +436,17 @@ fn kill_registered_media(_mpv_pid: u32, guardian_pid: u32) {
     let Ok(guardian_pid) = libc::pid_t::try_from(guardian_pid) else {
         return;
     };
-    // Never kill the guardian or signal the separately recorded mpv pid. The guardian is mpv's
-    // only reliable reaper in a minimal container, so owner emergencies send its async-signal-safe
-    // SIGTERM handler a cooperative request and leave it alive to terminate the media group and
-    // synchronously wait. The guardian pid remains stable behind the owner's live Child handle for
-    // this raw-pid signal call.
+    // Send cooperative SIGTERM to the guardian so it stays alive to terminate and reap mpv.
     crate::util::process::request_process_termination(guardian_pid);
 }
 
 #[cfg(windows)]
 fn kill_registered_media(_mpv_pid: u32, guardian_pid: u32) {
-    // The registered target is the guardian. Terminating it closes the last guardian-owned inner
-    // Job handle, so Windows kills mpv and all helpers without allocating in the console handler.
+    // Terminating the guardian closes the inner Job handle, killing mpv without allocating.
     crate::util::process::terminate_process_id(guardian_pid);
 }
 
-/// Wrap the current panic hook so a panic (including `panic = "abort"`, where `Drop`
-/// never runs) still kills mpv before the inherited hook restores the terminal.
+/// Kills mpv on panic (including `panic = "abort"`, where `Drop` does not run).
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -516,14 +455,7 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// Spawn a task that waits for any termination signal, kills mpv, and asks the main
-/// loop to quit. Keyboard Ctrl+C is handled as a key event (raw mode swallows SIGINT),
-/// so these cover external `kill`s and terminal/SSH disconnects (SIGHUP).
-///
-/// `hard_exit` is the last-resort escape for a wedged owner loop: it runs only when a second
-/// termination signal arrives while the cooperative shutdown is still pending, receives the
-/// shell-convention exit code (`128 + signum` on Unix), and must not return (terminate the
-/// process after any best-effort cleanup such as terminal restore).
+/// Handles external signals/SIGHUP; a repeat signal invokes `hard_exit` (must not return).
 #[cfg(unix)]
 pub fn spawn_signal_handlers<F, H>(
     shutdown: ShutdownLatch,
@@ -536,8 +468,7 @@ where
 {
     use tokio::signal::unix::{SignalKind, signal};
 
-    // Construct streams now, before the caller can spawn mpv. Registration failure is a startup
-    // error instead of an async task that quietly returns after playback has become unprotected.
+    // Register signal streams synchronously so startup fails if OS registration fails.
     let mut hup = signal(SignalKind::hangup())?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -576,17 +507,12 @@ where
 {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
 
-    // Construct every stream synchronously, matching Unix's fail-closed startup contract. The
-    // console callback remains the allocation-free emergency path; these streams coordinate the
-    // ordinary owner shutdown latch and cleanup.
     let mut ctrl_c = ctrl_c()?;
     let mut ctrl_break = ctrl_break()?;
     let mut ctrl_close = ctrl_close()?;
     let mut ctrl_logoff = ctrl_logoff()?;
     let mut ctrl_shutdown = ctrl_shutdown()?;
-    // Tokio installs one shared console handler while constructing the streams above. Windows
-    // invokes handlers newest-first, so register the synchronous media kill only afterwards; it
-    // must run before Tokio's close/logoff/shutdown handler parks its callback thread.
+    // Windows invokes console handlers newest-first; install after Tokio so mpv dies before Tokio parks.
     install_console_ctrl_handler()?;
     Ok(crate::util::background_task::BackgroundTask::spawn(
         "termination signal handlers",
@@ -594,8 +520,6 @@ where
             let mut phase = SignalPhase::Cooperative;
             let mut hard_exit = Some(hard_exit);
             loop {
-                // Windows has no `128 + signum` convention; report every forced exit as 130
-                // (the interrupt code shells already associate with a cancelled console app).
                 let name = tokio::select! {
                     _ = ctrl_c.recv() => "CTRL_C",
                     _ = ctrl_break.recv() => "CTRL_BREAK",
@@ -614,14 +538,10 @@ where
     ))
 }
 
-/// Windows: register the newest console control handler so it kills media before Tokio's handler.
-/// [`crate::util::process_guard::ChildTreeGuard`] already owns the kill-on-close Job Object; this
-/// makes teardown prompt while the OS allows cleanup.
 #[cfg(windows)]
 fn install_console_ctrl_handler() -> std::io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 
-    // `windows-sys` models Win32 `BOOL` as a plain `i32` (1 = TRUE, 0 = FALSE).
     /// # Safety
     /// Called only by the Windows console subsystem with the documented control-event
     /// code; the handler does not dereference raw pointers or retain OS-owned state.
@@ -629,8 +549,7 @@ fn install_console_ctrl_handler() -> std::io::Result<()> {
     // ABI; the body performs only atomic pid access and a best-effort kill.
     unsafe extern "system" fn handler(_ctrl_type: u32) -> i32 {
         kill_mpv_now();
-        // Continue to Tokio's already-registered handler. It publishes the async wake and, for
-        // close/logoff/shutdown, keeps the OS callback alive while the owner performs cleanup.
+        // Return 0 so Tokio's handler still wakes the async runtime.
         0
     }
 
@@ -644,25 +563,17 @@ fn install_console_ctrl_handler() -> std::io::Result<()> {
     Ok(())
 }
 
-/// On-disk record tying an mpv pid to the app instance that spawned it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Lifeline {
     app_pid: u32,
-    /// Process start time (sysinfo's platform-normalized seconds), preventing a reused app pid
-    /// from suppressing recovery of an exact-marker v2 record.
     #[serde(default)]
     app_started_at: u64,
     mpv_pid: u32,
-    /// Legacy IPC socket/pipe identity. Kept only so old records remain decodable; it never grants
-    /// termination authority because a predictable path is not proof against PID reuse.
+    /// Legacy decode-only field; ignored for process identity.
     #[serde(default)]
     mpv_socket: String,
-    /// Guardian-generated identity present in every audio/overlay command line, including an
-    /// overlay without a JSON IPC server. This is the v2 PID-reuse proof.
     #[serde(default)]
     identity_marker: String,
-    /// Unix seconds when the record was written (i.e. at mpv spawn). This is retained only for
-    /// decoding old files; exact-marker records do not rely on age for process identity.
     #[serde(default)]
     written_at: u64,
 }
@@ -682,7 +593,6 @@ enum LifelineFile {
 
 static LIFELINE_FILE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Removes one normal-exit record without disturbing concurrently owned audio/overlay entries.
 pub(crate) struct DiskLifelineRegistration {
     path: std::path::PathBuf,
     app_pid: u32,
@@ -696,8 +606,7 @@ impl Drop for DiskLifelineRegistration {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(_cross_process) = acquire_lifeline_file_lock(&self.path) else {
-            // Retaining a stale exact-marker record is safer than overwriting another process's
-            // update. The next writer/startup can remove it after observing no matching mpv.
+            // Keep stale record on lock failure rather than overwriting another process's update.
             return;
         };
         let Some(mut records) = read_lifeline_records(&self.path) else {
@@ -760,9 +669,6 @@ fn current_process_started_at() -> std::io::Result<u64> {
     }
 }
 
-/// Register a guardian-owned mpv only when this process holds the persistence writer lease.
-/// Read-only `--new-instance` processes retain the in-memory/OS guarantees without mutating the
-/// shared data root.
 pub(crate) fn register_guarded_lifeline(
     mpv_pid: u32,
     identity_marker: &str,
@@ -840,11 +746,7 @@ fn write_lifeline_records(path: &Path, records: &[Lifeline]) -> std::io::Result<
     safe_fs::write_private_atomic_json(path, &registry)
 }
 
-/// Reap a previous instance's exact-marker mpv if that instance died without cleaning up.
-///
-/// Recovery never signals a numeric PID. Linux opens a pidfd and Windows opens a process handle
-/// before refreshing argv, which binds validation and termination to one kernel process object.
-/// Platforms without such a handle retain a matching record but do not risk collateral damage.
+/// Reaps orphaned exact-marker mpv processes via pinned OS handles (pidfd / Windows HANDLE).
 pub fn reap_orphans(dir: &Path) {
     let path = registry_path(dir);
     let _guard = LIFELINE_FILE_LOCK
@@ -868,8 +770,6 @@ pub fn reap_orphans(dir: &Path) {
 
     let mut retained = Vec::new();
     for record in records {
-        // Old records had at most a socket/name check and no stable process handle. Decode them so
-        // upgrades can clean the file, but never grant them authority to terminate anything.
         if !valid_identity_marker(&record.identity_marker)
             || record.app_started_at == 0
             || record.mpv_pid == 0
@@ -891,9 +791,7 @@ pub fn reap_orphans(dir: &Path) {
             continue;
         }
 
-        // Refresh argv only after Linux/Windows pinned the target. If the PID had already been
-        // reused, this snapshot belongs to the pinned replacement and cannot pass the random
-        // marker check. Unsupported platforms use the same snapshot only to decide retention.
+        // Refresh argv only after pinning the process handle so PID reuse cannot match the marker.
         let mpv_pid = Pid::from_u32(record.mpv_pid);
         sys.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[mpv_pid]),
@@ -918,9 +816,7 @@ pub fn reap_orphans(dir: &Path) {
                                 mpv_pid = record.mpv_pid,
                                 "terminated exact orphaned mpv from a prior run"
                             );
-                            // Termination is asynchronous on Windows and an uninterruptible Unix
-                            // task can outlive SIGKILL. Keep the marker until a later run proves the
-                            // pinned process is gone.
+                            // Keep the record until a later run observes the pinned process is gone.
                             retained.push(record);
                         }
                         crate::util::process::StableProcessKill::Gone => {}
@@ -960,7 +856,6 @@ fn valid_identity_marker(marker: &str) -> bool {
     marker.len() == 32 && marker.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Confirm that a pinned candidate carries the full random guardian marker in one argv element.
 fn exact_identity(proc_: &sysinfo::Process, record: &Lifeline) -> ExactIdentity {
     let args: Vec<String> = proc_
         .cmd()

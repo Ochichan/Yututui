@@ -1,9 +1,3 @@
-//! Offline owner-store recovery for replay-unsafe server playlist creates.
-//!
-//! Listing never starts an actor or performs network I/O. Abandoning an intent is an explicit
-//! user decision: the server may already contain a created copy, so callers must confirm before
-//! invoking it and must already own the process-wide persistence writer lease.
-
 use super::actor::ServiceError;
 use super::bridge_runtime::BridgeRuntime;
 use super::bridge_store::OpenSubsonicBridgeState;
@@ -11,12 +5,9 @@ use super::profile::OpenSubsonicPaths;
 use super::transaction::{load_store_set, load_store_set_read_only};
 use crate::personal_state::PlaylistId;
 
-/// Redacted recovery evidence safe for status, CLI, and TUI surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaylistCreateRecoveryState {
-    /// The create response was lost, so no remote identifier is known.
     ServerIdentityUnknown,
-    /// A remote identifier is known, but exact owner/readback verification has not completed.
     ReadbackNeeded,
 }
 
@@ -29,14 +20,12 @@ impl PlaylistCreateRecoveryState {
     }
 }
 
-/// A local playlist identity plus the minimum evidence needed for an explicit recovery decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaylistCreateAttention {
     pub local_playlist_id: PlaylistId,
     pub state: PlaylistCreateRecoveryState,
 }
 
-/// List pending create decisions from one coherent read-only snapshot.
 pub fn list_playlist_create_attention(
     paths: &OpenSubsonicPaths,
 ) -> Result<Vec<PlaylistCreateAttention>, ServiceError> {
@@ -63,7 +52,6 @@ pub(crate) fn playlist_create_attention_from_state(
         .collect()
 }
 
-/// Forget one durable create intent without contacting or deleting anything on the server.
 pub fn abandon_playlist_create_attention(
     paths: &OpenSubsonicPaths,
     local_playlist_id: &PlaylistId,

@@ -1,5 +1,3 @@
-//! Native macOS menu construction and semantic menu-id dispatch.
-
 use std::collections::HashMap;
 use std::error::Error;
 
@@ -15,16 +13,12 @@ use crate::desktop::startup::{self, StartupStatus};
 use crate::remote::proto::InstanceMode;
 
 pub(super) struct MacMenu {
-    // `Menu` root for parity with the Windows backend, where a `Submenu` root is an
-    // outright crash (muda WM_NCACTIVATE type confusion); on macOS both map to an
-    // NSMenu, so this is behaviour-neutral and keeps one shape to reason about.
+    // Keep `Menu` root for parity with Windows (where a `Submenu` root crashes muda).
     pub(super) root: Menu,
     track: MenuItem,
     state: MenuItem,
     startup: CheckMenuItem,
-    // Single handle for the first daemon slot. Its action flips between StartDaemon
-    // and StopDaemon with the state, so an action-keyed handle map would strand it:
-    // whichever variant was absent at build time could never appear afterwards.
+    // Single handle for StartDaemon/StopDaemon because its action flips at runtime.
     daemon_primary: MenuItem,
     actions: HashMap<MenuAction, MenuItem>,
     submenus: HashMap<MenuSubmenuId, Submenu>,
@@ -59,9 +53,7 @@ impl MacMenu {
         let mut disabled_index = 0usize;
         model.visit_items(|item| match item.action {
             Some(MenuAction::ToggleStartup) => {
-                // Label only. Checked/enabled refresh on StartupChanged events —
-                // hitting the LaunchAgent plist on every status poll was main-
-                // thread disk IO plus report_error spam on persistent failure.
+                // Label only; checked/enabled refresh on StartupChanged to avoid LaunchAgent plist IO on polls.
                 self.startup.set_text(&item.label);
             }
             Some(action) if is_daemon_primary(Some(action)) => {

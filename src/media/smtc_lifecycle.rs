@@ -1,10 +1,3 @@
-//! Ownership handshake for the Windows SMTC initialization worker.
-//!
-//! Session initialization can block inside a platform API beyond the facade's
-//! deadline. The worker therefore cannot assume that a successfully-created
-//! session still has an owner: it publishes readiness, waits for an explicit
-//! claim, and observes cancellation before entering the permanent message pump.
-
 use std::io;
 use std::sync::{
     Arc,
@@ -13,11 +6,7 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
-/// One process-wide Windows SMTC worker may be live or retiring at a time.
-///
-/// A platform initialization call can outlive the facade's timeout and cannot be
-/// interrupted safely. The lease therefore belongs to the worker closure itself,
-/// not the constructor: a timed-out worker keeps the slot until it actually exits.
+/// Single process-wide SMTC worker slot; held by the worker closure until exit even after timeout.
 struct WorkerSlot {
     occupied: Arc<AtomicBool>,
 }
@@ -98,8 +87,6 @@ pub(super) fn startup_pair() -> (StartupOwner, WorkerStartup) {
 }
 
 impl StartupOwner {
-    /// Confirm that the caller has installed this owner in its final backend.
-    /// The rendezvous send ensures the worker has reached its ownership gate.
     pub(super) fn claim(&mut self) -> Result<(), ()> {
         let Some(claim_tx) = self.claim_tx.take() else {
             return Err(());
@@ -120,8 +107,6 @@ impl Drop for StartupOwner {
 }
 
 impl WorkerStartup {
-    /// Publish the initialized worker's identifier and wait until the caller
-    /// explicitly owns it. `false` means the session must be torn down locally.
     pub(super) fn hand_off<T>(
         &self,
         ready_tx: &mpsc::SyncSender<Result<T, String>>,
@@ -138,9 +123,6 @@ impl WorkerStartup {
     }
 }
 
-/// Join a late initialization worker without extending the caller's timeout.
-/// The returned handle is only needed by deterministic tests; production may
-/// detach the reaper because it owns and joins the actual worker handle.
 pub(super) fn spawn_reaper(worker: JoinHandle<()>) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("smtc-worker-reaper".to_owned())

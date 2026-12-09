@@ -1,16 +1,10 @@
-//! Daemon owner for track-scoped A–B loop control. The App mirrors this in `app/ab_loop.rs`;
-//! both evaluate transitions via `yututui_core::ab_loop`.
-
 use yututui_core::ab_loop::{AbLoopAction, AbLoopContext, AbLoopState};
 
 use super::*;
 
 impl DaemonEngine {
-    /// Prefix `ab-loop-a` / `ab-loop-b` writes when a loop is currently set.
-    ///
-    /// Ordinary loads write [`AbLoopState::Off`]: mpv keeps loop properties across `loadfile`,
-    /// so a new track clears them explicitly. Transport recovery writes the stored state so a
-    /// replacement player stays in sync with owner state and observers.
+    /// Ordinary loads clear `ab-loop-a`/`ab-loop-b` because mpv retains them across `loadfile`.
+    /// Transport recovery re-applies the stored bounds to the replacement player.
     pub(super) fn with_ab_loop_for_load(
         &self,
         intent: transport::LoadCurrentIntent,
@@ -29,8 +23,7 @@ impl DaemonEngine {
         }
     }
 
-    /// The skip policy captures the epoch after the restart bump, so the first progress report
-    /// is not read as a foreign discontinuity.
+    /// Capture the epoch after the restart bump so the first tick is not read as a foreign discontinuity.
     pub(super) fn on_ordinary_track_loaded(&mut self, song: &Song, position: Option<f64>) {
         self.playback
             .clock

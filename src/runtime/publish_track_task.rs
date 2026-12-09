@@ -1,12 +1,6 @@
-//! The publish-one-track background task.
-
 use super::*;
 
-/// Copy one downloaded track into the music folder, then ask the server to rescan.
-///
-/// The scan runs only after the copy succeeded and its outcome never demotes the result: the bytes
-/// are already in place, so a server that cannot or will not scan is a slower route to the same
-/// track, not a failed publication.
+/// Copy first, then trigger a server rescan; rescan failures never demote a completed copy.
 pub(super) async fn run(
     emitter: super::task_set::RuntimeTaskEmitter,
     generation: u64,
@@ -36,10 +30,6 @@ pub(super) async fn run(
         .await;
 }
 
-/// Resolve one downloaded track and copy it into the configured music folder.
-///
-/// Blocking on purpose: this is filesystem work, and the ledger it updates is committed with the
-/// same atomic-write discipline as the rest of the store.
 fn publish_downloaded_track(
     video_id: &str,
 ) -> Result<crate::app::TrackPublishReport, crate::app::MusicServerFailure> {

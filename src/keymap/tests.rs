@@ -296,7 +296,6 @@ fn unknown_overrides_are_ignored() {
         "player.toggle_pause".to_owned(),
         "not a real chord!!".to_owned(),
     );
-    // Falls back to defaults; doesn't panic.
     let km = KeyMap::from_overrides(&o);
     assert_eq!(
         km.action(KeyContext::Player, parse_chord("space").unwrap()),

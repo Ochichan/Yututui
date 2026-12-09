@@ -1,7 +1,4 @@
-//! Parser-rot forensics: dump the raw JSON of an authenticated songs search so the
-//! vendored/patched ytmapi-rs parse paths can be checked against what YouTube Music
-//! actually returns today. Usage:
-//!   cargo run --example dump_search -- "IU Celebrity" > /tmp/search.json
+//! Dump raw authenticated songs search JSON: `cargo run --example dump_search -- "query"`
 
 use ytmapi_rs::YtMusic;
 use ytmapi_rs::query::SearchQuery;

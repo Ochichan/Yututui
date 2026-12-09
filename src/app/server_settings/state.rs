@@ -1,5 +1,3 @@
-//! Redacted music-server settings summary and UI session state.
-
 use crate::open_subsonic::PlaylistCreateAttention;
 
 use super::{
@@ -33,17 +31,11 @@ pub struct MusicServerSummary {
     pub lan_http: bool,
     pub custom_ca: bool,
     pub history: MusicServerHistoryHealth,
-    /// Ambiguously delivered playback reports awaiting an explicit user decision.
     pub playback_reports_needing_decision: usize,
-    /// Replay-unsafe server playlist creates awaiting an explicit keep/abandon decision.
     pub playlist_creates_needing_decision: usize,
-    /// Redacted local identities for each replay-unsafe server playlist create.
     pub playlist_create_attention: Vec<PlaylistCreateAttention>,
-    /// Linked playlists deleted on the server and awaiting a keep/restore decision.
     pub playlist_links_needing_decision: usize,
-    /// Linked playlist writes that need a successful reconnect before they can safely retry.
     pub playlist_projections_needing_decision: usize,
-    /// Linked local playlists containing tracks outside the exact connected server account.
     pub playlist_contents_needing_decision: usize,
 }
 
@@ -55,7 +47,7 @@ impl MusicServerSummary {
     }
 }
 
-/// Settings/UI state. It intentionally has no `Debug`/`Clone` because `wizard` may own secrets.
+/// Omit Debug/Clone because wizard may own secret input.
 pub struct MusicServerSettingsState {
     pub area: SyncArea,
     pub selected: usize,

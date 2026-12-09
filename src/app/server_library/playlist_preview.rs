@@ -1,5 +1,3 @@
-//! App-owned, generation-stamped server-playlist preview state.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
@@ -98,7 +96,7 @@ impl App {
             .as_ref()
             .is_some_and(|modal| matches!(modal.stage, ServerPlaylistPreviewStage::Applying(_)))
         {
-            // Apply already crossed the actor boundary and cannot honestly be cancelled.
+            // Apply already crossed the actor boundary and cannot be cancelled.
             return Vec::new();
         }
         if self.server.library.playlist_preview.take().is_some() {

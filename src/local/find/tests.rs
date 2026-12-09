@@ -361,8 +361,6 @@ fn cancellable_search_polls_inside_one_large_collection() {
     assert!(polls.get() >= 5);
 }
 
-/// Synthetic, metadata-rich tracks for the opt-in performance evidence below. Every value is
-/// derived in memory: paths are identities/search fields only and are never opened or probed.
 fn performance_tracks(count: usize) -> Vec<LocalTrack> {
     (0..count)
         .map(|index| {
@@ -404,8 +402,6 @@ fn performance_tracks(count: usize) -> Vec<LocalTrack> {
         .collect()
 }
 
-/// Manual Phase-6 evidence, excluded from normal gates because wall-clock measurements are noisy.
-/// Run with `--ignored --nocapture`; output is observational and deliberately has no time limit.
 #[test]
 #[ignore = "manual Local Find 10k/50k corpus and incremental-query timing evidence"]
 fn measure_local_find_corpus_build_and_per_keystroke_queries() {

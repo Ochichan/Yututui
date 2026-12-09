@@ -1,6 +1,3 @@
-//! The Hotkeys tab: every remappable key binding, then the mouse gestures, grouped by context
-//! and balanced into two scrolling columns.
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -54,15 +51,10 @@ impl BindingGroup {
     }
 }
 
-/// The Keys tab: a scrollable list of every remappable binding, grouped by context. The
-/// chord shown is from the *draft* keymap so edits appear immediately; the row being rebound
-/// shows a capture prompt. Eight safe right-button gesture presets follow the keyboard rows.
 pub(super) fn render_keys(frame: &mut Frame, app: &App, st: &SettingsState, area: Rect) {
     let theme = &st.draft.theme;
     let entries = keymap::editable_entries();
 
-    // Group consecutive keyboard bindings by context, then append one two-row mouse group per
-    // semantic surface. Whole groups stay together when the list is balanced into two columns.
     let mut groups: Vec<BindingGroup> = Vec::new();
     for (logical, &(context, action)) in entries.iter().enumerate() {
         let row = EditableBinding::Key {
@@ -97,8 +89,6 @@ pub(super) fn render_keys(frame: &mut Frame, app: &App, st: &SettingsState, area
         });
     }
 
-    // Break at the whole-group boundary that most closely balances rendered height. A blank
-    // line separates groups and is counted here exactly as it is drawn below.
     let height = |group: &BindingGroup| group.rows.len() + 2;
     let total: usize = groups.iter().map(height).sum();
     let (mut split, mut acc, mut best) = (groups.len(), 0usize, usize::MAX);
@@ -128,7 +118,6 @@ pub(super) fn render_keys(frame: &mut Frame, app: &App, st: &SettingsState, area
     let columns =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
     for (column_index, slice) in [&groups[..split], &groups[split..]].into_iter().enumerate() {
-        // A 2-cell gutter between the columns keeps the left labels off the right block.
         let col = columns[column_index];
         let col = if column_index == 0 {
             Rect {
@@ -167,8 +156,6 @@ pub(super) fn render_keys(frame: &mut Frame, app: &App, st: &SettingsState, area
     }
 }
 
-/// Build one Keys-tab column: rendered rows, display-row to logical-binding map, and the
-/// highlighted display row when this column owns the cursor.
 fn build_keys_column(
     st: &SettingsState,
     theme: &ThemeConfig,
@@ -186,7 +173,6 @@ fn build_keys_column(
             display_to_binding.push(None);
         }
         let title = group.title();
-        // Same ruled header as the field tabs; the list reserves the marker gutter here too.
         let rule_width = (width as usize)
             .saturating_sub(UnicodeWidthStr::width(HL_SYMBOL))
             .saturating_sub(UnicodeWidthStr::width(title.as_str()) + 1);

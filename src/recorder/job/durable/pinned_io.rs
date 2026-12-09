@@ -1,5 +1,3 @@
-//! Handle-pinned source, stage, destination, and private-generation cleanup.
-
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -118,9 +116,7 @@ pub(super) fn prepare_or_reuse_stage(
         Some(expected) => match work_parent.open_existing_child(basename, expected) {
             Ok(generation) => generation,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // A no-replace promotion can cross the rename boundary and then fail a
-                // directory sync. If neither name survives a crash, the exact source is still
-                // recovery-owned, so create and journal a fresh private stage generation.
+                // Recreate and journal a fresh stage if a prior rename succeeded before directory sync failed.
                 let generation = work_parent.create_new(basename)?;
                 save.intent.stage_identity = Some(generation.identity());
                 write_journal(&save.journal_path, &save.intent)?;

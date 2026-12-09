@@ -380,7 +380,6 @@ async fn capability_probe_rejects_a_server_that_ignores_if_match() {
             &[],
         )
         .await;
-        // The vault root itself plus its three protocol collections.
         for _ in 0..4 {
             let (mut collection, _) = listener.accept().await.unwrap();
             read_request(&mut collection).await;
@@ -452,8 +451,6 @@ async fn ambiguous_put_is_verified_by_bounded_get_and_hash() {
         let (mut put, _) = listener.accept().await.unwrap();
         let request = read_request(&mut put).await;
         assert!(String::from_utf8_lossy(&request).starts_with("PUT /vault/manifest HTTP/1.1"));
-        // Drop the connection after consuming the complete PUT. The client cannot know whether
-        // the server committed it and must perform a readback.
         put.shutdown().await.unwrap();
 
         let (mut get, _) = listener.accept().await.unwrap();

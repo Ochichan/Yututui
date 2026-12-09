@@ -103,11 +103,9 @@ fn video_continue_at_queue_end_stops_like_audio() {
     let mut cmds = app.video_continue_next();
     admit_player_transition(&mut app, &mut cmds);
 
-    // Mirrors the audio queue-end: nothing left loaded, mpv told to drop the file.
     assert!(has_stop(&cmds));
     assert!(!cmds.iter().any(|c| matches!(c, Cmd::VideoLoad(_))));
     assert!(app.prefetch.loaded_video_id.is_none());
-    // Nothing to resume when the (already closed) overlay state is cleaned up.
     assert!(!app.video.paused_audio);
     assert!(app.playback.paused);
 }
@@ -123,7 +121,6 @@ fn video_eof_with_toggle_off_closes_and_resumes_audio() {
     });
     admit_player_transition(&mut app, &mut cmds);
 
-    // Toggle off: an ended video reads as a close — window reaped, audio resumed.
     assert!(app.video.proc.is_none());
     assert!(!app.playback.paused);
     assert!(!app.video.paused_audio);
@@ -185,7 +182,6 @@ fn video_next_and_prev_keys_land_on_the_adjacent_video() {
         admit_player_transition(&mut app, &mut cmds);
 
         assert_eq!(current(&app), landed, "{label}");
-        // Audio stays pinned paused under the video; the window shows the landed track.
         assert!(app.playback.paused && app.video.paused_audio, "{label}");
         assert!(
             cmds.iter().any(|c| matches!(

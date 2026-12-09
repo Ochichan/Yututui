@@ -8,7 +8,6 @@ const WRITER_LEASE_FILE: &str = ".ytt-persistence-writer.lock";
 const READ_ONLY_PROCESS_REASON: &str =
     "this command is observational and does not acquire a persistence writer lease";
 
-/// Process-wide persistence capability established before any store loader can migrate or repair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersistenceAccess {
     Writable,
@@ -28,11 +27,7 @@ impl PersistenceAccess {
     }
 }
 
-/// Own every independently configurable persistence root for the process lifetime.
-///
-/// Config, data, and cache may point at the same directory or at three unrelated directories.
-/// Locking only one of them permits split-root processes to corrupt the others, so roots are
-/// normalized, sorted, deduplicated, and then acquired as one all-or-nothing lease set.
+/// All-or-nothing advisory locks over normalized, deduplicated persistence roots.
 struct PersistenceWriterLease {
     _locks: Vec<crate::util::safe_fs::AdvisoryFileLock>,
 }
@@ -43,7 +38,6 @@ enum ProcessWriterState {
     ReadOnly(Arc<str>),
 }
 
-/// A completed acquisition cannot represent the process-only pre-initialization state.
 enum InitializedWriterState {
     Writable(PersistenceWriterLease),
     ReadOnly(Arc<str>),
@@ -106,8 +100,6 @@ impl ProcessWriterState {
                 "the process did not initialize its persistence writer lease",
             )),
             Self::Writable(lease) => {
-                // Reading the field documents that the RAII guards intentionally live as long as
-                // this state. An environment with no resolvable roots legitimately owns zero.
                 let _held_root_count = lease._locks.len();
                 Ok(())
             }
@@ -131,8 +123,7 @@ fn read_only_error(reason: &str) -> std::io::Error {
     )
 }
 
-/// Lexically normalize an absolute path. The lease roots are never permitted to retain `.` or
-/// `..`, because two spellings of the same missing directory must still deduplicate.
+/// Strip `.`/`..` from an absolute path so spellings of missing dirs still deduplicate.
 fn lexical_normalize_absolute(path: &Path) -> PathBuf {
     debug_assert!(path.is_absolute());
     let mut normalized = PathBuf::new();
@@ -140,7 +131,6 @@ fn lexical_normalize_absolute(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                // Never pop a platform prefix or root.
                 if matches!(
                     normalized.components().next_back(),
                     Some(Component::Normal(_))
@@ -156,8 +146,7 @@ fn lexical_normalize_absolute(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Canonicalize the deepest existing ancestor, then append the missing suffix. This makes aliases
-/// through an existing symlink converge even when the configured leaf has not been created yet.
+/// Canonicalize deepest existing ancestor + missing suffix so symlinked missing leaves converge.
 fn normalize_root(path: &Path) -> std::io::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -258,8 +247,7 @@ where
         match crate::util::safe_fs::try_lock_private_file(&lock_path) {
             Ok(Some(lock)) => locks.push(lock),
             Ok(None) => {
-                // Returning drops every earlier guard. A process either owns the complete root set
-                // or none of it; partial ownership must never strand another writer.
+                // Returning drops earlier guards so partial root ownership never strands another writer.
                 let reason: Arc<str> = Arc::from(format!(
                     "another live YuTuTui! process owns the persistence writer lease at {}; changes are not saved",
                     root.display()
@@ -288,9 +276,7 @@ where
         }
     }
 
-    // Creating the lock files may create previously absent roots. Re-resolve every original path
-    // while all guards are held, both to converge the new directories and to reject a symlink
-    // replacement between normalization and acquisition. Returning here drops the complete set.
+    // Re-resolve after lock creation to catch symlink swaps between normalization and acquisition.
     let verified_roots = match normalized_roots(&configured) {
         Ok(roots) => roots,
         Err(error) if allow_read_only => {
@@ -365,18 +351,13 @@ fn initialize_reader_state(
     }
 }
 
-/// Establish the process-wide writer lease before `Config::load` or any other mutating loader.
-///
-/// Ordinary owners and mutating one-shot commands pass `false` and fail startup on contention.
-/// Callers that pass `true` still acquire the writer when it is available and only fall back to
-/// read-only on failure. An explicitly observational process (including `--new-instance`) must
-/// call [`initialize_persistence_reader`] instead so its capability cannot depend on timing.
+/// Acquire the process-wide writer lease before any mutating loader.
+/// Observational processes must call [`initialize_persistence_reader`] instead of `allow_read_only = true`.
 pub fn initialize_persistence_writer(allow_read_only: bool) -> std::io::Result<PersistenceAccess> {
     initialize_persistence_writer_for_roots(configured_roots(), allow_read_only)
 }
 
-/// Establish a writer domain over caller-owned roots. The desktop companion uses its own
-/// config/cache domain so it never competes with the playback owner's store roots.
+/// Writer domain over caller-owned roots (e.g. desktop companion's separate config/cache roots).
 pub fn initialize_persistence_writer_for_roots<I, P>(
     roots: I,
     allow_read_only: bool,
@@ -407,9 +388,7 @@ where
     }
 }
 
-/// Establish an intentionally read-only process without resolving, creating, or locking any
-/// persistence root. Observational CLI commands use this path so they can run beside an owner
-/// without briefly becoming a writer when the owner is absent.
+/// Read-only capability without creating or locking any persistence root.
 pub fn initialize_persistence_reader() -> std::io::Result<PersistenceAccess> {
     let reason: Arc<str> = Arc::from(READ_ONLY_PROCESS_REASON);
     #[cfg(test)]
@@ -460,8 +439,6 @@ pub(crate) fn writer_lease_allows_mutation() -> std::io::Result<()> {
     }
 }
 
-/// Hold the real multi-root lease implementation around one isolated unit-test operation without
-/// consuming the production process-wide `OnceLock`.
 #[cfg(all(test, feature = "desktop"))]
 pub(crate) fn with_test_writer_domain<I, P, T>(
     roots: I,

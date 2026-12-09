@@ -1,5 +1,3 @@
-//! A–B loop TUI keybinding, seekbar marker, status-line tag, and track-change reset tests.
-
 use super::*;
 use yututui_core::ab_loop::AbLoopState;
 
@@ -18,7 +16,6 @@ fn player_b_key_cycles_ab_loop_and_renders_status_and_seekbar_markers() {
     );
     app.install_seek_parity_state("vid-a", 30.0, 200.0);
 
-    // First `b` sets point A at 0:30.
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     assert!(cmds.iter().flat_map(Cmd::player_commands).any(|c| {
         matches!(c, PlayerCmd::SetProperty { name, value } if name == "ab-loop-a" && value.as_f64() == Some(30.0))
@@ -32,7 +29,6 @@ fn player_b_key_cycles_ab_loop_and_renders_status_and_seekbar_markers() {
         "status line should show A 0:30"
     );
 
-    // Move to 2:20 (140s, outside the centered timestamp label) and press `b` again -> Active [30s, 140s].
     app.playback.seed_time_pos(Some(140.0));
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
@@ -60,7 +56,6 @@ fn player_b_key_cycles_ab_loop_and_renders_status_and_seekbar_markers() {
         "seekbar timestamp label must stay intact, got: {seekbar_row:?}"
     );
 
-    // Alt+Shift+B clears the loop immediately.
     let mut cmds = app.update(Msg::Key(KeyEvent::new(
         KeyCode::Char('B'),
         KeyModifiers::ALT | KeyModifiers::SHIFT,
@@ -91,7 +86,6 @@ fn ab_loop_markers_win_over_chapter_ticks_and_reapply_on_transport_recovery() {
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char('b'))));
     admit_player_transition(&mut app, &mut cmds);
 
-    // Point A (30s) coincides with the Verse chapter boundary (30s); `[` must not be overwritten.
     let buf = render_app_buffer(&app, 100, 24);
     let seekbar_y = app.hits.seekbar_rect().expect("seekbar rect").y;
     let seekbar_row = buffer_row(&buf, seekbar_y);
@@ -100,7 +94,6 @@ fn ab_loop_markers_win_over_chapter_ticks_and_reapply_on_transport_recovery() {
         "A-B markers must render on top of overlapping chapter ticks, got: {seekbar_row:?}"
     );
 
-    // Transport recovery on the same track preserves owner state and reapplies mpv bounds.
     let recovery_cmds = app.update(Msg::Player(PlayerMsg::TransportClosed(
         "ipc reset".to_owned(),
     )));

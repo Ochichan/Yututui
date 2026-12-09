@@ -1,5 +1,3 @@
-//! Portable listening records projected from the synchronized personal-state ledger.
-
 mod model;
 mod playback;
 mod projection;

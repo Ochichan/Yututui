@@ -203,7 +203,6 @@ fn ambient_animation_app() -> App {
 #[tokio::test]
 async fn reactivation_before_deadline_keeps_the_existing_interval_grid() {
     let mut app = ambient_animation_app();
-    // A distant first deadline makes this structural test independent of wall-clock load.
     let first_due = tokio::time::Instant::now() + Duration::from_secs(3_600);
     let mut interval = anim_interval_at(first_due, 30);
     let mut fps = 30;
@@ -215,7 +214,6 @@ async fn reactivation_before_deadline_keeps_the_existing_interval_grid() {
     assert_eq!(interval.period(), Duration::from_millis(33));
     assert_eq!(app.anim_frame(), 0);
 
-    // The same synchronization seam does rebuild on the sole approved trigger.
     app.config.animations.fps = 60;
     assert!(sync_animation_interval(&mut app, &mut fps, &mut interval));
     assert_eq!(fps, 60);
@@ -224,10 +222,6 @@ async fn reactivation_before_deadline_keeps_the_existing_interval_grid() {
 
 #[tokio::test]
 async fn ime_scrub_clock_parks_after_the_event_armed_burst() {
-    // An earlier revision kept this clock permanent because "some terminals repaint preedit
-    // without sending any event". The CPU-plan UI/UX ledger explicitly approved the reverse
-    // trade-off (event-armed bursts, a rare ghost may persist until the next event), so the
-    // burst is back: this test now pins the burst contract instead of clock permanence.
     let interval = ime_scrub_interval();
     assert_eq!(IME_SCRUB_PERIOD, Duration::from_millis(80));
     assert_eq!(interval.period(), Duration::from_millis(80));
@@ -246,7 +240,6 @@ async fn ime_scrub_clock_parks_after_the_event_armed_burst() {
         "an exhausted burst parks the select arm — a static idle screen has zero scrub wakes"
     );
 
-    // Any terminal event re-arms the full burst.
     app.arm_ime_scrub_burst();
     assert!(app.should_scrub_ime_preedit());
     app.consume_ime_scrub_tick();

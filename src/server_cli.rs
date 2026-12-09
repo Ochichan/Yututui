@@ -1,7 +1,4 @@
-//! One-shot `ytt server` commands.
-//!
-//! Credentials are read with terminal echo disabled. Human and JSON output deliberately omit
-//! origins, custom-CA paths, usernames, and secrets.
+//! One-shot `ytt server` CLI; prompts with echo off and omits origins, CA paths, and secrets from output.
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;

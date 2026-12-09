@@ -1,8 +1,4 @@
-//! One source of truth for interactive terminal liveness and bounded-output policy.
-//!
-//! Vendored terminal crates cannot depend back on the application crate. Their matching parser
-//! limits are recorded in each fork's `PATCHES.md` and protected by fork tests; application code
-//! and `ytt doctor terminal --json` must use these values directly.
+//! Shared terminal liveness and output timeouts; vendored fork parser limits match these in PATCHES.md.
 
 use std::time::Duration;
 
@@ -22,8 +18,7 @@ pub const STARTUP_OUTPUT_TIMEOUT: Duration = Duration::from_millis(3_000);
 pub(crate) const NORMAL_RESTORE_TIMEOUT: Duration = Duration::from_millis(1_000);
 pub(crate) const EMERGENCY_RESTORE_TIMEOUT: Duration = Duration::from_millis(150);
 pub(crate) const HARD_EXIT_QUERY_QUIESCE_TIMEOUT: Duration = Duration::from_millis(1_500);
-// Kept as a literal because `Duration::add` is not const-stable on the minimum Rust toolchain.
-// The policy test below protects the derived relationship.
+// Literal because Duration::add is not const-stable on the MSRV.
 pub(crate) const HARD_EXIT_TOTAL_TIMEOUT: Duration = Duration::from_millis(1_650);
 pub(crate) const NOTIFICATION_OUTPUT_TIMEOUT: Duration = Duration::from_millis(1_000);
 

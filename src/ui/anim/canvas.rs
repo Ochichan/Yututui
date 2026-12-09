@@ -1,6 +1,3 @@
-//! Canvas composition and first-wave effects. [`render_canvas_composite`] paints each enabled
-//! effect once in its assigned coordinate space and hard-masks album art for every write.
-
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -26,9 +23,7 @@ pub(super) struct CellSpan {
     pub end: u16,
 }
 
-/// Direct writer for canvas effects. Album art is a hard exclusion even though the image widget
-/// renders later: Kitty album art intentionally sits below terminal text, so merely relying on
-/// widget order would still let an animation glyph shine through the image.
+/// Hard-masks album art because Kitty graphics render below terminal text and glyphs would bleed through.
 pub(super) struct CanvasWriter<'a> {
     buffer: &'a mut Buffer,
     art_mask: Option<Rect>,
@@ -46,9 +41,6 @@ impl<'a> CanvasWriter<'a> {
         put_char(self.buffer, x, y, ch, style);
     }
 
-    /// Patch only a cell's character and foreground colour while preserving its background and
-    /// modifiers. Most canvas effects use exactly `Style::default().fg(fg)`; keeping that intent
-    /// explicit avoids constructing and merging a temporary [`Style`] for every sparse glyph.
     pub(super) fn put_fg(&mut self, x: u16, y: u16, ch: char, fg: Color) {
         if self.masked(x, y) {
             return;
@@ -59,10 +51,7 @@ impl<'a> CanvasWriter<'a> {
         }
     }
 
-    /// Write a cell already proven visible by [`Self::visible_spans`]. Callers must keep the
-    /// coordinates inside both the returned span and the source zone. This skips the duplicate
-    /// album-art and coordinate tests on the hottest full-field loops. These effects only patch
-    /// foreground colour, so assigning it directly also avoids rebuilding a one-field `Style`.
+    /// Caller must guarantee `(x, y)` lies inside a span from `visible_spans` (skips mask/bounds checks).
     pub(super) fn put_visible_fg(&mut self, x: u16, y: u16, ch: char, fg: Color) {
         let area = self.buffer.area;
         let index = usize::from(y - area.y) * usize::from(area.width) + usize::from(x - area.x);
@@ -71,7 +60,6 @@ impl<'a> CanvasWriter<'a> {
         cell.fg = fg;
     }
 
-    /// Mutable slice of the buffer cells for one horizontal visible span on row `y`.
     pub(super) fn visible_row_slice_mut(
         &mut self,
         y: u16,
@@ -90,9 +78,6 @@ impl<'a> CanvasWriter<'a> {
         })
     }
 
-    /// Horizontal spans in `zone` that remain visible after subtracting album art. The fixed
-    /// two-span result lets full-field effects skip masked cells without allocating a temporary
-    /// buffer or paying a mask branch for every cell.
     pub(super) fn visible_spans(&self, zone: Rect, y: u16) -> ([CellSpan; 2], usize) {
         let full = CellSpan {
             start: zone.left(),
@@ -139,10 +124,6 @@ impl<'a> CanvasWriter<'a> {
 
 const SCRATCH_SHRINK_MIN_EXCESS_BYTES: usize = 64 * 1024;
 
-/// Prepare a reusable scratch vector for a geometry-derived rebuild. Capacity is retained across
-/// ordinary size changes unless it is both four times the new need and at least 64 KiB excessive.
-/// This keeps resize churn low while eventually returning memory after a very large terminal is
-/// replaced by a much smaller one.
 pub(super) fn reset_scratch_vec<T>(values: &mut Vec<T>, needed: usize) {
     let element_bytes = size_of::<T>();
     let capacity_bytes = values.capacity().saturating_mul(element_bytes);
@@ -158,9 +139,7 @@ pub(super) fn reset_scratch_vec<T>(values: &mut Vec<T>, needed: usize) {
     }
 }
 
-/// Resize a scratch vector while retaining the same overlapping prefix as [`Vec::resize`]. This
-/// is required for the donut's historical first frame after geometry changes; only capacity may
-/// change when the old allocation is far larger than the new grid.
+/// Preserves the overlapping prefix on resize so the donut's first resized frame matches `Vec::resize`.
 pub(super) fn resize_scratch_vec_preserving<T: Clone>(values: &mut Vec<T>, needed: usize, fill: T) {
     let element_bytes = size_of::<T>();
     let capacity_bytes = values.capacity().saturating_mul(element_bytes);
@@ -346,9 +325,7 @@ fn focal_options(
             }
         }
 
-        // Equal halves alone miss valid asymmetric pairings (for example, a 12x6 cube beside a
-        // 10x5 donut in a 22x6 strip). Edge-anchored minimum slices make every minimum-sized
-        // horizontal or vertical pairing available to the fixed-array pair search.
+        // Include edge-anchored minimum slices so asymmetric pairs (e.g. 12x6 + 10x5) fit.
         if area.width >= min_width {
             for part in [
                 Rect::new(area.x, area.y, min_width, area.height),
@@ -407,8 +384,6 @@ struct FocalPlacementKey {
 }
 
 thread_local! {
-    /// Exactly one entry is enough for steady-state rendering, where geometry and toggles are
-    /// unchanged for thousands of frames. A different player surface simply evicts it.
     static FOCAL_PLACEMENT_CACHE: Cell<Option<(FocalPlacementKey, FocalPlacement)>> = const {
         Cell::new(None)
     };
@@ -506,10 +481,7 @@ fn supports(zone: Rect, min_width: u16, min_height: u16) -> bool {
     zone.width >= min_width && zone.height >= min_height
 }
 
-/// Composite every enabled canvas effect exactly once in a stable coordinate system. Field
-/// effects use the full Player interior; scene effects use the filler stage; focal effects are
-/// assigned to allocation-free 2:1 safe regions outside album art (plus a one-cell halo) and
-/// lyrics. Album art remains a hard write mask for every family.
+/// Field effects span `player_area`, scenes span `stage`, and focal effects use safe regions outside art/lyrics.
 pub fn render_canvas_composite(
     frame: &mut Frame,
     app: &App,
@@ -639,9 +611,6 @@ thread_local! {
     static RAIN_SCRATCH: RefCell<RainScratch> = RefCell::new(RainScratch::default());
 }
 
-/// Classic matrix digital rain: each column is an independently-falling head with a fading green
-/// trail. Speed / length / phase are hashed from the column index so columns desync but stay
-/// stable frame to frame.
 fn rain_visible_k_bounds(head: u64, len: u64, height: u64) -> Option<(u64, u64)> {
     let last_visible_row = height.checked_sub(1)?;
     let first = head.saturating_sub(last_visible_row);
@@ -676,9 +645,6 @@ fn rain(canvas: &mut CanvasWriter<'_>, _app: &App, zone: Rect, f: u64) {
         for (i, column) in scratch.columns.iter().enumerate() {
             let x = zone.left() + i as u16;
             let head = (f / column.speed + column.offset) % column.period;
-            // Intersect the trail (`0..=len`) with the only k values whose
-            // `row = head - k` lies inside `0..h`. Iterating that intersection in ascending k
-            // preserves the previous write order while avoiding the off-screen prefix/suffix.
             let Some((first, last)) = rain_visible_k_bounds(head, column.len, h) else {
                 continue;
             };
@@ -726,8 +692,6 @@ thread_local! {
     static STAR_SCRATCH: RefCell<StarScratch> = RefCell::new(StarScratch::default());
 }
 
-/// Drifting stars / musical sparkles rising slowly up the zone, each twinkling between a subtle and
-/// an accent colour. Density scales with the zone area.
 fn starfield(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     let w = u32::from(zone.width);
     let h = u64::from(zone.height);
@@ -754,7 +718,7 @@ fn starfield(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
             let i = i as u64;
             let yv = (f / star.speed + star.seed) % (h + 4);
             if yv >= h {
-                continue; // off-screen pause → a twinkle gap
+                continue;
             }
             let y = zone.top() + (h - 1 - yv) as u16;
             let g = STAR_GLYPHS[(hash32(i * 7 + f / 20) as usize) % STAR_GLYPHS.len()];
@@ -764,8 +728,6 @@ fn starfield(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     });
 }
 
-/// A decorative (non-audio-reactive) spectrum: bars rising from the bottom strip of the zone, each
-/// mixing two waves, coloured from the gauge colour up to the accent.
 fn visualizer_row_plan(full: u16, frac: f64, strip: u16) -> (u16, Option<u16>) {
     let full_end = full.min(strip);
     let partial = (full < strip && frac > 0.05).then_some(full);
@@ -797,8 +759,6 @@ fn visualizer(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
         let cells = t * f64::from(strip);
         let full = cells.floor() as u16;
         let frac = cells - f64::from(full);
-        // Only full cells plus at most one fractional cap can write. Keep their original
-        // bottom-up order without scanning the empty tail of the strip.
         let (full_end, partial) = visualizer_row_plan(full, frac, strip);
         for row in 0..full_end {
             let yy = baseline - 1 - i32::from(row);
@@ -825,8 +785,6 @@ fn visualizer(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     }
 }
 
-/// DVD-style bouncing logo: an ASCII tag ricochets around the zone on a triangle-wave path, its
-/// colour cycling each time it crosses a wall.
 fn bounce(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     const LABEL: &str = "<yututui>";
     let tw = LABEL.chars().count() as i64;
@@ -837,7 +795,6 @@ fn bounce(canvas: &mut CanvasWriter<'_>, app: &App, zone: Rect, f: u64) {
     }
     let span_x = (w - tw).max(1);
     let span_y = (h - 1).max(1);
-    // Triangle wave in `0..=span`.
     let tri = |t: i64, span: i64| -> i64 {
         let period = span * 2;
         let m = t.rem_euclid(period);
@@ -872,7 +829,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    /// Enable exactly one canvas flag on a fresh app.
     fn app_with(set: impl Fn(&mut crate::config::AnimationsConfig)) -> App {
         let mut app = App::new(100);
         app.config.animations.master = true;
@@ -910,9 +866,6 @@ mod tests {
         assert!(actual.capacity() < oversized_capacity);
     }
 
-    /// Every canvas effect must (a) never write a cell outside the zone it was given, and
-    /// (b) actually paint something inside it within a few hundred frames. One sweep covers
-    /// all 15 flags, so a new effect added to the compositor is tested by construction.
     #[test]
     fn every_canvas_effect_paints_inside_the_zone_only() {
         let _guard = crate::i18n::lock_for_test();
@@ -958,16 +911,11 @@ mod tests {
                         }
                     }
                 }
-                // No early break: containment must hold on EVERY frame — later phases
-                // (a firework's burst, a comet mid-flight, pipes after a reseed) have
-                // different geometry than the first painted frame.
             }
             assert!(painted, "{name} never painted inside its zone");
         }
     }
 
-    /// Retro mode must keep every canvas glyph inside the CP437-friendly sets the effects
-    /// declare (spot check: no fancy Unicode from the snow/firefly/firework families).
     #[test]
     fn retro_mode_swaps_fancy_glyphs() {
         let _guard = crate::i18n::lock_for_test();

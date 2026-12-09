@@ -1,23 +1,16 @@
-//! Terminal keyboard capability classification.
-//!
-//! This module is deliberately environment-only. Terminal queries and mode activation live in
-//! [`crate::tui`], before the exclusive terminal event worker starts reading input.
+//! Environment-only keyboard classification; terminal queries and mode activation run in `crate::tui` before input workers start.
 
 use std::ffi::OsString;
 
 const KONSOLE_WIN32_INPUT_MIN_VERSION: u32 = 260_400;
 
-/// How faithfully the active terminal path reports otherwise-ambiguous control keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardInputMode {
-    /// The platform input API already reports physical keys distinctly (the Windows console).
     #[default]
     Native,
-    /// Kitty's progressive keyboard protocol is active.
     Kitty,
-    /// DEC private mode 9001 (Win32-input escape sequences) is active.
     Win32Input,
-    /// The terminal can collapse physical Ctrl+Backspace and Ctrl+H to the same byte.
+    /// Terminal may collapse Ctrl+Backspace and Ctrl+H to the same byte.
     Legacy,
 }
 
@@ -129,7 +122,6 @@ impl KeyboardEnvironment {
     }
 }
 
-/// Environment-derived work to perform while terminal setup still owns stdin exclusively.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyboardInputPlan {
     native: bool,
@@ -215,7 +207,6 @@ impl KeyboardInputPlan {
     }
 }
 
-/// Environment-only diagnostic; it never performs a terminal query or changes terminal state.
 pub(crate) fn keyboard_input_hint() -> Option<bool> {
     KeyboardInputPlan::detect().exact_hint()
 }

@@ -1,9 +1,3 @@
-//! Persistence-actor payload for a detached manual-sync result.
-//!
-//! Network workers may populate the remote vault, but only this payload may install their
-//! candidate locally. It is retry-safe because the target ledger and private checkpoint anchor
-//! are both checked before a repeated write is accepted as complete.
-
 #[path = "persistence/activation.rs"]
 mod activation;
 #[cfg(test)]
@@ -43,7 +37,6 @@ pub enum PersonalSyncApplyKind {
     PairApprove(Box<PreparedPairingApproval>),
 }
 
-/// A clone-cheap, panic-frontier-safe personal-sync write owned by the persistence actor.
 #[derive(Clone)]
 pub struct PersonalSyncPersistence(Arc<PersonalSyncPersistenceInner>);
 
@@ -87,7 +80,6 @@ enum PersonalSyncWrite {
 }
 
 impl PersonalSyncPersistence {
-    /// Validate and own an initial detached network candidate without writing any local file.
     pub fn initial(
         current_state: PersonalStateV2,
         playlist_revision: u64,
@@ -130,13 +122,7 @@ impl PersonalSyncPersistence {
         })))
     }
 
-    /// Validate and own a host approval whose in-flight local suffix was deterministically
-    /// re-authored after the authenticated remote checkpoint.
-    ///
-    /// Unlike an ordinary manual-sync candidate, the target cannot be a byte-for-byte extension
-    /// of `current_state`: local operations which raced the remote membership write may need fresh
-    /// dots. Recompute that target here from the sealed approval plus both owner snapshots, then
-    /// require it to retain the exact network-observed prefix before admitting the writer.
+    /// Re-authors racing local ops with fresh dots after the approval checkpoint while preserving the remote prefix.
     #[allow(clippy::too_many_arguments)]
     pub fn pairing_approval_activation(
         observed_state: PersonalStateV2,
@@ -177,7 +163,6 @@ impl PersonalSyncPersistence {
         })))
     }
 
-    /// Prepare a higher-order local reconciliation after the initial candidate became durable.
     pub fn reconcile(
         expected_state: PersonalStateV2,
         alternate_expected_state: PersonalStateV2,
@@ -230,11 +215,6 @@ impl PersonalSyncPersistence {
         })))
     }
 
-    /// Prepare the final owner transaction when shutdown races an accepted sync candidate.
-    ///
-    /// The detached candidate and every local operation observed since its network snapshot are
-    /// folded into one target. The writer accepts either side of the persistence race on disk and
-    /// is therefore safe whether the initial sync transaction did or did not reach durability.
     pub fn shutdown(
         observed_state: PersonalStateV2,
         current_state: PersonalStateV2,
@@ -257,12 +237,6 @@ impl PersonalSyncPersistence {
         )
     }
 
-    /// Preserve a host pairing approval when its activation completion is retired at shutdown.
-    ///
-    /// The initial activation target and the last reconcile target are accepted in addition to the
-    /// ordinary manual-sync race states. This covers a reconcile writer which became durable just
-    /// before owner ingress closed, while still applying the original checkpoint transition when
-    /// it did not.
     #[allow(clippy::too_many_arguments)]
     pub fn pairing_approval_activation_shutdown(
         observed_state: PersonalStateV2,
@@ -357,7 +331,6 @@ impl PersonalSyncPersistence {
         &self.0.target_state
     }
 
-    /// True only after this exact payload completed its authoritative local transaction.
     pub fn committed(&self) -> bool {
         self.0.committed.load(Ordering::Acquire)
     }
@@ -419,7 +392,6 @@ impl PersonalSyncPersistence {
         Ok(())
     }
 
-    /// Record the terminal health and audit outcome of a successful attempt.
     fn record_terminal_success(
         &self,
         action: &PersonalSyncApplyKind,
@@ -488,10 +460,7 @@ impl PersonalSyncPersistence {
                     prepared,
                 )?;
             }
-            // The attempt still talked to the server, and preparing it marked health `Syncing`.
-            // A no-op result must record its terminal outcome too, or the status stays stuck on
-            // "Syncing" — which `status` reports as Needs attention / local changes arrived — and
-            // no audit row ever explains the attempt.
+            // Record terminal outcome even on no-op so health does not stay stuck on Syncing.
             self.record_terminal_success(action, &candidate.summary);
             return Ok(self.0.target_state.clone());
         }
@@ -614,10 +583,8 @@ impl PersonalSyncPersistence {
         if installed != self.0.target_state
             && !accepted_states.iter().any(|state| state == &installed)
         {
-            // A reconciliation may have committed a strict prefix of the final local suffix before
-            // its owner completion was retired by shutdown. Plainly extend that prefix only after
-            // the candidate's private checkpoint anchor is active; an old anchor must still cross
-            // the ledger/private decision marker below as one transaction.
+            // Extend a partial reconcile prefix only after the private anchor is already active;
+            // an older anchor must still cross the cross-store decision marker below.
             installed =
                 if anchor_matches && verified_state_extension(&installed, &self.0.target_state)? {
                     let installed = commit.commit(&self.0.personal_paths)?;
@@ -763,14 +730,11 @@ fn merge_preserves_extension(
     {
         return Ok(false);
     }
-    // Personal-state merge owns the trust rules for compaction checkpoint ancestry, covered
-    // engagement pruning, and anti-resurrection. If joining the prior state into the candidate
-    // produces the candidate itself, it is either a plain operation extension or a legitimate
-    // compaction descendant. Arbitrary operation deletion cannot satisfy this fixed-point check.
+    // Fixed-point merge check accepts extensions and compaction descendants while rejecting op deletion.
     let Ok((mut joined, _)) = merge(base, extension) else {
         return Ok(false);
     };
-    // This fingerprint is a local runtime projection cache, not part of causal merge identity.
+    // Local runtime projection cache, not part of causal merge identity.
     joined.projection_fingerprint = extension.projection_fingerprint.clone();
     Ok(joined == *extension)
 }
@@ -790,11 +754,7 @@ fn shutdown_anchor_matches(
     )
 }
 
-/// Re-author local operations that appeared while a detached sync candidate was in flight.
-///
-/// A remote operation from the same device can legitimately occupy the dot the live runtime used
-/// meanwhile. Re-appending only the observed local suffix against the durable candidate gives
-/// every operation a fresh dot while retaining its payload and display timestamp.
+/// Assigns fresh dots to local ops that raced a remote write from the same device identity.
 pub(crate) fn rebase_local_operations(
     durable: &PersonalStateV2,
     observed: &PersonalStateV2,
@@ -812,8 +772,6 @@ pub(crate) fn rebase_local_operations(
     {
         return Err(SyncServiceError::LocalStateChanged);
     }
-    // Detached manual-sync candidates deliberately keep the observed local revision until the
-    // persistence owner prepares them. Their causal content must still be a merge fixed point.
     if !merge_preserves_extension(observed, durable)? {
         return Err(SyncServiceError::LocalStateChanged);
     }

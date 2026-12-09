@@ -69,7 +69,6 @@ fn repeated_prefetched_stream_failures_pause_prefetch_temporarily() {
 #[test]
 fn player_error_stops_after_repeated_failures() {
     let mut app = app_playing(6, 0);
-    // First MAX failures auto-skip...
     let expected_skips = ["id1", "id2", "id3"];
     assert_eq!(
         MAX_CONSECUTIVE_PLAY_ERRORS as usize,
@@ -81,7 +80,6 @@ fn player_error_stops_after_repeated_failures() {
         admit_player_transition(&mut app, &mut cmds);
         assert_loads_video(&cmds, expected);
     }
-    // ...the next one gives up instead of skip-storming the whole queue.
     let cmds = app.update(PlayerMsg::Error("boom".to_owned()));
     assert_no_load(&cmds);
     assert!(app.status.text.contains("stopped") || app.status.text.contains("failed"));
@@ -148,8 +146,6 @@ fn heal_runs_once_per_track_then_plain_skip() {
     });
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(current(&app), "id1");
-    // Back on the same track later: no second heal (and the 30-min cooldown also
-    // bars other tracks from re-checking) — the plain skip path runs instead.
     let mut cmds = app.update(Msg::Key(key(KeyCode::Char(','))));
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(current(&app), "id0");
@@ -213,7 +209,6 @@ fn rejected_cookies_stay_visible_when_the_retry_starts_playback() {
     app.update(PlayerMsg::Error(
         crate::player::recovery::GENERIC_LOADING_FAILURE.to_owned(),
     ));
-    // The resolver reports the rejection before the anonymous-client URL.
     app.update(StreamingMsg::CookiesRejected);
     let cmds = app.update(StreamingMsg::Resolved {
         video_id: "id0".to_owned(),

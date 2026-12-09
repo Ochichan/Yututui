@@ -1,5 +1,3 @@
-//! Spotify transfer actor event reduction for the settings surface.
-
 use super::super::*;
 use crate::i18n::Language;
 
@@ -67,7 +65,6 @@ impl App {
             crate::app::TransferPlaylistCommit {
                 request,
                 owner_base_revision: self.playlists.revision(),
-                // Detach from the shared Arc: the commit protocol owns its candidate outright.
                 candidate: (*self.playlists).clone(),
                 kind: crate::app::TransferPlaylistCommitKind::RestoreThenFail {
                     error,
@@ -119,16 +116,13 @@ impl App {
                         0,
                     ),
                     TargetFlushOutcome::Superseded => {
-                        // A newer same-store generation won, but it is not proof that the
-                        // transfer patch is present. Rebase; if the destination can no longer be
-                        // planned, reassert the live owner snapshot before releasing the waiter.
+                        // Superseded commit does not prove our patch landed; rebase and restore on error.
                         self.plan_transfer_playlist_commit(request, patch, true)
                     }
                     TargetFlushOutcome::CommittedExact
                         if self.playlists.revision() != owner_base_revision =>
                     {
-                        // The exact candidate reached disk, but installing it now would clobber
-                        // newer owner changes. Rebase and confirm a new exact generation.
+                        // Candidate committed but owner state moved on; rebase so newer edits are not clobbered.
                         self.plan_transfer_playlist_commit(request, patch, true)
                     }
                     TargetFlushOutcome::CommittedExact => {
@@ -162,8 +156,7 @@ impl App {
                     request.respond(Err(error));
                     Vec::new()
                 } else {
-                    // The old candidate or failed target may still become durable later. Keep a
-                    // higher-order exact restore pending until the current live snapshot wins.
+                    // Retry restore until the current live snapshot commits exact, preventing a stale write from winning.
                     self.restore_transfer_playlist_then_fail(
                         request,
                         error,
@@ -174,7 +167,6 @@ impl App {
         }
     }
 
-    /// Auth/listing/job events from the transfer actor.
     pub(in crate::app) fn on_transfer_event(
         &mut self,
         event: crate::transfer::actor::TransferEvent,
@@ -187,10 +179,7 @@ impl App {
                     .ok()
                     .flatten();
                 let opened = crate::util::browser::open_in_browser_checked(&url);
-                // Also copy the URL: xdg-open can fail silently (e.g. a Flatpak
-                // browser the cleared env can't resolve), and this is the only
-                // path that would otherwise leave the user no way to reach the
-                // approval page.
+                // Always copy the auth URL because xdg-open can fail silently in sandboxed/Flatpak browsers.
                 let copied = copy_to_clipboard(&url);
                 self.status.text =
                     spotify_auth_url_status(opened.launched(), copied, saved_url_path.as_deref());
@@ -214,9 +203,6 @@ impl App {
                     _ => format!("Spotify connected as {display_name}"),
                 };
                 self.status.kind = StatusKind::Info;
-                // Repair config if it had lost or mismatched the Client ID (recovered
-                // from the token for this reconnect), so the orphaned "needs reconnect"
-                // state doesn't come back on the next launch.
                 if let Some(cid) = used_client_id
                     && self.config.spotify.client_id.as_deref() != Some(cid.as_str())
                 {
@@ -343,8 +329,7 @@ impl App {
                 self.status.kind = StatusKind::Info;
             }
             TransferEvent::JobRejected { error, .. } => {
-                // The actor still owns a different active job, so its running guard remains set
-                // until that job emits JobDone/JobFailed.
+                // Keep transfer_running set because another job is still active in the actor.
                 let error = crate::util::sanitize::sanitize_error_text(error);
                 self.status.text = format!(
                     "{}: {error}",

@@ -1,5 +1,3 @@
-//! Deletion-free confirmation for creating a linked server copy from a local playlist.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;

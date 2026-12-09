@@ -1,6 +1,3 @@
-// Kept as an include so support helpers and tests can use the backend's private event-loop
-// types without widening the platform module's public surface.
-
 impl MacTrayApp {
     fn reconcile_window_placements(&mut self) {
         let mut persist = false;
@@ -182,8 +179,7 @@ fn init_file_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
 }
 
 fn install_tray_panic_hook() {
-    // panic = "abort" kills the process before tracing-appender's worker thread can
-    // flush, so mirror every panic synchronously into a plain file next to the log.
+    // Mirror panics synchronously to disk because panic = "abort" skips tracing-appender flush.
     let panic_log =
         crate::desktop::persistence::cache_dir().map(|dir| dir.join("yututray-panic.jsonl"));
     let previous = panic::take_hook();

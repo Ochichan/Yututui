@@ -1,5 +1,3 @@
-//! Per-screen rendering, with each screen in its own module.
-
 pub mod about;
 pub mod ai;
 pub mod artist;

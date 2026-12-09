@@ -1,8 +1,3 @@
-//! The library view: saved tracks, recent history, and local download-folder audio.
-//!
-//! Rows are formatted per frame. The underlying collections are bounded and only the
-//! visible window is laid out by ratatui, so there's no need to pre-format into state.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -29,8 +24,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // The nav strip rides the top border line itself; `render_nav` overlays only the cells
-    // its text covers, so the border keeps drawing on either side of it.
     buttons::render_nav(
         frame,
         app,
@@ -43,11 +36,11 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let rows = Layout::vertical([
-        Constraint::Length(1),                                        // tab bar
-        Constraint::Length(1),                                        // spacer
-        Constraint::Min(0),                                           // list
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
-        Constraint::Length(1),                                        // help
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
+        Constraint::Length(1),
     ])
     .split(inner);
 
@@ -55,8 +48,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let library_rows_len = app.library_rows_len();
 
     render_tabs(frame, app, rows[0]);
-    // The filter prompt rides the spacer row when active, so opening it never reflows the
-    // list. At the Playlists root the match count is playlists, not songs.
     if app.library_ui.filter_editing || !app.library_ui.filter_query.is_empty() {
         let matches = if playlists_root {
             app.filtered_playlists().len()
@@ -65,18 +56,12 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         };
         render_filter(frame, app, rows[1], matches);
     } else if crate::ui::status_band_active(app) {
-        // A transient status ("Added 2 tracks to …", the create-a-playlist nudge) rides the
-        // spacer row so Library actions are visible without leaving the screen. It
-        // auto-clears after STATUS_TTL via the global StatusTick, like the Search band.
         crate::ui::render_status_band(frame, app, rows[1]);
     } else if app.effective_library_tab() == LibraryTab::Playlists
         && app.library_ui.open_playlist.is_some()
     {
-        // Inside an opened playlist the spacer row carries a clickable breadcrumb back
-        // to the playlist list.
         render_playlist_breadcrumb(frame, app, rows[1]);
     } else {
-        // Keep the source selector visible without adding a row or reflowing the local list.
         super::server_library::render_source_selector(frame, app, rows[1]);
     }
     if playlists_root {
@@ -91,8 +76,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
-    // Each tab is a click target. Walk left to right tracking the x cursor with the same
-    // cell-width math ratatui lays the spans out with, so the hit rects line up exactly.
     let mut spans = Vec::new();
     let mut x = area.x;
     let tabs = app.library_tabs();
@@ -143,7 +126,6 @@ fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
         }
         x = x.saturating_add(w);
         let style = if active_tab == t {
-            // A brief accent wash right after a tab/screen switch (identity when off).
             crate::ui::anim::active_tab_style(
                 app,
                 crate::ui::anim::TabPop::Inner,
@@ -160,8 +142,6 @@ fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// The in-library filter prompt: `filter: <query>█  [N matches]` while typing, or
-/// `filter: <query>  (Esc to clear)` once committed. Rendered borderless on the spacer row.
 fn render_filter(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
     let editing = app.library_ui.filter_editing;
     let query = &app.library_ui.filter_query;
@@ -199,8 +179,6 @@ fn render_filter(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// The message for an empty list: a filtered-to-nothing list gets a filter-specific message,
-/// not the per-tab "empty" hint.
 fn empty_list_message(app: &App) -> String {
     if !app.library_ui.filter_query.is_empty() {
         match crate::i18n::current() {
@@ -216,9 +194,6 @@ fn empty_list_message(app: &App) -> String {
             _ => format!("No tracks match \"{}\".", app.library_ui.filter_query),
         }
     } else if app.library_ui.tab == LibraryTab::Playlists {
-        // The root level never reaches here (it renders via `render_playlist_list`),
-        // so this is an opened-but-empty playlist. Built from the live keymap so a
-        // rebind updates the hint in lock-step.
         let add = app.keymap.label_for_display(
             crate::keymap::KeyContext::Library,
             crate::keymap::Action::AddToPlaylist,
@@ -274,7 +249,6 @@ fn empty_list_message(app: &App) -> String {
                 "다운로드 폴더에 받은 곡이 없어요.",
                 "ダウンロードフォルダーに曲が見つかりません。"
             ),
-            // Handled by the keymap-aware branch above; benign fallback for exhaustiveness.
             LibraryTab::Playlists => t!(
                 "This playlist is empty.",
                 "빈 플레이리스트예요.",
@@ -292,7 +266,6 @@ fn render_list(
     len: usize,
     favorite_lookup: &FavoriteLookup<'_>,
 ) {
-    // Record the viewport height so PageUp/PageDown can move by a screenful (see app::page_step).
     app.bridges.list_viewport_rows.set(area.height);
 
     if len == 0 {
@@ -309,15 +282,9 @@ fn render_list(
         return;
     }
 
-    // Rows are rendered by hand (like the queue window) so a mouse drag can highlight the
-    // inclusive anchor..=cursor range and each deletable row can carry a trailing ✗ button.
-    // The All tab is an aggregate view (a track may live in several tabs at once), so it has
-    // no per-row delete — manage tracks from their own Favorites/History/Downloads tab.
     let cursor = app.library_ui.selected.min(len - 1);
     let sel_lo = cursor.min(app.library_ui.anchor);
     let sel_hi = cursor.max(app.library_ui.anchor);
-    // Ctrl/Cmd-picked rows override the contiguous range while any exist (they ARE the
-    // effective selection then — see `LibraryView::picked`).
     let picked = &app.library_ui.picked;
     let row_selected = |i: usize| {
         if picked.is_empty() {
@@ -329,16 +296,13 @@ fn render_list(
     let deletable = app.library_ui.tab != LibraryTab::All;
     let del_w: u16 = if deletable { 2 } else { 0 };
 
-    // The wheel scrolls this viewport freely (decoupled from the cursor); the render only
-    // nudges it to keep a keyboard-moved cursor on-screen with a margin — see `ui::scroll`.
     let visible = area.height as usize;
     let start =
         app.bridges
             .library_scroll
             .resolve(cursor, area.height, len, crate::ui::scroll::SCROLLOFF);
 
-    // Two always-rendered 2-cell prefixes ("▶ " / "♥ ") so text never shifts as the cursor
-    // or favourite state changes, plus one trailing blank cell of breathing room.
+    // Fixed 2-cell cursor ("▶ ") + 2-cell favorite ("♥ ") slots prevent horizontal jitter.
     const ROW_GUTTER: usize = 4;
     const ROW_RIGHT_MARGIN: usize = 1;
     let body_w = area.width.saturating_sub(del_w) as usize;
@@ -356,10 +320,7 @@ fn render_list(
         } else {
             "  "
         };
-        // Title and artist, then the duration in its own right-aligned column.
         let row_w = body_w.saturating_sub(ROW_GUTTER + ROW_RIGHT_MARGIN);
-        // The cursor row marquees when clipped (the gutter stays put) so the full text stays
-        // readable even in a sliver-narrow window; every other row clips with `…`.
         let marquee = (i == cursor).then(|| {
             crate::ui::anim::selected_marquee(
                 app,
@@ -375,7 +336,6 @@ fn render_list(
         } else {
             app.theme.style(R::TextPrimary)
         };
-        // Artist and duration recede, except on a highlighted row, which reads as one block.
         let muted = if selected {
             Style::default()
         } else {
@@ -383,7 +343,6 @@ fn render_list(
         };
         let title = app.display_title(song);
         let artist = app.display_artist(song);
-        // Rows cascade in top-to-bottom right after a tab/view switch (identity when off).
         let base = crate::ui::anim::stagger_style(app, crate::app::Mode::Library, vis, base);
         let row = Rect {
             x: area.x,
@@ -409,7 +368,6 @@ fn render_list(
             muted,
         );
 
-        // The row body selects (single-click) / plays (double-click).
         let body_rect = Rect {
             x: row.x,
             y,
@@ -419,7 +377,6 @@ fn render_list(
         app.register_mouse_button(body_rect, MouseTarget::ListRow(i));
 
         if deletable {
-            // Trailing ✗ delete button, kept on the row's highlight when selected.
             let del_x = row.x + row.width.saturating_sub(del_w);
             let del_rect = Rect {
                 x: del_x,
@@ -427,8 +384,7 @@ fn render_list(
                 width: del_w,
                 height: 1,
             };
-            // On a highlighted row the ✗ takes the selection's text color; red on the
-            // selection background fell to about 1.1:1.
+            // Use selection fg on highlighted rows; red on selection bg drops to ~1.1:1 contrast.
             let mut del_style = app.theme.style(R::Error);
             if selected {
                 del_style = Style::default()
@@ -443,7 +399,6 @@ fn render_list(
         }
     }
 
-    // Scrollbar on the right border, tracking the viewport position; hidden when the list fits.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -460,11 +415,7 @@ fn render_list(
     );
 }
 
-/// The Playlists tab's root level: one row per local playlist (`▶ ♪ Name — N tracks`),
-/// cursor-only highlight (no multi-select range — playlist actions are single-row), a
-/// trailing ✗ that asks before deleting the playlist, and the shared Library scrollbar.
 fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
-    // Record the viewport height so PageUp/PageDown can move by a screenful (see app::page_step).
     app.bridges.list_viewport_rows.set(area.height);
 
     let rows = app.filtered_playlists();
@@ -482,7 +433,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
                 _ => format!("No playlists match \"{}\".", app.library_ui.filter_query),
             }
         } else {
-            // Built from the live keymap so a rebind updates the hint in lock-step.
             let key = app.keymap.label_for_display(
                 crate::keymap::KeyContext::Playlists,
                 crate::keymap::Action::PlaylistCreate,
@@ -540,7 +490,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
                 format!("♪ {} — {count} {noun}", playlist.name)
             }
         };
-        // Long playlist names on the cursor row marquee like the track lists do.
         let text = if selected {
             crate::ui::anim::selected_marquee(
                 app,
@@ -562,7 +511,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             app.theme.style(R::TextPrimary)
         };
-        // Playlist rows cascade too (same Library reveal window as the track lists).
         let base = crate::ui::anim::stagger_style(app, crate::app::Mode::Library, vis, base);
         let row = Rect {
             x: area.x,
@@ -572,7 +520,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
         };
         frame.render_widget(Paragraph::new(Line::from(body).style(base)), row);
 
-        // The row body selects (single-click) / opens (double-click).
         let body_rect = Rect {
             x: row.x,
             y,
@@ -581,7 +528,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
         };
         app.register_mouse_button(body_rect, MouseTarget::ListRow(i));
 
-        // Trailing ✗: asks before deleting the whole playlist.
         let del_rect = Rect {
             x: row.x + row.width.saturating_sub(del_w),
             y,
@@ -612,8 +558,6 @@ fn render_playlist_list(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The opened-playlist breadcrumb on the spacer row: `⟵ Name — N tracks  (q: back)`.
-/// Clicking it returns to the playlist list (same as Back).
 fn render_playlist_breadcrumb(frame: &mut Frame, app: &App, area: Rect) {
     let Some(playlist) = app
         .library_ui
@@ -653,9 +597,6 @@ fn render_playlist_breadcrumb(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The create-playlist popup ("new window", per UX request): a centered card with a name
-/// input, committed with Enter / the Create button, cancelled with Esc / Cancel / a click
-/// outside. Buttons publish `ConfirmPlaylistCreate` / `CancelPlaylistCreate` hit rects.
 pub fn render_playlist_create(frame: &mut Frame, app: &App, area: Rect) {
     let Some(name) = app.library_ui.create_input.as_ref() else {
         return;
@@ -676,14 +617,13 @@ pub fn render_playlist_create(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // spacer
-        Constraint::Length(1), // input
-        Constraint::Length(1), // spacer
-        Constraint::Min(1),    // buttons
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
     ])
     .split(inner);
 
-    // `name: <typed>█` — the filter prompt's visual language, inside the popup.
     let label = t!("  name: ", "  이름: ", "  名前: ");
     let cursor = app.library_ui.create_cursor.byte_index(name);
     let shown = crate::ui::text::editable_window(
@@ -727,16 +667,12 @@ pub fn render_playlist_create(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// The "add to playlist" picker popup, drawn over whichever screen opened it: pick an
-/// existing playlist (or the trailing "New playlist…" row, which flips to an inline name
-/// entry) for the pending song(s). Rows publish `PlaylistPickRow` hit rects; the name
-/// entry publishes `ConfirmPickerCreate` / `CancelPickerCreate`.
 pub fn render_playlist_picker(frame: &mut Frame, app: &App, area: Rect) {
     let Some(picker) = app.playlist_picker.as_ref() else {
         return;
     };
     let playlists = app.playlists.list();
-    let rows_total = playlists.len() + 1; // + "New playlist…"
+    let rows_total = playlists.len() + 1;
     let visible = rows_total.min(8);
     let h = (visible as u16 + 6).min(area.height);
     let popup = centered_fixed(area, 56, h);
@@ -755,13 +691,12 @@ pub fn render_playlist_picker(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // what's being added
-        Constraint::Min(1),    // list / name entry
-        Constraint::Length(1), // hint / buttons
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
     ])
     .split(inner);
 
-    // "adding: <title>" for one song, "adding: N tracks" for a selection.
     let subject = if picker.songs.len() == 1 {
         app.display_title(&picker.songs[0]).into_owned()
     } else {
@@ -784,7 +719,6 @@ pub fn render_playlist_picker(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     if let Some(name) = picker.naming.as_ref() {
-        // Phase two: the inline new-playlist name entry.
         let label = t!("  name: ", "  이름: ", "  名前: ");
         let cursor = picker.naming_cursor.byte_index(name);
         let shown = crate::ui::text::editable_window(
@@ -829,7 +763,6 @@ pub fn render_playlist_picker(frame: &mut Frame, app: &App, area: Rect) {
             Alignment::Center,
         );
     } else {
-        // Phase one: the playlist list (+ trailing "New playlist…" row), cursor-windowed.
         let list_h = rows[1].height as usize;
         let start = picker.cursor.saturating_sub(list_h.saturating_sub(1));
         for (vis, i) in (start..rows_total).take(list_h).enumerate() {
@@ -887,10 +820,6 @@ pub fn render_playlist_picker(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A modal confirming deletion of a whole playlist. The tracks themselves are untouched
-/// (they may still live in favorites/history/downloads), but the list is gone at once, so
-/// it's gated like the download delete — Enter/`y`/Delete button confirm, anything else
-/// cancels. Buttons publish `ConfirmPlaylistDelete` / `CancelPlaylistDelete` hit rects.
 pub fn render_confirm_playlist_delete(frame: &mut Frame, app: &App, area: Rect) {
     let Some(key) = app.library_ui.confirm_playlist_delete.as_ref() else {
         return;
@@ -916,11 +845,11 @@ pub fn render_confirm_playlist_delete(frame: &mut Frame, app: &App, area: Rect) 
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // spacer
-        Constraint::Length(1), // prompt
-        Constraint::Length(1), // detail
-        Constraint::Length(1), // spacer
-        Constraint::Min(1),    // buttons
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
     ])
     .split(inner);
 
@@ -974,10 +903,6 @@ pub fn render_confirm_playlist_delete(frame: &mut Frame, app: &App, area: Rect) 
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A modal confirming deletion of downloaded files from disk. Deleting a real file is
-/// irreversible, so it's gated behind an explicit choice — Enter/`y` or the Delete button
-/// confirm, Esc or a click elsewhere cancels. The buttons publish `ConfirmDelete` /
-/// `CancelDelete` hit rects so the modal is fully usable by mouse as well as keyboard.
 pub fn render_confirm_delete(frame: &mut Frame, app: &App, area: Rect) {
     let count = app.library_ui.confirm_delete.as_ref().map_or(0, Vec::len);
     let popup = centered_fixed(area, 56, 9);
@@ -996,16 +921,15 @@ pub fn render_confirm_delete(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // spacer
-        Constraint::Length(1), // prompt
-        Constraint::Length(1), // detail
-        Constraint::Length(1), // spacer
-        Constraint::Min(1),    // buttons
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
     ])
     .split(inner);
 
     let prompt = match crate::i18n::current() {
-        // Korean and Japanese have no plural form, so the count carries the quantity on its own.
         Language::Korean => format!("다운로드한 파일 {count}개를 디스크에서 삭제할까요?"),
         Language::Japanese => {
             format!("ダウンロードしたファイル {count}件をディスクから削除しますか?")
@@ -1056,10 +980,6 @@ pub fn render_confirm_delete(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A modal confirming a bulk download ("Download N songs?"), raised by a drag-selected range
-/// (`d`) or a whole list/playlist (`Shift+D`). The batch is already deduped, so `N` is the real
-/// number of fetches. Enter/`y` or the Download button confirm; Esc or a click elsewhere
-/// cancels. Publishes `ConfirmDownload` / `CancelDownload` hit rects for mouse use.
 pub fn render_confirm_download(frame: &mut Frame, app: &App, area: Rect) {
     let count = app.library_ui.confirm_download.as_ref().map_or(0, Vec::len);
     let popup = centered_fixed(area, 56, 9);
@@ -1078,11 +998,11 @@ pub fn render_confirm_download(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, popup);
 
     let rows = Layout::vertical([
-        Constraint::Length(1), // spacer
-        Constraint::Length(1), // prompt
-        Constraint::Length(1), // detail
-        Constraint::Length(1), // spacer
-        Constraint::Min(1),    // buttons
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
     ])
     .split(inner);
 
@@ -1139,7 +1059,6 @@ pub fn render_confirm_download(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);

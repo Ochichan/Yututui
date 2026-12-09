@@ -6,7 +6,6 @@ fn autoplay_on_start_plays_restored_track_when_enabled() {
     app.library_mut().record_play(&songs(1)[0]);
     app.restore_last_played_from_library();
     app.config.autoplay_on_start = Some(true);
-    // The launch trigger loads the restored track and starts it (no key press).
     let cmds = app.update(Msg::Autoplay);
     assert_loads_video(&cmds, "id0");
     assert!(app.prefetch.loaded_video_id.is_none());

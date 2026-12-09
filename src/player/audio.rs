@@ -1,15 +1,10 @@
-//! Normalization for mpv's cross-platform audio-device properties.
-
 use std::collections::HashSet;
 
 use serde_json::Value;
 
-/// A local output endpoint reported by mpv's `audio-device-list` property.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioDevice {
-    /// Stable mpv identifier, including its output-driver prefix (for example `wasapi/...`).
     pub name: String,
-    /// Human-readable label supplied by the operating-system audio backend.
     pub description: String,
 }
 

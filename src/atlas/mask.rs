@@ -38,10 +38,8 @@ impl LandMask {
         mask
     }
 
-    /// Scanline even-odd fill in raw (−180, 180] space. An edge that jumps across the
-    /// antimeridian (|Δlon| > 180°) is split at ±180 into two in-range edges, so rings the
-    /// source stores split at the dateline and Antarctica's full-circle ring both fill
-    /// correctly without any unwrapping heuristic.
+    /// Scanline even-odd fill in (-180, 180]; edges crossing the antimeridian (|dlon| > 180)
+    /// split at +/-180 so dateline rings and Antarctica fill without unwrapping.
     fn fill_ring(&mut self, pts: &[LatLon]) {
         if pts.len() < 3 {
             return;

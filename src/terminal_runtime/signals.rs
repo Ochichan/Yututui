@@ -1,5 +1,3 @@
-//! Process-signal ownership acquired before any interactive terminal mode change.
-
 use crate::player::lifetime::{self, ShutdownLatch};
 use crate::util::background_task::BackgroundTask;
 use std::sync::Arc;
@@ -15,10 +13,7 @@ type InitialTerminalState = Option<InitialTerminalSnapshot>;
 #[cfg(not(unix))]
 type InitialTerminalState = ();
 
-/// Registered termination streams plus the out-of-band shutdown latch they drive.
-///
-/// Construction happens before the graphics probe or TUI enters raw mode. Dropping the value
-/// aborts the owned task, while [`Self::shutdown`] also joins that cancellation on orderly exits.
+/// Constructed before raw mode; `Drop` aborts the signal task, `shutdown` joins it.
 pub struct InteractiveSignals {
     shutdown: ShutdownLatch,
     handlers: BackgroundTask,
@@ -27,7 +22,6 @@ pub struct InteractiveSignals {
 }
 
 impl InteractiveSignals {
-    // `InitialTerminalState` is `()` off Unix, so the captured state is a unit binding there.
     #[cfg_attr(not(unix), allow(clippy::let_unit_value))]
     pub fn install() -> std::io::Result<Self> {
         let shutdown = ShutdownLatch::new();
@@ -122,17 +116,13 @@ fn hard_exit_after_second_signal(
 
     #[cfg(unix)]
     {
-        // Keep exact restoration under the query admission fence. A worker paused immediately
-        // before raw tcsetattr therefore finishes first, or the hard deadline exits without an
-        // unsafe unfenced restore which that worker could overwrite afterwards.
+        // Fence restoration against an in-flight probe worker so it cannot overwrite restored termios.
         let _ = run_hard_exit_restore_until(hard_exit_deadline, move || {
             let _ =
                 query_cancellation.run_cancelled_exclusive_until(query_fence_deadline, move || {
                     crate::tui::with_raw_mode_transition(move || {
                         if let Some(initial) = initial_terminal_state {
-                            // Pre-TUI scopes do not publish a TUI writer. Restore the exact
-                            // inherited mode first; the outer deadline still forces process exit
-                            // if this ioctl wedges.
+                            // Pre-TUI scopes have no TUI writer; restore inherited termios under the hard-exit deadline.
                             let _ = rustix::termios::tcsetattr(
                                 &initial.input,
                                 rustix::termios::OptionalActions::Now,
@@ -148,8 +138,6 @@ fn hard_exit_after_second_signal(
     #[cfg(not(unix))]
     {
         let _ = initial_terminal_state;
-        // Native console restore is ordered by the same query fence and waited under the same
-        // single absolute deadline. The signal task never blocks on an unbounded console call.
         let _ = run_hard_exit_restore_until(hard_exit_deadline, move || {
             let _ =
                 query_cancellation.run_cancelled_exclusive_until(query_fence_deadline, move || {

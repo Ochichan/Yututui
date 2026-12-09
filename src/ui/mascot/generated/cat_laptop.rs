@@ -1,17 +1,9 @@
-// Hand-maintained braille/ASCII art (no in-repo generator; the old "YutuAssetForge /
-// .djgemasset" header was stale). If an asset pipeline is ever revived for this file it
-// must preserve the `regions` color maps and the heavy retro glyph ramp (+ # @ 8) below.
-// Every frame must stay exactly 24x15 single-width cells, groove frames within the
-// changed-cell budget — see the tests in ui/mascot/mod.rs.
+// Hand-maintained 24x15 single-width cells; preserve `regions` maps and retro ramp (+ # @ 8).
 use crate::theme::ThemeRole;
 use crate::ui::mascot::asset::{MascotAsset, MascotFrame, MascotRegion, MascotStyle};
 
-/// Per-part colors shared by every cat_laptop asset (checked in order, first hit wins):
-/// laptop screen glow, then the cat (head, tail, typing arm), the muted desk speaker,
-/// and the laptop/desk body. Cells outside every region keep the frame's base style.
-/// One map fits all frames — the groove tests pin nonblank bounds stable.
 static CAT_LAPTOP_REGIONS: [MascotRegion; 6] = [
-    // Laptop screen / keys glow.
+    // Laptop screen.
     MascotRegion {
         x: 9,
         y: 7,
@@ -29,7 +21,7 @@ static CAT_LAPTOP_REGIONS: [MascotRegion; 6] = [
         style: MascotStyle::Accent,
         bold: true,
     },
-    // Tail hanging down the right side.
+    // Tail.
     MascotRegion {
         x: 20,
         y: 4,
@@ -38,7 +30,7 @@ static CAT_LAPTOP_REGIONS: [MascotRegion; 6] = [
         style: MascotStyle::Accent,
         bold: true,
     },
-    // Typing arm reaching the keyboard.
+    // Typing arm.
     MascotRegion {
         x: 16,
         y: 7,
@@ -47,7 +39,7 @@ static CAT_LAPTOP_REGIONS: [MascotRegion; 6] = [
         style: MascotStyle::Accent,
         bold: true,
     },
-    // Desk speaker on the left, de-emphasized so the cat pops.
+    // Desk speaker.
     MascotRegion {
         x: 1,
         y: 3,

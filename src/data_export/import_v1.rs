@@ -6,10 +6,6 @@ use super::{
     EXPORT_KIND, EXPORT_PROFILE, ExportSnapshot, PortableCatalogId, PortableTrackV1, SearchSource,
 };
 
-/// Decode either a legacy v1 portable export or a personal-state bundle.
-///
-/// The caller owns the 192 MiB input cap. This decoder rejects exports whose public privacy
-/// metadata claims credentials, paths, or playable URLs are present.
 pub fn decode_personal_state_export(
     bytes: &[u8],
 ) -> Result<crate::personal_state::PersonalStateV2, crate::personal_state::PersonalStateError> {

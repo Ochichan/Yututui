@@ -1,10 +1,3 @@
-//! The Atlas globe view: the Player content area in dedicated Radio mode while Atlas is open.
-//!
-//! The globe is packed into terminal cells from a dot raster (Braille 2×4 or ASCII 1×1);
-//! no image protocol is involved, so it renders wherever the rest of the app does. The
-//! raster is a pure function of [`RasterKey`], memoised in `App.bridges.atlas_raster`, so
-//! redraws caused by unrelated state (toasts, ticks) are a plain blit.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -25,8 +18,7 @@ use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::text::truncate_to_width;
 
-/// Everything that changes the globe's bytes. Angles are quantised so sub-hundredth drift
-/// (kinetic tails) does not force a re-raster.
+/// Memoization key for the globe raster; quantizes angles so sub-hundredth kinetic drift skips re-raster.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RasterKey {
     rect: CellRect,
@@ -161,7 +153,6 @@ fn render_globe(frame: &mut Frame, app: &App, area: Rect) {
     if inner.width < 4 || inner.height < 3 {
         return;
     }
-    // Reserve the bottom row for the context / status line.
     let globe = Rect {
         height: inner.height - 1,
         ..inner
@@ -343,13 +334,9 @@ fn render_panel(frame: &mut Frame, app: &App, area: Rect) {
         )
         .to_owned(),
     };
-    // The key hint wraps onto a second row in a narrow panel rather than losing its end,
-    // breaking between hints so a key never lands on a different row from its label.
     let width = usize::from(inner.width);
     let mut hint_lines: Vec<String> = Vec::new();
     for part in hint.split(" · ") {
-        // A part wider than the panel (a long country name) ends in `…` on its own row, so
-        // "Enter plays" still gets the next one.
         let part = if crate::ui::buttons::text_width(part) as usize > width {
             format!("{}…", truncate_to_width(part, width.saturating_sub(1)))
         } else {
@@ -371,14 +358,13 @@ fn render_panel(frame: &mut Frame, app: &App, area: Rect) {
     }
     hint_lines.truncate(2);
     let rows = Layout::vertical([
-        Constraint::Length(1),                       // tabs
-        Constraint::Length(1),                       // search
-        Constraint::Min(1),                          // list
-        Constraint::Length(hint_lines.len() as u16), // hint
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(hint_lines.len() as u16),
     ])
     .split(inner);
 
-    // Tabs.
     let mut x = rows[0].x;
     for tab in PanelTab::ALL {
         let label = format!(" {} ", tab.label());
@@ -416,7 +402,6 @@ fn render_panel(frame: &mut Frame, app: &App, area: Rect) {
     );
     app.register_mouse_button(close_rect, MouseTarget::Atlas(AtlasTarget::Close));
 
-    // Search box.
     let query = if atlas.search_editing {
         format!("/ {}▏", atlas.search_query)
     } else if atlas.search_query.is_empty() {
@@ -435,7 +420,6 @@ fn render_panel(frame: &mut Frame, app: &App, area: Rect) {
     );
     app.register_mouse_button(rows[1], MouseTarget::Atlas(AtlasTarget::Search));
 
-    // Rows.
     let list = rows[2];
     type RowLabel<'a> = Box<dyn Fn(usize) -> Option<(String, String, bool)> + 'a>;
     let (len, label_of): (usize, RowLabel<'_>) = match &atlas.panel_rows {
@@ -569,7 +553,6 @@ fn render_panel(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The one-line "open Atlas" affordance drawn under the radio set piece while Atlas is closed.
 pub fn render_open_button(frame: &mut Frame, app: &App, row: Rect) {
     if row.width < 12 || row.height == 0 {
         return;

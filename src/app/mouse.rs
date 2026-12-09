@@ -1,33 +1,21 @@
-//! Mouse/region reducer methods.
-
 use super::*;
 
 mod list;
 mod local_find;
 mod scrollbar;
 
-/// The last-rendered mouse hit map: the clickable button rects views publish each frame plus
-/// the seekbar's screen rect. Kept behind a small method API so the reducer and views never
-/// touch the raw cells. Interior-mutable throughout because the render pass only holds `&App`
-/// yet must record this frame's geometry for the next event to hit-test against.
 #[derive(Default)]
 pub struct HitMap {
-    /// Screen rect of the seekbar, written by the player view each render so a mouse click can
-    /// be hit-tested against it for seeking.
     seekbar_rect: Cell<Option<Rect>>,
-    /// Clickable button rects written by views each render, in publish order.
     buttons: RefCell<Vec<MouseButtonRegion>>,
 }
 
 impl HitMap {
-    /// Clear the whole map for a fresh frame: forget the seekbar rect and drop every registered
-    /// button (both are re-published by the render pass that follows).
     pub fn clear(&self) {
         self.seekbar_rect.set(None);
         self.buttons.borrow_mut().clear();
     }
 
-    /// Register one clickable region. Zero-size rects are dropped (they can never be hit).
     pub fn register(&self, rect: Rect, target: MouseTarget) {
         if rect.width == 0 || rect.height == 0 {
             return;
@@ -37,8 +25,7 @@ impl HitMap {
             .push(MouseButtonRegion { rect, target });
     }
 
-    /// The topmost region covering `(col, row)`, if any. Scans in reverse publish order so a
-    /// later-drawn button (drawn on top) wins over an earlier one beneath it.
+    /// Scans in reverse publish order so later-drawn overlays win.
     pub fn region_at(&self, col: u16, row: u16) -> Option<MouseButtonRegion> {
         self.buttons
             .borrow()
@@ -48,13 +35,10 @@ impl HitMap {
             .cloned()
     }
 
-    /// The target of the topmost region covering `(col, row)`, if any.
     pub fn target_at(&self, col: u16, row: u16) -> Option<MouseTarget> {
         self.region_at(col, row).map(|b| b.target)
     }
 
-    /// Screen rect of the first registered region whose target equals `target`, in publish
-    /// order. Used by the status-line dropdowns to anchor under their `EQ:`/`streaming:` label.
     pub fn rect_of_target(&self, target: MouseTarget) -> Option<Rect> {
         self.buttons
             .borrow()
@@ -63,18 +47,14 @@ impl HitMap {
             .map(|b| b.rect)
     }
 
-    /// The seekbar's last-rendered screen rect, if the player view published one.
     pub fn seekbar_rect(&self) -> Option<Rect> {
         self.seekbar_rect.get()
     }
 
-    /// Record the seekbar's screen rect for the next event to hit-test against.
     pub fn set_seekbar_rect(&self, r: Rect) {
         self.seekbar_rect.set(Some(r));
     }
 
-    /// Test-only view of the raw registered regions, so reducer tests can assert on the exact
-    /// published hit map.
     #[cfg(test)]
     pub(in crate::app) fn regions(&self) -> std::cell::Ref<'_, Vec<MouseButtonRegion>> {
         self.buttons.borrow()
@@ -105,14 +85,10 @@ impl App {
         )
     }
 
-    /// Dispatch a hit-tested left click; `multi` only modifies Search/Library list rows.
     pub(in crate::app) fn on_mouse_click(&mut self, col: u16, row: u16, multi: bool) -> Vec<Cmd> {
         self.route_mouse_click(col, row, multi)
     }
 
-    /// Whether the player transport/status controls are on screen and may take input:
-    /// always on the Player screen, and on every screen showing the docked control box.
-    /// A control that isn't rendered must never take clicks — and vice versa.
     pub(in crate::app) fn player_controls_live(&self) -> bool {
         self.mode == Mode::Player
             || self.control_box_active()
@@ -123,7 +99,6 @@ impl App {
         self.route_mouse_target(target)
     }
 
-    /// Double-click activates a list row; other targets retain single-click behavior.
     pub(in crate::app) fn on_mouse_double_click(&mut self, col: u16, row: u16) -> Vec<Cmd> {
         if self.interaction.why_gem_click.take() == Some((col, row)) {
             self.dirty = true;
@@ -135,21 +110,14 @@ impl App {
         if self.overlays.audio_output_picker.is_some() {
             return self.audio_output_picker_mouse_double_click(col, row);
         }
-        // The first press may have activated a menu command that opened a confirmation/picker.
-        // Consume its paired double-click press before that new modal can see and act on it.
+        // Swallow the paired double-click so a newly opened modal does not receive it.
         if self.interaction.context_menu_click.take() == Some((col, row)) {
             self.dirty = true;
             return Vec::new();
         }
-        // Modal overlays treat a double-click like a single click. The sync/settings wizards
-        // are swallowed in the reducer dispatcher and the audio-output picker is routed above;
-        // of the extra surfaces `context_menu_blocked` lists, only the dropdowns, download
-        // confirm and now-playing overlay fall through here.
         if self.overlays.context_menu.is_some() || self.blocking_modal_open() {
             return self.on_mouse_click(col, row, false);
         }
-        // Double-clicking a filter-popup row plays it (the mouse Enter), mirroring the
-        // queue window's inside/outside split.
         if self.search_filter.open {
             let inside = self
                 .search_filter
@@ -162,7 +130,7 @@ impl App {
                 }
                 return Vec::new();
             }
-            return self.on_mouse_click(col, row, false); // outside -> close, same as single click
+            return self.on_mouse_click(col, row, false);
         }
         if self.queue_popup.open {
             let inside = self
@@ -176,7 +144,7 @@ impl App {
                 }
                 return Vec::new();
             }
-            return self.on_mouse_click(col, row, false); // outside -> close, same as single click
+            return self.on_mouse_click(col, row, false);
         }
         let target = self.mouse_target_at(col, row);
         if let Some(commands) = self.artist_mouse_double_click(target.as_ref()) {
@@ -214,11 +182,8 @@ impl App {
         }
     }
 
-    /// Extend the active pointer gesture while preserving its original surface.
     pub(in crate::app) fn on_mouse_drag(&mut self, col: u16, row: u16) -> Vec<Cmd> {
-        // An outside press closes WhyGem immediately, but that press still owns the pointer
-        // gesture. Keep consuming its subsequent drag events so the newly exposed queue/list
-        // cannot move underneath the dismissed modal before button-up.
+        // Keep consuming drag events from the press that dismissed WhyGem until button-up.
         if self.overlay_blocks_pointer_drag() || self.interaction.why_gem_click.is_some() {
             return Vec::new();
         }
@@ -231,18 +196,13 @@ impl App {
         if let Some(cmds) = self.atlas_mouse_drag(col, row) {
             return cmds;
         }
-        // Radio-recording slider scrub: a press that grabbed a bar track sets the value
-        // continuously as the pointer moves (row ignored — grab and drag anywhere horizontally,
-        // exactly like the seekbar). `recording_slider_set` dedupes and clamps.
         if let Some((slider_row, rect)) = self.interaction.recording_drag {
             if self.overlays.recording_settings.is_some() {
                 return self.recording_slider_set(slider_row, col, rect);
             }
-            // Popup closed mid-drag — stop scrubbing.
             self.interaction.recording_drag = None;
             return Vec::new();
         }
-        // Seekbar movement is preview-only; mouse-up commits the final target once.
         if self.interaction.seekbar_scrub.is_some() {
             self.update_seekbar_scrub(col);
             return Vec::new();
@@ -300,8 +260,6 @@ impl App {
             && let Some(MouseTarget::ListRow(i) | MouseTarget::LibraryDel(i)) =
                 self.mouse_target_at(col, row)
         {
-            // The Playlists root has no multi-select (its actions are single-row), so a drag
-            // just moves the cursor with the anchor pinned to it.
             let anchor = if self.playlists_root() {
                 i
             } else {
@@ -311,12 +269,10 @@ impl App {
                 self.interaction.pending_double_click_selection = None;
                 self.library_ui.anchor = anchor;
                 self.library_ui.selected = i;
-                // A drag is a range gesture — discontiguous picks yield to the range.
                 self.library_ui.picked.clear();
                 self.dirty = true;
             }
         }
-        // The Search results list drags identically to the Library list above.
         if self.mode == Mode::Search
             && let Some(MouseTarget::ListRow(i)) = self.mouse_target_at(col, row)
         {
@@ -398,7 +354,6 @@ impl App {
         }
     }
 
-    /// Scroll the topmost pointer surface; Ctrl+wheel retains its text-zoom override.
     pub(in crate::app) fn on_mouse_scroll(
         &mut self,
         up: bool,
@@ -444,21 +399,15 @@ impl App {
         if self.beginner_coach_hit(col, row) {
             return Vec::new();
         }
-        // While the wheel-zoom lock is on, Ctrl+wheel degrades to a plain wheel scroll
-        // (the whole point: modifier-assisted scrolling without accidental zooming);
-        // the Ctrl+-/= keys keep zooming either way.
         if ctrl && !self.config.effective_zoom_wheel_lock() {
             return self.zoom_step(up);
         }
         let n = MOUSE_SCROLL_LINES;
-        // The cheat-sheet overlays scroll like any list (length is clamped at render).
         if self.overlays.help_visible || self.overlays.mouse_help_visible {
             self.bridges.help_scroll.wheel(up, n, usize::MAX);
             self.dirty = true;
             return Vec::new();
         }
-        // The Spotify import picker captures the wheel to move its own selection, matching the
-        // keyboard ↑/↓ (the render pass keeps the selection in view).
         if let Some(p) = self.overlays.spotify_picker.as_mut() {
             p.selected = if up {
                 p.selected.saturating_sub(n)
@@ -468,8 +417,6 @@ impl App {
             self.dirty = true;
             return Vec::new();
         }
-        // The recording overlays capture the wheel so it moves their own selection/focus instead
-        // of leaking to the Settings form underneath. Browser (on top) wins over the popup.
         if self.overlays.recordings_browser.is_some() {
             let total = usize::from(self.recorder.current.is_some()) + self.recorder.history.len();
             if let Some(b) = self.overlays.recordings_browser.as_mut() {
@@ -498,8 +445,6 @@ impl App {
             self.dirty = true;
             return Vec::new();
         }
-        // Below every overlay that captures the wheel: a sheet drawn over the globe scrolls,
-        // the globe zooms only when it is the topmost surface under the pointer.
         if !ctrl && let Some(cmds) = self.atlas_mouse_scroll(up, col, row) {
             return cmds;
         }
@@ -553,9 +498,6 @@ impl App {
                 }
                 self.dirty = true;
             }
-            // Settings is an interactive form, not a browse list, so the wheel keeps walking
-            // the focused field (which the render then keeps on-screen with a margin), after
-            // first scrolling through detail or Sync text the selection alone cannot reach.
             Mode::Settings => self.settings_wheel(up, n),
             Mode::Artist => self.artist_mouse_scroll(up, col, row, n),
             _ => {}

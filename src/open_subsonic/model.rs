@@ -1,5 +1,3 @@
-//! Validated identities and sanitized catalog models for OpenSubsonic.
-
 use std::fmt;
 
 use data_encoding::HEXLOWER;
@@ -135,7 +133,6 @@ impl OpenSubsonicItemRef {
         &self.item_id
     }
 
-    /// Opaque stable identity for UI/cache rows. The exact tuple remains the semantic identity.
     pub fn stable_track_id(&self) -> String {
         let mut digest = Sha256::new();
         digest.update(b"yututui-open-subsonic-track-v1\0");
@@ -163,13 +160,10 @@ pub struct ServerSong {
     pub content_type: Option<String>,
     pub suffix: Option<String>,
     pub starred: bool,
-    /// Exact server value. Values outside `0..=5` remain available to the bridge shadow so a
-    /// malformed/mobile-written value is never silently normalized.
+    /// Raw i64 so out-of-range server values round-trip in the bridge shadow unchanged.
     pub user_rating: Option<i64>,
-    /// Aggregate fallback evidence from the standard Child response.
     pub play_count: Option<u64>,
-    /// Sanitized RFC3339-ish server value. Parsing is deferred to the history bridge; malformed
-    /// values cannot make an otherwise playable catalog row disappear.
+    /// Deferred to history bridge so malformed timestamps do not drop playable catalog rows.
     pub played_at: Option<String>,
 }
 
@@ -193,14 +187,10 @@ pub struct ServerArtist {
     pub cover_art_id: Option<CoverArtId>,
 }
 
-/// Redacted playlist access state safe for library and TUI surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerPlaylistAccess {
-    /// The current password-authenticated account is the exact remote owner.
     Server,
-    /// Remote write authority could not be proven.
     ReadOnly,
-    /// A higher durable store explicitly linked this playlist for synchronization.
     Linked,
 }
 
@@ -265,12 +255,7 @@ pub struct ServerPlaylist {
     pub entries: Vec<ServerSong>,
 }
 
-/// Exact playlist detail used only at the server-write boundary.
-///
-/// Unlike the tolerant catalog projection, this snapshot is constructed only when every remote
-/// occurrence is a valid music entry. It deliberately has no `Debug`, `Display`, or serde
-/// implementation: the remote owner and access-control fields are protocol state, not UI/log
-/// metadata.
+/// Write-boundary snapshot; omits Debug, Display, and serde to keep ACL fields out of logs.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ServerPlaylistWriteSnapshot {
     backend_id: BackendId,
@@ -323,7 +308,7 @@ impl ServerPlaylistWriteSnapshot {
         self.owner.as_deref()
     }
 
-    /// `None` is intentionally distinct from `Some(false)`.
+    /// None (unknown) is distinct from Some(false) (writable).
     pub(crate) const fn read_only(&self) -> Option<bool> {
         self.read_only
     }

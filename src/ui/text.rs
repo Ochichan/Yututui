@@ -1,17 +1,10 @@
-//! Small display-width text helpers, shared across views. `format!`'s `{:<w}` / `{:>w}` and
-//! `str::chars().count()` count Unicode scalar values, which misaligns two-cell East-Asian
-//! characters (Korean, Japanese, Chinese). These measure with `unicode-width` instead, so columns
-//! line up flush in every UI language.
-
 use std::borrow::Cow;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Static pool of spaces for zero-allocation padding across typical terminal widths.
 const SPACES_POOL: &str = "                                                                                                                                                                                                                                                                ";
 
-/// Return a string of `n` ASCII spaces, borrowing from a static pool whenever `n <= 256`.
 pub fn spaces(n: usize) -> Cow<'static, str> {
     if n <= SPACES_POOL.len() {
         Cow::Borrowed(&SPACES_POOL[..n])
@@ -20,9 +13,6 @@ pub fn spaces(n: usize) -> Cow<'static, str> {
     }
 }
 
-/// Borrow the longest prefix of `s` whose display width is at most `max` cells, returning
-/// `(prefix, display_width)` without allocating. Matches `Buffer::set_stringn`'s
-/// grapheme-width model so clipping never splits a grapheme cluster or wide character.
 pub fn truncate_str_to_width(s: &str, max: usize) -> (&str, usize) {
     if s.is_ascii() {
         let mut w = 0usize;
@@ -50,20 +40,13 @@ pub fn truncate_str_to_width(s: &str, max: usize) -> (&str, usize) {
     (s, w)
 }
 
-/// The visible slices around an editable field's caret. The caret itself is rendered by the
-/// caller so it can keep the surface's existing style and blink animation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditableWindow {
     pub before: String,
     pub after: String,
 }
 
-/// Keep the graphemes nearest `cursor` visible inside a one-line editor.
-///
-/// `width` includes the caret's one terminal cell. When the full value does not fit, cells are
-/// filled alternately to the left and right of the caret, then naturally backfilled from the side
-/// that still has room. This makes the caret visible without keeping another scroll offset and
-/// never slices a wide or multi-scalar grapheme.
+/// `width` includes 1 cell for the caret; fills left/right alternately without splitting graphemes.
 pub fn editable_window(value: &str, cursor: usize, width: usize) -> EditableWindow {
     let text_width = width.saturating_sub(1);
     if text_width == 0 {
@@ -130,7 +113,6 @@ pub fn editable_window(value: &str, cursor: usize, width: usize) -> EditableWind
     }
 }
 
-/// Render a secret as one bullet per displayed grapheme while retaining the real caret position.
 pub fn masked_editable_window(value: &str, cursor: usize, width: usize) -> EditableWindow {
     let cursor = previous_grapheme_boundary(value, cursor.min(value.len()));
     let before_count = value[..cursor].graphemes(true).count();
@@ -139,7 +121,6 @@ pub fn masked_editable_window(value: &str, cursor: usize, width: usize) -> Edita
     editable_window(&masked, "•".repeat(before_count).len(), width)
 }
 
-/// Compose a one-cell caret into a normal or masked editable window.
 pub fn editable_value(
     value: &str,
     cursor: usize,
@@ -167,7 +148,6 @@ fn previous_grapheme_boundary(value: &str, cursor: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Fixed-capacity stack UTF-8 buffer for hot-path UI labels (zero heap allocation).
 pub struct StackStr<const N: usize> {
     buf: [u8; N],
     len: usize,
@@ -209,7 +189,6 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
             self.len += bytes.len();
             Ok(())
         } else {
-            // Preserve valid UTF-8 boundary on truncation.
             let mut take = avail;
             while take > 0 && !s.is_char_boundary(take) {
                 take -= 1;
@@ -237,7 +216,6 @@ fn grapheme_cell_width(grapheme: &str) -> u16 {
     }
 }
 
-/// Exact horizontal offset used by `ratatui::widgets::Paragraph::render_line`.
 #[inline]
 pub(crate) const fn paragraph_line_offset(
     line_width: u16,
@@ -251,7 +229,6 @@ pub(crate) const fn paragraph_line_offset(
     }
 }
 
-/// Fitted cell width matching `ratatui`'s `LineTruncator` across one or more text segments.
 pub(crate) fn paragraph_truncated_width<'a>(
     segments: impl IntoIterator<Item = &'a str>,
     max_width: u16,
@@ -287,10 +264,7 @@ pub(crate) fn paragraph_truncated_width<'a>(
     used
 }
 
-/// Write a single styled text segment directly into `buf` matching
-/// `ratatui::widgets::Paragraph::render_line` cell-for-cell (without resetting hidden
-/// continuation cells of wide graphemes) and with zero heap allocations.
-/// Returns `(next_x, truncated)`.
+/// Matches `Paragraph::render_line` without resetting wide-grapheme continuation cells; returns `(next_x, truncated)`.
 pub(crate) fn write_paragraph_text(
     buf: &mut ratatui::buffer::Buffer,
     mut x: u16,
@@ -345,8 +319,6 @@ pub(crate) fn write_paragraph_text(
     (x, false)
 }
 
-/// Right-pad `s` with spaces to a target terminal *display* width (CJK-aware). Returns `s`
-/// unchanged when it is already at least `width` cells wide.
 pub fn pad_to_width(s: &str, width: usize) -> String {
     let pad = width.saturating_sub(UnicodeWidthStr::width(s));
     let mut out = String::with_capacity(s.len() + pad);
@@ -357,8 +329,6 @@ pub fn pad_to_width(s: &str, width: usize) -> String {
     out
 }
 
-/// Truncate `s` to at most `max` display cells, never splitting a wide character. Returns the
-/// owned prefix that fits (the whole string when it already fits).
 pub fn truncate_to_width(s: &str, max: usize) -> String {
     if UnicodeWidthStr::width(s) <= max {
         return s.to_owned();
@@ -376,8 +346,6 @@ pub fn truncate_to_width(s: &str, max: usize) -> String {
     out
 }
 
-/// Keep the right edge of editable text visible, reserving one leading cell for an ellipsis when
-/// truncation is necessary. This is CJK-aware and never splits a wide character.
 pub fn tail_to_width(s: &str, max: usize) -> String {
     if UnicodeWidthStr::width(s) <= max {
         return s.to_owned();
@@ -401,8 +369,6 @@ pub fn tail_to_width(s: &str, max: usize) -> String {
     out
 }
 
-/// Keep both ends of an identifier visible, inserting one ellipsis when it does not fit.
-/// Display-width accounting is CJK-aware and no character is split.
 pub fn middle_to_width(s: &str, max: usize) -> String {
     if UnicodeWidthStr::width(s) <= max {
         return s.to_owned();
@@ -446,10 +412,6 @@ pub fn middle_to_width(s: &str, max: usize) -> String {
     format!("{}…{}", &s[..head_end], &s[tail_start..])
 }
 
-/// Word-wrap `text` to at most `width` display cells per line (CJK-aware). Splits on
-/// whitespace, collapses runs of whitespace to a single break, and hard-breaks a single
-/// word longer than `width` at the cell boundary so nothing ever overflows. `width` is
-/// floored at 1. Empty / whitespace-only input yields a single empty line.
 pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out: Vec<String> = Vec::new();
@@ -475,8 +437,6 @@ pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Append `word` to the current line, hard-breaking it across lines when it alone exceeds
-/// `width` (never splitting a wide character).
 fn push_word(out: &mut Vec<String>, cur: &mut String, cur_w: &mut usize, word: &str, width: usize) {
     for ch in word.chars() {
         let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
@@ -489,8 +449,6 @@ fn push_word(out: &mut Vec<String>, cur: &mut String, cur_w: &mut usize, word: &
     }
 }
 
-/// Like [`truncate_owned_to_width`], but a string that does not fit ends in `…` (within
-/// `max`), so a clipped row reads as continuing rather than silently cut.
 pub fn ellipsize_owned_to_width(s: String, max: usize) -> String {
     if UnicodeWidthStr::width(s.as_str()) <= max {
         return s;
@@ -503,8 +461,6 @@ pub fn ellipsize_owned_to_width(s: String, max: usize) -> String {
     out
 }
 
-/// Truncate an owned string in place when needed, avoiding a second allocation for the common
-/// already-fitting path.
 pub fn truncate_owned_to_width(mut s: String, max: usize) -> String {
     if UnicodeWidthStr::width(s.as_str()) <= max {
         return s;

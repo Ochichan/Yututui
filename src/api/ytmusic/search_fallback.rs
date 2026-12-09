@@ -37,17 +37,13 @@ async fn authenticated_youtube_search_with_timeout(
                 .collect());
         }
         Ok(Ok(_)) => {
-            // An authenticated parser can turn a changed YTM response layout into an empty
-            // success. Treat that as a soft miss so ordinary YouTube search still works. It is
-            // still a completed request, so it resets a preceding hard-failure streak.
+            // Empty authenticated results reset the hard-failure streak while falling back for this query.
             mark_auth_search_healthy();
             tracing::debug!(
                 "authenticated search returned no results; using yt-dlp for this query"
             );
         }
         Ok(Err(e)) => {
-            // ytmapi-rs response parsers rot as YouTube shifts layouts (0.3.2 is current
-            // upstream). Degrade instead of failing the search outright.
             mark_auth_search_degraded();
             tracing::warn!(
                 error = %sanitize::sanitize_error_text(format!("{e:#}")),
@@ -55,9 +51,7 @@ async fn authenticated_youtube_search_with_timeout(
             );
         }
         Err(_) => {
-            // The YTM continuation stream has no upstream request timeout. Bound the whole
-            // authenticated attempt so one stalled page cannot block the serial API actor and
-            // every later search behind it.
+            // YTM continuation streams have no upstream timeout; bound the whole attempt.
             mark_auth_search_degraded();
             tracing::warn!(
                 timeout_secs = timeout.as_secs_f64(),

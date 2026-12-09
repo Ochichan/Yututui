@@ -1,4 +1,3 @@
-//! Settings-screen reducer arms: draft navigation, per-field value cycling, and save/cancel.
 use super::*;
 
 mod commit;
@@ -7,16 +6,8 @@ mod persist_text;
 mod recording;
 mod transfer;
 
-/// Decide the Spotify account row's state from the saved token's embedded Client ID
-/// (`None` = no token) and the configured Client ID. Returns
-/// `(connected, stale, effective_client_id)`:
-/// - `connected`: a token exists at all.
-/// - `stale`: a token exists but the connection is *orphaned* — config has no Client ID,
-///   or it no longer matches the token's. The row then offers a browser reconnect
-///   instead of disconnect. (A merely-expired-but-matching token is *not* stale: it
-///   refreshes on its own, and forcing re-auth there would drop the disconnect action.)
-/// - `effective_client_id`: the configured Client ID, or — when config lost it — the one
-///   recovered from the token, so a one-press reconnect has an ID to authorize with.
+/// Returns `(connected, stale, effective_client_id)`; `stale` means the token's Client ID is
+/// missing or mismatched in config.
 fn spotify_row_state(token_client_id: Option<&str>, cfg_client_id: &str) -> (bool, bool, String) {
     let cfg = cfg_client_id.trim();
     let connected = token_client_id.is_some();
@@ -71,11 +62,6 @@ fn search_source_for(field: Field) -> Option<SearchSource> {
 }
 
 impl App {
-    /// The live settings draft, mutable. Valid **only** in `Mode::Settings`, where the reducer
-    /// upholds the invariant that `self.settings` is `Some`: `open_settings` sets it on entry and
-    /// `close_settings` clears it on exit, and every caller below is reached through a
-    /// `Mode::Settings` key/mouse route. `#[track_caller]` so a broken invariant blames the
-    /// offending reducer arm, not this accessor.
     #[track_caller]
     pub(in crate::app) fn settings_mut(&mut self) -> &mut SettingsState {
         self.settings
@@ -83,8 +69,6 @@ impl App {
             .expect("settings draft present in Mode::Settings")
     }
 
-    /// Open the settings screen, snapshotting the current persisted + live state into an
-    /// editable draft.
     pub(in crate::app) fn open_settings(&mut self) {
         self.dropdowns.eq_open = false;
         self.dropdowns.streaming_open = false;
@@ -95,9 +79,6 @@ impl App {
                 .unwrap_or_default()
         };
         let local_root = self.config.local.first_root();
-        // Spotify connection state, decided once (one token-file read). See
-        // `spotify_row_state`: recovers a lost Client ID from the token and flags an
-        // orphaned connection so the row can offer a browser reconnect.
         let spotify_token = crate::spotify::auth::SpotifyToken::load();
         let cfg_spotify_client_id = self.config.spotify.client_id.clone().unwrap_or_default();
         let (spotify_connected, spotify_stale, spotify_client_id) = spotify_row_state(
@@ -151,15 +132,10 @@ impl App {
             eq_bands: self.audio.bands,
             normalize: self.audio.normalize,
             gemini_model: self.ai.model,
-            // Deliberately the *raw* config key, not `effective_gemini_api_key()`: seeding the
-            // env-provided value would let a save copy it into config.json (persisting a key
-            // the user chose to keep only in the environment). The cost is that an env-only
-            // key shows "(none)" here; the DJ Gem still works and README documents env-wins.
+            // Use raw config key, not env fallback, so saving never writes an env-only key to config.json.
             gemini_api_key: self.config.gemini_api_key.clone().unwrap_or_default(),
             ai_enabled: self.config.effective_ai_enabled(),
             romanized_titles: self.config.effective_romanized_titles(),
-            // The raw pick (incl. `Auto`), so the picker shows the user's actual choice; retro's
-            // English override is applied at read time, not baked into the draft.
             dj_gem_language: self.config.dj_gem_language,
             theme: self.theme.clone(),
             retro_mode: self.config.effective_retro_mode(),
@@ -198,8 +174,6 @@ impl App {
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
             spotify_import_mode: self.config.spotify.import_mode,
-            // Connection state computed above; the display name arrives only when a
-            // connect flow completes in this session.
             spotify_connected,
             spotify_stale,
             spotify_username: String::new(),
@@ -223,24 +197,16 @@ impl App {
             capturing: None,
             spotify_import_mode_dropdown: None,
             personal_data_export: self.personal_export_status(),
-            // Show the radio-recording item whenever the user is in a radio context —
-            // dedicated Radio mode OR a radio station is currently loaded/playing (recording
-            // runs on any station, not only in the dedicated UI), so it's never hidden when
-            // it's actually usable.
             radio_mode: self.radio_dedicated_mode || self.current_is_radio_stream(),
         }));
         self.mode = Mode::Settings;
         self.overlays.pending_settings_confirm = None;
         self.status.text.clear();
-        // Start every Settings session at the top; clear any offset left from a prior session.
         self.bridges.reset_settings_scroll();
         self.dirty = true;
     }
 
     pub(in crate::app) fn on_key_settings(&mut self, k: KeyEvent) -> Vec<Cmd> {
-        // The recording-settings popup fully owns input while open (checked before the base
-        // text-edit path so the popup's own output-folder editor works). The recordings browser
-        // is intercepted higher up in `on_key`, since it can also open over the player.
         if self.overlays.recording_settings.is_some() {
             return self.recording_settings_key(k);
         }
@@ -251,11 +217,9 @@ impl App {
         {
             return self.settings_spotify_import_mode_dropdown_key(k);
         }
-        // While editing a text field, keys feed the buffer until Enter/Esc commits it.
         if self.settings.as_ref().is_some_and(|s| s.editing_text) {
             return self.settings_edit_text(k);
         }
-        // The Spotify playlist picker overlay swallows navigation keys while open.
         if self.overlays.spotify_picker.is_some() {
             return self.spotify_picker_key(k);
         }
@@ -268,8 +232,6 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.tab == SettingsTab::Sync);
         let on_mouse_binding = self.settings_current_mouse_binding().is_some();
-        // A color row can now live anywhere (the Graphics tab), so the "reset color" key gates
-        // on the focused field's type rather than a dedicated Colors tab.
         let on_color_field = self
             .settings
             .as_ref()
@@ -278,16 +240,10 @@ impl App {
             self.settings_open_color_picker();
             return Vec::new();
         }
-        // The editor must stay operable no matter how keys are remapped, so the literal
-        // arrows / Enter / Esc / Backspace are always honored here, on top of the configured
-        // ones. Tab switching deliberately comes only from the keymap's FocusNext/FocusPrev
-        // bindings so Library and Settings secondary tabs stay tied to the same setting.
         let action = self
             .keymap
             .action(KeyContext::Settings, k.into())
             .or_else(|| Self::settings_safety_action(k));
-        // Page and jump keys scroll the view itself (the field list's detail rows, the Sync
-        // panes' text); ↑/↓ keep walking the selection.
         if !on_keys_tab
             && let Some(
                 scroll @ (Action::PageUp | Action::PageDown | Action::JumpTop | Action::JumpBottom),
@@ -310,8 +266,7 @@ impl App {
             return commands;
         }
         match action {
-            // `q`/Esc commit the draft before leaving the screen. The action name stays
-            // SettingsCancel for compatibility with existing keybinding ids.
+            // Commits draft on close; action stays named SettingsCancel for keybinding compatibility.
             Some(Action::SettingsCancel | Action::Back) => self.close_settings(),
             Some(Action::FocusNext) => self.settings_switch_tab(true),
             Some(Action::FocusPrev) => self.settings_switch_tab(false),
@@ -344,12 +299,10 @@ impl App {
                     self.settings_activate()
                 }
             }
-            // Reset the highlighted binding to its default (Keys tab only).
             Some(Action::DeleteChar) if on_keys_tab => {
                 self.settings_reset_binding();
                 Vec::new()
             }
-            // Reset the highlighted color override to the selected theme preset default.
             Some(Action::DeleteChar) if on_color_field => {
                 self.settings_reset_color();
                 Vec::new()
@@ -358,7 +311,6 @@ impl App {
         }
     }
 
-    /// The `(context, action)` the Keys-tab cursor is on, if the Keys tab is active.
     pub(in crate::app) fn settings_current_binding(&self) -> Option<(KeyContext, Action)> {
         let st = self.settings.as_ref()?;
         if st.tab != SettingsTab::Keys {
@@ -367,8 +319,6 @@ impl App {
         crate::keymap::editable_entries().get(st.row).copied()
     }
 
-    /// Enter key-capture mode for the highlighted binding (Keys tab). The next keypress
-    /// becomes the new chord (handled in [`Self::settings_capture_key`]).
     pub(in crate::app) fn settings_begin_capture(&mut self) {
         if let Some(entry) = self.settings_current_binding()
             && let Some(st) = self.settings.as_mut()
@@ -384,8 +334,6 @@ impl App {
         }
     }
 
-    /// Consume the captured keypress as the new chord for the binding being edited. Esc
-    /// cancels; a conflict is rejected with a status message (the old binding is kept).
     pub(in crate::app) fn settings_capture_key(&mut self, k: KeyEvent) -> Vec<Cmd> {
         let Some((ctx, action)) = self.settings.as_mut().and_then(|s| s.capturing.take()) else {
             return Vec::new();
@@ -443,8 +391,6 @@ impl App {
                 };
             }
             Err(conflict) => {
-                // Surface the clash as a modal warning rather than a quiet status line, so
-                // the rebind visibly fails instead of silently keeping the old key.
                 self.status.text.clear();
                 self.overlays.key_conflict = Some(conflict);
             }
@@ -452,7 +398,6 @@ impl App {
         Vec::new()
     }
 
-    /// Reset the highlighted binding (Keys tab) to its built-in default.
     pub(in crate::app) fn settings_reset_binding(&mut self) {
         if self.settings_reset_mouse_binding() {
             return;
@@ -475,7 +420,6 @@ impl App {
                     };
                 }
                 Err(conflict) => {
-                    // Same modal treatment as a manual rebind clash.
                     self.status.text.clear();
                     self.overlays.key_conflict = Some(conflict);
                 }
@@ -511,7 +455,6 @@ impl App {
             st.editing_text = false;
             st.capturing = None;
             st.spotify_import_mode_dropdown = None;
-            // The new tab has a different row set; drop the old offset so it starts at the top.
             self.bridges.reset_settings_scroll();
             self.dirty = true;
         }
@@ -522,7 +465,6 @@ impl App {
         }
     }
 
-    /// Change the focused field's value with ←/→. Audio fields apply to mpv immediately.
     pub(in crate::app) fn settings_change(&mut self, dir: i32) -> Vec<Cmd> {
         let Some(field) = self.settings.as_ref().and_then(|s| s.current_field()) else {
             return Vec::new();
@@ -615,8 +557,6 @@ impl App {
                 Vec::new()
             }
             Field::AutoplayStreaming => {
-                // Local Deck is offline. The draft carries the saved normal-mode preference, so
-                // leave it untouched and explain why this control is inactive in Local mode.
                 if self.local_dedicated_mode {
                     self.status.text = t!(
                         "Autoplay stays off in Local Deck",
@@ -682,8 +622,6 @@ impl App {
             }
             Field::VideoLayout => {
                 let s = self.settings_mut();
-                // Only the open default; `Shift+V` still cycles the live window. Persists on save
-                // via `apply_to`, like every other Select field.
                 let next = s.draft.video_layout.cycled(dir >= 0);
                 s.draft.video_layout = next;
                 self.status.text = format!(
@@ -706,10 +644,6 @@ impl App {
             }
             Field::PlayerBarPosition => {
                 let s = self.settings_mut();
-                // Two states, so both cycle directions agree. The draft previews live
-                // (`App::player_bar_position` reads it), so moving the bar relocates the
-                // album-art rect immediately — ask for a native-image clear or the old
-                // anchor cells keep the stale kitty/sixel bytes.
                 let next = s.draft.player_bar_position.toggled();
                 s.draft.player_bar_position = next;
                 if self.art_active() {
@@ -756,8 +690,6 @@ impl App {
                 }
                 let next = s.draft.language.cycled(dir >= 0);
                 s.draft.language = next;
-                // Apply live so the whole UI — including this settings screen — re-renders in
-                // the new language on the next frame; `close_settings` persists it.
                 crate::i18n::set_language(next);
                 self.status.text =
                     format!("{}: {}", t!("Language", "언어", "言語"), next.native_name());
@@ -765,8 +697,6 @@ impl App {
             }
             Field::DjGemLanguage => {
                 let s = self.settings_mut();
-                // Retro pins replies to English; keep the underlying pick so disabling retro
-                // later restores it, and just explain the lock.
                 if s.draft.retro_mode {
                     self.status.text = t!(
                         "Retro mode replies in English",
@@ -778,8 +708,6 @@ impl App {
                 }
                 let next = s.draft.dj_gem_language.cycled(dir >= 0);
                 s.draft.dj_gem_language = next;
-                // The resolved value is pushed to the AI actor on save (close_settings); no DJ Gem
-                // request can fire while Settings is open, so there's nothing to update live here.
                 self.status.text = format!(
                     "{}: {}",
                     t!("Reply language", "답변 언어", "回答言語"),
@@ -794,7 +722,6 @@ impl App {
                 s.draft.seek_seconds = settings::clamp_seek_seconds(
                     s.draft.seek_seconds + f64::from(dir) * settings::SEEK_SECONDS_STEP,
                 );
-                // Stored only — affects the next seek key, nothing to push to mpv now.
                 Vec::new()
             }
             Field::LocalCrossfade => {
@@ -811,8 +738,6 @@ impl App {
                     i32::from(crate::config::FPS_MAX),
                 );
                 s.draft.animations.fps = next as u16;
-                // Stored only — the main loop rebuilds the animation-tick interval from the saved
-                // rate when Settings closes (it reads `config.animations.effective_fps()`).
                 Vec::new()
             }
             Field::EqPreset => self.settings_preview_eq_preset(dir),
@@ -830,8 +755,6 @@ impl App {
                 self.status.text = format!("{}: {}", t!("Theme", "테마", "テーマ"), next.label());
                 Vec::new()
             }
-            // Toggle the background between the preset's color and "no color" (transparent).
-            // Mirrors the color editor's live-preview path so the change shows immediately.
             Field::BackgroundNone => {
                 let s = self.settings_mut();
                 if s.draft.theme.is_role_transparent(ThemeRole::Background) {
@@ -845,11 +768,6 @@ impl App {
                 self.theme = s.draft.theme.normalized();
                 Vec::new()
             }
-            // Animation toggles: flip the mapped flag in the draft. The single `anim_flag`
-            // mapping keeps these 41 flags (master + 40 effects) in lock-step across
-            // display/toggle/persist; the UI
-            // takes effect immediately because the player reads `config.animations` each frame
-            // and the draft is what's live while the screen is open (committed on close).
             Field::AnimMaster
             | Field::AnimTitle
             | Field::AnimHeart
@@ -923,16 +841,12 @@ impl App {
         }
     }
 
-    /// Enter (Enter key): start editing a text field, or flip a toggle.
     pub(in crate::app) fn settings_activate(&mut self) -> Vec<Cmd> {
         let Some(field) = self.settings.as_ref().and_then(|s| s.current_field()) else {
             return Vec::new();
         };
         match field.kind() {
             FieldKind::Text => {
-                // The Gemini API key is a masked secret: activating it clears the buffer for a
-                // fresh key, so gate edit-mode entry behind an explicit confirmation (a stray
-                // Enter/click must not blank the saved key). The apply arm re-enters edit mode.
                 if field == Field::ApiKey {
                     self.settings_request_confirm(SettingsConfirm::EditApiKey);
                     return Vec::new();
@@ -947,10 +861,6 @@ impl App {
                 if field == Field::JamendoClientId && st.draft.search.jamendo_client_id.is_none() {
                     st.draft.search.jamendo_client_id = Some(String::new());
                 }
-                // A secret field (the API key) is masked, so editing in place is blind —
-                // appending to the hidden value silently corrupts it. Start fresh: clear
-                // the buffer so the user types/pastes a whole new key, but remember the
-                // prior value so committing without typing restores it (no accidental wipe).
                 if field.is_secret() {
                     st.secret_restore = Self::settings_text_buf(st).map(|buf| {
                         let prev = buf.clone();
@@ -1021,9 +931,6 @@ impl App {
                                 .unwrap_or(crate::config::SPOTIFY_REDIRECT_PORT_DEFAULT),
                         )
                     };
-                    // A healthy connection disconnects. Everything else — no token, or an
-                    // orphaned/stale one — takes the browser (re)connect path instead, so
-                    // the user always has a way to open the approval page.
                     if connected && !stale {
                         self.settings_request_confirm(SettingsConfirm::SpotifyDisconnect);
                         return Vec::new();
@@ -1061,8 +968,6 @@ impl App {
                 }
                 Field::SpotifyImport => {
                     self.dirty = true;
-                    // While a job runs, the same button cancels it (the checkpoint
-                    // survives — `ytt transfer resume` can pick it back up).
                     if self.transfer_running {
                         self.transfer_running = false;
                         self.status.text = t!(
@@ -1076,8 +981,7 @@ impl App {
                             crate::transfer::actor::TransferCmd::CancelJob,
                         )];
                     }
-                    // Re-derive from the token file, not the draft snapshot: a CLI `ytt auth
-                    // spotify` run while this screen was open never refreshed the draft.
+                    // Reload token file directly in case `ytt auth spotify` ran while Settings was open.
                     let token = crate::spotify::auth::SpotifyToken::load();
                     let connected = token.is_some();
                     let cfg_cid = self.config.spotify.client_id.clone().unwrap_or_default();
@@ -1126,7 +1030,6 @@ mod spotify_state_tests {
 
     #[test]
     fn token_without_embedded_id_is_not_stale_when_config_has_one() {
-        // Legacy token with no embedded Client ID: nothing to mismatch against.
         let (connected, stale, cid) = spotify_row_state(Some(""), "config-app");
         assert!(connected);
         assert!(!stale);

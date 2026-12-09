@@ -1,10 +1,3 @@
-//! Append-only token/cost accounting for Gemini calls.
-//!
-//! One JSON line per model call in `<data_dir>/yututui/ai_usage.jsonl`, so spend and latency
-//! are observable (and tunable) without a database — mirroring the app's other JSON stores.
-//! Best-effort: any I/O or serialize failure is logged at `warn` and swallowed. Usage logging
-//! must never disrupt playback.
-
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -13,8 +6,7 @@ use crate::ai::GeminiModel;
 use crate::ai::client::UsageMetadata;
 use crate::util::safe_fs;
 
-/// USD per 1M (input, output) tokens, standard tier — verified June 2026. `Latest` aliases the
-/// current Flash tier, so it is priced as Flash (a conservative over-estimate, never under).
+/// USD per 1M (input, output) tokens; `Latest` is priced as Flash.
 fn price_per_million(model: GeminiModel) -> (f64, f64) {
     match model {
         GeminiModel::FlashLite => (0.10, 0.40),
@@ -23,26 +15,19 @@ fn price_per_million(model: GeminiModel) -> (f64, f64) {
     }
 }
 
-/// One logged Gemini call.
 #[derive(Debug, Clone, Serialize)]
 pub struct AiUsageRecord {
-    /// Unix seconds.
     pub ts: i64,
-    /// `"chat"` | `"rerank"` | `"feedback"` | `"romanize"`.
     pub kind: &'static str,
-    /// Resolved API model id (after any fallback).
     pub model: String,
     pub input_tokens: u32,
-    /// Billed output = candidate tokens + thinking tokens.
     pub output_tokens: u32,
     pub thought_tokens: u32,
     pub cached_tokens: u32,
     pub total_tokens: u32,
     pub latency_ms: u64,
-    /// Whether the response parsed into usable structured output (always `true` for chat).
     pub valid_json: bool,
     pub picked_count: usize,
-    /// Whether this call ended up degrading to a local/no-op fallback.
     pub used_fallback: bool,
     pub est_cost_usd: f64,
 }
@@ -86,7 +71,6 @@ fn log_path() -> Option<PathBuf> {
     crate::paths::data_dir().map(|d| d.join("ai_usage.jsonl"))
 }
 
-/// Append one record as a JSON line. Best-effort; never panics.
 pub fn append(record: &AiUsageRecord) {
     let Some(path) = log_path() else {
         return;

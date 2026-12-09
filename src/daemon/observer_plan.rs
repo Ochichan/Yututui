@@ -1,8 +1,7 @@
 use super::engine::DaemonEngine;
 use super::{DaemonEvent, RemoteEvent};
 
-/// Expensive post-event owner projections are unnecessary for ordinary playback clocks. Keep the
-/// scrobble heartbeat independent so a progress-only workload still advances listening time.
+/// Skip full projections on ordinary playback clocks while keeping the scrobble heartbeat independent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ObserverPlan {
     pub(super) project_state: bool,
@@ -24,7 +23,6 @@ impl ObserverPlan {
     };
 }
 
-/// Pre-dispatch snapshot captured for the daemon owner loop's post-turn observer decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ObserverContext {
     pub(super) plan: ObserverPlan,
@@ -49,9 +47,7 @@ impl ObserverContext {
 impl DaemonEvent {
     pub(super) fn observer_plan(&self) -> ObserverPlan {
         match self {
-            // Live mpv IPC wraps file-bound events (`TimePos`, `CacheTime`, `Duration`, etc.) in
-            // `PlayerEvent::FileScoped`; classify through `unscoped()` so progress turns are not
-            // misclassified as full projections.
+            // Unwrap `FileScoped` so progress events are not misclassified as full projections.
             DaemonEvent::Player(event) => match event.unscoped() {
                 crate::player::PlayerEvent::TimePos(_)
                 | crate::player::PlayerEvent::CacheTime(_) => ObserverPlan::PROGRESS,
@@ -64,7 +60,6 @@ impl DaemonEvent {
                 }
                 _ => ObserverPlan::PROJECTED,
             },
-            // A lyrics result never changes player/queue/media state — skip projections.
             DaemonEvent::Remote(RemoteEvent::SessionSubscribe { .. })
             | DaemonEvent::Lyrics(_)
             | DaemonEvent::SponsorBlock(_)
@@ -82,9 +77,7 @@ impl DaemonEvent {
                 if matches!(event.unscoped(), crate::player::PlayerEvent::TimePos(_))
         );
         let fingerprint_before = plan.project_state.then(|| engine.media_fingerprint());
-        // Track the u64 discontinuity epoch on fingerprint-free progress turns so a
-        // SponsorBlock skip (`note_seek`) still triggers a full media snapshot publish
-        // without hashing metadata on ordinary progress samples.
+        // Track `position_epoch` on progress turns so SponsorBlock skips trigger a full media publish.
         let position_epoch_before =
             (!plan.project_state && position_turn).then(|| engine.media_position_epoch());
         ObserverContext {
@@ -195,7 +188,6 @@ mod tests {
         let mut player_rx = engine.install_seek_parity_player("dQw4w9WgXcQ", 10.0, 180.0);
         engine.install_sponsorblock_parity_state(&[(60.0, 90.0)]);
 
-        // Ordinary progress samples before the segment stay fingerprint-free and unchanged.
         for pos in [57.0, 58.0, 59.0] {
             let ev = DaemonEvent::Player(PlayerEvent::file_scoped(0, PlayerEvent::TimePos(pos)));
             let ctx = ev.observer_context(&engine);
@@ -208,7 +200,6 @@ mod tests {
             assert!(!ctx.media_changed(&engine));
         }
 
-        // Entering the segment applies `note_seek` -> epoch bumps -> media publish required.
         let epoch_before = engine.media_position_epoch();
         let skip_ev = DaemonEvent::Player(PlayerEvent::file_scoped(0, PlayerEvent::TimePos(60.4)));
         let ctx = skip_ev.observer_context(&engine);
@@ -222,7 +213,6 @@ mod tests {
         assert!(ctx.media_changed(&engine));
         assert_eq!(engine.media_snapshot().position_epoch, epoch_before + 1);
 
-        // When the seek fails before `note_seek` (closed player command channel), state stays clean.
         let mut failing_engine = crate::daemon::engine::tests::engine_with_queue(&["dQw4w9WgXcQ"]);
         let failing_rx = failing_engine.install_seek_parity_player("dQw4w9WgXcQ", 10.0, 180.0);
         failing_engine.install_sponsorblock_parity_state(&[(60.0, 90.0)]);

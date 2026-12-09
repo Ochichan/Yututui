@@ -22,8 +22,6 @@ fn immediate_right_double_click_activates_original_row_under_menu_hit_region() {
     let mut app = search_app();
     let (col, row) = open_search_menu(&mut app, 1);
 
-    // A render after the first press publishes menu-item regions above the original search row.
-    // Register the overlap explicitly so this test remains focused on reducer routing.
     app.register_mouse_button(Rect::new(col, row, 1, 1), MouseTarget::ContextMenuItem(0));
     assert_eq!(
         app.mouse_target_at(col, row),
@@ -135,7 +133,6 @@ fn shift_f10_opens_menu_beside_selected_visible_search_row() {
 fn paired_left_double_click_does_not_leak_into_menu_opened_picker() {
     let mut app = search_app();
     let (col, row) = open_search_menu(&mut app, 1);
-    // Search track menus: play, enqueue, favorite, add to playlist, download.
     app.register_mouse_button(Rect::new(col, row, 1, 1), MouseTarget::ContextMenuItem(3));
 
     app.update(Msg::MouseClick {

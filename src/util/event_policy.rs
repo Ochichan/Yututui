@@ -1,5 +1,3 @@
-//! Semantic delivery policies for owner-loop events.
-
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 
@@ -22,11 +20,8 @@ pub enum EventLane {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LatestEventClass {
-    /// Accepted one-shot/control state cannot be revoked by a different key.
     Protected,
-    /// Request-scoped results may be obsolete and can yield to newer stale-able work.
     StaleResult,
-    /// High-rate state is always replaceable under saturation.
     Telemetry,
 }
 
@@ -183,11 +178,6 @@ pub struct LatestInsert {
     pub evicted_oldest: bool,
 }
 
-/// A bounded latest-value store for telemetry-like owner events.
-///
-/// Producers insert by semantic key. The owner loop receives one wake event while
-/// this buffer is non-empty; repeated updates replace the key in-place instead of
-/// adding more work to the owner queue.
 pub struct LatestEventBuffer<K, E> {
     events: HashMap<K, E>,
     order: VecDeque<K>,
@@ -215,10 +205,7 @@ where
         self.insert_prioritized(key, event, LatestEventClass::Telemetry)
     }
 
-    /// Insert a latest value according to its revocability. Telemetry and stale request results
-    /// may be displaced after admission; accepted one-shot/control keys stay resident until the
-    /// owner drains them or a newer value for the *same semantic key* replaces them. Protected
-    /// values may displace revocable entries, while a full protected set rejects every new key.
+    /// Protected keys are only replaced by the same key; a full protected set rejects new keys.
     pub fn insert_prioritized(
         &mut self,
         key: K,
@@ -287,15 +274,11 @@ where
         drained
     }
 
-    /// Re-arm wake delivery after the owner wake could not be accepted.
-    ///
-    /// Callers must hold the buffer lock from insertion through the failed wake attempt so
-    /// another producer cannot observe a stale `wake_pending` value in between.
+    /// Callers must hold the buffer lock from insert through failed wake so `wake_pending` stays coherent.
     pub fn rearm_wake(&mut self) {
         self.wake_pending = false;
     }
 
-    /// Drop buffered values when their owner queue has permanently closed.
     pub fn clear(&mut self) {
         self.events.clear();
         self.order.clear();

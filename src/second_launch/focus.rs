@@ -1,39 +1,21 @@
-//! Best-effort "bring the running player's terminal to the front" ladder.
-//!
-//! Planning is pure ([`focus_plan`]) so unit tests pin the exact commands per OS without
-//! spawning anything; [`run_ladder`] executes steps in order and stops at the first
-//! success. Every step is a hint that may be stale (a recorded `$WINDOWID` can outlive
-//! its window), so executors validate liveness where the platform allows and callers
-//! always fall through to a notification when the ladder reports failure.
-//!
-//! Focus-stealing reality check: only the process the user just launched (us) holds a
-//! focus grant, and even then Wayland compositors and the Windows foreground lock may
-//! degrade activation to a taskbar/attention flash. That degraded outcome is accepted —
-//! never fought with hacks.
-
 use std::time::Duration;
 
 use crate::remote::proto::HostTerminalHint;
 use crate::util::process::{ProcessProfile, std_command};
 
-/// How long a single ladder step may run. A hung `qdbus` must not stall the chooser.
 const STEP_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusStep {
-    /// Spawn `program args…`; exit status 0 counts as success.
     Exec {
         program: &'static str,
         args: Vec<String>,
     },
-    /// Query `program args…`; success only if it exits 0 AND prints `expect_stdout`
-    /// (trimmed). Used to detect "already visible" dropdown states without toggling.
     ExecExpect {
         program: &'static str,
         args: Vec<String>,
         expect_stdout: &'static str,
     },
-    /// Win32 SetForegroundWindow resolution (see `focus_windows`).
     #[cfg(windows)]
     Win32Foreground {
         console_hwnd: Option<u64>,
@@ -42,12 +24,10 @@ pub enum FocusStep {
     },
 }
 
-/// Build the per-OS ladder. Pure: no environment reads, no process spawns.
 pub fn focus_plan(hint: Option<&HostTerminalHint>, app_pid: Option<u32>) -> Vec<FocusStep> {
     let Some(hint) = hint else {
         #[cfg(windows)]
         {
-            // Old descriptors carry no hint, but the app pid alone can still find a window.
             return app_pid
                 .map(|pid| {
                     vec![FocusStep::Win32Foreground {
@@ -65,7 +45,6 @@ pub fn focus_plan(hint: Option<&HostTerminalHint>, app_pid: Option<u32>) -> Vec<
         }
     };
     if hint.ssh == Some(true) {
-        // The hosting terminal is on another machine; nothing local can focus it.
         return Vec::new();
     }
     platform_plan(hint, app_pid)
@@ -75,9 +54,7 @@ pub fn focus_plan(hint: Option<&HostTerminalHint>, app_pid: Option<u32>) -> Vec<
 fn platform_plan(hint: &HostTerminalHint, _app_pid: Option<u32>) -> Vec<FocusStep> {
     let mut steps = Vec::new();
     if hint.konsole_dbus_service.as_deref() == Some("org.kde.yakuake") {
-        // Yakuake only exposes a *toggle*. Probe visibility first: `true` means the
-        // dropdown is already on screen — report success without hiding it. If the probe
-        // itself fails (API drift), accept toggle semantics as documented best-effort.
+        // Yakuake only exposes toggle; probe visibility first so an open dropdown is not hidden.
         steps.push(FocusStep::ExecExpect {
             program: "qdbus",
             args: vec![
@@ -97,7 +74,7 @@ fn platform_plan(hint: &HostTerminalHint, _app_pid: Option<u32>) -> Vec<FocusSte
         });
     }
     if hint.guake_tab_uuid.is_some() {
-        // `--show`, never toggle: repeated activations must not hide an open Guake.
+        // Use --show rather than toggle so repeated activations do not hide Guake.
         steps.push(FocusStep::Exec {
             program: "guake",
             args: vec!["--show".into()],
@@ -115,9 +92,7 @@ fn platform_plan(hint: &HostTerminalHint, _app_pid: Option<u32>) -> Vec<FocusSte
             args: vec!["windowactivate".into(), windowid.to_string()],
         });
     }
-    // Wayland without a dropdown match: activation needs an xdg-activation token tied to
-    // recent input in OUR window — which a bare launcher process cannot mint for another
-    // surface. Fall through to the notification instead of fighting the compositor.
+    // Wayland activation requires an xdg-activation token from a focused surface; fall through to notify.
     steps
 }
 
@@ -135,8 +110,6 @@ fn platform_plan(hint: &HostTerminalHint, _app_pid: Option<u32>) -> Vec<FocusSte
         });
     }
     if hint.term_program.as_deref() == Some("iTerm.app") {
-        // Hotkey-window reveal via AppleScript is version-fragile; plain activation plus
-        // the notification is the reliable floor.
         steps.push(FocusStep::Exec {
             program: "osascript",
             args: vec![
@@ -150,9 +123,7 @@ fn platform_plan(hint: &HostTerminalHint, _app_pid: Option<u32>) -> Vec<FocusSte
 
 #[cfg(windows)]
 fn platform_plan(hint: &HostTerminalHint, app_pid: Option<u32>) -> Vec<FocusStep> {
-    // `wt -w _quake` is deliberately absent: it summons the quake window whether or not
-    // the TUI lives there. The recorded HWND / host-pid resolution below focuses the
-    // actual hosting window, quake-hosted sessions included.
+    // Omit `wt -w _quake` because it summons the quake window even when the TUI is not hosted there.
     vec![FocusStep::Win32Foreground {
         console_hwnd: hint.console_hwnd,
         terminal_host_pid: hint.terminal_host_pid,
@@ -160,8 +131,6 @@ fn platform_plan(hint: &HostTerminalHint, app_pid: Option<u32>) -> Vec<FocusStep
     }]
 }
 
-/// Map `$TERM_PROGRAM` (plus `$TERM` for kitty, which sets no TERM_PROGRAM) to the
-/// LaunchServices bundle id `open -b` activates.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn terminal_bundle_id(term_program: &str, term: Option<&str>) -> Option<&'static str> {
     match term_program {
@@ -176,7 +145,6 @@ pub(crate) fn terminal_bundle_id(term_program: &str, term: Option<&str>) -> Opti
     }
 }
 
-/// Execute steps in order; the first success wins.
 pub fn run_ladder(steps: Vec<FocusStep>) -> bool {
     steps.into_iter().any(run_step)
 }
@@ -201,7 +169,6 @@ fn run_step(step: FocusStep) -> bool {
     }
 }
 
-/// Spawn with null stdin, captured stdout, and a hard kill at [`STEP_TIMEOUT`].
 fn run_bounded(program: &str, args: &[String]) -> Option<(bool, String)> {
     let mut child = std_command(program, ProcessProfile::DesktopOpen)
         .args(args)

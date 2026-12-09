@@ -1,9 +1,3 @@
-//! The search view: a query input box above a results list.
-//!
-//! The input box and the list share focus ([`SearchFocus`]); the focused one gets the
-//! accent color. Rows are formatted here, per frame — the result set is small (one
-//! page of songs) so there's no need to pre-format into state.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -26,8 +20,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // The nav strip rides the top border line itself; `render_nav` overlays only the cells
-    // its text covers, so the border keeps drawing on either side of it.
     buttons::render_nav(
         frame,
         app,
@@ -40,18 +32,14 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let rows = Layout::vertical([
-        Constraint::Length(2), // reserved top band (aligns with Settings/Library tab row + spacer)
-        Constraint::Length(3), // input box
-        Constraint::Min(0),    // results
-        Constraint::Length(crate::ui::control_box::docked_rows(app)), // docked player bar
-        Constraint::Length(1), // help
+        Constraint::Length(2),
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(crate::ui::control_box::docked_rows(app)),
+        Constraint::Length(1),
     ])
     .split(inner);
 
-    // A transient confirmation (e.g. "Added to queue: …" after enqueuing a search result while a
-    // track is already playing) rides the otherwise-empty top band so it's visible without leaving
-    // the search screen. It auto-clears after STATUS_TTL via the global StatusTick. A just-set
-    // message types itself in while the toast animation's window runs.
     if crate::ui::status_band_active(app) {
         crate::ui::render_status_band(frame, app, rows[0]);
     }
@@ -64,8 +52,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     if app.dropdowns.search_source_open {
         render_source_dropdown(frame, app, inner);
     }
-    // The results-filter popup draws over the whole search screen (below the global
-    // overlays, like the queue window on the player). Its rect is a per-frame output.
     app.search_filter.rect.set(None);
     if app.search_filter.open {
         render_filter_popup(frame, app, inner, favorite_lookup.as_ref());
@@ -77,9 +63,6 @@ fn search_favorite_lookup(app: &App) -> Option<FavoriteLookup<'_>> {
 }
 
 fn render_input(frame: &mut Frame, app: &App, area: Rect) {
-    // A source chip on the left, the input box in the middle, and themed Search + Filter
-    // buttons on the right. Enter and the button submit; the chip changes the provider;
-    // the filter button opens the results-filter popup.
     let cols = Layout::horizontal([
         Constraint::Length(SEARCH_SOURCE_W),
         Constraint::Min(0),
@@ -100,12 +83,9 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         R::BorderMuted
     };
-    // Make it obvious when we're not signed in (anonymous = search + public play only).
     let current_source = app
         .search_config_for_mode()
         .normalized_source(app.search.source);
-    // Playlist/artist kinds fix the provider (YouTube), so their tag replaces the
-    // source code in the title.
     let tail = match app.search.kind {
         SearchKind::Playlists => {
             t!("playlists (^P)", "플레이리스트 (^P)", "プレイリスト (^P)").to_owned()
@@ -126,15 +106,13 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
             _ => format!(" Search · anonymous · {tail} "),
         }
     };
-    // The title is text, not border: in the border's muted color it fell to about 1.8:1.
+    // Title uses TextMuted rather than border color, which drops to ~1.8:1.
     let block = Block::default()
         .title(Span::styled(title, app.theme.style(R::TextMuted)))
         .borders(Borders::ALL)
         .border_style(app.theme.style(border))
         .style(app.theme.style(R::TextPrimary));
 
-    // Ctrl+A selects the whole query. Otherwise keep the editable window centered around the
-    // grapheme-safe caret so both sides remain reachable even when the query is wider than the box.
     let content_width = block.inner(input_area).width as usize;
     let para = if focused && app.search.select_all && !app.search.input.is_empty() {
         let hl = Style::default()
@@ -165,16 +143,12 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
     render_filter_button(frame, app, filter_area);
 }
 
-/// Width of the left source chip cluster (border + `ALL▾`).
 const SEARCH_SOURCE_W: u16 = 6;
 
-/// Width of the Search button cluster (border + " Search ").
 const SEARCH_BTN_W: u16 = 10;
 
-/// Width of the Filter button cluster (border + " ⌕ Filter ").
 const SEARCH_FILTER_BTN_W: u16 = 10;
 
-/// The source chip to the left of the input box. Clicking it opens the provider dropdown.
 fn render_source_chip(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -193,9 +167,6 @@ fn render_source_chip(frame: &mut Frame, app: &App, area: Rect) {
     app.register_mouse_button(area, MouseTarget::SearchSourceMenu);
 }
 
-/// A themed, bordered button in the search bar's right cluster: a centered label whose whole
-/// rect is the click target. `style` is passed in so the Filter button can dim when there is
-/// nothing to filter. Shared by the Search and Filter buttons so the two siblings can't drift.
 fn render_search_bar_button(
     frame: &mut Frame,
     app: &App,
@@ -217,8 +188,6 @@ fn render_search_bar_button(
     app.register_mouse_button(area, target);
 }
 
-/// The themed Search button next to the input box: clicking it submits the query, the same
-/// as pressing Enter.
 fn render_search_button(frame: &mut Frame, app: &App, area: Rect) {
     render_search_bar_button(
         frame,
@@ -230,9 +199,6 @@ fn render_search_button(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The themed Filter button next to the Search button: clicking it opens the results-filter
-/// popup, the same as pressing `/` on the results. Muted while there is nothing to filter
-/// (the click is a no-op then).
 fn render_filter_button(frame: &mut Frame, app: &App, area: Rect) {
     let style = if app.search.results.is_empty() {
         app.theme.style(R::TextMuted)
@@ -249,10 +215,6 @@ fn render_filter_button(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// The shared cells of a search-result row — the padded source tag (`[YT]`/`[PL]`, width 6),
-/// the fixed-width heart gutter, and the display title, artist, and duration — so the results
-/// list and the filter popup format rows identically and never drift. Each caller lays the
-/// body out with [`crate::ui::track_row`] and applies its own marker and marquee on top.
 #[derive(Debug, PartialEq, Eq)]
 struct ResultCells<'a> {
     source: std::borrow::Cow<'static, str>,
@@ -284,14 +246,11 @@ fn result_row_cells<'a>(
     song: &'a crate::api::Song,
     favorite_lookup: Option<&FavoriteLookup<'_>>,
 ) -> ResultCells<'a> {
-    // Fixed-width heart slot (like the library lists) so favoriting a row never shifts its
-    // title relative to its neighbors.
     let is_favorite = favorite_lookup.map_or_else(
         || app.library.is_favorite(&song.video_id),
         |lookup| lookup.is_favorite(&song.video_id),
     );
     let heart = if is_favorite { "♥ " } else { "  " };
-    // Artist rows carry no artist of their own; `track_row` then drops the dash.
     ResultCells {
         source: padded_source_tag(song),
         heart,
@@ -301,8 +260,6 @@ fn result_row_cells<'a>(
     }
 }
 
-/// Render one result row directly into `buf` after its leading marker: the source tag and heart
-/// gutter, then the [`crate::ui::track_row`] body filling `width` cells.
 #[allow(clippy::too_many_arguments)]
 fn render_result_row_to_buf(
     buf: &mut ratatui::buffer::Buffer,
@@ -355,11 +312,9 @@ fn render_results(
     area: Rect,
     favorite_lookup: Option<&FavoriteLookup<'_>>,
 ) {
-    // Record the viewport height so PageUp/PageDown can move by a screenful (see app::page_step).
     app.bridges.list_viewport_rows.set(area.height);
 
     if app.search.searching {
-        // Animated trailing dots while a search is in flight (static ellipsis when off).
         let text = match crate::ui::anim::activity_dots(app) {
             Some(dots) => format!("{}{dots}", t!("Searching", "검색 중", "検索中")),
             None => t!("Searching…", "검색 중…", "検索中…").to_owned(),
@@ -369,9 +324,6 @@ fn render_results(
         return;
     }
     if app.search.results.is_empty() {
-        // Nothing to list: say what the box expects, indented to the row text, or after a
-        // failed search (whose error is on the status line) how to retry. A search that
-        // came back empty is reported on the status line with its query.
         let hint = if app.search.failed {
             t!(
                 "The search failed. Press Enter to try again, or switch the source.",
@@ -399,9 +351,6 @@ fn render_results(
     }
 
     let focused = app.search.focus == SearchFocus::Results;
-    // The wheel scrolls this viewport freely; the render keeps a keyboard-moved cursor on
-    // screen with a margin (see `ui::scroll`). Resolved before the rows are built because
-    // the selection only highlights — and only marquees — while actually inside the window.
     let len = app.search.results.len();
     let offset = app.bridges.search_scroll.resolve(
         app.search.selected.min(len.saturating_sub(1)),
@@ -420,24 +369,16 @@ fn render_results(
             .fg(app.theme.color(R::SelectionInactiveFg))
             .bg(app.theme.color(R::SelectionInactiveBg))
     };
-    // The effective multi-selection (drag range, Shift+nav, Ctrl/Cmd picks) highlights
-    // like the Library list; the cursor row additionally gets the ▶ marker below. A
-    // lone cursor row is left to the ListState highlight so wheel-scrolling past it
-    // keeps today's behavior.
     let selected_rows = app.search_selection_indices();
     let row_selected =
         |i: usize| selected_rows.len() > 1 && selected_rows.binary_search(&i).is_ok();
-    // A cursor row that was Ctrl/Cmd-toggled OUT of the picks must not read as selected:
-    // keep its ▶ marker but drop the selection colors (the Library renders the same way).
+    // A cursor row toggled out of multi-select keeps its marker without selection highlight.
     let cursor_style = if selected_rows.binary_search(&app.search.selected).is_ok() {
         highlight
     } else {
         app.theme.style(R::TextPrimary)
     };
 
-    // Fresh results cascade in top-to-bottom while the stagger window runs. Render directly into
-    // the buffer (preserving List's ▶ gutter and highlight semantics) without building per-row
-    // ListItem / String allocations.
     let body_width = (area.width as usize).saturating_sub(3);
     for (vis, (i, s)) in app
         .search
@@ -450,10 +391,7 @@ fn render_results(
     {
         let cells = result_row_cells(app, s, favorite_lookup);
         let is_cursor = visible_sel == Some(i);
-        // The focused, visible cursor row marquees when clipped — the source tag and
-        // heart gutter stay put while the text crawls (see `anim::selected_marquee`).
-        // Suppressed while the filter popup is open: its cursor row marquees instead,
-        // and the two would fight over the single shared phase cell.
+        // Suppress marquee while filter popup is open so both do not fight over the shared phase cell.
         let marquee = (focused && is_cursor && !app.search_filter.open)
             .then_some((crate::app::ScrollSurface::Search, i));
         let base = if row_selected(i) {
@@ -467,8 +405,6 @@ fn render_results(
         } else {
             item_style
         };
-        // Artist, duration, and source tag recede, except on a highlighted row where the
-        // selection colors must read as one block.
         let muted = if row_selected(i) || is_cursor {
             Style::default()
         } else {
@@ -493,9 +429,7 @@ fn render_results(
             muted,
         );
     }
-    // Each visible row is a click target: single-click selects, double-click plays.
     buttons::register_list_rows(app, area, offset, len, Some);
-    // Scrollbar on the right border, tracking the viewport position; hidden when results fit.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -609,10 +543,6 @@ fn render_dropdown(
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// The results-filter popup ("추가 창"): a centered window over the Search view holding a
-/// live filter input and the narrowed result rows. Typing edits the query, ↑↓/PgUp/PgDn/
-/// Home/End move within the matches, Enter or a double-click plays the highlighted one, a
-/// right-click enqueues it (popup stays open), Esc or a click outside closes.
 fn render_filter_popup(
     frame: &mut Frame,
     app: &App,
@@ -622,8 +552,6 @@ fn render_filter_popup(
     let rows_all = app.search_filter_rows();
     let total = app.search.results.len();
 
-    // Same proportions as the queue window, with a wider floor so `title — artist (time)`
-    // rows stay readable and 4 chrome rows (border + filter input + hint) reserved.
     let popup = crate::ui::centered_list_popup(area, rows_all.len().max(1), 4, 44);
     if popup.is_empty() {
         return;
@@ -649,13 +577,12 @@ fn render_filter_popup(
     }
 
     let sections = Layout::vertical([
-        Constraint::Length(1), // filter input line
-        Constraint::Min(1),    // narrowed rows
-        Constraint::Length(1), // hint
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
     ])
     .split(inner);
 
-    // `filter: <query>█  [k/N]` — the Library filter's visual language, inside the popup.
     let count_hint = if rows_all.is_empty() {
         t!("  (no matches)", "  (일치 없음)", "  (一致なし)").to_owned()
     } else {
@@ -710,8 +637,6 @@ fn render_filter_popup(
     } else {
         let len = rows_all.len();
         let cursor = app.search_filter.cursor.min(len - 1);
-        // The wheel scrolls this viewport freely; the render only nudges it to keep a
-        // keyboard-moved cursor on-screen with a margin (see `ui::scroll`).
         let visible = list_area.height as usize;
         let start = app.search_filter.scroll.resolve(
             cursor,
@@ -731,9 +656,7 @@ fn render_filter_popup(
             let selected = display_idx == cursor;
             let marker = if selected { "▶ " } else { "  " };
             let cells = result_row_cells(app, song, favorite_lookup);
-            // The cursor row marquees when clipped, keyed by the *original* row index so
-            // retyping (which shifts display positions) doesn't restart a crawl that is
-            // still on the same song. The marker/source/heart gutter stays put.
+            // Key marquee by original index `*orig` so retyping does not reset the crawl on the same song.
             let marquee = selected.then_some((ScrollSurface::SearchFilter, *orig));
             let style = if selected {
                 crate::ui::selection_highlight(app)
@@ -765,7 +688,6 @@ fn render_filter_popup(
             app.register_mouse_button(row, MouseTarget::SearchFilterRow(display_idx));
         }
 
-        // Scrollbar on the popup's right border, hidden when the matches fit.
         buttons::render_list_scrollbar(
             frame,
             app,

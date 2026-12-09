@@ -1,6 +1,3 @@
-//! The Settings footer: which key hints the current tab or field shows, and how they fit a
-//! terminal of any width (dropping the least important first, then wrapping onto a second row).
-
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
@@ -8,9 +5,6 @@ use crate::keymap::{self, Action, KeyContext};
 use crate::settings::{Field, SettingsState, SettingsTab};
 use crate::t;
 
-/// One footer hint. Essential hints (how to open or edit the focused item, switch area or tab,
-/// and leave) are never dropped. On a terminal too narrow for all of them the plain arrow hints
-/// go first, then the secondary ones (page scroll, ←/→ change); the `?` key list names them all.
 pub(super) struct Hint {
     text: String,
     priority: Priority,
@@ -34,9 +28,7 @@ fn hint(text: String, essential: bool) -> Hint {
     }
 }
 
-/// Footer hints for the Settings screen. Reflects the *committed* keymap, since that's what
-/// operates the screen until the edits are saved. `overflowing` adds the page-scroll hint for
-/// a list or pane that runs past the screen.
+/// Uses the committed keymap (not the draft), which operates Settings until saved.
 pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> Vec<Hint> {
     let k = |a| {
         app.keymap
@@ -72,8 +64,6 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
             false,
         )
     };
-    // The page keys scroll the view without moving the selection, which is how detail and
-    // Sync text past the edge are read.
     let page_keys = format!("{}/{}", k(Action::PageUp), k(Action::PageDown));
     let scroll = t!("scroll", "스크롤", "スクロール");
     let scroll_hint = || {
@@ -95,8 +85,6 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
             fixed(t!("Backspace delete", "Backspace 삭제", "Backspace 削除")),
         ]
     } else if st.editing_text {
-        // While typing a path/key, Enter or Esc both commit *and* persist it immediately,
-        // so the value can't be lost by leaving the screen later.
         vec![
             fixed(t!("type value", "값 입력", "値を入力")),
             fixed(t!(
@@ -116,7 +104,6 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
                 ),
                 true,
             ),
-            // One hint, so the privacy warning never splits or loses half of itself.
             fixed(t!(
                 "unencrypted JSON · includes private listening history",
                 "암호화되지 않은 JSON · 개인 감상 기록 포함",
@@ -146,7 +133,6 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
         ]
     } else if st.tab == SettingsTab::Sync {
         let mut hints = if app.server.settings.area == crate::app::SyncArea::Status {
-            // Nothing to select here: the arrows and page keys all scroll the text.
             vec![hint(
                 format!(
                     "{}/{} {page_keys} {scroll}",
@@ -281,13 +267,8 @@ pub(super) fn footer_hints(app: &App, st: &SettingsState, overflowing: bool) -> 
     }
 }
 
-/// Footer rows the hints need at `width`: one when they fit, two when even the essential
-/// hints must wrap. Hints never take more than two rows.
 pub(super) const FOOTER_MAX_ROWS: usize = 2;
 
-/// Lay the hints out in `width` cells. Everything on one line when it fits; otherwise the
-/// lowest-priority hints drop out, a pointer to the full key list (`help`) leads the line, and
-/// the essential hints wrap onto a second line if they must.
 pub(super) fn fit_footer(hints: &[Hint], help: &str, width: usize) -> Vec<String> {
     const SEP: &str = "  ·  ";
     const TIGHT: &str = " · ";
@@ -297,8 +278,6 @@ pub(super) fn fit_footer(hints: &[Hint], help: &str, width: usize) -> Vec<String
     if fits(&full) {
         return vec![full];
     }
-    // Drop the lowest priority first. The key-list pointer leads once anything is gone, so it
-    // is the one hint that survives even the narrowest wrap.
     let keep_from = |floor: Priority| {
         let kept: Vec<&str> = hints
             .iter()
@@ -321,8 +300,6 @@ pub(super) fn fit_footer(hints: &[Hint], help: &str, width: usize) -> Vec<String
         }
     }
     let kept = keep_from(Priority::Essential);
-    // Two ways to wrap: whole hints per line (cleaner), or word by word (tighter, for one long
-    // hint such as the export warning). Take whichever needs fewer lines.
     let mut by_hint: Vec<String> = Vec::new();
     let mut current = String::new();
     for text in &kept {
@@ -347,8 +324,7 @@ pub(super) fn fit_footer(hints: &[Hint], help: &str, width: usize) -> Vec<String
     }
     let joined = kept.join(TIGHT);
     let by_word = crate::ui::text::wrap_to_width(&joined, width.max(1));
-    // Japanese copy has no spaces to break at, where breaking between any two characters is
-    // the normal rule; this fills every line and so needs the fewest.
+    // Japanese has no word spaces; char-boundary wrap handles it with the fewest lines.
     let by_char = wrap_by_char(&joined, width.max(1));
     let mut lines = [by_word, by_char].into_iter().fold(by_hint, |best, next| {
         if next.len() < best.len() { next } else { best }
@@ -357,7 +333,6 @@ pub(super) fn fit_footer(hints: &[Hint], help: &str, width: usize) -> Vec<String
     lines
 }
 
-/// Break `text` into lines of at most `width` cells between any two characters.
 fn wrap_by_char(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -380,7 +355,6 @@ fn wrap_by_char(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The `?` key-list pointer shown when the footer had to drop hints.
 pub(super) fn help_hint(app: &App) -> String {
     format!(
         "{} {}",
@@ -390,7 +364,6 @@ pub(super) fn help_hint(app: &App) -> String {
     )
 }
 
-/// Cells the footer text may use: the inner width minus the docked-bar collapse toggle.
 pub(super) fn footer_width(app: &App, width: u16) -> usize {
     let toggle = if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom {
         2

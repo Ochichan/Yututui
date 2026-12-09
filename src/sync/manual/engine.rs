@@ -25,11 +25,7 @@ const MAX_SYNC_ATTEMPTS: usize = 8;
 const SMALL_OBJECT_LIMIT: usize = 2 * 1024 * 1024;
 type ReadBudget = ManualSyncBudget;
 
-/// A hook supplied by the primary state owner.
-///
-/// It is checked before every remote mutation and again before returning a candidate. A caller
-/// that changes the local ledger while sync is in flight therefore rejects the stale result and
-/// can safely rerun the merge.
+/// Checked before each remote write and before commit so concurrent local edits abort stale work.
 pub trait LocalRevisionGuard {
     fn ensure_current(&self, expected_revision: u64) -> Result<(), VaultError>;
 }
@@ -49,7 +45,6 @@ pub struct ManualSyncInput<'a> {
     pub membership_anchor: &'a MembershipAnchor,
     pub device: &'a DeviceSecretMaterial,
     pub checkpoint_anchor: &'a CheckpointAnchor,
-    /// The exact setup/pairing checkpoint may be supplied for the first vault write.
     pub bootstrap_checkpoint: Option<&'a SignedCheckpoint>,
     pub expected_local_revision: u64,
 }
@@ -209,10 +204,8 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
             return Err(VaultError::RegistryMismatch);
         }
 
-        // Membership operations and their new recipient set become visible atomically through
-        // the next signed checkpoint, so nothing is uploaded on a membership transition:
-        // publishing a partial membership segment would make the batch reducer's registry
-        // invariant temporarily false.
+        // Skip segment upload on membership transitions; membership ops and new recipients
+        // become visible atomically via the next signed checkpoint.
         if !membership_advanced {
             let pending = pending_local_operations(
                 input.local_state,
@@ -549,12 +542,8 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
         Ok(checkpoint)
     }
 
-    /// Re-read every newly revoked device head immediately before the membership manifest CAS.
-    ///
-    /// Device heads are independent mutable WebDAV resources, so a target can publish one after
-    /// the revoker selected its cutoff without changing the manifest ETag. Refuse that stale
-    /// cutoff here; the service-level revoke loop will merge the newly visible segment and rebuild
-    /// the membership change with its exact high-water.
+    /// Re-read newly revoked device heads before the manifest CAS; a target can advance
+    /// its independent head after cutoff selection without changing the manifest ETag.
     fn verify_new_revocation_heads(
         &self,
         input: &ManualSyncInput<'_>,
@@ -597,9 +586,7 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
                 return Err(VaultError::PreconditionFailed);
             }
 
-            // When this revoke absorbed work newer than the manifest checkpoint, make sure the
-            // exact terminal head we authenticated during download is still present. A covered
-            // older head may legitimately predate the checkpoint's synthetic batch anchor.
+            // Verify the terminal head still matches when revoking work newer than the manifest checkpoint.
             if *cutoff > covered {
                 let first = downloaded
                     .last_batch_first_sequence
@@ -742,10 +729,8 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
                 Err(VaultError::DecryptionFailed)
                     if state.version_vector.observed(&device_id) > 0 =>
                 {
-                    // A newly admitted device cannot decrypt a head written for an older
-                    // recipient set. It is safe to ignore only when every immutable segment is
-                    // already covered by the checkpoint. An unreadable head with visible work
-                    // beyond that anchor is corruption, not a legacy compatibility case.
+                    // A newly admitted device cannot decrypt heads from an older recipient set; ignore
+                    // only when all segments are already covered by the checkpoint.
                     let checkpoint_sequence = anchor.last_sequence;
                     if self
                         .list_device_segments(&state.dataset_id, &device_id, budget)?
@@ -840,10 +825,8 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
                 if head.payload.signer_device_id != device_id {
                     return Err(VaultError::InvalidEncryptedObject);
                 }
-                // The download anchor and the ETag must describe the same high-water view.
-                // Otherwise a concurrent writer using this device identity advanced the stream
-                // after our download; using its fresh ETag with our stale anchor could overwrite
-                // the head backwards and leave overlapping immutable segments.
+                // Download anchor and ETag must match the same high-water; otherwise a concurrent
+                // writer with this identity advanced the stream and writing would roll it back.
                 if head.payload.last_sequence > anchor.last_sequence {
                     return Err(VaultError::PreconditionFailed);
                 }
@@ -1076,8 +1059,7 @@ impl<'a, T: VaultTransport + ?Sized> ManualSyncEngine<'a, T> {
         if actual.as_bytes() == expected.as_bytes() {
             Ok(metadata)
         } else {
-            // The write may have committed and then lost a race to another conditional writer.
-            // Refetching the manifest/head is the only safe way to classify that outcome.
+            // Write may have committed before losing a race; refetch to classify.
             Err(VaultError::PreconditionFailed)
         }
     }

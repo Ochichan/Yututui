@@ -23,7 +23,7 @@ pub(super) fn update_and_admit(app: &mut App, msg: Msg) -> Vec<Cmd> {
 #[test]
 fn settings_tab_cycles_through_all_tabs() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::General);
     app.update(Msg::Key(key(KeyCode::Tab)));
     assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::Playback);
@@ -42,7 +42,7 @@ fn settings_tab_cycles_through_all_tabs() {
         Cmd::Data(DataCmd::SyncUi(SyncUiCommand::Refresh { .. }))
     )));
     app.update(Msg::Key(key(KeyCode::Tab)));
-    assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::General); // wraps
+    assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::General);
 }
 
 fn mouse_binding_row(
@@ -74,8 +74,6 @@ fn settings_mouse_binding_cycles_and_persists_with_single_double_safety() {
         st.row = mouse_binding_row(MouseContext::Search, MouseGesture::RightClick);
     }
 
-    // Enter cycles Context menu → Activate. A direct single-click action disables the matching
-    // double-click binding so one physical double click cannot execute the row twice.
     app.update(Msg::Key(key(KeyCode::Enter)));
     let draft = &app.settings.as_ref().unwrap().mousemap;
     assert_eq!(
@@ -177,8 +175,8 @@ fn settings_mouse_binding_row_is_rendered_and_clickable() {
 #[test]
 fn settings_accounts_tab_renders_service_sections() {
     let mut app = App::new(100);
-    app.config.retro_mode = true; // English labels for stable assertions
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.config.retro_mode = true;
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     app.settings.as_mut().unwrap().tab = SettingsTab::Accounts;
 
     let buf = render_app_buffer(&app, 120, 40);
@@ -206,12 +204,9 @@ fn settings_accounts_tab_renders_service_sections() {
 
 #[test]
 fn settings_whole_row_click_activates_a_button_row() {
-    // A click anywhere on a Button row (not only the value glyph) activates it. With no
-    // Client ID set, activating the Spotify "connect" row surfaces the guidance message — proof
-    // the click reached the handler rather than only focusing the row.
     let mut app = App::new(100);
     app.config.retro_mode = true;
-    app.config.spotify.client_id = None; // force the empty-Client-ID connect path
+    app.config.spotify.client_id = None;
     app.update(Msg::Key(key(KeyCode::Char('o'))));
     app.settings.as_mut().unwrap().tab = SettingsTab::Accounts;
     let idx = app
@@ -229,9 +224,6 @@ fn settings_whole_row_click_activates_a_button_row() {
         idx,
         "the row is focused"
     );
-    // A whole-row click on a Button row activates it — the connect handler always sets a status
-    // (empty-ID guidance, or a reconnect notice if a token is present). A focus-only click, the
-    // old behaviour, would leave the status empty.
     assert!(
         !app.status.text.is_empty(),
         "a whole-row click activated the button (status still empty)"
@@ -240,8 +232,6 @@ fn settings_whole_row_click_activates_a_button_row() {
 
 #[test]
 fn spotify_picker_click_selects_then_confirms() {
-    // C: the first click on a picker row selects it (no job yet); clicking the already-selected
-    // row imports it — closing the picker and dispatching a transfer.
     use crate::transfer::actor::PickerPlaylist;
     let mut app = App::new(100);
     let items = vec![
@@ -285,7 +275,7 @@ fn settings_keys_lists_radio_normal_mode_binding() {
     crate::i18n::set_language(crate::i18n::Language::English);
     let mut app = App::new(100);
     app.config.retro_mode = true;
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     app.settings.as_mut().unwrap().tab = SettingsTab::Keys;
 
     let buf = render_app_buffer(&app, 120, 50);
@@ -319,9 +309,6 @@ fn settings_keys_lists_radio_normal_mode_binding() {
 
 #[test]
 fn retro_frames_contain_only_cp437_safe_cells() {
-    // The whole point of retro mode: whatever the app renders — CJK metadata, emoji
-    // toggles, braille art, animation glyphs, the About icon — the scrubbed frame must
-    // contain nothing a 256-glyph console font can't show.
     let mut app = App::new(100);
     app.queue.set(
         vec![crate::api::Song::remote(
@@ -339,7 +326,6 @@ fn retro_frames_contain_only_cp437_safe_cells() {
     app.config.animations.master = true;
     app.config.animations.spinner = true;
     app.config.animations.eq_bars = true;
-    // Album art active (halfblocks fallback picker): retro must render it as ASCII art.
     configure_test_art_picker(&mut app, ratatui_image::picker::ProtocolType::Halfblocks);
     app.set_artwork(
         "vid1".to_owned(),
@@ -414,8 +400,7 @@ fn remapped_focus_keys_switch_library_and_settings_tabs() {
 #[test]
 fn transient_status_expires_after_ttl_and_restores_the_title() {
     let mut app = app_playing(1, 0);
-    // A notification covers the title and arms the expiry timer.
-    let cmds = app.update(Msg::Key(key(KeyCode::Char('N')))); // toggle normalize
+    let cmds = app.update(Msg::Key(key(KeyCode::Char('N'))));
     assert!(
         app.status.text.is_empty(),
         "status waits for player admission"
@@ -427,7 +412,6 @@ fn transient_status_expires_after_ttl_and_restores_the_title() {
         "a non-empty status arms the expiry tick"
     );
 
-    // Before the TTL elapses, a tick is a no-op — the notification stays.
     app.update(Msg::StatusTick);
     assert!(
         !app.status.text.is_empty(),
@@ -435,9 +419,8 @@ fn transient_status_expires_after_ttl_and_restores_the_title() {
     );
     assert!(app.status_visible());
 
-    // Backdate the timer past the TTL; the next tick clears it and restores the title.
     app.status.set_at = Some(Instant::now() - STATUS_TTL - Duration::from_millis(1));
-    app.dirty = false; // so the assertion below proves the clear requested the redraw
+    app.dirty = false;
     app.update(Msg::StatusTick);
     assert!(
         app.status.text.is_empty(),
@@ -468,7 +451,6 @@ fn dj_gem_reply_language_is_locked_to_english_under_retro() {
         Some(Field::DjGemLanguage)
     );
     app.update(Msg::Key(key(KeyCode::Right)));
-    // The underlying pick is untouched (still Auto) and the row explains the lock.
     assert_eq!(
         app.settings.as_ref().unwrap().draft.dj_gem_language,
         DjGemLanguage::Auto
@@ -495,9 +477,9 @@ fn clear_romanized_title_cache_confirms_and_discards_stale_results() {
     assert!(app.romanization.cache.ensure_local(&song));
     assert!(app.romanization.cache.entry_for(&song).is_some());
 
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings (General)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..4 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → DJ Gem tab
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
     let idx = app
         .settings
@@ -542,15 +524,13 @@ fn clear_romanized_title_cache_confirms_and_discards_stale_results() {
 #[test]
 fn settings_key_capture_conflict_raises_modal_warning() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..2 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → Hotkeys tab (index 2)
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
     assert_eq!(app.settings.as_ref().unwrap().tab, SettingsTab::Keys);
-    app.update(Msg::Key(key(KeyCode::Enter))); // capture player.toggle_pause
+    app.update(Msg::Key(key(KeyCode::Enter)));
 
-    // `q` is already Back in Player → a conflict warning pops instead of silently
-    // dropping the rebind, and it names the offending chord, action, and context.
     app.update(Msg::Key(key(KeyCode::Char('q'))));
     let conflict = app
         .overlays
@@ -559,7 +539,6 @@ fn settings_key_capture_conflict_raises_modal_warning() {
     assert_eq!(conflict.existing, Action::Back);
     assert_eq!(conflict.ctx, KeyContext::Player);
     assert_eq!(conflict.chord, crate::keymap::parse_chord("q").unwrap());
-    // The binding was left untouched: space still toggles pause, `q` still means Back.
     let km = &app.settings.as_ref().unwrap().keymap;
     assert_eq!(
         km.action(
@@ -573,7 +552,6 @@ fn settings_key_capture_conflict_raises_modal_warning() {
         Some(Action::Back)
     );
 
-    // The popup is modal: the next key only dismisses it (here `q` does NOT save+quit).
     let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q'))));
     assert!(app.overlays.key_conflict.is_none());
     assert!(
@@ -586,7 +564,7 @@ fn settings_key_capture_conflict_raises_modal_warning() {
 #[test]
 fn settings_mpv_overlay_key_capture_rejects_unsupported_keys() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open settings
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     let row = crate::keymap::editable_entries()
         .iter()
         .position(|entry| *entry == (KeyContext::MpvOverlay, Action::VideoTogglePause))
@@ -669,8 +647,6 @@ fn personal_data_export_button_sets_busy_and_carries_live_sources_once() {
     assert_eq!(app.settings.as_ref().unwrap().row, row);
 }
 
-/// Move the General-tab cursor onto the Reset-all button.
-
 #[test]
 fn reset_keybindings_button_restores_defaults_and_persists_on_close() {
     let _guard = crate::i18n::lock_for_test();
@@ -716,7 +692,6 @@ fn reset_keybindings_button_restores_defaults_and_persists_on_close() {
         ),
         None
     );
-    // The live keymap follows the existing Settings flow: changes commit on close.
     assert_eq!(
         app.keymap.action(
             KeyContext::Player,
@@ -749,12 +724,12 @@ fn reset_all_button_cancel_leaves_settings_untouched() {
     let mut app = app_playing(1, 0);
     focus_reset_all(&mut app);
     app.settings.as_mut().unwrap().draft.speed = 1.8;
-    app.update(Msg::Key(key(KeyCode::Enter))); // open modal
+    app.update(Msg::Key(key(KeyCode::Enter)));
     assert_eq!(
         app.overlays.pending_settings_confirm,
         Some(SettingsConfirm::ResetAll)
     );
-    app.update(Msg::Key(key(KeyCode::Esc))); // anything but Enter/`y` cancels
+    app.update(Msg::Key(key(KeyCode::Esc)));
     assert!(app.overlays.pending_settings_confirm.is_none());
     assert!((app.settings.as_ref().unwrap().draft.speed - 1.8).abs() < 1e-9);
 }
@@ -762,22 +737,20 @@ fn reset_all_button_cancel_leaves_settings_untouched() {
 #[test]
 fn settings_preset_selector_snaps_from_custom_to_flat() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open
-    app.update(Msg::Key(key(KeyCode::Tab))); // Playback tab (EQ section lives here)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
+    app.update(Msg::Key(key(KeyCode::Tab)));
     focus_current_settings_field(&mut app, Field::Band(0));
-    update_and_admit(&mut app, Msg::Key(key(KeyCode::Right))); // hand-tune → Custom
+    update_and_admit(&mut app, Msg::Key(key(KeyCode::Right)));
     assert_eq!(
         app.settings.as_ref().unwrap().draft.eq_preset,
         EqPreset::Custom
     );
-    app.update(Msg::Key(key(KeyCode::Up))); // back to the preset row
-    // From Custom, the first ←/→ snaps to Flat rather than jumping to a neighbour.
+    app.update(Msg::Key(key(KeyCode::Up)));
     update_and_admit(&mut app, Msg::Key(key(KeyCode::Right)));
     assert_eq!(
         app.settings.as_ref().unwrap().draft.eq_preset,
         EqPreset::Flat
     );
-    // Then it cycles normally.
     update_and_admit(&mut app, Msg::Key(key(KeyCode::Right)));
     assert_eq!(
         app.settings.as_ref().unwrap().draft.eq_preset,
@@ -788,7 +761,7 @@ fn settings_preset_selector_snaps_from_custom_to_flat() {
 #[test]
 fn settings_text_field_edits_path_buffer() {
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open (General)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     let cookies_row = SettingsTab::General
         .fields()
         .iter()
@@ -797,16 +770,15 @@ fn settings_text_field_edits_path_buffer() {
     for _ in 0..cookies_row {
         app.update(Msg::Key(key(KeyCode::Down)));
     }
-    app.update(Msg::Key(key(KeyCode::Enter))); // enter text-edit mode
+    app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(app.settings.as_ref().unwrap().editing_text);
     for c in "/x.txt".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
     }
-    // `q` is typed, not treated as close, while editing.
     assert_eq!(app.mode, Mode::Settings);
-    app.update(Msg::Key(key(KeyCode::Enter))); // commit edit mode
+    app.update(Msg::Key(key(KeyCode::Enter)));
     assert!(!app.settings.as_ref().unwrap().editing_text);
-    let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q')))); // save+quit
+    let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q'))));
     assert_eq!(
         save_config(&cmds).unwrap().cookies_file,
         Some(std::path::PathBuf::from("/x.txt"))
@@ -817,21 +789,20 @@ fn settings_text_field_edits_path_buffer() {
 fn settings_ai_tab_switches_model_live_and_persists() {
     let mut app = app_playing(1, 0);
     let start = app.ai.model;
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open (General)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..4 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → DJ Gem tab (index 4)
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
-    app.update(Msg::Key(key(KeyCode::Down))); // row 0 = AiEnabled → row 1 = model
-    app.update(Msg::Key(key(KeyCode::Right))); // cycle model (draft only)
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Right)));
     let drafted = app.settings.as_ref().unwrap().draft.gemini_model;
     assert_ne!(drafted, start, "← /→ cycles the model in the draft");
     assert_eq!(
         app.ai.model, start,
         "committed model unchanged while editing"
     );
-    let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q')))); // save+quit
+    let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q'))));
     assert_eq!(app.ai.model, drafted, "model committed on close");
-    // The running actor is told to hot-swap; config persists the choice.
     assert!(
         cmds.iter()
             .any(|c| matches!(c, Cmd::SetAiModel(m) if *m == drafted))
@@ -841,46 +812,40 @@ fn settings_ai_tab_switches_model_live_and_persists() {
 
 #[test]
 fn api_key_persists_when_leaving_settings_via_close() {
-    // The reported bug: type a key, then leave with Esc/q (the intuitive move) — the
-    // key must survive.
     let mut app = app_playing(1, 0);
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..4 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → DJ Gem tab (index 4)
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
-    app.update(Msg::Key(key(KeyCode::Down))); // AiEnabled -> Model
-    app.update(Msg::Key(key(KeyCode::Down))); // Model -> API key row
-    app.update(Msg::Key(key(KeyCode::Enter))); // request edit → confirm popup
-    app.update(Msg::Key(key(KeyCode::Enter))); // confirm → start editing
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
     for c in "AIzaPersist".chars() {
         app.update(Msg::Key(key(KeyCode::Char(c))));
     }
-    // Esc commits the field (and persists it) rather than discarding the typed key.
     let cmds = app.update(Msg::Key(key(KeyCode::Esc)));
     assert_eq!(
         save_config(&cmds).unwrap().gemini_api_key.as_deref(),
         Some("AIzaPersist")
     );
-    // Esc again leaves the screen; config already holds the key.
     app.update(Msg::Key(key(KeyCode::Esc)));
     assert_eq!(app.config.gemini_api_key.as_deref(), Some("AIzaPersist"));
 }
 
 #[test]
 fn opening_then_leaving_key_editor_empty_keeps_existing_key() {
-    // Entering the masked editor clears the buffer; backing out without typing must
-    // restore the saved key, not wipe it.
     let mut app = app_playing(1, 0);
     app.config.gemini_api_key = Some("KEEPME".to_owned());
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open (draft seeds from config)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..4 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → DJ Gem tab (index 4)
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
-    app.update(Msg::Key(key(KeyCode::Down))); // AiEnabled -> Model
-    app.update(Msg::Key(key(KeyCode::Down))); // → API key row
-    app.update(Msg::Key(key(KeyCode::Enter))); // request edit → confirm popup
-    app.update(Msg::Key(key(KeyCode::Enter))); // confirm → start editing -> buffer cleared
-    let cmds = app.update(Msg::Key(key(KeyCode::Esc))); // leave editor without typing
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
+    let cmds = app.update(Msg::Key(key(KeyCode::Esc)));
     assert_eq!(
         save_config(&cmds).unwrap().gemini_api_key.as_deref(),
         Some("KEEPME"),
@@ -890,23 +855,18 @@ fn opening_then_leaving_key_editor_empty_keeps_existing_key() {
 
 #[test]
 fn clicking_away_from_secret_editor_keeps_the_saved_key() {
-    // Opening the masked editor clears the buffer and stashes the prior key. Moving focus via
-    // the mouse path (settings_focus_row) must restore that stash — not leave an empty buffer
-    // that erases the key on close. (Regression: the mouse focus-row used to skip the
-    // edit-finish that restores the secret.)
     let mut app = app_playing(1, 0);
     app.config.gemini_api_key = Some("KEEPME".to_owned());
-    app.update(Msg::Key(key(KeyCode::Char('o')))); // open (draft seeds from config)
+    app.update(Msg::Key(key(KeyCode::Char('o'))));
     for _ in 0..4 {
-        app.update(Msg::Key(key(KeyCode::Tab))); // → DJ Gem tab (index 4)
+        app.update(Msg::Key(key(KeyCode::Tab)));
     }
-    app.update(Msg::Key(key(KeyCode::Down))); // AiEnabled -> Model
-    app.update(Msg::Key(key(KeyCode::Down))); // → API key row
-    app.update(Msg::Key(key(KeyCode::Enter))); // request edit → confirm popup
-    app.update(Msg::Key(key(KeyCode::Enter))); // confirm → start editing -> buffer cleared, key stashed
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Down)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
+    app.update(Msg::Key(key(KeyCode::Enter)));
     assert_eq!(app.settings.as_ref().unwrap().draft.gemini_api_key, "");
 
-    // A click on another control re-focuses its row through this path.
     app.settings_focus_row(0);
     assert_eq!(
         app.settings.as_ref().unwrap().draft.gemini_api_key,
@@ -915,7 +875,6 @@ fn clicking_away_from_secret_editor_keeps_the_saved_key() {
     );
     assert!(!app.settings.as_ref().unwrap().editing_text);
 
-    // And it survives the save-on-close.
     let cmds = update_and_admit(&mut app, Msg::Key(key(KeyCode::Char('q'))));
     assert_eq!(
         save_config(&cmds).unwrap().gemini_api_key.as_deref(),

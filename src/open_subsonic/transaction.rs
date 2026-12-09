@@ -1,5 +1,3 @@
-//! Crash-consistent installation of the profile, credential, and bridge store set.
-
 use std::fs;
 use std::path::Path;
 
@@ -39,7 +37,6 @@ pub(crate) fn fail_after_commit_marker_once_for_test() {
     FAIL_AFTER_COMMIT_MARKER.with(|armed| armed.set(true));
 }
 
-/// The three files are always loaded and installed as one identity-bound set.
 pub struct OpenSubsonicStoreSet {
     pub profile: OpenSubsonicProfile,
     pub private_state: OpenSubsonicPrivateState,
@@ -97,12 +94,7 @@ pub fn load_store_set(
     load_locked(paths)
 }
 
-/// Read a coherent store snapshot without creating files or rolling a transaction forward.
-///
-/// Status commands run with the process-wide mutation capability disabled, so they cannot use
-/// [`load_store_set`]. A pending transaction is deliberately reported as invalid instead of
-/// exposing a possibly mixed old/new snapshot; the primary writer will recover it on its next
-/// load.
+/// Read-only snapshot; rejects pending transactions rather than rolling forward or exposing mixed state.
 pub fn load_store_set_read_only(
     paths: &OpenSubsonicPaths,
 ) -> Result<Option<OpenSubsonicStoreSet>, StoreError> {
@@ -167,10 +159,7 @@ pub fn commit_store_set(
         )
     })();
     if result.is_err() {
-        // Encoding/install may fail after assigning the optimistic next revision (including an
-        // ambiguous failure after the commit marker). Callers that retain this candidate must not
-        // subsequently present revisions which were never acknowledged. A writer can recover and
-        // reload a committed transaction before retrying.
+        // Restore prior revision on error so retained candidates never present unacknowledged revisions.
         candidate.profile.set_revision(previous_profile);
         candidate.private_state.set_revision(previous_private);
         candidate.bridge_state.set_revision(previous_bridge);
@@ -195,12 +184,8 @@ pub fn remove_store_set(
     install_transaction(paths, None, None, None)
 }
 
-/// Remove the exact OpenSubsonic store artifacts after the user explicitly confirms removal.
-///
-/// This recovery path deliberately does not decode or roll forward corrupt state. It first
-/// validates every existing target as a current-user-only regular file while holding the store
-/// lock, then removes only the fixed artifact inventory. The commit marker goes first so a crash
-/// cannot resurrect staged credentials on the next startup.
+/// Removes commit marker first (after checking regular owner-only files) so a crash
+/// cannot resurrect staged credentials.
 pub fn reset_store_set(paths: &OpenSubsonicPaths) -> Result<(), StoreError> {
     if !path_exists(paths.root())? {
         return Ok(());

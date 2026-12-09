@@ -1,5 +1,3 @@
-//! TUI polish regressions: the idle Player, the stopped status, and the shared track rows.
-
 use super::*;
 
 fn row_text(buffer: &ratatui::buffer::Buffer, needle: &str) -> Option<String> {
@@ -18,8 +16,6 @@ fn a_clipped_cursor_row_marks_the_cut_then_crawls_to_its_end_keeping_the_duratio
     let row = row_text(&first, "Lovely").expect("cursor row");
     assert!(row.contains('…'), "held frame marks the cut: {row}");
     assert!(row.contains("0:10"), "{row}");
-    // Step the animation clock through a whole crawl: every frame keeps the duration column,
-    // and the end of the artist list comes into view at some point.
     let mut saw_end = false;
     for _ in 0..600 {
         app.anim.anim_frame += 1;
@@ -91,7 +87,6 @@ fn a_failed_search_says_how_to_retry_until_the_next_search() {
     }));
     let retry = "The search failed. Press Enter to try again";
     assert!(buffer_contains(&render_app_buffer(&app, 80, 24), retry));
-    // Results from a later search clear it.
     app.update(Msg::Search(SearchMsg::Results {
         request_id,
         query: "x".to_owned(),
@@ -164,8 +159,6 @@ fn a_long_atlas_country_name_is_marked_and_keeps_the_play_hint() {
     assert!(buffer_contains(&buffer, "Enter plays"));
 }
 
-/// sRGB triple for a rendered cell color; `Reset` stands for the theme's reference
-/// background (Default is transparent over the terminal, measured against Mocha's base).
 fn cell_rgb(color: ratatui::style::Color, reset: (u8, u8, u8)) -> (u8, u8, u8) {
     match color {
         ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
@@ -231,7 +224,6 @@ fn default_and_light_text_meets_four_and_a_half_to_one_on_its_rendered_backgroun
                     let Some(first) = symbol.chars().next() else {
                         continue;
                     };
-                    // Text only: skip blanks, frame and gauge glyphs, and emoji (own colors).
                     if first.is_whitespace()
                         || ('\u{2500}'..='\u{259F}').contains(&first)
                         || u32::from(first) >= 0x1F000
@@ -335,8 +327,6 @@ fn seekbar_scrub_preview_shows_delta_chapter_and_sponsorblock_spans() {
             start_secs: 90.0,
         },
     ];
-    // Include a segment across the center of the seekbar to verify the centered label's
-    // internal spaces are excluded from SponsorBlock overlays.
     app.install_sponsorblock_parity_state(&[(20.0, 90.0), (110.0, 190.0), (210.0, 280.0)]);
 
     let buffer = render_app_buffer(&app, 100, 26);
@@ -356,7 +346,6 @@ fn seekbar_scrub_preview_shows_delta_chapter_and_sponsorblock_spans() {
         "SponsorBlock overlay must not paint over spaces inside the seekbar label, got: {idle_row:?}"
     );
 
-    // Click around 55% of the seekbar (~165s, inside "Chorus", delta ~+2:05).
     let click_col = sb_rect.x + sb_rect.width * 55 / 100;
     app.update(Msg::MouseClick {
         col: click_col,
@@ -380,7 +369,7 @@ fn cjk_chapter_tag_truncates_by_display_width_not_char_count() {
     app.playback.duration = Some(300.0);
     app.playback.seed_time_pos(Some(10.0));
     app.playback.seed_time_pos_at(Some(Instant::now()));
-    // 20 Hangul syllables = 20 chars (< 24) but 40 terminal cells (> 24).
+    // 20 Hangul chars (< 24) occupying 40 display cells (> 24).
     let long_ko = "가나다라마바사아자차카타파하가나다라마바";
     app.playback.chapters = vec![crate::player::Chapter {
         title: long_ko.into(),

@@ -1,9 +1,4 @@
-//! Bounded idempotency registry for remote mutations.
-//!
-//! A control-socket timeout only means the caller stopped waiting; the owner loop may still
-//! admit and finish the command.  Retrying such a command as fresh work can therefore apply a
-//! mutation twice.  This registry keeps the owner reply receiver alive beyond an individual
-//! caller deadline and lets a retry with the same request identity join the original execution.
+//! Bounded idempotency registry so same-ID mutation retries join an already-admitted execution.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,40 +12,24 @@ use super::proto::{
     RequestRetryClass,
 };
 
-/// Request identities are deliberately small: they cross a local trust boundary and become
-/// cache keys. The generated form is 32 hex characters; the extra room supports namespaced
-/// clients.
 pub(crate) const MAX_REQUEST_ID_BYTES: usize = 128;
 pub(crate) const MAX_PAGE_ID_BYTES: usize = 64;
 
-/// Owner work may remain pending indefinitely, so it has an independent hard count and
-/// actual-retained-byte budget. Saturation is reported before owner admission.
 const MAX_PENDING_ENTRIES: usize = 64;
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
-/// Compact replies are the normal control path. This tier retains more than 68 replies/second
-/// for the full 60-second retry horizon, while both count and retained bytes stay bounded.
 const MAX_COMPACT_COMPLETED_ENTRIES: usize = 4_096;
 const MAX_COMPACT_COMPLETED_BYTES: usize = 24 * 1024 * 1024;
 const COMPACT_RESPONSE_MAX_BYTES: usize = 4 * 1024;
 
-/// Unexpectedly large mutation replies cannot consume the compact-control budget. Read-only
-/// status snapshots bypass retention altogether, so compacting this tier never weakens the
-/// `status` response contract. Once the tier is protected and full, a completed mutation keeps
-/// the same success/rejection outcome with oversized diagnostic detail bounded, so a same-ID
-/// retry remains truthful and replay-safe.
+/// Separate tier for oversized mutation replies; once full, completed entries compact to their semantic verdict.
 const MAX_LARGE_COMPLETED_ENTRIES: usize = 64;
 const MAX_LARGE_COMPLETED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COMPACT_MESSAGE_BYTES: usize = 2 * 1024;
 
-/// Conservative allocator/container slack included in every accounted entry in addition to its
-/// exact boxed fingerprint, request-id, and serialized-response lengths.
 const ENTRY_ACCOUNTING_SLACK_BYTES: usize = 128;
 
-/// Keep a completed identity long enough for the current client to finish its original exchange
-/// and its one direct same-ID retry. The longest client attempt is 22.5 seconds (500 ms connect,
-/// 2 s request write, and a 20 s playback reply), so two complete attempts fit inside 45 seconds.
-/// Sixty seconds leaves scheduler margin while keeping the retained payload bound unchanged.
+/// Covers two worst-case client attempts (45 s) plus scheduler margin.
 const MIN_COMPLETED_RETENTION: Duration = Duration::from_secs(60);
 
 type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
@@ -80,9 +59,7 @@ const PRODUCTION_LIMITS: CacheLimits = CacheLimits {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RequestKey {
-    /// Stable across connections when a client supplies an explicit request identity.
     Stable(String),
-    /// Backward-compatible session identity for v8 clients that only send `ClientFrame::id`.
     Session { session_id: u64, frame_id: u64 },
 }
 
@@ -111,9 +88,7 @@ pub(crate) fn valid_page_id(value: &str) -> bool {
     value.len() <= MAX_PAGE_ID_BYTES && valid_request_id(value)
 }
 
-/// Mint a process-local request namespace without adding a UUID dependency. OS randomness is the
-/// normal path; the fallback only needs collision resistance (the control token is still the
-/// authentication boundary), so time + pid + an atomic counter is sufficient when entropy fails.
+/// Process-local request ID; falls back to time + pid + counter if OS RNG fails (auth is the control token).
 pub(crate) fn fresh_request_id() -> String {
     let mut bytes = [0_u8; 16];
     if getrandom::fill(&mut bytes).is_ok() {
@@ -192,9 +167,7 @@ impl RequestEntry {
 
     async fn response(&self) -> RemoteResponse {
         loop {
-            // `notify_waiters` does not store a permit for a future that has only been created.
-            // Enable the waiter before checking the slot so completion between the check and
-            // first poll cannot strand a duplicate request forever.
+            // Register waiter before checking the slot because `notify_waiters` stores no permits.
             let notified = self.ready.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
@@ -261,16 +234,12 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
 fn compact_semantic_response(response: &RemoteResponse) -> RemoteResponse {
     RemoteResponse {
         ok: response.ok,
-        // Machine reasons are stable protocol codes and therefore take priority over the human
-        // message. They stay byte-for-byte intact unless a malformed oversized reason alone
-        // cannot fit the compact wire budget.
+        // Keep `reason` intact when compacting unless the reason alone exceeds the budget.
         reason: response.reason.clone(),
         message: response
             .message
             .as_deref()
             .map(|message| truncate_utf8(message, MAX_COMPACT_MESSAGE_BYTES)),
-        // Like `status`, the optional large payload is dropped from compacted retained
-        // outcomes — a replayed mutation keeps its semantic verdict, not its data body.
         status: None,
     }
 }
@@ -297,7 +266,6 @@ fn compact_semantic_json(response: &RemoteResponse, max_bytes: usize) -> Box<[u8
             compact.reason = (!reduced.is_empty()).then_some(reduced);
             continue;
         }
-        // `CacheLimits` rejects configurations too small for this field-minimal shape.
         return encoded.into_boxed_slice();
     }
 }
@@ -374,8 +342,7 @@ fn complete_retained(
     {
         CompletedTier::Large
     } else {
-        // The owner has already executed, so never erase this identity or invite a duplicate
-        // execution. Retain one stable compact result for the original caller and every retry.
+        // Owner already executed; retain a compacted verdict so retries never duplicate the mutation.
         response_json = compact_semantic_json(&response, limits.compact_response_bytes);
         retained_bytes = entry
             .completed_base_bytes
@@ -424,8 +391,6 @@ enum BeginRequest {
     Invalid,
 }
 
-/// Internal result metadata for a one-shot caller that must distinguish a retained same-ID
-/// outcome from a fresh response issued by whichever process currently owns the socket.
 pub(crate) struct RetainedRequestOutcome {
     pub(crate) response: RemoteResponse,
     pub(crate) retained_replay: bool,
@@ -574,9 +539,7 @@ impl CommandDeduper {
         }
     }
 
-    /// Execute once for `key`, while allowing each caller to have its own response deadline.
-    /// The proxy reply receiver lives in a detached task, so a timed-out caller does not cancel
-    /// the owner response or erase the result a retry needs.
+    /// Detached proxy task keeps the owner reply receiver alive past a single caller's deadline.
     #[cfg(test)]
     pub(crate) async fn execute<F>(
         &self,
@@ -593,9 +556,6 @@ impl CommandDeduper {
             .response
     }
 
-    /// Execute with transport proof indicating whether this caller observed the retained result
-    /// of an earlier same-ID mutation admission. A timeout while merely waiting on that entry is
-    /// not proof; the marker is true only after the retained response itself is available.
     pub(crate) async fn execute_with_replay_proof<F>(
         &self,
         key: RequestKey,
@@ -606,9 +566,7 @@ impl CommandDeduper {
     where
         F: FnOnce(oneshot::Sender<RemoteResponse>) -> bool,
     {
-        // Status is a read-only snapshot. Retaining its response in the idempotency cache
-        // would let a large snapshot consume the mutation retry budget or replay a stale
-        // answer. Execute it independently per attempt instead.
+        // Bypass retention for read-only snapshots so they neither consume mutation budget nor replay stale state.
         if command.request_retry_class() == RequestRetryClass::ReexecuteReadOnly {
             let (reply_tx, reply_rx) = oneshot::channel();
             if !emit(reply_tx) {
@@ -668,9 +626,7 @@ impl CommandDeduper {
                 });
             } else {
                 entry.complete(encoded_error("server_busy"));
-                // Nothing reached the owner, so the same identity may safely retry admission.
-                // Keep the completed Arc alive for callers that already joined this attempt,
-                // while removing it from future cache lookups.
+                // Evict from future lookups so unadmitted retries can try again while keeping the `Arc` alive for joined waiters.
                 self.forget_unadmitted(&cache_key, &entry);
             }
         }

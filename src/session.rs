@@ -1,10 +1,3 @@
-//! Small last-session cache: UI mode and queue snapshots restored on the next launch.
-//!
-//! Track/station history still lives in the library. This cache stores the session-shaped
-//! state that history cannot reconstruct: the active mode plus the queue order/cursor for
-//! normal and dedicated Radio mode. Because it is transient playback state, an app/schema
-//! version mismatch discards it instead of trying to reinterpret stale queue entries.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -118,9 +111,6 @@ impl SessionCache {
     }
 
     fn load_from_path(path: &Path) -> Self {
-        // A corrupt/duplicated/synced multi-GB session.json is set aside (never slurped into
-        // memory at startup), mirroring the size-capped config load; the queue snapshot it
-        // holds is itself capped on restore.
         let cache = crate::persist::load_with_journal_recovery(
             crate::persist::StoreKind::Session,
             path,
@@ -145,12 +135,7 @@ impl SessionCache {
     }
 }
 
-/// Whether starting the daemon with `--resume` can restore a playable row.
-///
-/// The desktop companion needs this while the core is offline, so it cannot ask the remote
-/// owner. Keep the predicate in lockstep with `DaemonEngine::restore_last_session`: prefer the
-/// active queue snapshot, then use the persisted history for the last normal/radio mode. Local
-/// mode has no history fallback.
+/// Must match `DaemonEngine::restore_last_session` (offline companion cannot query daemon).
 pub fn resume_available() -> bool {
     let cache = SessionCache::load();
     if cache.active_queue().is_some() {

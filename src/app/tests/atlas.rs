@@ -27,7 +27,6 @@ fn station_json(uuid: &str, name: &str, lat: f32, lon: f32) -> RadioStation {
     .expect("fixture parses")
 }
 
-/// Open Atlas and feed it two stations: one at the default view centre, one behind the globe.
 fn atlas_app() -> App {
     let mut app = radio_app();
     let cmds = app.update(Msg::Key(key(KeyCode::Char('a'))));
@@ -50,7 +49,6 @@ fn atlas_app() -> App {
         ],
     })));
     assert_eq!(app.radio_mode.atlas.catalog.len(), 2);
-    // Render once so the globe rect bridge exists for hit-testing.
     render_app_buffer(&app, 120, 40);
     assert!(app.bridges.atlas_globe.get().is_some());
     app
@@ -149,8 +147,6 @@ fn click_on_a_marker_tunes_and_click_on_land_browses_the_country() {
         Some("rad:centre-1")
     );
 
-    // Focus inland China (a cell spans ~2.5° on this small globe), then click the centre: no
-    // marker there, so the country is browsed.
     app.radio_mode
         .atlas
         .camera
@@ -188,8 +184,7 @@ fn drag_rotates_and_a_flick_coasts_only_with_animations_on() {
         "dragging right lowers the centre longitude"
     );
     assert!(app.radio_mode.atlas.press.is_some_and(|p| p.moved));
-    // The release velocity is sampled against wall-clock time since the press; a stalled test
-    // runner must not turn a flick into a slow drag, so pin the clock right before releasing.
+    // Pin drag clock before release so a slow CI runner cannot turn a flick into a slow drag.
     let press = app.radio_mode.atlas.press.as_mut().unwrap();
     press.started = std::time::Instant::now();
     app.radio_mode.atlas.drag_clock = 0.0;
@@ -202,7 +197,6 @@ fn drag_rotates_and_a_flick_coasts_only_with_animations_on() {
     assert!(app.animation_draw_fps() <= 20);
     assert_eq!(app.queue.current(), None, "a drag release never tunes");
 
-    // A press during the coast only stops it.
     app.update(Msg::MouseClick {
         col,
         row,
@@ -220,7 +214,6 @@ fn drag_rotates_and_a_flick_coasts_only_with_animations_on() {
         "the clock sleeps once motion stops"
     );
 
-    // Animations off: the same gesture rotates but never coasts.
     app.config.animations.master = false;
     app.config.animations.radio_master = Some(false);
     app.update(Msg::MouseClick {
@@ -373,7 +366,6 @@ fn escape_and_reset_clear_the_browsed_country_and_a_slow_clock_keeps_coasting() 
         "reset view returns to the world"
     );
 
-    // A 5 fps animation clock delivers 200 ms ticks; the coast must survive them.
     app.radio_mode.atlas.kinetic = crate::atlas::view::Kinetic::launch(600.0, 0.0).unwrap();
     app.radio_mode.atlas.last_tick =
         Some(std::time::Instant::now() - std::time::Duration::from_millis(200));

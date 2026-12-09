@@ -1,11 +1,3 @@
-//! Hard filters + the additive base score over the *computable* signals.
-//!
-//! The scoring is a deliberate two-pass: gather each candidate's raw feature values, then
-//! min-max **normalize every feature to [0,1] across the batch** before the weighted sum.
-//! Without this a raw count feature (e.g. popularity) on a different scale would dominate
-//! and drown out everything else. The combination is strictly additive — a single zero
-//! feature must never zero the whole score.
-
 use std::collections::HashSet;
 
 use crate::signals::Signals;
@@ -17,31 +9,22 @@ use crate::streaming::cooccurrence::Cooc;
 use crate::streaming::musicgate::{self, GateAction};
 
 const SECS_PER_DAY: f32 = 86_400.0;
-/// Days credited to a never-played track (so its recency factor is effectively zero).
 const NEVER_PLAYED_DAYS: f32 = 3650.0;
-/// Below this many survivors after the hard filter, gimmick-blocking is skipped so the gate
-/// can't starve the (already thin) candidate pool.
 const GATE_DEMOTE_PENALTY: f32 = 0.18;
 
-/// Raw (un-normalized) feature values for one candidate.
 struct RawFeatures {
     cooc: f32,
     seed_affinity: f32,
     novelty: f32,
     continuation: f32,
     completion: f32,
-    /// Positive [0,1] "official music" signal — added raw (not normalized).
     music_tier: f32,
     seed_bias: f32,
     version_penalty: f32,
     gate_risk: f32,
-    /// Co-occurrence affinity vs the *immediately-preceding* (seed) track. Evidence-only;
-    /// retained on `Candidate.features` for the DJ Gem reranker, never summed into `base_score`.
     transition: f32,
 }
 
-/// Apply hard filters, dedup by canonical key, then fill `base_score`/`novelty` on the
-/// survivors. Returns the scored candidates (unsorted; the reranker orders them).
 pub fn filter_and_score(
     pool: Vec<Candidate>,
     st: &StationState,
@@ -85,8 +68,7 @@ pub fn filter_and_score(
             + crate::streaming::taste::SEED_BIAS_WEIGHT * feats[i].seed_bias
             - w.dislike_penalty * feats[i].version_penalty
             - GATE_DEMOTE_PENALTY * feats[i].gate_risk;
-        // Retain the per-feature evidence for the DJ Gem reranker. `transition` is intentionally
-        // NOT part of `base_score` above — it only informs the model's slotting.
+        // `transition` is evidence-only for the reranker and excluded from `base_score`.
         c.features = FeatureScores {
             cooc: cooc_n[i],
             seed_affinity: aff_n[i],
@@ -100,15 +82,12 @@ pub fn filter_and_score(
     kept
 }
 
-/// A per-candidate verdict for the streaming debug log: whether the candidate survived the gate, and
-/// (when dropped) the reason. Built by [`classify_pool`].
 #[derive(Debug, Clone)]
 pub struct GateVerdict {
     pub video_id: String,
     pub title: String,
     pub source: CandidateSource,
     pub kept: bool,
-    /// `"kept"` when the candidate survives; otherwise a short reject reason.
     pub reason: &'static str,
 }
 
@@ -134,11 +113,6 @@ impl GateVerdict {
     }
 }
 
-/// Explain the gate: classify every candidate through the same hard-filter → gimmick → dedup
-/// passes as [`filter_and_score`], returning one verdict per candidate. Used only for the streaming
-/// debug log; the live pipeline still ranks via [`filter_and_score`]. The dedup pass keeps the
-/// first occurrence in pool order (rather than re-sorting by provenance as production does), so a
-/// `"duplicate"` verdict flags a collapsed copy without asserting which copy production keeps.
 pub fn classify_pool(
     pool: &[Candidate],
     st: &StationState,
@@ -156,7 +130,6 @@ pub fn classify_pool(
         }
     }
 
-    // Gimmick rejection only when in force and not pool-starving — mirrors `block_gimmicks`.
     if gimmick_block_active(survivors.len(), st, cfg)
         && survivors
             .iter()
@@ -172,8 +145,7 @@ pub fn classify_pool(
         survivors = kept_survivors;
     }
 
-    // Dedup runs after the filters so a rejected first occurrence never shadows a surviving
-    // duplicate of the same canonical key.
+    // Dedup after filters so a rejected copy never shadows a surviving duplicate.
     let mut seen: HashSet<&str> = HashSet::new();
     for c in survivors {
         if seen.insert(&c.canonical_key) {
@@ -186,8 +158,6 @@ pub fn classify_pool(
     verdicts
 }
 
-/// Hard filters — a candidate must clear all of these to be rankable. The boolean view used by
-/// [`filter_and_score`]; [`reject_reason`] is the same logic with the *why* surfaced.
 fn passes(
     c: &Candidate,
     st: &StationState,
@@ -198,9 +168,6 @@ fn passes(
     reject_reason(c, st, sig, cfg, recent).is_none()
 }
 
-/// The first hard-filter reason `c` fails, or `None` if it clears them all. Single source of
-/// truth for the hard filter: [`passes`] is the boolean wrapper, [`classify_pool`] surfaces the
-/// reason for the streaming debug log so the two can never drift.
 fn reject_reason(
     c: &Candidate,
     st: &StationState,
@@ -227,15 +194,11 @@ fn reject_reason(
     if st.banned_artist_keys.contains(&c.artist_key) {
         return Some("banned artist");
     }
-    // Drop abnormally short/long items (interludes, mixes) when the duration is known.
     if let Some(d) = c.duration_secs
         && cfg.duration_out_of_bounds(d)
     {
         return Some("bad duration");
     }
-    // MusicGate: hard-reject obvious non-music (reactions, podcasts, tutorials, …). The clean
-    // WatchPlaylist source is gated too by default (the strong-reject list rarely trips on it),
-    // but can be exempted via `gate.gate_watch_playlist = false`.
     if cfg.gate.enabled {
         let decision = musicgate::decide(&c.song.title, &c.song.artist, c.source, st.mode);
         let watch_exempt =
@@ -248,15 +211,10 @@ fn reject_reason(
     None
 }
 
-/// MusicGate phase 2: drop gimmick re-uploads (karaoke / nightcore / 8D / sped-up /
-/// slowed+reverb). Mode-tied — always on in Focused, opt-in via `block_altered_versions`
-/// otherwise — and self-disabling when the pool is too thin to spare them (so it can never
-/// starve the station). Runs after the hard filter, before dedup.
 fn block_gimmicks(kept: &mut Vec<Candidate>, st: &StationState, cfg: &StreamingConfig) {
     if !gimmick_block_active(kept.len(), st, cfg) {
         return;
     }
-    // Never let gimmick-blocking empty the pool — keep them all if nothing else survives.
     if kept
         .iter()
         .any(|c| musicgate::gimmick_reason(&c.song.title).is_none())
@@ -265,9 +223,6 @@ fn block_gimmicks(kept: &mut Vec<Candidate>, st: &StationState, cfg: &StreamingC
     }
 }
 
-/// Whether the gimmick reject is currently in force: gate on, mode/flag opts in, and the
-/// post-hard-filter pool is healthy enough to spare the gimmicks. Shared by [`block_gimmicks`]
-/// and [`classify_pool`] so the live filter and the debug log agree on when gimmicks are dropped.
 fn gimmick_block_active(survivor_count: usize, st: &StationState, cfg: &StreamingConfig) -> bool {
     let profile = st.mode.profile(cfg);
     cfg.gate.enabled
@@ -275,7 +230,6 @@ fn gimmick_block_active(survivor_count: usize, st: &StationState, cfg: &Streamin
         && survivor_count >= profile.gate_min_pool
 }
 
-/// Keep the single best candidate per canonical key (highest provenance, then lowest rank).
 fn dedup_by_canonical(kept: &mut Vec<Candidate>) {
     kept.sort_by(|a, b| {
         b.source
@@ -299,15 +253,11 @@ fn raw_features(
     let id = c.video_id();
     let cooc_aff = cooc.affinity(id, &st.recent_track_ids);
 
-    // Transition: how naturally this candidate follows the *immediately-preceding* (seed)
-    // track specifically — narrower than `cooc_aff` (which spans the whole recent window). A
-    // same-artist-as-seed continuation reads as a smooth transition. Evidence-only.
     let mut transition = cooc.affinity(id, std::slice::from_ref(&st.seed_video_id));
     if c.artist_key == st.seed_artist_key {
         transition += 0.5;
     }
 
-    // Behavioral artist affinity + a boost for favorite / seed artists.
     let mut seed_affinity = sig.artist_weight(&c.artist_key);
     seed_affinity += st
         .session_artist_bias
@@ -327,11 +277,10 @@ fn raw_features(
         seed_affinity += st.temporary_familiarity_boost;
     }
 
-    // Novelty: unfamiliar (low play count) and not recently over-played.
     let play_count = sig.play_count(id);
     let unfamiliarity = 1.0 / (1.0 + (1.0 + play_count as f32).ln());
     let days_since = match sig.last_played_at(id) {
-        // `saturating_sub` so a hostile/corrupt persisted timestamp can't overflow-panic i64.
+        // Saturating subtraction prevents overflow on corrupt persisted timestamps.
         Some(t) => (now.saturating_sub(t).max(0) as f32) / SECS_PER_DAY,
         None => NEVER_PLAYED_DAYS,
     };
@@ -388,7 +337,6 @@ fn version_penalty_for_mode(title: &str, policy: VersionPolicy) -> f32 {
     }
 }
 
-/// `0.5^(days / half_life)`; 1.0 when half-life is non-positive (decay disabled).
 fn recency_factor(days: f32, half_life_days: f32) -> f32 {
     if half_life_days <= 0.0 {
         1.0
@@ -401,8 +349,7 @@ fn column(feats: &[RawFeatures], f: impl Fn(&RawFeatures) -> f32) -> Vec<f32> {
     feats.iter().map(f).collect()
 }
 
-/// Min-max normalize to [0,1]. A constant column maps to a neutral 0.5 (so it contributes a
-/// flat offset that doesn't distort the ranking).
+/// Min-max normalize to [0, 1]; constant columns map to 0.5.
 fn normalize(vals: &[f32]) -> Vec<f32> {
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
@@ -414,9 +361,7 @@ fn normalize(vals: &[f32]) -> Vec<f32> {
     if range <= f32::EPSILON {
         return vec![0.5; vals.len()];
     }
-    // A non-finite feature (min/max ignore NaN, so it survives to here) would produce a NaN
-    // normalized value that `total_cmp` sorts to the very top — coalesce it to the column min
-    // (least favorable) so a corrupt feature can't hijack the ranking.
+    // Coalesce NaN to column min so total_cmp cannot sort a corrupt feature to the top.
     vals.iter()
         .map(|&v| (crate::util::finite_or_f32(v, lo) - lo) / range)
         .collect()
@@ -463,14 +408,13 @@ mod tests {
         sig.toggle_dislike("hated", "z", 0);
 
         let pool = vec![
-            cand("seed", "Seed", "a", 0),         // == seed
-            cand("banned", "B", "a", 0),          // banned id
-            cand("hated", "H", "a", 0),           // disliked
-            cand("byblocked", "X", "Blocked", 0), // banned artist
-            cand("tiny", "Skit", "a", 0),         // too short (set below)
-            cand("ok", "Good", "a", 0),           // survives
+            cand("seed", "Seed", "a", 0),
+            cand("banned", "B", "a", 0),
+            cand("hated", "H", "a", 0),
+            cand("byblocked", "X", "Blocked", 0),
+            cand("tiny", "Skit", "a", 0),
+            cand("ok", "Good", "a", 0),
         ];
-        // Make "tiny" too short.
         let mut pool = pool;
         pool[4].duration_secs = Some(5);
 
@@ -484,7 +428,6 @@ mod tests {
         let cfg = StreamingConfig::default();
         let st = station("seed");
         let mut sig = Signals::default();
-        // 'stale' was played a lot, just now.
         for _ in 0..20 {
             sig.record_play("stale", "a", 1.0, 1000);
         }
@@ -535,7 +478,6 @@ mod tests {
         let cfg = StreamingConfig::default();
         let mut st = station("seed");
         st.mode = StreamingMode::Focused;
-        // Pool large enough to clear GATE_MIN_POOL; one gimmick among real songs.
         let mut pool = vec![cand("ng", "Song (Nightcore)", "A", 0)];
         pool.extend(
             (0..7).map(|i| cand(&format!("s{i}"), &format!("Track {i}"), &format!("B{i}"), 0)),
@@ -551,9 +493,9 @@ mod tests {
         let cfg = StreamingConfig::default();
         let st = station("seed");
         let pool = vec![
-            cand("seed", "Seed", "a", 0),                   // == seed
-            cand("react", "Big Reaction Video", "Chan", 0), // non-music
-            cand("ok", "Real Song", "Band", 0),             // survives
+            cand("seed", "Seed", "a", 0),
+            cand("react", "Big Reaction Video", "Chan", 0),
+            cand("ok", "Real Song", "Band", 0),
         ];
         let verdicts = classify_pool(&pool, &st, &Signals::default(), &cfg);
         let by_id = |id: &str| verdicts.iter().find(|v| v.video_id == id).unwrap();
@@ -576,7 +518,7 @@ mod tests {
         let st = station("seed");
         let pool = vec![
             cand("a", "Hit Song", "Band", 0),
-            cand("b", "Hit Song (Official Video)", "Band", 1), // same canonical key
+            cand("b", "Hit Song (Official Video)", "Band", 1),
         ];
         let verdicts = classify_pool(&pool, &st, &Signals::default(), &cfg);
         let kept: Vec<&str> = verdicts

@@ -1,13 +1,3 @@
-//! Scrobbling: Last.fm + ListenBrainz.
-//!
-//! A pure snapshot-diff state machine ([`monitor`]) decides *when* a listen counts, a
-//! durable JSONL queue ([`queue`]) makes scrobbles crash-safe, and a network actor
-//! ([`actor`]) owns the clients ([`lastfm`], [`listenbrainz`]) behind the [`service`]
-//! trait. Both run loops (TUI and daemon) feed the actor the same
-//! [`crate::media::MediaSnapshot`] they already publish to the OS media session — the one
-//! place the two playback owners converge — via [`ScrobbleHandle::observe`], which
-//! derives an [`Observation`] and rate-gates the channel traffic.
-
 pub mod actor;
 pub mod auth_cli;
 pub mod lastfm;
@@ -34,55 +24,43 @@ use tokio::sync::{Notify, mpsc::Sender};
 
 use crate::util::delivery::{DeliveryError, DeliveryReceipt, DeliveryResult};
 
-/// Runtime snapshot the actor works from, resolved by
-/// [`crate::config::Config::scrobble_settings`] (embedded credentials + config overrides
-/// + enabled gates already applied).
-// No `Debug`: carries the app secret, session key, and token.
+// Omit Debug: carries secrets (app secret, session key, token).
 #[derive(Clone)]
 pub struct ScrobbleSettings {
-    /// Application credentials (embedded or config override). `None` → Last.fm wholly
-    /// unavailable, including the connect flow.
     pub lastfm_app: Option<LastfmApp>,
-    /// The connected, enabled Last.fm session. `None` = disconnected or switched off.
     pub lastfm: Option<LastfmSession>,
     pub listenbrainz: Option<ListenBrainzSession>,
-    /// Scrobble local files too (when they carry title + artist metadata).
     pub local_files: bool,
 }
 
 impl ScrobbleSettings {
-    /// Whether any service would receive scrobbles — when false the actor idles.
     pub fn any_active(&self) -> bool {
         self.lastfm.is_some() || self.listenbrainz.is_some()
     }
 }
 
-// No `Debug`: `api_secret` is the app secret.
+// Omit Debug: holds app secret.
 #[derive(Clone)]
 pub struct LastfmApp {
     pub api_key: String,
     pub api_secret: String,
 }
 
-// No `Debug`: `session_key` is a secret.
+// Omit Debug: holds session key.
 #[derive(Clone)]
 pub struct LastfmSession {
     pub session_key: String,
-    /// Mirror in-app like/unlike to `track.love`/`track.unlove`.
     pub love_sync: bool,
 }
 
-// No `Debug`: `token` is a secret.
+// Omit Debug: holds user token.
 #[derive(Clone)]
 pub struct ListenBrainzSession {
     pub token: String,
-    /// Base API URL (self-hosted friendly); default [`listenbrainz::DEFAULT_API_URL`].
     pub api_url: String,
 }
 
 impl Observation {
-    /// Derive an observation from the snapshot both run loops already build. Injects the
-    /// clocks here so the monitor stays deterministic under test.
     pub fn from_media(snapshot: &crate::media::MediaSnapshot) -> Self {
         use crate::media::MediaPlaybackStatus;
         let track = snapshot.track.as_ref().map(|t| {
@@ -91,8 +69,7 @@ impl Observation {
                 key: t.key.clone(),
                 open_subsonic_item: t.open_subsonic_item.clone(),
                 title: t.title.clone(),
-                // `Song::local_file` fills a "Local file" placeholder for untagged files;
-                // that is display text, not an artist — scrobbling treats it as absent.
+                // `Song::local_file` uses "Local file" as a display placeholder, not an artist.
                 artist: if is_local && t.artist == "Local file" {
                     String::new()
                 } else {
@@ -119,9 +96,6 @@ impl Observation {
     }
 }
 
-/// Bounded delivery envelope for observations. Compatible heartbeats retain the first and latest
-/// snapshots plus cumulative track-time evidence, avoiding both unbounded buffering and lost
-/// scrobble-threshold credit while the actor inbox is saturated.
 #[derive(Clone)]
 pub struct ObservationBatch {
     first: Observation,
@@ -180,19 +154,10 @@ fn observations_are_merge_compatible(previous: &Observation, next: &Observation)
         }
 }
 
-/// The run loops' handle: derives + rate-gates observations, forwards commands.
-///
-/// The TUI publishes a snapshot after *every* reducer message (scrolling included), so
-/// `observe` only forwards when the scrobble-relevant fingerprint changed or a ~1s
-/// heartbeat is due while playing — the actor sees ~1 Hz, the reducer path stays free of
-/// channel traffic.
 pub struct ScrobbleHandle {
     tx: Sender<ScrobbleCmd>,
     shutdown_tx: Sender<ShutdownRequest>,
     pending: Arc<PendingCommands>,
-    /// The actor owns durable append/fsync work on an isolated OS thread. Retaining its join
-    /// handle is the process-lifetime half of the admission contract: a caller may stop waiting
-    /// for a receipt, but normal teardown cannot detach accepted work and then exit underneath it.
     actor_thread: Option<std::thread::JoinHandle<()>>,
     last_fingerprint: Option<Fingerprint>,
     last_sent: Option<Instant>,
@@ -217,35 +182,14 @@ struct PendingCommands {
 #[derive(Default)]
 struct PendingState {
     commands: VecDeque<PendingCommand>,
-    /// One observation-only tail slot. Configuration is ordered after it, so this reserve never
-    /// crosses a causal barrier or evicts accepted work.
     observation_reserve: Option<Box<ObservationBatch>>,
-    /// Configuration has its own capacity-one latest-value slot. It is ordered after every
-    /// observation that was already admitted when the first snapshot occupied this slot, while
-    /// newer snapshots replace the pending value. Persisted settings therefore cannot
-    /// permanently diverge from the actor merely because its ordinary inbox is saturated.
     configuration: Option<ScrobbleSettings>,
-    /// Sealed configuration/observation segments that must stay ahead of the current latest
-    /// configuration. Keeping them separate from the pre-configuration queue prevents an
-    /// observation reserve from being overtaken while a newer barrier is staged.
     barrier_commands: VecDeque<PendingCommand>,
-    /// A barrier command removed from `barrier_commands` while the delivery thread is blocked in
-    /// `blocking_send`. Count it against the barrier budget until admission completes so opening
-    /// one actor-inbox slot cannot transiently expand the accepted causal chain.
+    /// Counted against `PENDING_BARRIER_CAPACITY` while blocked in `blocking_send`.
     barrier_command_in_flight: bool,
-    /// Ordered, bounded observations after the pending configuration barrier. Only compatible
-    /// heartbeats merge; track, epoch, play/pause, stop, and liked edges retain FIFO order so an
-    /// acknowledged threshold crossing cannot be overwritten by a later state snapshot.
     post_configuration_observations: VecDeque<Box<ObservationBatch>>,
-    /// A bounded paused/stopped FIFO after the ordinary transition budget. Only compatible
-    /// observations coalesce: stop, track, liked, and epoch changes stay ordered. Overflow is
-    /// `Busy` rather than an acknowledged lossy first/latest summary.
     terminal_observations: VecDeque<Box<ObservationBatch>>,
-    /// Latest terminal observation rejected with `Busy`. This is deliberately outside the
-    /// admitted FIFO: ordinary retries still receive an honest rejection and may admit a newer
-    /// snapshot, while shutdown seals this single bounded tail and applies it only after every
-    /// accepted command. Keeping it in actor-shared state makes that final recovery independent
-    /// of the caller's paused/stopped retry timer and future lifetime.
+    /// Latest `Busy`-rejected terminal observation; applied only by shutdown after draining admitted FIFO.
     terminal_retry: Option<Box<ObservationBatch>>,
     drainer_running: bool,
     closed: bool,
@@ -303,13 +247,6 @@ impl ScrobbleHandle {
         self.observe_derived(Observation::from_media(snapshot))
     }
 
-    /// Seal the current playback interval at a fresh monotonic instant before the audio owner is
-    /// retired.
-    ///
-    /// Marking the snapshot non-playing makes it a terminal observation for the bounded delivery
-    /// lane, so saturation retains it in the shutdown-only retry slot. The track itself remains
-    /// present: the monitor first credits the elapsed playing interval, evaluates its threshold,
-    /// and only then disarms further wall-clock credit.
     pub fn observe_shutdown(&mut self, snapshot: &crate::media::MediaSnapshot) -> DeliveryResult {
         let mut observation = Observation::from_media(snapshot);
         observation.playing = false;
@@ -375,8 +312,6 @@ impl ScrobbleHandle {
             .is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0)
     }
 
-    /// A prior `Busy` result must be retried even while playback is paused/stopped and therefore
-    /// has no ordinary heartbeat. Owner loops use this to park a low-rate retry timer.
     pub fn retry_needed(&self) -> bool {
         self.retry_needed
     }
@@ -385,7 +320,6 @@ impl ScrobbleHandle {
         self.admit_pending(PendingCommand::Reconfigure(settings))
     }
 
-    /// Kick the Last.fm browser authorization flow (events come back via the sink).
     pub fn auth_start(&self) -> DeliveryResult {
         let mut state = lock_pending(&self.pending.state);
         if state.closed || state.shutting_down || self.tx.is_closed() {
@@ -467,9 +401,6 @@ fn update_terminal_retry(
     match result {
         Ok(_) => state.terminal_retry = None,
         Err(DeliveryError::Busy) => {
-            // A newer rejected terminal snapshot supersedes the previous rejected candidate.
-            // A rejected playing heartbeat does not erase the last terminal edge; its eventual
-            // successful retry will clear the slot atomically.
             if terminal_retry.is_some() {
                 state.terminal_retry = terminal_retry;
             }
@@ -506,9 +437,7 @@ fn stage_pending_locked(
     let started_drainer = !state.drainer_running;
     if started_drainer {
         state.drainer_running = true;
-        // Spawn while the mutex is held. The new thread cannot inspect an empty backlog before
-        // the command below is staged, and failure is explicit without publishing a receipt for
-        // work that has nowhere to go.
+        // Spawn while holding the mutex so the drainer cannot observe an empty backlog before staging.
         if !spawn_pending_drainer(tx.clone(), Arc::clone(pending)) {
             state.drainer_running = false;
             return Err(DeliveryError::Busy);
@@ -527,8 +456,6 @@ fn stage_pending_locked(
                     reserved.merge(*latest);
                     true
                 } else if latest.ends_terminal() {
-                    // The ordinary reserve may contain an incompatible playing/track edge. Keep
-                    // it ordered and retain the final pause/stop in the dedicated tail slot.
                     stage_terminal_observation(state, latest)?
                 } else {
                     return Err(DeliveryError::Busy);
@@ -561,9 +488,7 @@ fn stage_pending_locked(
                 if sealed_len > PENDING_BARRIER_CAPACITY.saturating_sub(occupied_barrier_slots) {
                     return Err(DeliveryError::Busy);
                 }
-                // An observation between A and B makes both settings snapshots semantically
-                // distinct. Seal A→observations (or just the observations when A is already
-                // in flight) before staging B; no accepted edge is overwritten or reordered.
+                // Seal prior config + observations into `barrier_commands` so a new config never reorders past them.
                 if let Some(current) = state.configuration.take() {
                     state
                         .barrier_commands
@@ -846,8 +771,6 @@ mod tests {
         let (mut handle, _rx, _shutdown_rx) = test_handle(1);
         {
             let mut state = lock_pending(&handle.pending.state);
-            // Model a drainer blocked on a full actor inbox: sixteen distinct transitions occupy
-            // the ordinary queue and an incompatible playing edge already owns its reserve.
             state.drainer_running = true;
             for epoch in 1..=PENDING_COMMAND_CAPACITY as u64 {
                 let mut edge = Observation::from_media(&crate::media::MediaSnapshot::idle());

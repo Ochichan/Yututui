@@ -1,5 +1,3 @@
-//! Preview-only TUI seekbar sessions.
-
 use super::*;
 
 impl App {
@@ -93,8 +91,7 @@ impl App {
             .flatten()
     }
 
-    /// Runtime calls this for every admitted seek; only a released mouse scrub is awaiting a
-    /// correlated admission, so keyboard/remote seeks cannot clear an active drag preview.
+    /// Called on every admitted seek; ignores keyboard/remote seeks while a mouse drag preview is active.
     pub(crate) fn settle_mouse_seek_admission(&mut self, _accepted: bool) {
         if self
             .interaction

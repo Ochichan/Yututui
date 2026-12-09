@@ -1,6 +1,3 @@
-//! Sleep-timer parity: both owners arm/cancel the shared core state machine from the
-//! same remote command and must report the same countdown through their status snapshots.
-
 use crate::remote::proto::RemoteCommand;
 
 use super::harness::*;
@@ -27,8 +24,7 @@ async fn sleep_timer_status_agrees_across_owners() {
     ) else {
         panic!("both owners must report an armed timer after a shared arm command");
     };
-    // Both owners arm against `Instant::now()`; the whole-second floors may straddle a
-    // boundary by one. Anything more is real drift.
+    // Whole-second floors against `Instant::now()` may straddle a 1 s boundary.
     assert!(
         app_remaining.abs_diff(engine_remaining) <= 1,
         "sleep countdown drift: app {app_remaining}s vs daemon {engine_remaining}s"

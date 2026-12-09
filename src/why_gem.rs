@@ -1,12 +1,5 @@
-//! Session-only provenance for recommendation-owned queue rows.
-//!
-//! Both playback owners use this ledger so a `video_id` has one current WhyGem answer,
-//! bounded independently from the queue implementation. The wire model remains owned by
-//! `remote::proto`; this module only owns lifecycle and revision semantics.
-
 use std::collections::HashSet;
 
-/// Keep the provenance store bounded to the same maximum cardinality as the play queue.
 pub const WHY_GEM_MAX: usize = 999;
 
 #[derive(Debug, Clone)]
@@ -54,17 +47,12 @@ impl<T> WhyGemLedger<T> {
     }
 
     fn bump_revision(&mut self) {
-        // A session cannot realistically exhaust u64, but saturation keeps the advertised
-        // revision monotonic instead of allowing a wrap to look older to subscribers.
+        // Saturate instead of wrapping so advertised revisions stay monotonic.
         self.revision = self.revision.saturating_add(1);
     }
 }
 
 impl<T: PartialEq> WhyGemLedger<T> {
-    /// Insert or replace the latest explanation for `video_id`.
-    ///
-    /// Existing keys retain their insertion position. New keys evict the oldest entry when
-    /// the fixed session cap is full. An identical value is an exact no-op, including revision.
     pub fn upsert(&mut self, video_id: String, model: T) -> bool {
         if !self.upsert_without_revision(video_id, model) {
             return false;
@@ -73,15 +61,12 @@ impl<T: PartialEq> WhyGemLedger<T> {
         true
     }
 
-    /// Apply one recommendation batch with one observable revision transition.
     pub fn upsert_many<I>(&mut self, entries: I) -> bool
     where
         I: IntoIterator<Item = (String, T)>,
         T: Clone,
     {
-        // Replay the exact ordered batch against a bounded candidate. Comparing only its final
-        // state preserves cap/eviction semantics (including keys repeated around an eviction)
-        // while keeping a round trip back to the original ledger revision-neutral.
+        // Replay onto a clone so a round-trip back to the original state does not bump revision.
         let mut candidate = self.clone();
         for (video_id, model) in entries {
             candidate.upsert_without_revision(video_id, model);
@@ -95,8 +80,6 @@ impl<T: PartialEq> WhyGemLedger<T> {
         true
     }
 
-    /// Forget one video's recommendation origin. Duplicate queue rows intentionally share this
-    /// decision because the v1 contract is keyed by `video_id`, not queue occurrence.
     pub fn forget(&mut self, video_id: &str) -> bool {
         let Some(index) = self.entries.iter().position(|(id, _)| id == video_id) else {
             return false;
@@ -106,7 +89,6 @@ impl<T: PartialEq> WhyGemLedger<T> {
         true
     }
 
-    /// Forget a batch of manual additions with one observable revision transition.
     pub fn forget_many<I, S>(&mut self, video_ids: I) -> bool
     where
         I: IntoIterator<Item = S>,
@@ -138,7 +120,6 @@ impl<T: PartialEq> WhyGemLedger<T> {
         true
     }
 
-    /// Replace the complete ledger, deduplicating by `video_id` with the last value winning.
     pub fn replace<I>(&mut self, entries: I) -> bool
     where
         I: IntoIterator<Item = (String, T)>,
@@ -156,8 +137,6 @@ impl<T: PartialEq> WhyGemLedger<T> {
         true
     }
 
-    /// Drop explanations whose video is no longer represented anywhere in the live queue.
-    /// Repeated owner turns at the same queue revision are allocation-free no-ops.
     pub fn retain_video_ids<'a, I>(&mut self, queue_revision: u64, video_ids: I) -> bool
     where
         I: IntoIterator<Item = &'a str>,

@@ -1,10 +1,4 @@
-//! Portable, credential-free personal-data export.
-//!
-//! The export schema is deliberately independent from the persistence schemas. Every value is
-//! copied through an explicit allowlist so adding a new field to `Config`, `Song`, or another
-//! store cannot accidentally make it public. Export files contain listening history and remain
-//! private user data even though credentials, machine paths, playable URLs, and transient state
-//! are excluded.
+//! Credential-free personal-data export built via an explicit field allowlist.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -49,9 +43,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 
-/// Stable wire schema version for [`ExportSnapshot`].
 pub const EXPORT_SCHEMA_VERSION: u32 = 1;
-/// Hard cap for a single export, including pretty-print whitespace and the trailing newline.
 pub const EXPORT_MAX_BYTES: u64 = 192 * 1024 * 1024;
 
 const EXPORT_KIND: &str = "yututui_personal_data_export";
@@ -78,9 +70,7 @@ const OMITTED_CATEGORIES: &[&str] = &[
     "managed tool binaries and paths, desktop geometry, and recovery backups",
 ];
 
-/// An owned, already-sanitized snapshot that is safe to move to a blocking worker.
-///
-/// This type intentionally does not retain `Config`, `Song`, or any secret-bearing source type.
+/// Sanitized snapshot safe to move to a blocking worker; retains no secret-bearing types.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportSnapshot {
     kind: String,
@@ -97,7 +87,6 @@ pub struct ExportSnapshot {
 }
 
 impl ExportSnapshot {
-    /// Project the current in-memory state into the portable v1 allowlist.
     pub fn new(
         config: &Config,
         library: &Library,
@@ -217,8 +206,7 @@ struct ExportSummary {
     omitted_station_values: usize,
 }
 
-/// Explicit groups of portable settings. Each `Value` is constructed field-by-field below;
-/// none is a serialization of `Config` or a secret-bearing nested config object.
+/// Built field-by-field; never serialize `Config` or secret-bearing sub-configs directly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PortableSettingsV1 {
     general: Value,
@@ -335,7 +323,7 @@ struct PortableStationProfileV1 {
     avoid_artist_keys: Vec<String>,
 }
 
-/// Failures are intentionally small and do not retain or print source data.
+/// Error variants must not retain or format source user data.
 #[derive(Debug)]
 pub enum ExportError {
     NoDownloadsDirectory,
@@ -392,17 +380,13 @@ impl From<serde_json::Error> for ExportError {
     }
 }
 
-/// Resolve the platform Downloads directory. There is deliberately no current-directory fallback.
+/// Resolves the OS Downloads directory with no current-directory fallback.
 pub fn default_export_directory() -> Result<PathBuf, ExportError> {
     directories::UserDirs::new()
         .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
         .ok_or(ExportError::NoDownloadsDirectory)
 }
 
-/// Return whether `name` has the exact shape generated for a completed v1 export.
-///
-/// Remote clients use this as part of validating an owner's completion response before showing a
-/// filesystem path as a successful backup.
 pub fn is_personal_export_file_name(name: &str) -> bool {
     [FILE_PREFIX, FILE_PREFIX_V2, FILE_PREFIX_V3]
         .into_iter()
@@ -428,7 +412,6 @@ fn is_export_file_name_with_prefix(name: &str, prefix: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Load all typed stores (including persistence journals), sanitize them, and export to `directory`.
 pub fn export_from_disk(directory: &Path) -> Result<PathBuf, ExportError> {
     export_from_disk_with_schema(directory, ExportSchema::Current)
 }
@@ -515,15 +498,13 @@ pub fn export_from_disk_with_schema(
         &sources.signals,
         &sources.station,
     );
-    // The projection owns every exported value. Release the secret-bearing source stores before
-    // serialization so a large offline export does not retain both full representations.
+    // Release secret-bearing source stores before serializing the projection.
     drop(sources);
     export_snapshot(directory, &snapshot)
 }
 
 pub use import_v1::decode_personal_state_export;
 
-/// Pretty-print and atomically publish a private, uniquely named JSON export.
 pub fn export_snapshot(
     directory: &Path,
     snapshot: &ExportSnapshot,
@@ -565,8 +546,6 @@ fn export_serializable(
     })
 }
 
-/// Publish a bounded owner-only file into an existing user-selected directory without changing
-/// that directory's permissions or replacing a racing destination.
 pub(crate) fn write_private_export_noreplace(
     path: &Path,
     bytes: &[u8],
@@ -602,9 +581,8 @@ fn publish_private_file(
         revalidate_temp_file(&temp_path, &opened_temp_metadata)?;
         let file = write(file)?;
         file.sync_all()?;
-        // Establish the complete private temp name durably before publishing another link/name.
-        // If the later post-publish directory sync fails, that durable temp entry is the recovery
-        // anchor and must not be removed.
+        // Persist the private temp name before publishing; if a later directory sync fails,
+        // this entry is the recovery anchor and must not be unlinked.
         publish::sync_directory(destination)?;
         let temp_metadata = file.metadata()?;
         #[cfg(windows)]
@@ -801,9 +779,7 @@ fn project_streaming(streaming: &StreamingConfig, defaults: &StreamingConfig) ->
 }
 
 fn project_animations(config: &Config) -> Value {
-    // `AnimationsConfig` is a flat serde struct whose field names ARE the portable keys, so
-    // serializing it directly keeps this projection in lock-step with every new effect flag
-    // (a hand-written `json!` here also blew the macro recursion limit at ~33 keys).
+    // `AnimationsConfig` has only portable keys; direct serialization avoids `json!` recursion limits.
     serde_json::to_value(config.animations).unwrap_or(Value::Null)
 }
 
@@ -925,8 +901,7 @@ fn catalog_for_song(song: &Song) -> Option<PortableCatalogId> {
             id: song.video_id.clone(),
         });
     }
-    // Schema v1 has no server/account-scoped identity. Omitting the catalog key keeps the
-    // sanitized metadata without pretending an opaque row id is a portable server identity.
+    // Schema v1 has no server-scoped identity; omit catalog keys for server rows.
     if matches!(song.source, SearchSource::OpenSubsonic | SearchSource::All) {
         return None;
     }
@@ -942,14 +917,11 @@ fn project_signals(
     signals: &Signals,
     catalog: &HashMap<String, PortableCatalogId>,
 ) -> (PortableSignalsV1, usize, usize) {
-    // `Signals` keeps its maps private. Serializing to a value here is still fail-closed: only
-    // the explicitly named keys and scalar fields below are copied into the public projection.
+    // Only explicitly named keys below are copied from the serialized map.
     let raw = match serde_json::to_value(signals) {
         Ok(raw) => raw,
         Err(error) => {
-            // A hand-edited/non-finite signal must not block the rest of a user's backup.
-            // The public play log is enough to provide conservative omission accounting while
-            // the private signal maps remain fail-closed and are dropped as one damaged group.
+            // Omit damaged/non-finite signals as a group so they do not abort the backup.
             tracing::warn!(%error, "omitting malformed preference signals from personal-data export");
             let omitted_events = signals.play_log().len();
             let omitted_tracks = signals

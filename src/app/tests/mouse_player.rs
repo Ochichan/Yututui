@@ -21,7 +21,7 @@ fn click_off_seekbar_is_ignored() {
             multi: false
         })
         .is_empty()
-    ); // wrong row
+    );
     assert!(
         app.update(Msg::MouseClick {
             col: 200,
@@ -29,14 +29,11 @@ fn click_off_seekbar_is_ignored() {
             multi: false
         })
         .is_empty()
-    ); // past the bar
+    );
 }
 
 #[test]
 fn click_does_nothing_outside_player_mode() {
-    // Legacy Top layout: no docked box on other screens, so a stale seekbar rect must
-    // not take clicks there. (In the default Bottom layout the docked bar makes this
-    // click live everywhere — covered in `docked_bar`.)
     let mut app = app_playing(1, 0);
     app.config.player_bar_position = Some(crate::config::PlayerBarPosition::Top);
     app.playback.duration = Some(200.0);

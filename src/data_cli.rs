@@ -1,7 +1,3 @@
-//! One-shot `ytt data` commands. Personal export deliberately stays out of normal TUI startup:
-//! a capable running owner supplies the freshest in-memory snapshot, while an offline invocation
-//! loads persisted state through `data_export`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -234,10 +230,8 @@ fn run_export(args: &[String]) -> i32 {
     }
 }
 
-/// Close the discovery-to-read race with the same process-wide writer lease used by every other
-/// mutating owner. A primary that starts between the first lookup and lease acquisition is retried
-/// through its live owner; an unpublished owner fails closed instead of permitting a mixed disk
-/// snapshot.
+/// Acquire the writer lease to close the discovery-to-read race; retry through any live
+/// primary discovered on contention, or abort if an unpublished writer holds the lease.
 fn export_offline_with_guard(
     runtime: &tokio::runtime::Runtime,
     directory: &Path,
@@ -264,8 +258,7 @@ fn export_offline_with_guard(
         ));
     }
 
-    // Recheck after establishing the process-wide lease. Current-version owners cannot cross this
-    // point; this catches a compatible older primary that published during acquisition.
+    // Recheck after acquiring the lease to catch a compatible older primary without the lock.
     match runtime.block_on(remote::client::instance_with_capability(export_capability(
         schema,
     ))) {
@@ -280,9 +273,8 @@ fn export_offline_with_guard(
     }
 }
 
-/// Recover only from a stale advertised transport endpoint. The descriptor remains in place;
-/// the process-wide writer lease prevents current-version owners from starting while the
-/// canonical current and legacy primary endpoints are independently checked for absence.
+/// Recover from a stale advertised endpoint by taking the writer lease and confirming
+/// canonical current and legacy primary endpoints are absent.
 fn export_offline_after_stale_descriptor(
     runtime: &tokio::runtime::Runtime,
     directory: &Path,

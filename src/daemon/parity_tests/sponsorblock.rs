@@ -13,7 +13,6 @@ fn exact_seek_to(command: &PlayerCmd, expected: f64) -> bool {
 
 const SEGMENT: (f64, f64) = (60.0, 90.0);
 
-/// Report `position` to both owners and return the seek each one sent, if any.
 async fn report(
     app: &mut crate::app::App,
     engine: &mut crate::daemon::engine::DaemonEngine,
@@ -69,7 +68,6 @@ async fn entering_a_non_music_segment_sends_one_exact_seek_and_one_epoch_in_both
         report(&mut app, &mut engine, &mut engine_player, 60.0).await,
         (Some(SEGMENT.1), Some(SEGMENT.1))
     );
-    // A position reported before mpv processed the seek must not trigger a second skip.
     assert_eq!(
         report(&mut app, &mut engine, &mut engine_player, 61.0).await,
         (None, None)
@@ -138,7 +136,6 @@ async fn a_seek_that_lands_inside_a_segment_plays_it_in_both_owners() {
     assert!(reply.ok);
     while engine_player.try_recv().is_ok() {}
 
-    // The first report can predate the seek.
     for position in [12.0, 70.0, 71.0, 72.0] {
         assert_eq!(
             report(&mut app, &mut engine, &mut engine_player, position).await,
@@ -171,7 +168,6 @@ async fn a_short_seek_into_a_segment_after_two_stale_reports_plays_it_in_both_ow
     assert!(reply.ok);
     while engine_player.try_recv().is_ok() {}
 
-    // Two reports that predate the seek, then the landing inside the segment.
     for position in [57.0, 58.0, 61.0, 62.0] {
         assert_eq!(
             report(&mut app, &mut engine, &mut engine_player, position).await,

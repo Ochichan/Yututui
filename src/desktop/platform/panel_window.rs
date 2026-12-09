@@ -1,5 +1,3 @@
-//! Native window wrapper for the mini player WebView.
-
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::rc::Rc;
@@ -19,47 +17,24 @@ use crate::desktop::window_state::{
 };
 
 pub struct MiniPlayerPanel {
-    // Torn down after the hide grace and rebuilt on `show()` so a tray that opened the mini
-    // player once doesn't keep a whole browser engine (WebView2 is ~5 processes / ~200 MB)
-    // resident while idle. `RefCell` keeps the lifecycle on `&self`, so the
-    // platform tray code needs no changes. Declared before `window`: the WebView must drop
-    // before its host window (wry's documented teardown order; on Windows the WebView2
-    // controller must be closed while the HWND is still alive).
+    // Declared before `window`: wry/WebView2 requires closing the controller while the HWND is alive.
     webview: RefCell<Option<WebView>>,
     window: Window,
     window_id: WindowId,
-    // Kept so `show()` can rebuild the WebView after `hide()` dropped it.
     on_command: Rc<dyn Fn(u64, PanelRequest)>,
-    // Last status seen, used to seed a rebuilt page so a reopened panel shows current
-    // state without waiting for the next poll.
     latest: RefCell<PollUpdate>,
-    // The active skin; baked into every (re)built page and persisted by the platform
-    // loop, so it survives webview teardown and app restarts.
     theme: Cell<PanelTheme>,
-    // Window behavior is explicit and independent of the visual skin.
     pinned: Cell<bool>,
-    // Host-owned transient page state. These small values survive an idle WebView teardown;
-    // authoritative theme, pin, placement, and player state remain separate.
     expanded: Cell<bool>,
     shared_sheet: Cell<Option<PanelSheet>>,
     ui_snapshot: RefCell<PanelUiSnapshot>,
-    // Art rides a separate script, never the 2s status payload. Two memos with
-    // different lifetimes: `encoded_art` caches the last file read+encoded
-    // (path → data URI) and survives webview rebuilds; `page_art` is the artwork
-    // path the LIVE page currently shows and resets whenever the webview dies,
-    // so a rebuilt (blank) page gets art re-pushed exactly once.
     encoded_art: RefCell<Option<(String, String)>>,
     page_art: RefCell<Option<PageArtKey>>,
     art_failures: RefCell<Option<(PageArtKey, u8)>>,
-    // Visibility is gated by the current page generation's FrontendReady IPC.
     frontend_ready: Cell<bool>,
     page_generation: Cell<u64>,
-    // Work-area edge that owns the transient tray anchor. Expansion keeps this edge fixed so a
-    // top/side taskbar panel grows into the screen instead of always growing upward.
     transient_edge: Cell<Option<AnchorEdge>>,
-    // Native move/resize notifications are asynchronous. Remember the rect requested by the
-    // host so those notifications are not mistaken for a user's drag and persisted as a pinned
-    // placement. A real user move differs from this rect and clears the guard immediately.
+    // Suppresses persisting host-requested move/resize notifications as user drags.
     programmatic_geometry: Cell<Option<ProgrammaticGeometry>>,
 }
 
@@ -80,9 +55,7 @@ enum AnchorEdge {
     Right,
 }
 
-/// Artwork delivery is scoped to the player identity, not just the cache path. Two tracks can
-/// legitimately share one cover file; the page clears old pixels immediately on identity change,
-/// so the host must re-deliver even when that path is unchanged.
+/// Scoped by track identity because two tracks can share a cover file and the page clears on switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PageArtKey {
     track_identity: String,
@@ -101,9 +74,6 @@ impl MiniPlayerPanel {
         T: 'static,
         F: Fn(u64, PanelRequest) + 'static,
     {
-        // The window is frameless and transparent: the page draws each theme's shape
-        // (cushion / capsule / egg) with its own shadow, so the margin baked into the
-        // per-theme sizes is the shadow's breathing room, not dead space.
         let (width, height) = theme.window_size(false);
         let size = LogicalSize::new(width, height);
         let builder = WindowBuilder::new()
@@ -113,20 +83,13 @@ impl MiniPlayerPanel {
             .with_max_inner_size(size)
             .with_resizable(false)
             .with_maximizable(false)
-            // Frameless + transparent: the page's rounded cushion IS the window
-            // chrome (drag via the header's `drag` IPC, close via its ✕ button).
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(pinned)
-            // Apply native tool-window role, placement, and WebView before the
-            // first show so no default-position rectangle flashes on screen.
             .with_focused(false)
             .with_visible(false);
-        // Windows-only: route transparency through a no-redirection-bitmap window so the
-        // WebView2 DirectComposition surface alpha-composites onto the desktop. Without it
-        // tao falls back to `DwmEnableBlurBehindWindow`, which WebView2 ignores — the
-        // "transparent" margin then renders as a solid white backdrop (most visible at the
-        // corners the page's drop shadow doesn't cover).
+        // Use a no-redirection-bitmap window so WebView2 DirectComposition alpha-composites;
+        // tao's DwmEnableBlurBehindWindow fallback leaves a solid white margin.
         #[cfg(windows)]
         let builder = {
             use tao::platform::windows::WindowBuilderExtWindows;
@@ -137,9 +100,7 @@ impl MiniPlayerPanel {
         let window = builder.build(target)?;
         #[cfg(windows)]
         crate::desktop::platform::windows::configure_mini_window(&window)?;
-        // macOS-only: the page draws its own drop shadow, so suppress the system
-        // window shadow. Otherwise macOS casts it around the fixed rectangular window
-        // bounds (not the transparent panel shape), reappearing as a boxy frame.
+        // Suppress system window shadow so AppKit does not cast a boxy frame around transparent bounds.
         #[cfg(target_os = "macos")]
         {
             use tao::platform::macos::WindowExtMacOS;
@@ -184,8 +145,7 @@ impl MiniPlayerPanel {
                 (Some(path), Some(uri)) => Some((path.clone(), uri.clone())),
                 _ => None,
             }),
-            // A failed read rendered the placeholder, not the requested file. Keep the key
-            // unset so the next authoritative snapshot retries instead of memoizing failure.
+            // Leave page_art unset on failed art load so the next snapshot retries.
             page_art: RefCell::new(if desired.is_none() || art_uri.is_some() {
                 Some(art_key)
             } else {
@@ -207,12 +167,8 @@ impl MiniPlayerPanel {
         self.window_id
     }
 
-    /// Ensure the hidden native host has a live WebView without making it visible. The page's
-    /// generation-scoped `FrontendReady` handshake is the only path that may later call `show`.
     pub fn ensure_surface(&self) -> bool {
         self.reconcile_live_placement();
-        // Rebuild the WebView if the grace teardown released it (the first ensure after `create`
-        // reuses the one built there).
         let needs_rebuild = self.webview.borrow().is_none();
         if needs_rebuild {
             let next_generation = super::next_webview_generation();
@@ -286,8 +242,6 @@ impl MiniPlayerPanel {
         true
     }
 
-    /// Consume the native event generated by a host-requested resize/re-anchor. Returns `false`
-    /// as soon as the current rectangle diverges, which is how an actual drag becomes persistable.
     pub fn consume_programmatic_geometry_event(&self) -> bool {
         let Some(expected) = self.programmatic_geometry.get() else {
             return false;
@@ -344,18 +298,9 @@ impl MiniPlayerPanel {
         self.window.set_visible(false);
     }
 
-    /// Release the browser engine after the event-loop-owned idle grace. Keeping
-    /// hiding separate from teardown makes a quick reopen instant and lets the
-    /// persisted `keep_webview_alive` policy opt out entirely.
     pub fn teardown_webview(&self) {
-        // Drop the WebView so its WebView2 processes (Chromium engine, ~200 MB) exit while
-        // the panel is dismissed. The window itself is cheap and stays put; the HWND
-        // outlives the controller, matching wry's required teardown order.
         self.webview.borrow_mut().take();
         self.frontend_ready.set(false);
-        // Artwork is page-local, but the small host-owned UI snapshot survives a teardown.
-        // This keeps a pinned panel's expanded/sheet state stable across the memory-saving
-        // WebView grace instead of surprising the user on reopen.
         *self.page_art.borrow_mut() = None;
     }
 
@@ -365,10 +310,6 @@ impl MiniPlayerPanel {
         Some(WindowPlacement::capture(rect, &monitor))
     }
 
-    /// Reconcile a long-lived native host after display removal, work-area changes, or a DPI
-    /// transition. The fixed mini-player size is expressed in DIP but applied in the selected
-    /// monitor's physical pixels, so a hidden host created on the primary cannot size a panel
-    /// incorrectly when it later opens on a 150/200% tray display.
     pub fn reconcile_live_placement(&self) -> bool {
         let monitors = monitor_descriptors(&self.window);
         let Some(current) = current_physical_rect(&self.window) else {
@@ -469,11 +410,7 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// Switch skins. The live page already flipped its own `data-theme` (it sent the
-    /// command); this side resizes the window and keeps the theme for future rebuilds.
-    /// Entering any theme starts collapsed — otherwise a minimal(expanded) → other →
-    /// minimal round trip would resurrect a stale expanded window size against a
-    /// freshly-collapsed DOM.
+    /// Reset expansion/sheet when switching themes so returning to Minimal matches its collapsed DOM.
     pub fn set_theme(&self, theme: PanelTheme) {
         let changed = self.theme.replace(theme) != theme;
         let collapsed = self.expanded.replace(false);
@@ -483,8 +420,6 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// The minimal theme's ⋯ expansion toggled in the page; grow/shrink the window to
-    /// match. Other themes render their extra controls inside their fixed shape.
     pub fn set_expanded(&self, expanded: bool) {
         if self.theme.get() != PanelTheme::Minimal {
             return;
@@ -504,13 +439,7 @@ impl MiniPlayerPanel {
         *self.ui_snapshot.borrow_mut() = snapshot;
     }
 
-    /// Resize to the active (theme, expanded) size and, when visible, reposition so the
-    /// window's bottom-center stays fixed: the panel usually sits just above a taskbar
-    /// anchor, so growth should unfold upward-on-screen and a smaller theme should stay
-    /// hugging the bar instead of floating up-left.
     fn apply_window_size(&self) {
-        // Physical target size; decorations(false) means outer == inner, so this is
-        // exact without racing a post-resize read-back.
         let scale = self.window.scale_factor();
         let physical_size = self.desired_physical_size(scale);
         let (new_w, new_h) = (
@@ -553,8 +482,7 @@ impl MiniPlayerPanel {
         } else {
             None
         };
-        // Drop the min==max cage before resizing, then re-cage at the new size: pushing
-        // a new size through a live cage clamps in a platform-dependent order.
+        // Drop min/max cage before resizing and re-cage afterward to avoid platform-dependent clamping.
         self.set_fixed_physical_size(physical_size);
         if let Some((anchor_x, anchor_y, centered, edge)) = anchor {
             let (mut x, mut y) = if centered {
@@ -607,21 +535,12 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// Begin a native move triggered by a mousedown in the page's header. The IPC
-    /// round-trip arrives while the button is still held, which is what the OS
-    /// window-drag protocols require.
     pub fn start_drag(&self) {
         if let Err(e) = self.window.drag_window() {
             tracing::debug!(target: "ytt_tray", error = %e, "mini player drag failed");
         }
     }
 
-    /// Place the panel next to a tray-icon click (physical pixels): centered on the
-    /// click, preferring above it (bottom taskbars), flipping below for top bars,
-    /// and kept inside the monitor that contains the click.
-    ///
-    /// Windows passes the notification-area click directly; macOS samples the
-    /// cursor after the native menu item is selected.
     pub fn position_near(&self, (anchor_x, anchor_y): (f64, f64)) {
         let monitor = self
             .window
@@ -708,10 +627,6 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// Push the update's artwork into the live page iff it differs from what the
-    /// page already shows (boot art is baked into the page itself, so this only
-    /// fires on real changes). An unreadable/oversized file pushes `null` to clear stale
-    /// artwork but is not memoized as success, so a later snapshot can retry it.
     fn apply_art(&self, update: &PollUpdate) {
         let art_key = desired_art_key(update);
         let desired = art_key.path.clone();
@@ -752,8 +667,6 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// Invalidate the optimistic script-delivery memo after the browser reports a decode error.
-    /// Retry at most once for a path; a track/artwork change clears the failure budget.
     pub fn artwork_failed(&self) {
         let art_key = desired_art_key(&self.latest.borrow());
         let Some(path) = art_key.path.clone() else {
@@ -783,8 +696,6 @@ impl MiniPlayerPanel {
         }
     }
 
-    /// Read + encode `path`, memoized on the last path so webview rebuilds and
-    /// repeated pushes never re-read the same file.
     fn encode_art(&self, path: &str) -> Option<String> {
         let mut memo = self.encoded_art.borrow_mut();
         if let Some((cached_path, cached_uri)) = &*memo
@@ -803,7 +714,7 @@ impl MiniPlayerPanel {
             y,
             w,
             h,
-            // tao may report a size, move, and scale notification for one operation.
+            // tao may emit size, move, and scale notifications for one operation.
             remaining_events: 3,
         }));
     }
@@ -823,7 +734,6 @@ fn programmatic_rect_matches(
         && (i64::from(expected.h) - i64::from(h)).abs() <= NATIVE_ROUNDING_TOLERANCE
 }
 
-/// The artwork cache path the update wants shown, if any.
 fn desired_art(update: &PollUpdate) -> Option<String> {
     update
         .state
@@ -839,8 +749,6 @@ fn desired_art_key(update: &PollUpdate) -> PageArtKey {
     }
 }
 
-/// Top-left that keeps an old rect's bottom-center fixed across a resize
-/// (all physical px).
 fn anchored_top_left(anchor_x: f64, bottom: f64, new_w: f64, new_h: f64) -> (f64, f64) {
     (anchor_x - new_w / 2.0, bottom - new_h)
 }
@@ -876,10 +784,6 @@ fn nearest_anchor_edge(anchor: (f64, f64), area: MonitorRect) -> AnchorEdge {
     .map_or(AnchorEdge::Bottom, |(edge, _)| edge)
 }
 
-/// Pick the first fully-visible tray-relative candidate, favoring the direction that points
-/// into the work area from the nearest taskbar/menu-bar edge. When no candidate fits (for
-/// example a panel larger than the work area), clamp the preferred candidate with an 8 DIP
-/// inset instead of producing an off-screen or inverted rectangle.
 fn position_for_anchor(
     anchor: (f64, f64),
     size: (f64, f64),
@@ -893,14 +797,12 @@ fn position_for_anchor(
     let right = left + area.w as f64;
     let bottom = top + area.h as f64;
 
-    // Candidates point away from the tray anchor: above, below, left, right.
     let candidates = [
         (anchor_x - width / 2.0, anchor_y - height - margin),
         (anchor_x - width / 2.0, anchor_y + margin),
         (anchor_x - width - margin, anchor_y - height / 2.0),
         (anchor_x + margin, anchor_y - height / 2.0),
     ];
-    // Nearest top edge → below (1), bottom → above (0), left → right (3), right → left (2).
     let preferred = match nearest_anchor_edge(anchor, area) {
         AnchorEdge::Top => 1,
         AnchorEdge::Bottom => 0,
@@ -929,9 +831,7 @@ fn position_for_anchor(
     )
 }
 
-/// Margin-aware min-then-max clamp onto a monitor rect. Min-then-max (not `clamp`) so a
-/// monitor smaller than the panel degrades to the top-left margin instead of panicking
-/// on an inverted range — same convention as `position_near` and `clamp_to_monitors`.
+/// Min-then-max clamp avoids panicking on inverted ranges when the monitor is smaller than the panel.
 fn clamp_to_rect(
     (x, y): (f64, f64),
     (w, h): (f64, f64),
@@ -1016,9 +916,6 @@ fn monitor_descriptor(monitor: &tao::monitor::MonitorHandle) -> MonitorDescripto
     }
 }
 
-/// Build the mini player WebView on `window`, seeded with `update`, the active
-/// theme, and the boot artwork. Shared by `create` and by `show()` when it rebuilds
-/// the view after `hide()` tore it down.
 struct PanelWebViewState<'a> {
     update: &'a PollUpdate,
     theme: PanelTheme,
@@ -1036,8 +933,6 @@ fn build_webview(
     on_command: &Rc<dyn Fn(u64, PanelRequest)>,
 ) -> Result<WebView, Box<dyn Error>> {
     let on_command = Rc::clone(on_command);
-    // Windows: the panel's WebView2 uses one explicit user-data folder (a known, purgeable
-    // spot that also works under a read-only install dir). macOS ignores the web context.
     #[cfg(windows)]
     let mut web_context = crate::desktop::platform::shared_web_context()?;
     #[cfg(windows)]
@@ -1055,8 +950,6 @@ fn build_webview(
     };
     let webview = builder
         .with_transparent(true)
-        // Fully transparent under-page color so no opaque base backdrop bleeds around the
-        // panel shape (belt-and-suspenders alongside wry's `transparent` feature).
         .with_background_color((0, 0, 0, 0))
         .with_initialization_script(context_menu_guard)
         .with_html(panel::html_with_panel_ui_state(
@@ -1081,9 +974,7 @@ fn build_webview(
                 }
             },
         )
-        // The mini player has no browsing surface. CSP blocks subresources; these native
-        // handlers additionally deny top-level and popup navigation before foreign content
-        // could inherit the IPC bridge.
+        // Deny top-level and popup navigation so foreign content cannot inherit the IPC bridge.
         .with_navigation_handler(|_url| false)
         .with_new_window_req_handler(|_url, _features| NewWindowResponse::Deny)
         .build(window)?;
@@ -1123,12 +1014,9 @@ mod tests {
 
     #[test]
     fn anchored_top_left_keeps_bottom_center_fixed() {
-        // Old rect: top-left (100, 100), 306×90 → bottom-center (253, 190).
         let (anchor_x, bottom) = (100.0 + 306.0 / 2.0, 100.0 + 90.0);
-        // Growing to 306×276 unfolds upward: same center, top moves up.
         let (x, y) = anchored_top_left(anchor_x, bottom, 306.0, 276.0);
         assert_eq!((x, y), (100.0, 190.0 - 276.0));
-        // Shrinking 398×602 → 306×90 keeps hugging the old bottom edge.
         let (anchor_x, bottom) = (50.0 + 398.0 / 2.0, 40.0 + 602.0);
         let (x, y) = anchored_top_left(anchor_x, bottom, 306.0, 90.0);
         assert_eq!(x, 50.0 + (398.0 - 306.0) / 2.0);
@@ -1157,7 +1045,6 @@ mod tests {
 
     #[test]
     fn clamp_keeps_rect_inside_monitor_with_margin() {
-        // Off the top edge (expansion grew past the top) → pinned to the margin.
         let (x, y) = clamp_to_rect(
             (100.0, -86.0),
             (306.0, 276.0),
@@ -1166,7 +1053,6 @@ mod tests {
             8.0,
         );
         assert_eq!((x, y), (100.0, 8.0));
-        // Off the right/bottom → pulled back inside.
         let (x, y) = clamp_to_rect(
             (1900.0, 1060.0),
             (306.0, 276.0),
@@ -1179,8 +1065,6 @@ mod tests {
 
     #[test]
     fn clamp_degrades_gracefully_on_a_tiny_monitor() {
-        // Monitor smaller than the panel: min-then-max lands on the top-left margin
-        // instead of panicking on an inverted range.
         let (x, y) = clamp_to_rect(
             (500.0, 500.0),
             (306.0, 276.0),

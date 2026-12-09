@@ -1,9 +1,3 @@
-//! Runtime integration for the Settings audio-output picker.
-//!
-//! User choices pass through the ordinary player-admission boundary, then wait for mpv's
-//! correlated IPC reply. Persistence happens only after that terminal success. A detected saved
-//! endpoint which disappears is preserved in config while this process uses system routing.
-
 use super::*;
 
 impl App {
@@ -289,8 +283,7 @@ impl App {
         )))]
     }
 
-    /// Clear transport-owned observations. If this process had fallen back, the fresh player
-    /// must make that same decision again from its first complete inventory.
+    /// Clear transport observations so a fresh mpv re-evaluates fallback from its first inventory.
     pub(in crate::app) fn audio_output_transport_closed(&mut self, reason: &str) {
         if self.audio_devices.pending.take().is_some() {
             self.audio_output_selection_failed(format!(

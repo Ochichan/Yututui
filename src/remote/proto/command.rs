@@ -1,7 +1,4 @@
-//! The one-shot command surface (v7-frozen) shared by `ytt -r`, the tray, and sessions.
-//!
-//! Byte shapes here are frozen: additive variants/fields only, guarded by the golden
-//! corpus in [`super::freeze`].
+//! Frozen v7 one-shot command surface; additive variants and fields only (see `freeze`).
 
 use serde::{Deserialize, Serialize};
 
@@ -17,16 +14,10 @@ pub enum BanTarget {
     Artist,
 }
 
-/// Semantic cap on remote search strings. Frame caps bound bytes on the wire; this caps the
-/// amount of search/provider work a syntactically valid command can request.
 pub const REMOTE_MAX_QUERY_BYTES: usize = crate::util::query::MAX_SEARCH_QUERY_BYTES;
-/// Queue positions are bounded by the queue cap.
 pub const REMOTE_MAX_TRACK_IDS: usize = 999;
-/// Export destinations travel inside the 4 KiB one-shot request frame. Keep enough headroom
-/// for the request envelope, authentication token, and worst-case JSON escaping while supporting
-/// long platform paths.
+/// Sized to fit inside the 4 KiB one-shot frame after envelope, token, and JSON escaping.
 pub const REMOTE_MAX_EXPORT_DIRECTORY_BYTES: usize = 1536;
-/// Session subscribe/unsubscribe frames should name each topic at most once.
 pub const REMOTE_MAX_TOPICS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,9 +25,6 @@ pub struct RemoteCommandValidationError {
     reason: &'static str,
 }
 
-/// Whether a repeated stable request identity joins one retained owner outcome or safely starts a
-/// fresh read-only/query execution. The exhaustive classifier makes adding a command an explicit
-/// retry-semantics decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestRetryClass {
     RetainedOutcome,
@@ -49,8 +37,6 @@ impl RemoteCommandValidationError {
     }
 }
 
-/// A semantic player command. Applied through the same reducer path a keypress uses, so
-/// it works regardless of the TUI's current input mode (Search text entry, Settings, …).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum RemoteCommand {
@@ -65,14 +51,12 @@ pub enum RemoteCommand {
     },
     VolumeUp,
     VolumeDown,
-    /// Set the output volume to an absolute percent (`0..=100`). Additive since v7:
-    /// an older server rejects it as `bad_request` instead of misbehaving.
     SetVolume {
         percent: i64,
     },
     SeekBack,
     SeekForward,
-    /// Absolute seek within the current track, in milliseconds. Additive since v7.
+    /// Absolute seek target in milliseconds.
     SeekTo {
         ms: u64,
     },
@@ -84,14 +68,10 @@ pub enum RemoteCommand {
     QueueRemove {
         position: usize,
     },
-    /// Play an order position only if it still belongs to the queue snapshot the
-    /// caller rendered. Additive in v8; stale snapshots are rejected as `stale_rev`.
     QueuePlayIfRevision {
         position: usize,
         expected_rev: u64,
     },
-    /// Remove an order position only if it still belongs to the queue snapshot the
-    /// caller rendered. Additive in v8; stale snapshots are rejected as `stale_rev`.
     QueueRemoveIfRevision {
         position: usize,
         expected_rev: u64,
@@ -106,56 +86,38 @@ pub enum RemoteCommand {
     ResumeSession,
     Status,
     Quit,
-    /// Write a portable, credential-free snapshot to this existing absolute directory.
-    /// Additive since v8 and capability-gated by `personal-export-v1`; schema 2 additionally
-    /// requires `personal-state-v2`.
     ExportPersonalData {
         directory: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schema: Option<u32>,
     },
-    /// Run one bidirectional encrypted personal-state sync through the process which owns the
-    /// writer lease. Additive since v8 and capability-gated by `webdav-sync-v1`.
     SyncNow,
-    /// Revoke one explicitly selected device, rotate the encrypted vault membership, and sync
-    /// the resulting state through the primary writer. The WebDAV credential never crosses IPC.
     SyncRevokeDevice {
         device_id: String,
     },
-    /// Move an order position to another (queue drag-reorder). `expected_rev` guards
-    /// against a stale queue snapshot like the *_if_revision commands.
     QueueMove {
         from: usize,
         to: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
     },
-    /// Drop everything after the current track.
     QueueClearUpcoming {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_rev: Option<u64>,
     },
-    /// Arm (Some minutes, 1..=720) or cancel (None) the sleep timer. Additive (post-v8);
-    /// an older owner rejects it as `bad_request` instead of misbehaving.
     Sleep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         minutes: Option<u32>,
     },
-    /// Reject the current radio track or artist for the rest of this owner session.
     Ban {
         target: BanTarget,
     },
-    /// Listening-memory administration is daemon-owned and explicitly activation-gated.
     Listening {
         action: ListeningRemoteAction,
     },
-    /// Seek to the next/previous chapter boundary of the current track. Additive (post-v8);
-    /// an older owner rejects it as `bad_request` instead of misbehaving.
     Chapter {
         direction: yututui_core::chapters::ChapterDirection,
     },
-    /// Set, cycle, or clear the track-scoped A–B loop. Additive (post-v8); capability-gated by
-    /// `ab-loop-v1`.
     AbLoop {
         action: yututui_core::ab_loop::AbLoopAction,
     },
@@ -180,8 +142,6 @@ impl RemoteCommand {
         match self {
             Self::QueuePlayIfRevision { expected_rev, .. }
             | Self::QueueRemoveIfRevision { expected_rev, .. } => Some(*expected_rev),
-            // Optional guards: absent means the caller opted out of the stale check
-            // (the keyboard path sends no revision; the drag path always does).
             Self::QueueMove { expected_rev, .. } | Self::QueueClearUpcoming { expected_rev } => {
                 *expected_rev
             }
@@ -191,8 +151,7 @@ impl RemoteCommand {
 
     pub(crate) fn request_retry_class(&self) -> RequestRetryClass {
         match self {
-            // The status read re-executes freshly on a same-ID retry — replaying a
-            // retained snapshot would pin stale data.
+            // Status re-executes on same-ID retry so it never replays a stale snapshot.
             RemoteCommand::Status
             | RemoteCommand::Listening {
                 action: ListeningRemoteAction::List,
@@ -231,9 +190,7 @@ impl RemoteCommand {
         }
     }
 
-    /// Whether losing the reply can leave the caller unsure whether observable state changed.
-    /// The status read is excluded so a lost fetch reply surfaces as `timeout`, never as the
-    /// alarming `confirmation_lost`.
+    /// Excludes `Status` so a lost read reply reports `timeout` instead of `confirmation_lost`.
     pub(crate) fn requires_confirmation(&self) -> bool {
         !matches!(
             self,
@@ -342,9 +299,7 @@ fn validate_query(query: &str) -> Result<(), RemoteCommandValidationError> {
     Ok(())
 }
 
-/// Export schema used when a remote `ExportPersonalData` command omits the field: the newest
-/// personal-state export schema, so older clients keep receiving current exports.
-/// Internal sentinel for an omitted wire field: select the newest format the loaded state needs.
+/// Wire sentinel for an omitted schema field: selects the newest schema needed.
 pub const DEFAULT_EXPORT_SCHEMA: u32 = 0;
 
 fn validate_export_directory(directory: &str) -> Result<(), RemoteCommandValidationError> {
@@ -388,7 +343,6 @@ fn invalid_listening_label(value: &str) -> bool {
         })
 }
 
-/// A single persisted/live setting mutation from companion surfaces such as the tray panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "setting", rename_all = "snake_case")]
 pub enum RemoteSettingChange {
@@ -401,7 +355,7 @@ pub enum RemoteSettingChange {
     StreamingSource {
         value: SearchSource,
     },
-    /// Playback speed in tenths: `10` means `1.0x`, `15` means `1.5x`.
+    /// Playback speed in tenths (`10` = 1.0x).
     Speed {
         tenths: u16,
     },
@@ -414,7 +368,7 @@ pub enum RemoteSettingChange {
     Gapless {
         value: bool,
     },
-    /// Local-file crossfade in tenths; zero disables it.
+    /// Local-file crossfade in tenths (`0` disables).
     LocalCrossfade {
         tenths: u8,
     },

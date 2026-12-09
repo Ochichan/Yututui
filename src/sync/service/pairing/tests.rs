@@ -874,9 +874,6 @@ fn private_only_crash_recreates_profile_and_profile_only_crash_cancels_safely() 
     let repaired = load_or_create_join_profile(&profile_store, false, &private, expected).unwrap();
     assert_eq!(repaired.device_id(), private.device_id());
 
-    // Simulate interruption after a cleanup lost the private file but before its exact signed
-    // profile/journal/request were removed. Explicit cancel authenticates those orphan artifacts
-    // through the code-bound request and never writes a membership object.
     PrivateStore::new(fixture.paths.private_store())
         .unwrap()
         .remove(private.revision())

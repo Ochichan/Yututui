@@ -19,7 +19,6 @@ const MAX_LIST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const CIPHERTEXT_OVERHEAD_LIMIT: usize = 2 * 1024 * 1024;
 
-/// A relative, traversal-free key in the encrypted vault.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ObjectKey(String);
@@ -76,7 +75,6 @@ pub enum ObjectDeleteResult {
     AlreadyAbsent,
 }
 
-/// One whole-operation deadline shared by all transport calls and retry attempts.
 #[derive(Debug, Clone, Copy)]
 pub struct VaultDeadline {
     expires_at: Instant,
@@ -109,7 +107,6 @@ impl VaultDeadline {
     }
 }
 
-/// Maximum work one recursive listing may consume from its caller's global budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListLimits {
     pub requests: usize,
@@ -143,7 +140,6 @@ impl ListLimits {
     }
 }
 
-/// Measured recursive-list work, including empty and collection-only responses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ListCost {
     pub requests: usize,
@@ -185,10 +181,6 @@ pub trait VaultTransport {
         max_bytes: usize,
     ) -> Result<Option<(EncryptedObject, ObjectMetadata)>, VaultError>;
 
-    /// Fetch one object under a caller-owned whole-operation deadline.
-    ///
-    /// Flat/local transports can use this compatibility implementation. Network transports should
-    /// override it so the same deadline also limits connection, redirect, and response-body work.
     fn get_with_deadline(
         &self,
         key: &ObjectKey,
@@ -208,11 +200,6 @@ pub trait VaultTransport {
         condition: ObjectCondition,
     ) -> Result<ObjectWriteResult, VaultError>;
 
-    /// Write one object under a caller-owned whole-operation deadline.
-    ///
-    /// The default preserves compatibility for deterministic/local transports. Network transports
-    /// should override it so hidden preparation and readback requests cannot outlive the caller's
-    /// deadline.
     fn put_with_deadline(
         &self,
         key: &ObjectKey,
@@ -226,10 +213,6 @@ pub trait VaultTransport {
         result
     }
 
-    /// Delete one exact object generation.
-    ///
-    /// `expected_etag` must be the strong entity tag returned by a prior GET or bounded listing.
-    /// Implementations must fail closed instead of deleting a replacement object.
     fn delete(
         &self,
         _key: &ObjectKey,
@@ -238,10 +221,6 @@ pub trait VaultTransport {
         Err(VaultError::RemoteUnsupported)
     }
 
-    /// Delete one exact object generation under a caller-owned whole-operation deadline.
-    ///
-    /// The compatibility implementation is appropriate for deterministic transports. Network
-    /// transports must override it so the request and any ambiguity readback share one deadline.
     fn delete_with_deadline(
         &self,
         key: &ObjectKey,
@@ -260,10 +239,6 @@ pub trait VaultTransport {
         max_resources: usize,
     ) -> Result<Vec<ObjectMetadata>, VaultError>;
 
-    /// Perform one bounded list and report its actual work.
-    ///
-    /// Flat transports can rely on this compatibility implementation. Recursive transports must
-    /// override it so empty collections, response bytes, and internal requests are not hidden.
     fn list_with_limits(
         &self,
         prefix: &ObjectKey,
@@ -289,10 +264,6 @@ pub trait VaultTransport {
     }
 }
 
-/// A deterministic encrypted-object store used by vault and lifecycle conformance tests.
-///
-/// The directory is private because tests also use it to exercise response-loss and tamper
-/// recovery. Contents remain age ciphertext; the transport has no plaintext write API.
 pub struct FileVaultTransport {
     root: PathBuf,
     lock_path: PathBuf,

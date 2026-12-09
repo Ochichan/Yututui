@@ -1,6 +1,3 @@
-//! Daemon owner for chapter jumps. The App mirrors this in `App::try_jump_chapter`; both
-//! resolve the target through `yututui_core::chapters`.
-
 use yututui_core::chapters::{self, ChapterDirection};
 
 use super::*;

@@ -1,27 +1,18 @@
 use super::*;
 
-/// Direct-URL retry bookkeeping for watch-URL loads (mirrors the TUI's
-/// `YtdlpHeal::load_retry_attempted`).
 #[derive(Default)]
 pub(super) struct LoadRetry {
-    /// Track whose resolve is in flight. Every load clears it, so a late result cannot restart
-    /// a track the user already replaced or replayed.
+    /// In-flight resolve; cleared on any load so late results cannot restart a replaced track.
     pub(super) pending: Option<String>,
-    /// Tracks that already used their retry; a track leaves the set once it plays.
     pub(super) attempted: HashSet<String>,
-    /// Resolved direct URL that replaces the watch URL for the next load of this track only.
     pub(super) direct: Option<(String, String)>,
-    /// A YouTube resolve with the session's cookies has been sent. yt-dlp reports rejected cookies only
-    /// while resolving, so without a load retry the first YouTube track that plays sends one
-    /// resolve; with no retry pending, its result yields only the cookie verdict.
+    /// yt-dlp reports rejected cookies only while resolving, so the first played YouTube
+    /// track triggers one cookie-check resolve even without a load retry.
     pub(super) cookies_checked: bool,
 }
 
 impl DaemonEngine {
-    /// Mirrors the TUI's load retry: a watch-URL load that mpv reports only as `loading failed`
-    /// is usually its ytdl_hook getting no playable format from one YouTube response, which a
-    /// fresh resolver extraction often does not repeat. Midtrack failures belong to source
-    /// recovery, and the update heal's in-flight latch excludes this retry.
+    /// Retry a bare `loading failed` watch-URL load via fresh extraction; excluded while an update heal is in flight.
     pub(super) fn begin_load_retry(&mut self, error: &str) -> Option<EngineEffect> {
         let initial_load = self
             .playback
@@ -57,9 +48,6 @@ impl DaemonEngine {
         })
     }
 
-    /// Send the session's one cookie-check resolve once a YouTube track plays. With no retry
-    /// pending for the track, [`Self::handle_resolve_retry`] uses its result only to report
-    /// rejected cookies.
     pub(super) fn begin_cookie_check(&mut self) -> Option<EngineEffect> {
         if self.load_retry.cookies_checked {
             return None;
@@ -81,9 +69,7 @@ impl DaemonEngine {
         })
     }
 
-    /// Finish a load retry: reload the same track from the resolved direct URL, or take the
-    /// plain error path when resolution failed. Rejected cookies are reported either way,
-    /// because yt-dlp often still resolves through anonymous clients.
+    /// Report rejected cookies even on success because yt-dlp can still resolve via anonymous clients.
     pub async fn handle_resolve_retry(
         &mut self,
         video_id: String,
@@ -104,7 +90,7 @@ impl DaemonEngine {
         stream_url: Option<String>,
     ) -> (Vec<EngineEffect>, bool) {
         if self.load_retry.pending.as_deref() != Some(video_id.as_str()) {
-            return (Vec::new(), false); // stale: an ordinary load superseded the retry
+            return (Vec::new(), false);
         }
         self.load_retry.pending = None;
         if self.queue.current().is_none_or(|s| s.video_id != video_id) {
@@ -127,9 +113,6 @@ impl DaemonEngine {
         (Vec::new(), false)
     }
 
-    /// Every load supersedes an in-flight load retry or update heal, so a late result cannot
-    /// restart a track the user already replayed or replaced. The resolved direct URL replaces
-    /// the watch URL only for the retried track's load.
     pub(super) fn load_retry_target(
         &mut self,
         video_id: &str,

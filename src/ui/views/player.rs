@@ -1,6 +1,3 @@
-//! The now-playing view: current track, a seekbar with `M:SS / M:SS`, transport state,
-//! and queue indicators (position, shuffle, repeat).
-
 use image::imageops::FilterType;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -21,8 +18,7 @@ use super::player_layout::calculate_player_filler_layout;
 use super::queue_actions;
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
-    // `ui::render` already fills the full screen with `TextPrimary` on `Background`, so the outer
-    // block only needs to draw its border perimeter instead of repainting every cell a second time.
+    // `ui::render` pre-fills the background, so the outer block only draws its border.
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(crate::ui::anim::border_style(
@@ -31,12 +27,9 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    // A bright comet chasing the outer border (no-op unless its flag is on). Drawn before
-    // the nav strip, so the comet ducks under the nav labels along the top edge.
+    // Draw before nav strip so the border comet passes under top-edge nav labels.
     crate::ui::anim::border_chase_overlay(frame, app, area);
 
-    // The nav strip rides the top border line itself; `render_nav` overlays only the cells
-    // its text covers, so the border keeps drawing on either side of it.
     buttons::render_nav(
         frame,
         app,
@@ -49,8 +42,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     if app.player_bar_position() == crate::config::PlayerBarPosition::Bottom {
-        // Docked layout: the filler gets the top of the screen and the control block sits
-        // just above the footer, matching the box every other screen shows in this mode.
         const DOCKED: u16 = crate::ui::control_box::DOCKED_BOX_ROWS;
         let (filler_row, docked_row, help_row) = if inner.height >= DOCKED + 2 {
             let filler_h = inner.height - DOCKED - 2;
@@ -61,16 +52,15 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             )
         } else {
             let rows = Layout::vertical([
-                Constraint::Length(1), // gap (border → filler)
-                Constraint::Min(0),    // filler
+                Constraint::Length(1),
+                Constraint::Min(0),
                 Constraint::Length(DOCKED),
-                Constraint::Length(1), // help
+                Constraint::Length(1),
             ])
             .split(inner);
             (rows[1], rows[2], rows[3])
         };
-        // Field animations belong to the filler only. Passing the full player inner rect here
-        // lets sparse effects survive in the unused cells of the docked controls/help rows.
+        // Restrict field animations to the filler rect so sparse effects do not bleed into docked/help rows.
         render_filler(frame, app, filler_row, filler_row);
         crate::ui::control_box::render_docked(frame, app, docked_row);
         buttons::render_help_button(frame, app, help_row);
@@ -87,16 +77,16 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
             )
         } else {
             let rows = Layout::vertical([
-                Constraint::Length(1), // gap (border → title)
-                Constraint::Length(1), // title
-                Constraint::Length(1), // gap (title → seekbar)
-                Constraint::Length(1), // seekbar
-                Constraint::Length(1), // gap (seekbar → controls)
-                Constraint::Length(1), // mouse controls
-                Constraint::Length(1), // gap (controls → status)
-                Constraint::Length(1), // transport status
-                Constraint::Min(0),    // filler
-                Constraint::Length(1), // help
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+                Constraint::Length(1),
             ])
             .split(inner);
             (rows[1], rows[3], rows[5], rows[7], rows[8], rows[9])
@@ -107,25 +97,18 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         buttons::render_help_button(frame, app, r9);
     }
 
-    // The status-line dropdowns draw over the screen so their rows win hit-testing.
     if app.dropdowns.eq_open {
         crate::ui::control_box::render_eq_dropdown(frame, app, inner);
     }
     if app.dropdowns.streaming_open {
         crate::ui::control_box::render_streaming_dropdown(frame, app, inner);
     }
-    // The queue window draws last of all so it sits on top and its rects win.
     app.queue_popup.rect.set(None);
     if app.queue_popup.open {
         render_queue_popup(frame, app, inner);
     }
 }
 
-/// The queue window: a themed popup listing the whole play queue (current track marked),
-/// opened by clicking the `N/M` position label. Rows are click targets — single-click
-/// selects (drag to extend the selection), double-click jumps playback there — and each
-/// row's trailing `✗` removes that track. Keyboard nav / Delete / Enter operate it while
-/// open (see `App::on_key_queue`). Drawn last over everything so its rects win.
 pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect) {
     let total_len = app.queue.len();
     if total_len == 0 {
@@ -134,7 +117,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
     let (pos, total) = app.queue.position();
     let current = app.queue.cursor_pos();
 
-    // ~60% wide, tall enough for the list (+2 for the border) but capped to ~70% of the screen.
     let popup = crate::ui::centered_list_popup(area, total_len, 2, 24);
     if popup.is_empty() {
         return;
@@ -158,8 +140,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
         return;
     }
 
-    // The wheel scrolls this viewport freely; the render only nudges it to keep a
-    // keyboard-moved cursor on-screen with a margin (see `ui::scroll`).
     let visible = list.height as usize;
     let cursor = app.queue_popup.cursor.min(total_len - 1);
     let start = app.queue_popup.scroll.resolve(
@@ -182,8 +162,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
         let y = list.y + vis as u16;
         let selected = i >= sel_lo && i <= sel_hi;
         let is_current = i == current;
-        // The now-playing marker becomes a two-cell mini VU while the EQ-bars animation is on
-        // and something is actually playing (same width as `▸ `, so nothing shifts).
         let vu = if is_current {
             crate::ui::anim::queue_marker(app)
         } else {
@@ -218,8 +196,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
         if is_current {
             base = base.add_modifier(Modifier::BOLD);
         }
-        // Number, title, a quieter artist, and the duration in its own column; a highlighted
-        // or now-playing row keeps one color.
         let muted = if selected || is_current {
             Style::default()
         } else {
@@ -232,9 +208,7 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
             height: 1,
         };
         let buf = frame.buffer_mut();
-        // Action slots are drawn afterwards, one glyph in a two-cell rect. `set_style` patches,
-        // so painting `base` across them leaves the now-playing bold and the row colors on the
-        // button and on the unused cell. Keep those cells on the popup chrome.
+        // Exclude action cells from row styling so `set_style` patching does not leak bold/selection colors onto them.
         buf.set_style(
             Rect {
                 width: row.width.saturating_sub(actions_w),
@@ -265,7 +239,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
 
         let actions_w = queue_actions::render(frame, app, row, i, &song.video_id, selected);
 
-        // The row body (everything left of its trailing actions) selects / jumps to the track.
         let body_rect = Rect {
             x: row.x,
             y,
@@ -277,7 +250,6 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
         }
     }
 
-    // Scrollbar on the right border, tracking the viewport position; hidden when it all fits.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -296,31 +268,19 @@ pub(in crate::ui) fn render_queue_popup(frame: &mut Frame, app: &App, area: Rect
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// Blank rows framing the album art: one between the transport status line and the art,
-/// one between the art's bottom edge and the lyrics block.
 const ART_TOP_GAP: u16 = 1;
 const ART_LYRICS_GAP: u16 = 1;
-/// Breathing room between the radio set piece's bottom edge and the one-line art. A
-/// luxury, not a reservation: it collapses row-by-row on short terminals before the
-/// separator or the lyrics window would lose space (see [`render_radio_filler`]).
 const RADIO_ART_SEP_GAP: u16 = 2;
-/// Smallest lyrics window (rows) we keep below the art when both are shown.
 const MIN_LYRICS_ROWS: u16 = 3;
 
-/// Compose the central Player stage once, then draw its artwork and lyrics foreground. The
-/// responsive geometry helper preserves the classic Top stack and prefers a side-by-side Bottom
-/// layout; when artwork is unavailable, lyrics receive the whole filler.
 fn render_filler(frame: &mut Frame, app: &App, player_area: Rect, area: Rect) {
     app.art.rect.set(None);
-    // The globe owns the whole filler: no field effects underneath (its ocean cells are
-    // transparent) and no set piece.
+    // Atlas owns the filler with no canvas underneath because ocean cells are transparent.
     if app.atlas_active() {
         super::atlas::render(frame, app, area);
         return;
     }
-    // The radio set piece rides the album-art toggle: with it off, radio mode falls
-    // through to the plain music-mode arms below (`art_active()` is hard-false in radio
-    // mode, so those resolve to the no-art layout — lyrics, or the bare animation canvas).
+    // Radio set piece shares the album-art toggle; when off, falls through to the no-art layout.
     if app.radio_dedicated_mode && app.config.effective_album_art() {
         crate::ui::anim::render_canvas_composite(
             frame,
@@ -351,8 +311,6 @@ fn render_filler(frame: &mut Frame, app: &App, player_area: Rect, area: Rect) {
     if let Some(lyrics) = layout.lyrics {
         super::player_lyrics::render(frame, app, lyrics);
     }
-    // With nothing loaded and no canvas effect, lyrics, or art, the filler would otherwise be
-    // blank (animations are off by default), so it shows where to start instead.
     if app.queue.current().is_none()
         && layout.art.is_none()
         && layout.lyrics.is_none()
@@ -372,9 +330,6 @@ fn render_radio_filler(frame: &mut Frame, app: &App, area: Rect) {
     let band = art_band(area, ART_TOP_GAP, cap);
     match draw_radio_ascii(frame, app, band) {
         Some(radio) => {
-            // Give the one-line art breathing room below the set piece, shrinking the
-            // gap first when the terminal is short: the separator row itself and (with
-            // lyrics on) a readable lyrics window always win over the luxury rows.
             let reserved_below = 1 + if app.lyrics.visible {
                 ART_LYRICS_GAP + MIN_LYRICS_ROWS
             } else {
@@ -398,7 +353,6 @@ fn render_radio_filler(frame: &mut Frame, app: &App, area: Rect) {
                 );
             }
             if !app.lyrics.visible {
-                // The globe's entry point lives one row under the separator when there is room.
                 let button_y = separator_y.saturating_add(1);
                 if button_y < area.bottom() {
                     super::atlas::render_open_button(
@@ -580,8 +534,6 @@ fn shift_display_line(line: &str, delta: i32, width: usize) -> String {
     crate::ui::text::pad_to_width(&crate::ui::text::truncate_owned_to_width(out, width), width)
 }
 
-/// The top slice of `area` the art may occupy: skip `gap` rows under the status line, then
-/// cap the height to `max_h` (clamped to whatever space is left).
 fn art_band(area: Rect, gap: u16, max_h: u16) -> Rect {
     let avail = area.height.saturating_sub(gap);
     Rect {
@@ -592,14 +544,9 @@ fn art_band(area: Rect, gap: u16, max_h: u16) -> Rect {
     }
 }
 
-/// Draw the current track's album art into the already aspect-fitted final rectangle. The layout
-/// and the canvas hard mask share this exact value, so native protocols never expose animation
-/// glyphs through placeholder cells.
+/// Draws art into the exact aspect-fitted rect shared with the canvas hard mask.
 fn draw_art(frame: &mut Frame, app: &App, rect: Rect) {
     app.art.rect.set(Some(rect));
-    // Retro mode draws the cover itself as luminance-ramp ASCII art: a basic console has no
-    // graphics protocol, and the half-block fallback needs truecolor cells the scrubber
-    // would flatten into `#` mush anyway.
     if app.retro_mode() {
         if let Some((id, img)) = app.art_source_image() {
             crate::ui::ascii_art::render_image(
@@ -622,8 +569,6 @@ fn draw_art(frame: &mut Frame, app: &App, rect: Rect) {
     }
 }
 
-/// A modal confirmation for entering/leaving dedicated Radio mode. It intentionally mirrors the
-/// Settings reset confirmation shape so broad UI-mode switches use the same interaction pattern.
 pub fn render_radio_mode_confirm(
     frame: &mut Frame,
     app: &App,
@@ -690,7 +635,6 @@ pub fn render_radio_mode_confirm(
     crate::ui::mark_art_rows_for_popup(frame, app, popup);
 }
 
-/// A `w`×`h` rect centered in `area`, clamped so it never exceeds the available space.
 fn centered_fixed(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);

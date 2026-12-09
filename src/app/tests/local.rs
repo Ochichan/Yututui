@@ -768,7 +768,6 @@ fn local_deck_collection_context_menu_can_enqueue_it() {
         "opening the menu must not enqueue tracks"
     );
 
-    // Local collection menus contain "Activate" followed by "Add to queue".
     let mut cmds = choose_context_menu_item(&mut app, 1);
     admit_player_transition(&mut app, &mut cmds);
     assert_eq!(app.queue.len(), 2);
@@ -796,10 +795,8 @@ fn local_download_seed_context_menu_rejects_an_index_shift() {
     app.update(Msg::MouseRightClick { col, row });
     assert!(app.overlays.context_menu.is_some());
 
-    // DownloadSeed rows carry an index; inserting at the front must not let the old menu act
-    // on the replacement now occupying that index.
     app.library_ui.downloaded.insert(0, local_song("new-track"));
-    let cmds = choose_context_menu_item(&mut app, 1); // Add to queue
+    let cmds = choose_context_menu_item(&mut app, 1);
 
     assert!(cmds.is_empty());
     assert!(app.queue.is_empty());

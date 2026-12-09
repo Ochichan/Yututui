@@ -1,5 +1,3 @@
-//! Presentation-only renderer for the Sync settings tab.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -18,8 +16,6 @@ use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
 
-/// Render a privacy-safe Sync snapshot. Form inputs and connection secrets are intentionally
-/// absent from [`SyncSettingsModel`] and should be rendered by their owning modal.
 pub(crate) fn render_sync(
     frame: &mut Frame,
     app: &App,
@@ -38,11 +34,9 @@ pub(crate) fn render_sync(
             theme.style(R::SettingsGroup).add_modifier(Modifier::BOLD),
         ),
         Span::styled("  ", theme.style(R::TextMuted)),
-        // The dot repeats the state in color so it reads before the words do.
         Span::styled("● ", theme.style(state_role)),
         Span::styled(health_label(model.health), theme.style(state_role)),
     ])];
-    // The page description, or the failure and its recovery step on separate lines.
     let width = pane_text_width(area);
     match model.failure {
         None => head.extend(wrap_lines(
@@ -80,12 +74,10 @@ pub(crate) fn render_sync(
     );
 }
 
-/// Cells a Sync pane's text can use: the pane minus the list's marker gutter.
 pub(super) fn pane_text_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(2).max(1)
 }
 
-/// `text` wrapped whole to `width` cells, one styled line per row.
 pub(super) fn wrap_lines(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     crate::ui::text::wrap_to_width(text, width)
         .into_iter()
@@ -93,11 +85,6 @@ pub(super) fn wrap_lines(text: &str, width: usize, style: Style) -> Vec<Line<'st
         .collect()
 }
 
-/// Draw a Sync pane as one scrolling list: the `head` text rows, a blank row, then the
-/// `actions`. Keeping text and actions in one list means nothing is clipped on a short
-/// terminal: the wheel and scrollbar reach every row, and keyboard focus scrolls its action
-/// just into view (at the bottom edge when it starts below), keeping as much of the text above
-/// it as fits. Visible actions publish `target(index)` click rects.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_pane(
     frame: &mut Frame,
@@ -148,9 +135,7 @@ pub(super) fn render_pane(
         )
         .highlight_symbol("▶ ")
         .highlight_spacing(HighlightSpacing::Always);
-    // Select only while the focused action is inside the window: ratatui scrolls any
-    // selection back into view (overriding a wheel offset that moved past it), and
-    // `select(None)` resets the offset to 0.
+    // Select only when visible: ratatui snaps selected rows into view and `select(None)` resets offset to 0.
     let mut state = ListState::default().with_offset(offset);
     if let Some(row) = selected
         && (offset..offset + usize::from(area.height)).contains(&row)
@@ -176,7 +161,6 @@ pub(super) fn render_pane(
             target(action),
         );
     }
-    // A scrollbar on the frame border, like the field tabs; a no-op when every row fits.
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -193,7 +177,6 @@ pub(super) fn render_pane(
     );
 }
 
-/// The color for a personal-sync health state, shared by every Sync pane that shows it.
 pub(super) fn health_role(health: SyncHealthState) -> R {
     match health {
         SyncHealthState::Off => R::TextMuted,

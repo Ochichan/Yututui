@@ -1,31 +1,4 @@
-//! Whole-UI text zoom, over whichever scaling mechanism the terminal actually has.
-//!
-//! Terminals cannot change their font size from an application, but two escape-level
-//! mechanisms can render bigger glyphs, and [`ZoomBackend`] builds the same whole-app
-//! zoom out of either: it reports a virtual grid of `real / s` to ratatui — so every
-//! view lays out exactly as if the window were smaller — and re-emits each diffed cell
-//! run scaled. Layout code never learns zoom exists.
-//!
-//! - [`ZoomMode::Osc66`] — the kitty [text sizing protocol]: `ESC ] 66 ; s=N ; text ST`
-//!   paints N×-scaled glyphs (plus an `n/d` fraction for the in-between levels), giving
-//!   the full 100–300% ladder. kitty ≥ 0.40 today; adopters inherit it via the probe.
-//! - [`ZoomMode::Decdhl`] — the venerable VT100 double-size lines (`ESC # 3` / `ESC # 4`
-//!   top/bottom halves): exactly 2×, but supported far more widely — Windows Terminal,
-//!   xterm, konsole. Each virtual row is emitted twice, once per half, with identical
-//!   text (konsole requires the halves to match).
-//!
-//! At 100% every method delegates verbatim to the wrapped [`CrosstermBackend`]; the
-//! escape-byte stream is byte-identical to running without this wrapper (same contract as
-//! the animation flags: off means indistinguishable from before the feature existed).
-//!
-//! Support is detected once at startup ([`detect_mode`]): OSC 66 via the protocol's
-//! documented cursor-position handshake, DECDHL via an autowrap-geometry probe (on a
-//! real double-width line, wrap fires at half the columns — cursor addressing clamps
-//! turned out not to be implemented by every renderer, e.g. Apple's Terminal renders
-//! nothing double and fails both probes). Terminals with neither keep scale pinned at
-//! 1 and the reducer explains via a status toast instead of quietly doing nothing.
-//!
-//! [text sizing protocol]: https://sw.kovidgoyal.net/kitty/text-sizing-protocol/
+//! Whole-UI text zoom backend using Kitty OSC 66 or VT100 DECDHL (`ESC # 3`/`ESC # 4`).
 
 use std::cell::Cell as StateCell;
 use std::io::{self, Write};
@@ -49,20 +22,14 @@ use crate::terminal_policy::CPR_TOTAL_TIMEOUT as ZOOM_CPR_MAX;
 
 const DECDWL_CLEANUP_RESERVE: Duration = Duration::from_millis(50);
 
-/// Which glyph-scaling mechanism the terminal offers (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
-    /// Neither mechanism: zoom stays at 100% and the reducer explains via a toast.
     None,
-    /// kitty text sizing protocol — the full percent ladder.
     Osc66,
-    /// VT100 double-size lines — 100% or 200%, nothing in between.
     Decdhl,
 }
 
 impl ZoomMode {
-    /// The zoom steps this mode can render, in percent. OSC 66 gets fine 25% steps near
-    /// normal size (where most eyes live) and coarser ones above 2×; DECDHL is 2× only.
     pub fn levels(self) -> &'static [u16] {
         match self {
             ZoomMode::None => &[100],
@@ -71,8 +38,6 @@ impl ZoomMode {
         }
     }
 
-    /// The level the Settings "large text" toggle jumps to: comfortable 150% where the
-    /// protocol can render it, the only available 200% on double-size-line terminals.
     pub fn big_percent(self) -> u16 {
         match self {
             ZoomMode::Decdhl => 200,
@@ -81,31 +46,22 @@ impl ZoomMode {
     }
 }
 
-/// The OSC 66 zoom steps, in percent. Each level maps onto the protocol as an integer
-/// cell scale `s` plus an optional fractional glyph scale `n/d` (see [`zoom_params`]):
-/// the grid always coarsens in whole cells, the glyphs inside can be sized in between.
 pub const LEVELS: &[u16] = &[100, 125, 150, 175, 200, 250, 300];
 
-/// The protocol parameters for a zoom percent: the integer cell scale `s` (each virtual
-/// cell occupies `s`×`s` physical cells — this is what layout and mouse mapping use) and
-/// the optional `n/d` fraction rendering glyphs at `s·n/d` cells within those blocks.
-/// The fraction never changes cell occupancy or cursor advance (verified against kitty:
-/// `s=2:n=3:d=4` advances exactly like `s=2`).
+/// Returns `(cell_scale, optional_glyph_fraction)`; OSC 66 `n/d` changes glyph size only, not `s`-cell advance.
 pub fn zoom_params(percent: u16) -> (u16, Option<(u16, u16)>) {
     match snap(percent) {
-        125 => (2, Some((5, 8))), // 2 · 5/8 = 1.25
-        150 => (2, Some((3, 4))), // 2 · 3/4 = 1.5
-        175 => (2, Some((7, 8))), // 2 · 7/8 = 1.75
+        125 => (2, Some((5, 8))),
+        150 => (2, Some((3, 4))),
+        175 => (2, Some((7, 8))),
         200 => (2, None),
-        250 => (3, Some((5, 6))), // 3 · 5/6 = 2.5
+        250 => (3, Some((5, 6))),
         300 => (3, None),
         _ => (1, None),
     }
 }
 
-/// Snap an arbitrary persisted value to the nearest supported level. Ties break toward
-/// the larger level, so a 150% saved under kitty still reads as "big" (→200%) on a
-/// double-size-line terminal instead of silently collapsing to normal.
+/// Snaps to nearest supported level; ties break upward so 150% maps to 200% on DECDHL.
 pub fn snap(percent: u16) -> u16 {
     snap_in(LEVELS, percent)
 }
@@ -118,7 +74,6 @@ fn snap_in(levels: &[u16], percent: u16) -> u16 {
         .unwrap_or(100)
 }
 
-/// The next level up or down from `percent`; saturates at the ends of [`LEVELS`].
 pub fn step(percent: u16, up: bool) -> u16 {
     step_in(LEVELS, percent, up)
 }
@@ -134,11 +89,6 @@ fn step_in(levels: &[u16], percent: u16, up: bool) -> u16 {
     levels[idx]
 }
 
-/// Shared zoom state — the detected [`ZoomMode`] plus the current level (percent) — read
-/// by the backend on every draw and by the event translator to map physical mouse cells
-/// onto the virtual grid. Plain atomics because writers (the reducer; `main` for the
-/// mode) and readers (backend, translator) live on the same thread today — the Arc is
-/// for ownership, not synchronisation subtlety.
 #[derive(Clone, Debug)]
 pub struct ZoomHandle {
     percent: Arc<AtomicU16>,
@@ -155,7 +105,6 @@ impl Default for ZoomHandle {
 }
 
 impl ZoomHandle {
-    /// The current level in percent (always one of the mode's levels).
     pub fn percent(&self) -> u16 {
         self.percent.load(Ordering::Relaxed)
     }
@@ -168,8 +117,6 @@ impl ZoomHandle {
         }
     }
 
-    /// Record the detected mode (done once at startup). Re-snaps the level so a percent
-    /// set before detection can't outlive what the mode can render.
     pub fn set_mode(&self, mode: ZoomMode) {
         let raw = match mode {
             ZoomMode::None => 0,
@@ -180,14 +127,10 @@ impl ZoomHandle {
         self.set(self.percent());
     }
 
-    /// Whether the terminal can zoom at all.
     pub fn supported(&self) -> bool {
         self.mode() != ZoomMode::None
     }
 
-    /// The integer cell scale of the current level — the factor between the physical
-    /// grid and the virtual grid that layout and mouse events use. (In both modes a
-    /// zoomed virtual cell occupies `s`×`s` physical cells.)
     pub fn scale(&self) -> u8 {
         match self.mode() {
             ZoomMode::Osc66 => zoom_params(self.percent()).0 as u8,
@@ -196,14 +139,7 @@ impl ZoomHandle {
         }
     }
 
-    /// The per-axis divisor that maps a physical mouse cell onto the virtual grid, as
-    /// `(column_scale, row_scale)`. This mirrors the cursor geometry in
-    /// [`ZoomBackend::get_cursor_position`]: OSC 66 scales both axes by `s`, but DECDHL
-    /// doubles only the **row** (each virtual row is two physical `ESC#3`/`ESC#4` lines)
-    /// while the **column** stays logical — the terminal paints each logical column at
-    /// double width and reports mouse/cursor columns in that same logical space. Dividing
-    /// the column by `s` too (as a single scalar would) lands clicks half a screen left of
-    /// the glyph under the pointer, which is the large-text mouse bug on Windows Terminal.
+    /// Per-axis `(col_scale, row_scale)`: DECDHL doubles rows only while columns stay logical.
     pub fn mouse_scale(&self) -> (u8, u8) {
         let s = self.scale();
         match self.mode() {
@@ -212,50 +148,31 @@ impl ZoomHandle {
         }
     }
 
-    /// Snap to the nearest level the mode can render and store. Returns the applied
-    /// percent.
     pub fn set(&self, percent: u16) -> u16 {
         let percent = snap_in(self.mode().levels(), percent);
         self.percent.store(percent, Ordering::Relaxed);
         percent
     }
 
-    /// The next level up or down from the current one; saturates at the mode's ends.
     pub fn step(&self, up: bool) -> u16 {
         step_in(self.mode().levels(), self.percent(), up)
     }
 
-    /// The largest level this mode offers (for the bounds toast).
     pub fn max_percent(&self) -> u16 {
         self.mode().levels().last().copied().unwrap_or(100)
     }
 }
 
-/// Detect which zoom mechanism this terminal has. Must run with raw mode + the
-/// alternate screen active and **before** the exclusive terminal event worker exists —
-/// the probes use writer-injected bounded CPR queries and read their replies from stdin.
-///
-/// Order matters: OSC 66 is strictly better (fine-grained levels), so it's checked
-/// first on the terminal families that ship or answer it quickly; Windows Terminal is
-/// trusted from `WT_SESSION` (its double-size-line support is documented, and the
-/// Unix-style geometry probe can't be read back through the Windows console API);
-/// everything else gets the DECDWL autowrap probe. `YTM_TUI_TEXT_SIZING` overrides:
-/// `off` disables zoom entirely, `on` forces the OSC 66 probe, `dhl` forces double-size
-/// lines without probing.
+/// Run in raw/alt-screen mode before the event worker starts (probes read CPR from stdin).
+/// Order: `YTM_TUI_TEXT_SIZING` override, OSC 66, `WT_SESSION` -> DECDHL, then DECDWL autowrap probe.
 pub fn detect_mode() -> ZoomMode {
     detect_mode_with_output(&mut io::stdout())
 }
 
-/// Detect the zoom mechanism while routing every probe request through `output`.
-///
-/// Interactive runtimes should pass their serialized, deadline-bounded terminal writer. The
-/// stdio wrapper remains for callers that do not own such a writer.
 pub fn detect_mode_with_output(output: &mut impl Write) -> ZoomMode {
     detect_mode_with_output_deadline(output, None)
 }
 
-/// Detect zoom while sharing an absolute startup deadline with earlier terminal probes.
-/// An expired budget writes nothing and conservatively disables zoom.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn detect_mode_with_output_until(
     output: &mut impl Write,
@@ -291,14 +208,7 @@ fn detect_mode_with_output_deadline(
     ZoomMode::None
 }
 
-/// Probe whether the terminal renders OSC 66 scaled text, using the handshake from the
-/// protocol spec: emit a 2×-scaled space and check the cursor advanced exactly two
-/// columns. Terminals without the protocol swallow the OSC (it's a well-formed escape
-/// sequence) and leave the cursor untouched; terminals that only honour the `w=` half of
-/// the spec (foot, today) don't advance for `s=` either.
-///
-/// The probe glyph is a space at the top-left of the still-blank alternate screen, so
-/// nothing user-visible is left behind; the first frame paints over it.
+/// Emits a 2x OSC 66 space and checks whether cursor advances by 2 columns on the same row.
 pub fn probe_osc66() -> bool {
     probe_osc66_with_output(&mut io::stdout(), None)
 }
@@ -306,8 +216,7 @@ pub fn probe_osc66() -> bool {
 fn probe_osc66_with_output(output: &mut impl Write, deadline: Option<Instant>) -> bool {
     let mut probe = || -> io::Result<bool> {
         require_probe_time(deadline)?;
-        // Home the cursor so the 2-rows-tall probe block can't hang off the bottom of the screen
-        // (where a supporting terminal would scroll and break the row-stability check below).
+        // Home cursor so the 2-row probe block cannot scroll at the bottom row.
         output.write_all(b"\x1b[H")?;
         output.flush()?;
         let before = cursor_position_with_output(output, deadline)?;
@@ -319,13 +228,7 @@ fn probe_osc66_with_output(output: &mut impl Write, deadline: Option<Instant>) -
     probe().unwrap_or(false)
 }
 
-/// Whether [`probe_osc66`] should run at all. The probe costs two cursor-position
-/// round-trips (fast on any terminal that answers CPR, but crossterm's fallback timeout
-/// is 2s per query on one that never answers), so it is gated to terminal families known
-/// to answer CPR promptly — kitty implements the protocol today; ghostty/wezterm answer
-/// the probe correctly (unsupported, for now) and pick the feature up automatically once
-/// they ship it. `YTM_TUI_TEXT_SIZING=on` forces the probe, and tmux (which re-encodes
-/// escapes for the outer terminal) is deliberately not probed.
+/// Gated to CPR-responsive families to avoid 2s timeouts; skips screen/tmux multiplexers.
 fn should_probe_osc66() -> bool {
     if matches!(
         std::env::var("YTM_TUI_TEXT_SIZING").ok().as_deref(),
@@ -347,15 +250,7 @@ fn should_probe_osc66() -> bool {
         || term_program.contains("wezterm")
 }
 
-/// Probe whether the terminal implements VT100 double-width line *geometry*: on a real
-/// DECDWL line autowrap fires at half the columns, so write just past half and see
-/// whether the cursor left the row. Renderers that ignore `ESC # 6` keep the cursor on
-/// the same row (Apple's Terminal, tested; ditto anything that silently swallows the
-/// sequence), and terminals that only *store* the rendition without layout don't wrap
-/// either — exactly the ones that would double-print every line if we emitted DECDHL.
-///
-/// Runs on the still-blank alternate screen; the probe line is reset to single width
-/// and cleared, and the first frame repaints everything anyway.
+/// Probes DECDWL autowrap at half-width (`ESC # 6`); catches renderers like Apple Terminal that ignore line renditions.
 fn probe_decdwl_with_output(output: &mut impl Write, deadline: Option<Instant>) -> bool {
     let mut probe = || -> io::Result<bool> {
         require_probe_time(deadline)?;
@@ -363,8 +258,6 @@ fn probe_decdwl_with_output(output: &mut impl Write, deadline: Option<Instant>) 
         if cols < 8 {
             return Ok(false);
         }
-        // Ensure autowrap, home, make row 1 double-width, then write one char past the half-width
-        // boundary.
         let query_deadline = deadline.map(|deadline| {
             deadline
                 .checked_sub(DECDWL_CLEANUP_RESERVE)
@@ -377,8 +270,7 @@ fn probe_decdwl_with_output(output: &mut impl Write, deadline: Option<Instant>) 
             output.flush()?;
             cursor_position_with_output(output, query_deadline)
         })();
-        // Undo even when the CPR times out or fails. The shared-deadline path reserves a small
-        // tail so this best-effort single-width/clear sequence can still reach the terminal.
+        // Always reset row 1 to single-width and clear even if CPR fails; reserve tail budget for cleanup.
         let cleanup = output
             .write_all(b"\x1b[H\x1b#5\x1b[2J\x1b[H")
             .and_then(|_| output.flush());
@@ -441,11 +333,7 @@ fn expired_probe_error() -> io::Error {
     )
 }
 
-/// Where the DECDWL probe is worth its two CPR round-trips: any plausibly-interactive
-/// Unix terminal that isn't a multiplexer (tmux/screen re-encode escapes for the outer
-/// terminal, and double-size lines through them are a lie). Windows never probes —
-/// Windows Terminal is trusted via `WT_SESSION` in [`detect_mode`], and legacy conhost
-/// can't answer the query through the console API.
+/// Skip Windows (WT uses WT_SESSION; conhost lacks CPR) and screen/tmux multiplexers.
 fn should_probe_decdwl() -> bool {
     if cfg!(windows) {
         return false;
@@ -454,14 +342,7 @@ fn should_probe_decdwl() -> bool {
     !(term.is_empty() || term == "dumb" || term.starts_with("screen") || term.starts_with("tmux"))
 }
 
-/// A [`Backend`] that scales the whole UI by an integer factor using OSC 66.
-///
-/// Scale 1 is a transparent pass-through. At scale N, ratatui sees a `real/N` grid;
-/// `draw` re-emits each changed cell at `(x·N, y·N)` wrapped in `ESC ] 66 ; s=N ; … ST`,
-/// merging style-identical contiguous cells into one escape per run. Cells whose symbol
-/// already carries raw escape bytes (ratatui-image's protocol anchor cells) are printed
-/// verbatim at the scaled position instead — wrapping them would corrupt the image
-/// protocol handshake. Matching native-art protocols use this raw-anchor path while zoomed.
+/// Scales virtual cells by `s`; cells containing ESC (`ratatui-image` anchors) pass through unwrapped.
 pub struct ZoomBackend<W: Write> {
     inner: CrosstermBackend<W>,
     zoom: ZoomHandle,
@@ -499,21 +380,16 @@ impl<W: Write> ZoomBackend<W> {
         })
     }
 
-    /// Query the logical terminal size once and stash it for the immediately following
-    /// `Terminal::autoresize()` call so each rendered frame performs one `TIOCGWINSZ` ioctl.
     pub(crate) fn prefetch_size(&self) -> io::Result<Size> {
         let size = self.query_size()?;
         self.prefetched_size.set(Some(size));
         Ok(size)
     }
 
-    /// Discard any unused prefetched size if a draw errored before `autoresize()`.
     pub(crate) fn clear_prefetched_size(&self) {
         self.prefetched_size.set(None);
     }
 
-    /// Buffer `BeginSynchronizedUpdate` and defer cursor/backend flushes until
-    /// [`Self::end_synchronized_frame`] so the full frame flushes in one write syscall.
     pub(crate) fn begin_synchronized_frame(&mut self) -> io::Result<()> {
         queue!(
             &mut self.inner,
@@ -523,12 +399,10 @@ impl<W: Write> ZoomBackend<W> {
         Ok(())
     }
 
-    /// Queue raw VT bytes into the same buffered backend stream as the frame diff.
     pub(crate) fn write_raw_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.inner.write_all(bytes)
     }
 
-    /// End a synchronized frame, queueing `EndSynchronizedUpdate` and flushing the entire batch.
     pub(crate) fn end_synchronized_frame(&mut self) -> io::Result<()> {
         self.in_sync_frame = false;
         let queued = queue!(&mut self.inner, crossterm::terminal::EndSynchronizedUpdate);
@@ -540,13 +414,7 @@ impl<W: Write> ZoomBackend<W> {
         u16::from(self.zoom.scale())
     }
 
-    /// One diffed run: style-identical cells at physically consecutive scaled positions,
-    /// flushed as a single OSC 66 sequence. `frac` is the glyph fraction of the current
-    /// level (e.g. `3/4` at 150%); it changes only the rendered glyph size, never the
-    /// `s`-based cell geometry this method positions with.
-    ///
-    /// `CrosstermBackend` implements `io::Write` by forwarding to its writer, which is
-    /// how the scaled path smuggles raw bytes out without the unstable `writer_mut()`.
+    /// Writes raw OSC 66 bytes via `CrosstermBackend`'s `io::Write` forwarding.
     fn flush_run(
         &mut self,
         run: &mut String,
@@ -575,8 +443,6 @@ impl<W: Write> ZoomBackend<W> {
         modifier: Modifier,
     ) -> io::Result<()> {
         let w = &mut self.inner;
-        // Reset, then rebuild: runs are long (whole styled spans), so per-run resets cost
-        // little and sidestep tracking removed modifiers one attribute at a time.
         queue!(w, SetAttribute(CAttribute::Reset))?;
         for (m, attr) in [
             (Modifier::BOLD, CAttribute::Bold),
@@ -605,9 +471,7 @@ impl<W: Write> ZoomBackend<W> {
 }
 
 impl<W: Write> ZoomBackend<W> {
-    /// Prime every complete physical row pair with its DECDHL rendition. Konsole remembers line
-    /// renditions across clears, and preparing the full grid up front keeps cursor-only image
-    /// anchors from inheriting a stale single-width row after a resize.
+    /// Prime all row pairs with DECDHL renditions so Konsole and image anchors do not inherit single-width rows.
     fn prepare_dhl_rows(&mut self) -> io::Result<()> {
         let physical_rows = self.physical_rows.get();
         let needs_prepare = !self.dhl_active || physical_rows != self.prepared_physical_rows;
@@ -640,8 +504,7 @@ impl<W: Write> ZoomBackend<W> {
         Ok(())
     }
 
-    /// Restore every row that may have acquired a persistent double-height rendition. This runs
-    /// exactly once when leaving DECDHL, followed by a clear/home so no half-glyph survives.
+    /// Reset persistent DECDHL renditions (`ESC # 5`) and clear once when leaving DECDHL.
     fn reset_dhl_rows(&mut self) -> io::Result<()> {
         if !self.dhl_active {
             return Ok(());
@@ -663,19 +526,13 @@ impl<W: Write> ZoomBackend<W> {
         Ok(())
     }
 
-    /// One diffed run in double-size-line mode: the run is written twice, `ESC # 3` on
-    /// the top physical row and `ESC # 4` on the bottom one, with identical text —
-    /// konsole requires matching halves, and the others don't mind. The rendition is
-    /// re-asserted per run (a few bytes) so no per-line bookkeeping has to survive
-    /// clears/resizes; `x` is a *logical* column (double-width lines address in halves).
+    /// Writes identical text to top (`ESC # 3`) and bottom (`ESC # 4`) rows; Konsole requires matching halves, and `x` is logical.
     fn flush_run_dhl(&mut self, run: &mut String, x: u16, y: u16) -> io::Result<()> {
         if run.is_empty() {
             return Ok(());
         }
         for (half, sequence) in [(0, "\x1b#3"), (1, "\x1b#4")] {
             let row = y.saturating_mul(2).saturating_add(half);
-            // Assert the rendition from column 0 (valid on the line in either state),
-            // then land on the logical column and write.
             queue!(&mut self.inner, MoveTo(0, row))?;
             write!(&mut self.inner, "{sequence}")?;
             queue!(&mut self.inner, MoveTo(x, row))?;
@@ -700,8 +557,7 @@ impl<W: Write> ZoomBackend<W> {
 
         for (x, y, cell) in content {
             let sym = cell.symbol();
-            // Matching Sixel image anchors are emitted once at the logical art origin. Assert the
-            // physical row pair first, then forward the protocol bytes without duplicating them.
+            // Forward raw image-protocol anchors once at logical x, physical 2*y.
             if sym.contains('\u{1b}') {
                 let (rx, ry) = run_pos;
                 self.flush_run_dhl(&mut run, rx, ry)?;
@@ -761,16 +617,13 @@ impl<W: Write> Backend for ZoomBackend<W> {
 
         let mut run = std::mem::take(&mut self.run_scratch);
         run.clear();
-        // Virtual origin of the pending run and the virtual cell the next style-matching
-        // symbol must start at for the run to stay contiguous.
         let mut run_pos: (u16, u16) = (0, 0);
         let mut next: Option<(u16, u16)> = None;
         let mut style: Option<(Color, Color, Color, Modifier)> = None;
 
         for (x, y, cell) in content {
             let sym = cell.symbol();
-            // ratatui-image anchor cells smuggle whole escape sequences through the
-            // buffer; forward them untouched (see struct docs).
+            // Pass raw escape-bearing image anchors through without OSC 66 wrapping.
             if sym.contains('\u{1b}') {
                 let (rx, ry) = run_pos;
                 self.flush_run(&mut run, rx, ry, s, frac)?;
@@ -792,8 +645,7 @@ impl<W: Write> Backend for ZoomBackend<W> {
                 run_pos = (x, y);
             }
             run.push_str(sym);
-            // Wide glyphs advance more than one virtual column; the buffer diff skips
-            // their continuation cells, so track the true width for contiguity.
+            // Advance by display width because ratatui diff skips wide-glyph continuation cells.
             next = Some((x + sym.width().max(1) as u16, y));
         }
         let (rx, ry) = run_pos;
@@ -825,7 +677,7 @@ impl<W: Write> Backend for ZoomBackend<W> {
     fn get_cursor_position(&mut self) -> io::Result<Position> {
         let s = self.scale();
         let p = self.inner.get_cursor_position()?;
-        // Double-width lines address columns logically, so only the row is scaled there.
+        // DECDHL addresses columns logically; scale rows only.
         if self.zoom.mode() == ZoomMode::Decdhl {
             return Ok(Position { x: p.x, y: p.y / s });
         }
@@ -893,8 +745,6 @@ mod tests {
 
     use super::*;
 
-    /// Shared byte sink: `CrosstermBackend::writer()` is unstable-gated, so tests keep
-    /// their own handle to the buffer the backend writes into.
     #[derive(Clone, Default)]
     struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -1011,18 +861,13 @@ mod tests {
     #[test]
     fn mouse_scale_is_per_axis_and_matches_the_cursor_geometry() {
         let zoom = ZoomHandle::default();
-        // No zoom: identity on both axes.
         assert_eq!(zoom.mouse_scale(), (1, 1));
-        // OSC 66 is symmetric — both axes divide by the cell scale.
         zoom.set_mode(ZoomMode::Osc66);
         zoom.set(200);
         assert_eq!(zoom.mouse_scale(), (2, 2));
-        // DECDHL doubles the row only; the column stays logical (mirrors
-        // `get_cursor_position`, which scales the row and leaves the column alone).
         zoom.set_mode(ZoomMode::Decdhl);
         zoom.set(200);
         assert_eq!(zoom.mouse_scale(), (1, 2));
-        // At 100% DECDHL is inert.
         zoom.set(100);
         assert_eq!(zoom.mouse_scale(), (1, 1));
     }
@@ -1083,8 +928,6 @@ mod tests {
 
     #[test]
     fn virtual_size_divides_by_scale() {
-        // size() needs a real tty on the inner backend, so exercise the arithmetic via
-        // the cursor mapping instead: virtual (5,3) at scale 3 → physical (15,9).
         let (mut backend, sink) = backend_with_percent(300);
         backend
             .set_cursor_position(Position { x: 5, y: 3 })

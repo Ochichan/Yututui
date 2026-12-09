@@ -1,8 +1,4 @@
-//! Fail-closed filesystem primitives for credentials and device private keys.
-//!
-//! Unlike the older private-state helpers, these functions never repair an existing file while
-//! reading it. A secret is accepted only from an already-open regular, non-link file with the
-//! platform's exact current-user protection.
+//! Owner-only secret file primitives; never follow links or repair permissions on read.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -10,11 +6,7 @@ use std::path::{Path, PathBuf};
 
 const TEMP_ATTEMPTS: usize = 8;
 
-/// Atomically replace `path` with bytes stored in a current-user-only file.
-///
-/// The complete temporary file is protected and synced before publication. If the final parent
-/// sync initially fails, an exact protected readback is followed by one parent-sync retry. This
-/// makes a response-lost publication idempotent without accepting a different visible file.
+/// Replaces `path` atomically with a synced owner-only file; retries parent sync once after readback verification.
 pub fn write_owner_only_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     super::ensure_process_mutation_allowed()?;
     if let Some(parent) = path.parent() {
@@ -86,7 +78,6 @@ fn cleanup_temp(path: &Path) {
     }
 }
 
-/// Read a bounded current-user-only file without following a link or repairing permissions.
 pub fn read_owner_only_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let file = platform::open(path)?;
     platform::validate(&file)?;
@@ -104,11 +95,6 @@ pub fn read_owner_only_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8
     Ok(bytes)
 }
 
-/// Validate an existing current-user-only regular file without reading its contents.
-///
-/// This is used before an explicit reset inventories exact private-state artifacts. The later
-/// removal still repeats the identity check, so a path replacement between the two operations
-/// fails closed.
 pub fn validate_owner_only_file(path: &Path) -> io::Result<()> {
     let file = platform::open(path)?;
     platform::validate(&file)?;
@@ -123,9 +109,7 @@ fn too_large() -> io::Error {
     )
 }
 
-/// Durably remove a validated current-user-only file.
-///
-/// A missing file remains an idempotent success followed by the same parent durability boundary.
+/// Missing files still sync the parent directory so post-unlink sync retries are idempotent.
 pub fn remove_owner_only_file_durable(path: &Path) -> io::Result<()> {
     super::ensure_process_mutation_allowed()?;
     let file = match platform::open(path) {

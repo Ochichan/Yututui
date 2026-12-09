@@ -1,16 +1,3 @@
-//! OAuth 2.0 Authorization Code + PKCE (RFC 7636) against a loopback redirect.
-//!
-//! Spotify's rules (mandatory since April 2025): the redirect URI must be HTTPS or an
-//! explicit loopback IP literal — `http://127.0.0.1:PORT/callback`, never `localhost`.
-//! Users register their own app (Development Mode allows only an allowlist of accounts),
-//! so the Client ID comes from config and there is no client secret anywhere.
-//!
-//! Token storage is a separate `spotify_token.json` (0600, atomic), NOT `config.json`:
-//! PKCE refresh tokens rotate on every refresh from inside whatever task owns the client,
-//! and config.json already has an owner (the settings screen). Rotation-crash safety:
-//! [`refresh`] persists the new token *before* it is first used, so a crash can strand at
-//! most one re-auth, never a half-rotated pair.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,11 +11,8 @@ use crate::util::http::json_limited;
 use crate::util::safe_fs;
 use crate::util::sanitize::sanitize_error_text;
 
-/// How long we wait for the user to finish in the browser.
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
-/// Request-head cap for the one callback request we parse.
 const REQUEST_HEAD_MAX: usize = 8 * 1024;
-/// Consider a token expired this early, absorbing clock skew and in-flight time.
 const EXPIRY_SKEW: i64 = 60;
 
 // No `Debug`: access + refresh tokens are bearer credentials.
@@ -36,11 +20,9 @@ const EXPIRY_SKEW: i64 = 60;
 pub struct SpotifyToken {
     pub access_token: String,
     pub refresh_token: String,
-    /// Unix seconds; already includes the [`EXPIRY_SKEW`] safety margin.
     pub expires_at: i64,
     #[serde(default)]
     pub scopes: String,
-    /// The app that minted this token — a changed Client ID invalidates it.
     #[serde(default)]
     pub client_id: String,
 }
@@ -94,15 +76,10 @@ pub fn clear_pending_auth_url() -> std::io::Result<()> {
     remove_auth_file(&path)
 }
 
-/// Delete secret-bearing OAuth state through the process-wide mutation/recovery guard.
-///
-/// Kept as one helper so disconnect and pending-URL cleanup have identical crash-durability and
-/// late-recovery behavior. `remove_private_file_durable` treats absence as an idempotent success.
 pub(crate) fn remove_auth_file(path: &std::path::Path) -> std::io::Result<()> {
     safe_fs::remove_private_file_durable(path)
 }
 
-/// RFC 7636 §4.1: 43–128 chars from the unreserved set. 64 gives ~380 bits of entropy.
 fn pkce_verifier() -> String {
     const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     let mut bytes = [0u8; 64];
@@ -113,7 +90,6 @@ fn pkce_verifier() -> String {
         .collect()
 }
 
-/// RFC 7636 §4.2: BASE64URL-ENCODE(SHA256(ASCII(verifier))), no padding.
 fn pkce_challenge(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
@@ -129,8 +105,6 @@ fn random_state() -> String {
         .collect()
 }
 
-/// Percent-encode everything outside the unreserved set (for the authorize URL we hand
-/// to the browser; API calls use reqwest's own query encoding).
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -173,6 +147,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Spotify requires an explicit loopback IP literal (127.0.0.1), not localhost.
 pub fn redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
 }
@@ -188,9 +163,6 @@ pub fn authorize_url(client_id: &str, port: u16, state: &str, challenge: &str) -
     )
 }
 
-/// The whole PKCE dance: bind the loopback listener (before the browser opens — a taken
-/// port fails fast with a fix-it message), hand the authorize URL to `on_url`, wait for
-/// the one callback, exchange the code, persist and return the token.
 pub async fn run_pkce_flow(
     http: &reqwest::Client,
     client_id: &str,
@@ -217,7 +189,6 @@ pub async fn run_pkce_flow(
         .await
         .context("timed out waiting for the browser approval (5 minutes)")??;
 
-    // Exchange the code (PKCE: the verifier stands in for a client secret).
     let resp = http
         .post(TOKEN_URL)
         .form(&[
@@ -248,8 +219,7 @@ pub async fn run_pkce_flow(
     Ok(token)
 }
 
-/// Serve the loopback until the `/callback` request arrives; browsers also poke
-/// `/favicon.ico` and may pre-connect, so anything else gets a 404 and we keep waiting.
+/// Replies 404 to non-/callback probes (e.g. /favicon.ico) and keeps waiting.
 async fn wait_for_callback(
     listener: &tokio::net::TcpListener,
     expected_state: &str,
@@ -259,7 +229,6 @@ async fn wait_for_callback(
         let (mut stream, _) = listener.accept().await?;
         let mut buf = vec![0u8; REQUEST_HEAD_MAX];
         let mut read = 0;
-        // Read until the end of the request head (or the cap); the request line is all we parse.
         while read < buf.len() {
             let n = stream.read(&mut buf[read..]).await.unwrap_or(0);
             if n == 0 {
@@ -353,8 +322,7 @@ async fn respond(
     stream.shutdown().await
 }
 
-/// Refresh (PKCE apps get *rotating* refresh tokens): persist the successor **before**
-/// returning it, falling back to the old refresh token when the response omits one.
+/// Persists the rotated PKCE refresh token before returning it.
 pub async fn refresh(http: &reqwest::Client, token: &SpotifyToken) -> anyhow::Result<SpotifyToken> {
     use anyhow::{Context, bail};
     let resp = http
@@ -418,7 +386,6 @@ mod tests {
     use super::*;
     use std::net::SocketAddr;
 
-    /// RFC 7636 Appendix B reference vector.
     #[test]
     fn pkce_challenge_matches_rfc_vector() {
         assert_eq!(

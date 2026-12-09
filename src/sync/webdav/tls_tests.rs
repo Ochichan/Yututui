@@ -8,43 +8,8 @@ use base64::Engine as _;
 
 use super::*;
 
-/// Test PKI for the loopback TLS server below.
-///
-/// The server certificate is a LEAF issued by this CA — not the CA itself. That distinction is
-/// load-bearing. The previous fixture presented the self-signed CA as the server certificate,
-/// with `CA:TRUE`, no `extendedKeyUsage`, and a ten-year validity. OpenSSL accepts that, so the
-/// test passed on Linux, while Security.framework on macOS and SChannel on Windows both rejected
-/// it — making a working product path look like a custom-CA bug on two of three platforms.
-///
-/// A replacement must keep all four properties the platform verifiers require of a server
-/// certificate: `CA:FALSE`, `extendedKeyUsage=serverAuth`, a subjectAltName (macOS ignores CN),
-/// and a validity of 825 days or fewer (Apple's limit for certificates issued after 2020-09-01).
-///
-/// The pinned leaf expires **2028-10-23**; the CA expires 2036-07-23. When the leaf lapses this
-/// test starts failing with a certificate error that looks exactly like a TLS regression, so
-/// regenerate both with:
-///
-/// ```sh
-/// openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes -keyout ca.key -out ca.crt \
-///   -subj "/CN=Yututui WebDAV Test CA" \
-///   -addext "basicConstraints=critical,CA:TRUE" \
-///   -addext "keyUsage=critical,keyCertSign,cRLSign"
-/// openssl req -newkey rsa:2048 -sha256 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=localhost"
-/// cat > leaf.ext <<'EXT'
-/// basicConstraints=critical,CA:FALSE
-/// keyUsage=critical,digitalSignature,keyEncipherment
-/// extendedKeyUsage=serverAuth
-/// subjectAltName=IP:127.0.0.1,DNS:localhost
-/// EXT
-/// openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out leaf.crt \
-///   -days 820 -sha256 -extfile leaf.ext
-/// openssl pkcs12 -export -out id.p12 -inkey leaf.key -in leaf.crt -certfile ca.crt \
-///   -passout pass:yututui-test -legacy -macalg sha1 \
-///   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES
-/// ```
-///
-/// `-legacy` and the SHA-1 MAC/PBE are required: `native-tls` reads the identity through the
-/// platform PKCS#12 parser, which does not accept OpenSSL 3's AES-256/PBKDF2 default.
+/// Leaf cert (expires 2028-10-23; CA 2036-07-23) needs CA:FALSE, EKU=serverAuth, SAN, <=825d for macOS/Windows.
+/// PKCS#12 identity requires OpenSSL -legacy with SHA-1 MAC/PBE for platform native-tls parsers.
 pub(crate) const TEST_CA_PEM: &[u8] = br#"
 -----BEGIN CERTIFICATE-----
 MIIDMzCCAhugAwIBAgIUJAshzf3omUZUBEdLf8H+87tiuFQwDQYJKoZIhvcNAQEL
@@ -140,14 +105,8 @@ fn spawn_tls_server(expect_handshake: bool) -> (String, thread::JoinHandle<()>) 
             .unwrap();
         let result = acceptor.accept(stream);
         if !expect_handshake {
-            // Only the client's verdict is the contract here, and the caller asserts it
-            // (`WebDavError::CertificateFailed`). The server's own view is deliberately not
-            // asserted: under TLS 1.3 the server side is complete once it has sent Finished, so a
-            // client that rejects the certificate afterwards leaves this `accept` returning Ok and
-            // the rejection arrives as a later alert. SChannel on Windows does exactly that, while
-            // OpenSSL and Security.framework surface the client's abort as a handshake error.
-            // Asserting either outcome would pin a platform quirk rather than the behaviour under
-            // test. Dropping the result closes the connection on both paths.
+            // Ignore server accept result: under TLS 1.3, SChannel sends client cert rejection as a
+            // post-Finished alert after accept returns Ok, unlike OpenSSL and Security.framework.
             drop(result);
             return;
         }

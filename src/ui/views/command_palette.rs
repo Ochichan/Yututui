@@ -1,5 +1,3 @@
-//! Modal renderer for the fuzzy Command & Jump Palette (`Ctrl+K`).
-
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -50,10 +48,10 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let chunks = Layout::vertical([
-        Constraint::Length(1), // search input
-        Constraint::Length(1), // divider / preview / error hint
-        Constraint::Min(1),    // results list
-        Constraint::Length(1), // footer hint
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
     ])
     .split(inner);
 

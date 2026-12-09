@@ -1,8 +1,3 @@
-//! Trailing actions shared by every row in the player queue popup.
-//!
-//! Keeping the action geometry here leaves `player.rs` below its size ratchet and, more
-//! importantly, gives the row body one source of truth for the cells it must not claim.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -14,8 +9,6 @@ use crate::theme::ThemeRole as R;
 
 const ACTION_WIDTH: u16 = 2;
 
-/// Width reserved at the right edge for the always-present delete action and, when the
-/// row has provenance, its WhyGem action.
 pub(super) fn reserved_width(app: &App, video_id: &str) -> u16 {
     ACTION_WIDTH
         + if app.why_gem_for(video_id).is_some() {
@@ -25,8 +18,6 @@ pub(super) fn reserved_width(app: &App, video_id: &str) -> u16 {
         }
 }
 
-/// Draw and register trailing row actions. Returns the same reserved width used by the
-/// caller to size the selectable row body.
 pub(super) fn render(
     frame: &mut Frame,
     app: &App,
@@ -44,10 +35,8 @@ pub(super) fn render(
         height: row.height.min(1),
     };
 
-    // Delete owns the final two cells on every queue row.
     let del_rect = action_rect(ACTION_WIDTH);
-    // On a highlighted row the actions take the selection's own text color: the error and
-    // accent colors can sit almost on the selection background (about 1.1:1 in Default).
+    // Use selection fg on highlighted rows; error/accent on selection bg drops to ~1.1:1.
     let del_style = selected_bg.map_or_else(
         || app.theme.style(R::Error),
         |bg| Style::default().fg(app.theme.color(R::SelectionFg)).bg(bg),
@@ -57,8 +46,6 @@ pub(super) fn render(
         app.register_mouse_button(del_rect, MouseTarget::QueueDel(index));
     }
 
-    // Provenance is intentionally per video ID, so duplicate rows publish independent hit
-    // targets but open the same latest explanation.
     if app.why_gem_for(video_id).is_some() && row.width >= ACTION_WIDTH.saturating_mul(2) {
         let why_rect = action_rect(ACTION_WIDTH.saturating_mul(2));
         let why_style = selected_bg.map_or_else(

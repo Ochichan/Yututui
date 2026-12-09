@@ -47,7 +47,6 @@ fn assert_tall_hit(app: &App, target: MouseTarget) {
 #[test]
 fn clicking_streaming_label_closes_eq_and_opens_streaming_dropdown() {
     let mut app = app_playing(1, 0);
-    // Open the EQ dropdown first to prove the two are mutually exclusive.
     app.dropdowns.eq_open = true;
     app.register_mouse_button(
         Rect {
@@ -96,9 +95,6 @@ fn selecting_streaming_mode_applies_and_persists() {
             .any(|c| matches!(c, Cmd::Persist(PersistCmd::Config(_))))
     );
 }
-
-/// Render `app` to an 80x24 test terminal so its per-frame mouse hit rects are published
-/// (each frame clears and re-registers them, mirroring the real loop).
 
 #[test]
 fn now_playing_overlay_render_registers_state_specific_actions() {

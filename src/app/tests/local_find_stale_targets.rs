@@ -82,7 +82,6 @@ fn local_find_scrollbar_target_and_drag_fail_closed_after_view_change() {
         )
     }));
 
-    // Record the same viewport geometry the real Local Find render records.
     app.bridges
         .local_find_scroll
         .resolve(0, 2, 7, crate::ui::scroll::SCROLLOFF);
@@ -99,13 +98,11 @@ fn local_find_scrollbar_target_and_drag_fail_closed_after_view_change() {
     app.on_mouse_click(bar.x, bar.y, false);
     assert!(app.interaction.drag_scrollbar.is_some());
 
-    // A query/result replacement while the button is held invalidates the captured drag.
     app.local_mode.find.request_id += 1;
     app.on_mouse_drag(bar.x, bar.bottom() - 1);
     assert_eq!(app.bridges.local_find_scroll.offset(), 0);
     assert!(app.interaction.drag_scrollbar.is_none());
 
-    // The old hit map also cannot begin another drag before the next frame is rendered.
     app.on_mouse_click(bar.x, bar.y, false);
     assert!(app.interaction.drag_scrollbar.is_none());
     assert_eq!(app.bridges.local_find_scroll.offset(), 0);

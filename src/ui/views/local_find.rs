@@ -1,8 +1,4 @@
-//! Collection-wide, offline-only Local Deck Find view.
-//!
-//! The top-level Search navigation slot is intentionally reused while Local Deck is active,
-//! but this renderer reads only `local_mode.find`. Online Search state and provider controls are
-//! never rendered here.
+//! Offline-only Local Deck Find view; reads only `local_mode.find`, never online search state.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -61,8 +57,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let tier = width_tier(area.width);
-    // At the minimum supported 14-row terminal, preserve useful body rows by dropping the action
-    // strip. Keep the status row when it owns a drill breadcrumb or a non-docked global toast.
     let dense_height = inner.height <= 12;
     let status_visible = !dense_height
         || app.local_mode.find.drill.is_some()
@@ -102,8 +96,6 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    // Match normal Search: a global action/scan toast owns this band while no docked player title
-    // exists to show it. Local activity returns as soon as the transient status clears.
     if crate::ui::status_band_active(app) {
         crate::ui::render_status_band(frame, app, area);
         return;
@@ -281,8 +273,6 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect, tier: FindWidthTier) {
     }
 }
 
-/// Local Find's left chip occupies the same visual role as normal Search's provider chip, but it
-/// opens the local scope/sort editor and can never select an online source.
 fn render_scope_chip(frame: &mut Frame, app: &App, area: Rect, tier: FindWidthTier) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -519,8 +509,7 @@ fn render_result_list(frame: &mut Frame, app: &App, area: Rect, tier: FindWidthT
             );
         }
     } else if let Some(snapshot) = &app.local_mode.find.snapshot {
-        // Flat lookup is bounded by the six groups; never walk `0..start` at the tail of a 50k
-        // result merely to paint one viewport.
+        // Bounded 6-group index lookup avoids O(start) scans on large catalogs.
         for (visible_index, index) in (start..len).take(visible).enumerate() {
             let Some(hit) = snapshot.hit_at(index) else {
                 continue;
@@ -647,8 +636,7 @@ fn format_hit_row(
         }
         None => "",
     };
-    // Playlist safety metadata leads the row so truncation can only remove descriptive text,
-    // never the offline projection count or match reason.
+    // Lead with offline count/match metadata so truncation only clips descriptive text.
     if playlist {
         let reason = if reason.is_empty() {
             String::new()
@@ -856,9 +844,7 @@ fn render_launchpad(frame: &mut Frame, app: &App, area: Rect, tier: FindWidthTie
     if options.is_empty() {
         return;
     }
-    // These are reducer rows (Up/Down moves one item), so keep a vertical list even at wide
-    // widths. A centered column avoids stretching short launch actions across the whole screen;
-    // short terminals scroll the selected row into view.
+    // Keep vertical list layout across widths to match single-axis Up/Down reducer navigation.
     let max_width = match tier {
         FindWidthTier::Wide => 60,
         FindWidthTier::Medium | FindWidthTier::Sidebar => 54,

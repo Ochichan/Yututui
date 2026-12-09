@@ -1,8 +1,3 @@
-//! Settings layout regressions: nothing a focused row or a Sync pane carries may become
-//! unreachable at narrow or short sizes. Content taller than the screen must be reachable by
-//! scrolling, so the helpers below walk every scroll offset and check each piece of text and
-//! each action appears in some frame.
-
 use super::*;
 
 const LANGUAGES: [crate::i18n::Language; 3] = [
@@ -11,8 +6,6 @@ const LANGUAGES: [crate::i18n::Language; 3] = [
     crate::i18n::Language::Japanese,
 ];
 
-/// Every visible character in reading order, with whitespace, frame borders, and the list
-/// scrollbar removed, so text that wrapped across rows reads as one run.
 fn compact_text(buffer: &ratatui::buffer::Buffer) -> String {
     (0..buffer.area.height)
         .flat_map(|y| buffer_row(buffer, y).chars().collect::<Vec<_>>())
@@ -24,7 +17,6 @@ fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// One rendered frame: its compact text and the mouse targets it published.
 type Frame = (String, Vec<MouseTarget>);
 
 fn english_app() -> (crate::i18n::TestLanguageGuard, App) {
@@ -44,8 +36,6 @@ fn frame(app: &App, width: u16, height: u16) -> Frame {
     (text, targets)
 }
 
-/// A position the Settings view reports between frames: scroll offset plus every selection
-/// the input could move. Input that changes none of these has reached the end.
 fn view_state(app: &App) -> (usize, usize, usize, usize) {
     (
         app.bridges.settings_scroll.offset(),
@@ -55,8 +45,6 @@ fn view_state(app: &App) -> (usize, usize, usize, usize) {
     )
 }
 
-/// Render, then feed `input` repeatedly (rendering after each, as the real loop does) until
-/// it stops changing the view, collecting every frame on the way.
 fn frames_by_input(
     app: &mut App,
     width: u16,
@@ -96,22 +84,18 @@ fn wheel_down(app: &mut App) {
     wheel(false)(app);
 }
 
-/// Wheel all the way up, then all the way down, as a reader would.
 fn frames_by_wheel(app: &mut App, width: u16, height: u16) -> Vec<Frame> {
     let mut frames = frames_by_input(app, width, height, wheel(true));
     frames.extend(frames_by_input(app, width, height, wheel(false)));
     frames
 }
 
-/// Draw the pane as the user first sees it, press Home, then page down to the end.
 fn frames_by_paging(app: &mut App, width: u16, height: u16) -> Vec<Frame> {
     let _ = frame(app, width, height);
     app.update(Msg::Key(key(KeyCode::Home)));
     frames_by_input(app, width, height, press(KeyCode::PageDown))
 }
 
-/// Assert every piece of `text` shows in some frame. Pieces are short enough that a wrap
-/// boundary falls between two adjacent rows of one frame.
 fn assert_reachable(frames: &[Frame], text: &str, context: &str) {
     let text: Vec<char> = compact(text).chars().collect();
     for piece in text.chunks(6) {
@@ -187,7 +171,6 @@ fn short_sync_panes_reach_every_message_and_action_by_keyboard_and_wheel() {
         app.open_settings();
         app.settings.as_mut().unwrap().tab = SettingsTab::Sync;
 
-        // Status has nothing to select: ↓ and the wheel scroll its text to the CLI command.
         app.server.settings.area = crate::app::SyncArea::Status;
         app.server
             .settings
@@ -208,7 +191,6 @@ fn short_sync_panes_reach_every_message_and_action_by_keyboard_and_wheel() {
             }
         }
 
-        // Music server: the failure, its recovery step, the summary, and every action.
         app.server
             .settings
             .summary
@@ -243,7 +225,6 @@ fn short_sync_panes_reach_every_message_and_action_by_keyboard_and_wheel() {
             }
         }
 
-        // Personal state, configured and failing: the failure, its recovery step, every row.
         app.server.settings.area = crate::app::SyncArea::PersonalState;
         app.personal_state.sync_ui.lifecycle = crate::sync::service::SyncLifecycleState::Active;
         app.personal_state.sync_ui.status.configured = true;
@@ -298,7 +279,6 @@ fn scrolled_off_cursor_is_revealed_before_any_action_and_targets_stay_aligned() 
         .draft
         .local_music_root_recursive;
     let _ = frame(&app, 40, 16);
-    // Scroll the toggle off screen, then press → : it must only come back into view.
     for _ in 0..3 {
         app.update(Msg::Key(key(KeyCode::PageDown)));
         let _ = frame(&app, 40, 16);
@@ -317,7 +297,6 @@ fn scrolled_off_cursor_is_revealed_before_any_action_and_targets_stay_aligned() 
         "hidden row not toggled"
     );
     assert!(targets.contains(&MouseTarget::SettingsChange { row, delta: 1 }));
-    // Now visible, the same key acts on it.
     app.update(Msg::Key(key(KeyCode::Right)));
     assert_ne!(
         app.settings
@@ -367,7 +346,6 @@ fn short_music_server_setup_keeps_every_field_and_save_reachable_and_masks_the_s
     app.server.settings.wizard = Some(crate::app::MusicServerWizard::Setup(form));
     let fields = crate::app::MusicServerSetupField::ALL.len();
     for height in [12, 14, 24] {
-        // Keyboard focus walks every field; each one is clickable while focused.
         for index in 0..fields {
             let Some(crate::app::MusicServerWizard::Setup(form)) =
                 app.server.settings.wizard.as_mut()
@@ -416,11 +394,9 @@ fn music_server_list_follows_remapped_move_and_confirm_keys() {
     assert_eq!(app.server.settings.selected, 1, "remapped MoveDown");
     app.update(Msg::Key(key(KeyCode::F(6))));
     assert_eq!(app.server.settings.selected, 0, "remapped MoveUp");
-    // The literal arrows stay as the safety keys.
     app.update(Msg::Key(key(KeyCode::Down)));
     assert_eq!(app.server.settings.selected, 1, "safety Down");
     app.update(Msg::Key(key(KeyCode::Up)));
-    // Remapped Confirm on "Set up music server" opens the setup form.
     app.update(Msg::Key(key(KeyCode::F(7))));
     assert!(
         matches!(
@@ -429,7 +405,6 @@ fn music_server_list_follows_remapped_move_and_confirm_keys() {
         ),
         "remapped Confirm"
     );
-    // The form's own editing keys still work: typing lands in the focused Name field.
     app.update(Msg::Key(key(KeyCode::Char('n'))));
     let Some(crate::app::MusicServerWizard::Setup(form)) = app.server.settings.wizard.as_ref()
     else {
@@ -490,8 +465,6 @@ fn narrow_footer_keeps_every_essential_hint_in_every_language() {
         ];
         let footer_of = |app: &App| {
             let buffer = render_app_buffer(app, 40, 24);
-            // The footer is the last one or two rows above the bottom border; drop the frame
-            // and collapse-toggle cells so a hint wrapped across the two rows reads as one run.
             compact(&format!(
                 "{}{}",
                 buffer_row(&buffer, 21),
@@ -501,7 +474,6 @@ fn narrow_footer_keeps_every_essential_hint_in_every_language() {
             .filter(|c| !matches!(c, '│' | '▼' | '▲'))
             .collect::<String>()
         };
-        // The export privacy warning is never cut short, even though it must wrap.
         focus_settings_field(&mut app, SettingsTab::General, Field::ExportPersonalData);
         let export = footer_of(&app);
         let warning = compact(crate::t!(

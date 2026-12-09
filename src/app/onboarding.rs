@@ -88,8 +88,6 @@ pub struct OnboardingState {
     pending: bool,
     armed: bool,
     step: BeginnerStep,
-    /// Whether the Language step renders its retro variant (captured at step entry; retro
-    /// pins the UI to English, so the step offers Continue/Skip instead of language buttons).
     retro_variant: bool,
     target_reached: bool,
     guide_focused: bool,
@@ -154,7 +152,6 @@ impl OnboardingState {
             };
         }
         if self.step == BeginnerStep::Language {
-            // Retro variant: [Continue] [Skip].
             return if self.selected == 0 {
                 OnboardingAction::Primary
             } else {
@@ -168,8 +165,6 @@ impl OnboardingState {
         }
     }
 
-    /// The Language step offers one button per UI language (plus Skip) — except in retro
-    /// mode, whose pinned-English variant keeps the plain Continue/Skip row.
     pub fn language_choices(&self) -> bool {
         self.step == BeginnerStep::Language && !self.retro_variant
     }
@@ -225,9 +220,6 @@ pub(in crate::app) struct BeginnerObservation {
 }
 
 impl App {
-    /// Prepare an event-driven tutorial only for a writable profile whose persisted setting is
-    /// explicitly on. Tool setup remains the higher-priority startup surface and arms the coach
-    /// when it is dismissed.
     pub fn prepare_beginner_onboarding(&mut self, writable: bool) {
         self.onboarding = OnboardingState::default();
         if !writable || !self.config.beginner_mode {
@@ -486,18 +478,13 @@ impl App {
         }
     }
 
-    /// Commit the Language step's choice: persist it, republish the process-wide language so
-    /// the rest of the tour (and the whole UI) re-renders translated, and move on to Welcome.
-    /// This is the only place the tour writes the global language — highlighting an option
-    /// merely previews it card-locally.
     fn choose_beginner_language(&mut self, lang: crate::i18n::Language) -> Vec<Cmd> {
         if self.onboarding.step != BeginnerStep::Language {
             return Vec::new();
         }
         self.config.language = lang;
         crate::i18n::set_language(self.config.effective_language());
-        // Mirror the central apply pair (see bootstrap): a resolved `Auto` DJ Gem language
-        // follows the UI language, so it must be re-resolved when the tour changes it.
+        // Re-resolve Auto DJ Gem language after UI language changes.
         crate::i18n::set_dj_gem_language(self.config.effective_dj_gem_language());
         if let Some(settings) = self.settings.as_mut() {
             settings.draft.language = lang;
@@ -507,8 +494,6 @@ impl App {
 
     fn activate_beginner_primary(&mut self) -> Vec<Cmd> {
         match self.onboarding.step {
-            // Reachable only through the retro variant's Continue button (retro pins the UI
-            // to English, so there is nothing to choose).
             BeginnerStep::Language => self.advance_beginner_step(),
             BeginnerStep::Welcome => self.advance_beginner_step(),
             BeginnerStep::NavigationHelp => {
@@ -669,9 +654,7 @@ impl App {
         let tutorial_was_active = self.onboarding.active();
         if !self.config.beginner_mode {
             if old_enabled || tutorial_was_active {
-                // A newer build's suppressed cursor is opaque to this binary. Turning the
-                // display mode off must not downgrade that progress; only a tour this build
-                // actually ran owns the Welcome reset.
+                // Preserve opaque cursors from newer builds; only reset a tour this build ran.
                 if tutorial_was_active
                     || self.config.beginner_tutorial.content_version <= BEGINNER_TUTORIAL_VERSION
                 {
@@ -884,7 +867,6 @@ mod tests {
         let _guard = crate::i18n::lock_for_test();
         crate::i18n::set_language(crate::i18n::Language::English);
         let mut app = beginner_app(BeginnerStep::Language);
-        // Fresh entry highlights the active language, not a hardcoded index.
         assert_eq!(
             app.onboarding.selected_action(),
             OnboardingAction::ChooseLanguage(crate::i18n::Language::English)
@@ -894,10 +876,8 @@ mod tests {
             app.onboarding.selected_action(),
             OnboardingAction::ChooseLanguage(crate::i18n::Language::Korean)
         );
-        // Highlighting is a card-local preview: the process-wide language is untouched.
         assert_eq!(crate::i18n::current(), crate::i18n::Language::English);
 
-        // Skip → Cancel re-selects the ACTIVE language (step-aware primary), still no write.
         app.activate_onboarding(OnboardingAction::Skip);
         app.activate_onboarding(OnboardingAction::CancelSkip);
         assert_eq!(
@@ -916,7 +896,6 @@ mod tests {
         app.prepare_beginner_onboarding(true);
         assert!(app.onboarding.visible());
         assert!(!app.onboarding.language_choices());
-        // Retro variant is a plain [Continue] [Skip] row; primary sits at index 0.
         assert_eq!(app.onboarding.selected_action(), OnboardingAction::Primary);
         app.onboarding.move_selection(true);
         assert_eq!(app.onboarding.selected_action(), OnboardingAction::Skip);

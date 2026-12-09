@@ -1,11 +1,3 @@
-//! Search backends, picked by auth mode.
-//!
-//! - **Authenticated** (browser cookie): ytmapi-rs `search_songs` → the clean YouTube
-//!   Music *song* catalog.
-//! - **Anonymous**: general song search uses `yt-dlp "ytsearch…"` because YTM gates the
-//!   song catalog. Transfer matching may make one bounded, cooldown-protected probe of
-//!   YTM's Videos filter before the same public fallback.
-
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -38,14 +30,9 @@ pub(crate) use video_metadata::YtdlpVideoMeta;
 use video_metadata::{YtdlpAudioSummary, parse_ytdlp_video_meta};
 use video_metadata::{enrich_video_meta, reject_enriched};
 
-/// How many results a search returns, for both backends. The anonymous yt-dlp path asks
-/// for exactly this many; the authenticated path pages through continuations until it has
-/// at least this many (or runs out). Capped at 50 — `ytdlp_search` clamps to the same.
 const SEARCH_RESULT_LIMIT: usize = 50;
 const STREAMING_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(8);
-/// Authenticated search falls back to yt-dlp while its short circuit is open. Requiring two
-/// consecutive hard failures prevents one partial page or network hiccup from degrading a large
-/// import for ten minutes; a successful query resets the streak immediately.
+
 #[derive(Debug, Default)]
 struct AuthSearchHealth {
     consecutive_failures: u8,
@@ -61,8 +48,6 @@ static AUTH_SEARCH_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 const AUTH_DEGRADE_COOLDOWN: Duration = Duration::from_secs(600);
 const AUTH_FAILURES_BEFORE_DEGRADE: u8 = 2;
 
-/// Whether authenticated search is currently in its degraded cooldown. Clears the latch once
-/// the cooldown has elapsed so the next search retries the authenticated path.
 fn auth_search_degraded() -> bool {
     let mut guard = AUTH_SEARCH_HEALTH.lock().unwrap_or_else(|e| e.into_inner());
     match guard.degraded_until {
@@ -75,7 +60,6 @@ fn auth_search_degraded() -> bool {
     }
 }
 
-/// Enter the degraded cooldown after an authenticated-search parse failure.
 fn mark_auth_search_degraded() {
     let mut guard = AUTH_SEARCH_HEALTH.lock().unwrap_or_else(|e| e.into_inner());
     guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
@@ -93,11 +77,8 @@ const PROVIDER_SEARCH_TIMEOUT: Duration = Duration::from_secs(12);
 const PROVIDER_JSON_MAX: usize = 2 * 1024 * 1024;
 const YTDLP_SEARCH_TIMEOUT: Duration = Duration::from_secs(12);
 const YTDLP_JSON_MAX: usize = 2 * 1024 * 1024;
-/// Flat playlist extraction budget: hundreds of entries and a slower endpoint than a
-/// plain search, so a longer timeout and a larger JSON ceiling.
 const PLAYLIST_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const PLAYLIST_JSON_MAX: usize = 8 * 1024 * 1024;
-/// Cap imported/enqueued playlist tracks at the local-playlist song cap.
 const PLAYLIST_TRACKS_MAX: usize = 999;
 #[cfg(test)]
 static TEST_YTDLP_PROGRAM: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
@@ -131,7 +112,6 @@ fn ytmusic_ytdlp_command() -> tokio::process::Command {
     crate::tools::ytdlp_command()
 }
 
-/// A YouTube Music client in one of two auth modes.
 pub enum YtMusicApi {
     Browser(YtMusic<BrowserToken>),
     Anonymous,
@@ -141,7 +121,7 @@ pub enum YtMusicApi {
 #[serde(rename_all = "snake_case")]
 pub enum YoutubeSearchKind {
     YtmCatalogSong,
-    /// Legacy/untyped video-filter row retained for old cache/report compatibility.
+    /// Untyped video-filter row kept for cache deserialization.
     YtmCatalogVideo,
     YtmCatalogTypedVideo(YtmMusicVideoType),
     YoutubeVideoSearch,
@@ -158,14 +138,8 @@ impl YoutubeSearchKind {
 }
 
 impl YtMusicApi {
-    /// Authenticate with a raw browser `Cookie:` header.
     pub async fn from_cookie(cookie: &str) -> Result<Self> {
-        // A cookies.txt exported without being signed in carries only visitor cookies
-        // (PREF/SOCS/YSC/…). ytmapi-rs would fail with an opaque "Error parsing header";
-        // say what's actually wrong instead.
-        // Exact cookie-name match, not a substring: a bare `contains("SAPISID=")` also accepts
-        // `X-SAPISID=…` and other lookalikes. Split on `;`, then on the first `=`, and require a
-        // pair whose name is exactly the auth cookie (accept the `__Secure-` variant too).
+        // Match exact cookie names so visitor-only exports fail clearly and lookalikes like X-SAPISID are rejected.
         let has_session = cookie
             .split(';')
             .filter_map(|pair| pair.trim().split_once('='))
@@ -176,8 +150,7 @@ impl YtMusicApi {
                  in your browser, then export cookies.txt again"
             );
         }
-        // ytmapi-rs extracts SAPISID by scanning for the `;` after its value; append one
-        // so a cookie string that happens to END with SAPISID still parses.
+        // ytmapi-rs scans for a trailing `;` after SAPISID's value.
         let cookie = if cookie.trim_end().ends_with(';') {
             cookie.trim_end().to_owned()
         } else {
@@ -189,9 +162,6 @@ impl YtMusicApi {
         Ok(Self::Browser(client))
     }
 
-    /// The authenticated client, or the one error every account operation shares.
-    /// Anonymous mode can play and search, but reading/writing the user's library
-    /// requires the cookie.
     fn browser(&self) -> Result<&YtMusic<BrowserToken>> {
         match self {
             Self::Browser(c) => Ok(c),
@@ -201,7 +171,6 @@ impl YtMusicApi {
         }
     }
 
-    /// The user's own playlists as `(id, title, track-count-string)`.
     pub async fn library_playlists(&self) -> Result<Vec<(String, String, String)>> {
         let playlists = self
             .browser()?
@@ -214,8 +183,6 @@ impl YtMusicApi {
             .collect())
     }
 
-    /// A playlist's playable tracks in order, with the album/duration enrichment the
-    /// matcher wants. Episodes and unavailable entries are skipped.
     pub async fn playlist_tracks_full(&self, playlist_id: &str) -> Result<Vec<Song>> {
         use ytmapi_rs::parse::PlaylistItem;
         let items = self
@@ -261,7 +228,6 @@ impl YtMusicApi {
             .collect())
     }
 
-    /// Create a private playlist in the user's account; returns its id.
     pub async fn create_account_playlist(&self, title: &str, description: &str) -> Result<String> {
         use ytmapi_rs::query::playlist::{CreatePlaylistQuery, PrivacyStatus};
         let id = self
@@ -276,7 +242,6 @@ impl YtMusicApi {
         Ok(id.get_raw().to_owned())
     }
 
-    /// Append tracks (order preserved within the call). Caller chunks to a polite size.
     pub async fn add_items_to_account_playlist(
         &self,
         playlist_id: &str,
@@ -295,7 +260,6 @@ impl YtMusicApi {
         Ok(())
     }
 
-    /// Like a song (adds it to the account's Liked Music). Idempotent server-side.
     pub async fn rate_song_liked(&self, video_id: &str) -> Result<()> {
         self.browser()?
             .rate_song(
@@ -307,8 +271,6 @@ impl YtMusicApi {
         Ok(())
     }
 
-    /// Search for songs matching `query`, using the backend for this mode. Returns up to
-    /// [`SEARCH_RESULT_LIMIT`] tracks.
     pub async fn search_songs(
         &self,
         query: &str,
@@ -318,7 +280,6 @@ impl YtMusicApi {
         Ok(self.search_songs_reported(query, source, config).await?.0)
     }
 
-    /// Return only the top matching track (single-page fast path for anonymous YouTube search).
     pub async fn search_first_song(
         &self,
         query: &str,
@@ -328,8 +289,6 @@ impl YtMusicApi {
         innertube_search::search_first_song(self, query, source, config).await
     }
 
-    /// YouTube-only search for transfer matching, preserving whether rows came from the
-    /// authenticated YouTube Music song catalog or the public yt-dlp video fallback.
     pub async fn search_transfer_youtube(
         &self,
         query: &str,
@@ -344,20 +303,12 @@ impl YtMusicApi {
         self.search_youtube_classified(query).await
     }
 
-    /// Like [`search_songs`] but also reports whether the multi-source operation deadline
-    /// dropped one or more sources, so the Search screen can surface a subtle "some sources
-    /// timed out" indicator. The flag is always `false` for a single-source search (its own
-    /// request timeout already bounds it) and for a direct URL/id lookup.
     pub async fn search_songs_reported(
         &self,
         query: &str,
         source: SearchSource,
         config: &SearchConfig,
     ) -> Result<(Vec<Song>, bool)> {
-        // A pasted YouTube watch/share URL is not a text query: resolve that exact video
-        // and return it as the only result, whatever source is selected (the URL already
-        // names the provider). Metadata comes from yt-dlp; a failed lookup still yields
-        // a playable bare entry (mpv resolves the id at load time).
         if let Some(id) = crate::media::parse_youtube_playlist_id(query) {
             return Ok((vec![lookup_playlist_row(&id).await], false));
         }
@@ -370,12 +321,7 @@ impl YtMusicApi {
         }
     }
 
-    /// Search public YouTube playlists by name. Authenticated innertube (community
-    /// playlists) answers first; anonymous or degraded sessions fall back to a flat
-    /// yt-dlp extraction of YouTube's own results page with the playlist-type filter.
     pub async fn search_playlists(&self, query: &str) -> Result<Vec<Song>> {
-        // A pasted playlist URL names the playlist directly — same short-circuit as
-        // `search_songs`, so the kind toggle doesn't change what a URL paste means.
         if let Some(id) = crate::media::parse_youtube_playlist_id(query) {
             return Ok(vec![lookup_playlist_row(&id).await]);
         }
@@ -396,28 +342,19 @@ impl YtMusicApi {
         ytdlp_playlist_search(query).await
     }
 
-    /// Search YouTube Music artists by name. Authenticated innertube answers first;
-    /// anonymous or degraded sessions use the shared anonymous innertube client (artist
-    /// search is not login-gated, and yt-dlp has no artist catalog to fall back to).
     pub async fn search_artists(&self, query: &str) -> Result<Vec<Song>> {
         artist::search_artists(self, query).await
     }
 
-    /// An artist's browse page (top songs + album/single rows). Same client selection as
-    /// [`Self::search_artists`]: authenticated innertube first, anonymous fallback.
     pub async fn artist_page(&self, channel_id: &str) -> Result<super::ArtistPage> {
         artist::artist_page(self, channel_id).await
     }
 
-    /// A remote playlist's playable tracks. Authenticated sessions ask innertube (rich
-    /// album/duration metadata); anonymous sessions — or an innertube miss — use a flat
-    /// yt-dlp extraction of the public playlist page.
     pub async fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Song>> {
         let raw = playlist_id
             .strip_prefix(super::PLAYLIST_ID_PREFIX)
             .unwrap_or(playlist_id);
-        // Artist-page album rows ride the `ytpl:` machinery with their browse id; those
-        // resolve through the album endpoint, not the playlist one.
+        // Artist-page albums carry `MPRE*` browse IDs under `ytpl:` and resolve via the album endpoint.
         if raw.starts_with("MPRE") {
             return artist::album_tracks(self, raw).await;
         }
@@ -434,11 +371,6 @@ impl YtMusicApi {
         ytdlp_playlist_tracks(raw).await
     }
 
-    /// Search every enabled source, merging de-duplicated results. Each source has its own
-    /// per-request timeout, but the *operation* also has a hard deadline so a slow provider
-    /// can't stretch the whole search to `sources × timeout`: once the budget is spent the
-    /// remaining sources are dropped and whatever was collected is returned (partial), with a
-    /// `true` flag so the caller can surface a subtle "some sources timed out" indicator.
     async fn search_all_sources(
         &self,
         query: &str,
@@ -452,10 +384,6 @@ impl YtMusicApi {
         let mut timed_out = false;
         let enabled_sources = config.enabled_public_sources();
         for (index, source) in enabled_sources.iter().copied().enumerate() {
-            // Check the operation budget *before* starting each source (each source already has
-            // its own per-request network timeout, so total time is bounded by this deadline
-            // plus at most one source's timeout — without paying `sources × timeout`). Checking
-            // between sources also keeps the future Send across the actor's spawn boundary.
             if std::time::Instant::now() >= deadline {
                 timed_out = true;
                 tracing::warn!(
@@ -533,8 +461,6 @@ impl YtMusicApi {
         &self,
         query: &str,
     ) -> Result<Vec<(Song, YoutubeSearchKind)>> {
-        // Once repeated authenticated searches open the provider breaker, skip the wasted
-        // round-trip and go straight to yt-dlp until the bounded cooldown expires.
         if auth_search_degraded() {
             return Ok(ytdlp_search(query, SEARCH_RESULT_LIMIT)
                 .await?
@@ -543,9 +469,6 @@ impl YtMusicApi {
                 .collect());
         }
         match self {
-            // The simplified `search_songs` wrapper only fetches the first page (~20). Drive
-            // the continuation stream directly so we can collect up to SEARCH_RESULT_LIMIT,
-            // stopping early once we have enough (or the pages run out).
             Self::Browser(c) => {
                 search_fallback::authenticated_youtube_search_with_fallback(
                     query,
@@ -561,11 +484,6 @@ impl YtMusicApi {
         }
     }
 
-    /// The upstream YouTube Music watch-playlist continuation for a seed track.
-    /// (`get_watch_playlist_from_video_id`) — YTM's own "up next" mix, far better seeded than a
-    /// blind text search. Authenticated uses the logged-in client; anonymous reuses a lazy
-    /// unauthenticated client (the query isn't login-gated, though YTM may still return nothing
-    /// without a cookie — the caller treats an error/empty result as "fall back to yt-dlp").
     pub(crate) async fn streaming_continuation(&self, seed_video_id: &str) -> Result<Vec<Song>> {
         let tracks = match self {
             Self::Browser(c) => c
@@ -587,9 +505,6 @@ impl YtMusicApi {
     }
 }
 
-/// Public YouTube video search: prefers direct InnerTube HTTP search and falls back to
-/// `yt-dlp "ytsearchN:<query>" --flat-playlist --dump-single-json`. Shared with DJ Gem and
-/// related-track search.
 pub(crate) async fn ytdlp_search(query: &str, limit: usize) -> Result<Vec<Song>> {
     Box::pin(innertube_search::search_youtube_public(query, limit)).await
 }
@@ -611,15 +526,11 @@ async fn ytdlp_flat_search(
     cmd.arg(&spec)
         .arg("--flat-playlist")
         .arg("--dump-single-json")
-        // yt-dlp already retries extractor requests, but its default zero-delay retries can
-        // hammer the same YouTube endpoint three times inside a transient 403/429 window.
-        // A short extractor-only delay lets the provider recover without slowing successful
-        // searches or unrelated download retries.
+        // Delay yt-dlp extractor retries slightly to avoid hammering transient 403/429 windows.
         .arg("--retry-sleep")
         .arg("extractor:1")
         .arg("--no-warnings");
-    // Boxed for the same worker-stack reason as [`ytdlp_search`]: subprocess capture plus
-    // the multi-megabyte JSON parse dominate this chain's frame footprint.
+    // Boxed to keep the large subprocess+JSON future off the worker stack.
     let json = Box::pin(crate::tools::run_ytdlp_json(
         cmd,
         YTDLP_SEARCH_TIMEOUT,
@@ -638,19 +549,12 @@ async fn ytdlp_flat_search(
         .collect())
 }
 
-/// Best-effort related tracks for streaming/autoplay without Gemini.
-///
-/// There is no stable public recommendation API in the app today, so the anonymous
-/// fallback uses the same yt-dlp search boundary as normal anonymous search. It asks for
-/// related-search query variants and de-dupes against the caller's exclusions.
 pub(crate) async fn related_tracks(
     seed: &str,
     limit: usize,
     excluded: &HashSet<String>,
     mode: StreamingMode,
 ) -> Result<Vec<Song>> {
-    // Allow up to 50 so the local streaming engine gets a real candidate pool to rank (the
-    // engine, not this fetch, decides the final few picks).
     let limit = limit.clamp(1, 50);
     let mut out = Vec::with_capacity(limit);
     let mut accepted_ids = excluded.clone();
@@ -683,12 +587,6 @@ pub(crate) async fn related_tracks(
     Ok(out)
 }
 
-/// Related-track search through one configured Search-screen source.
-///
-/// This is intentionally search-based rather than a provider-specific recommendation API: the app
-/// already has playable search adapters for these sources, while recommendation endpoints differ
-/// wildly by provider or do not exist. The local streaming engine still ranks and filters the
-/// merged pool before anything is queued.
 pub(crate) async fn related_tracks_from_source(
     seed: &str,
     source: SearchSource,
@@ -747,19 +645,12 @@ pub(crate) async fn related_tracks_from_source(
     }
 }
 
-/// Final streaming safety pass for public-YouTube candidates. Cheap title/channel checks have
-/// already run in the reducer; this only does full yt-dlp metadata extraction for candidates
-/// whose title/channel/duration made them risky, then tops up from fallback picks.
 pub(crate) async fn preflight_streaming_picks(
     picks: Vec<Song>,
     fallback: Vec<Song>,
     mode: StreamingMode,
     cfg: &StreamingConfig,
 ) -> Vec<Song> {
-    // Whole-operation budget: each metadata lookup already has its own request timeout, but a
-    // long list of risky candidates could still stack up to `candidates × timeout`. Cap the
-    // preflight overall so it can't stall the autoplay top-up; whatever passed by the deadline
-    // is returned (streaming still works, just with less pre-filtering under a slow network).
     const PREFLIGHT_DEADLINE: Duration = Duration::from_secs(8);
     let deadline = std::time::Instant::now() + PREFLIGHT_DEADLINE;
     let target = picks.len();
@@ -785,9 +676,6 @@ pub(crate) async fn preflight_streaming_picks(
             continue;
         }
         if streaming::needs_metadata_preflight(song, mode, cfg) {
-            // Overall budget: each lookup already carries its own request timeout
-            // (`STREAMING_PREFLIGHT_TIMEOUT` inside `enrich_video_meta`), so a between-candidate
-            // deadline check bounds the whole preflight without paying `candidates × timeout`.
             if std::time::Instant::now() >= deadline {
                 break;
             }
@@ -825,14 +713,12 @@ pub(crate) async fn preflight_streaming_picks(
     out
 }
 
-/// Map one innertube playlist search result to a `ytpl:` row. The views / track-count
-/// string rides in the duration slot (rows render it in parentheses).
 fn playlist_row(result: ytmapi_rs::parse::SearchResultPlaylist) -> Option<Song> {
     use ytmapi_rs::parse::SearchResultPlaylist as P;
     let (title, author, extra, id) = match result {
         P::Community(p) => (p.title, p.author, p.views, p.playlist_id),
         P::Featured(p) => (p.title, p.author, p.songs, p.playlist_id),
-        _ => return None, // podcasts (and future kinds) aren't playable track lists here
+        _ => return None,
     };
     Some(Song::remote(
         format!("{}{}", super::PLAYLIST_ID_PREFIX, id.get_raw()),
@@ -842,9 +728,7 @@ fn playlist_row(result: ytmapi_rs::parse::SearchResultPlaylist) -> Option<Song> 
     ))
 }
 
-/// Anonymous playlist search: YouTube's own results page with the playlist-type filter
-/// (`sp=EgIQAw==`), flat-extracted by yt-dlp — the only playlist search available
-/// without innertube auth.
+/// YouTube playlist-filtered results page (`sp=EgIQAw==`), flat-extracted via yt-dlp.
 async fn ytdlp_playlist_search(query: &str) -> Result<Vec<Song>> {
     let url = reqwest::Url::parse_with_params(
         "https://www.youtube.com/results",
@@ -864,9 +748,7 @@ async fn ytdlp_playlist_search(query: &str) -> Result<Vec<Song>> {
     Ok(parse_ytdlp_playlist_search(&json))
 }
 
-/// Entries of a flat-extracted results page → playlist rows. A filtered results page
-/// can still interleave videos, so entries are kept only when they look like playlists
-/// (a `list=` URL or a playlist-shaped id — video ids are 11 chars).
+/// Filtered results pages can interleave videos; keep only `list=` URLs or >16-char playlist IDs.
 fn parse_ytdlp_playlist_search(json: &serde_json::Value) -> Vec<Song> {
     let entries = json
         .get("entries")
@@ -907,7 +789,6 @@ fn parse_ytdlp_playlist_search(json: &serde_json::Value) -> Vec<Song> {
         .collect()
 }
 
-/// Flat yt-dlp extraction of a public playlist page → its tracks in order.
 async fn ytdlp_playlist_tracks(playlist_id: &str) -> Result<Vec<Song>> {
     let json = ytdlp_playlist_json(playlist_id, None).await?;
     let entries = json
@@ -922,7 +803,6 @@ async fn ytdlp_playlist_tracks(playlist_id: &str) -> Result<Vec<Song>> {
         .collect())
 }
 
-/// One flat playlist entry → a track row; private/deleted placeholders are skipped.
 fn parse_ytdlp_playlist_track(entry: &serde_json::Value) -> Option<Song> {
     let id = entry.get("id").and_then(serde_json::Value::as_str)?;
     if !super::is_youtube_video_id(id) {
@@ -943,8 +823,6 @@ fn parse_ytdlp_playlist_track(entry: &serde_json::Value) -> Option<Song> {
     Some(Song::from_search(id, title, artist, duration, None))
 }
 
-/// One pasted playlist URL → a single playlist row. Failure degrades to a bare row —
-/// the id is what makes it fetchable, the title is only the label.
 async fn lookup_playlist_row(playlist_id: &str) -> Song {
     let row_id = format!("{}{playlist_id}", super::PLAYLIST_ID_PREFIX);
     match ytdlp_playlist_json(playlist_id, Some("0")).await {
@@ -968,9 +846,7 @@ async fn lookup_playlist_row(playlist_id: &str) -> Song {
     }
 }
 
-/// Flat-extract a public playlist page. `items` limits extraction (`"0"` → metadata
-/// only, for the fast title probe). Innertube browse ids ("VLPL…") and share URLs
-/// ("PL…") differ by the VL prefix; the public page wants the bare form.
+/// `items = Some("0")` fetches metadata only; strip InnerTube's `VL` prefix for public playlist URLs.
 async fn ytdlp_playlist_json(playlist_id: &str, items: Option<&str>) -> Result<serde_json::Value> {
     let id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
     let url = format!("https://www.youtube.com/playlist?list={id}");
@@ -991,9 +867,6 @@ async fn ytdlp_playlist_json(playlist_id: &str, items: Option<&str>) -> Result<s
     .await
 }
 
-/// Resolve one pasted watch/share URL's video id into a full search row. Failure
-/// degrades to a bare-but-playable entry instead of an error: the id itself is what
-/// makes the row playable, the metadata is only the label.
 async fn lookup_video_song(video_id: &str) -> Song {
     match enrich_video_meta(video_id).await {
         Ok(meta) if !meta.title.trim().is_empty() => {
@@ -1037,8 +910,7 @@ fn streaming_queries(seed: &str, mode: StreamingMode) -> Vec<String> {
         };
     }
 
-    // Note: no "… mix" queries — those pull 1-hour compilations / megamixes that the streaming
-    // engine then has to filter out. The literal "… radio" search term surfaces individual tracks.
+    // Avoid "... mix" queries (which return hour-long compilations); "... radio" surfaces individual tracks.
     let mut queries = Vec::new();
 
     if let Some((title, artist)) = split_seed(seed) {
@@ -1206,12 +1078,6 @@ async fn archive_search(query: &str, limit: usize) -> Result<Vec<Song>> {
         .and_then(serde_json::Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // Resolve each result's audio file with bounded, order-preserving concurrency instead of
-    // one-at-a-time: the per-row lookup is a network round-trip, so a serial loop over up to 20
-    // docs multiplied the wall time. Each future captures only owned data (so it stays `Send`),
-    // and running them in fixed-size chunks with `join_all` preserves the relevance order the
-    // search returned while bounding concurrency; the per-source search timeout still caps the
-    // whole thing.
     const ARCHIVE_LOOKUP_CONCURRENCY: usize = 6;
     let mut lookups = Vec::new();
     for doc in docs {
@@ -1291,7 +1157,6 @@ fn provider_client() -> Result<reqwest::Client> {
         .context("build provider HTTP client")
 }
 
-/// Map one yt-dlp flat-playlist entry to a [`Song`]. Skips entries without an id.
 fn parse_ytdlp_entry(source: SearchSource, e: &serde_json::Value) -> Option<Song> {
     let id = e.get("id")?.as_str()?.to_owned();
     let title = e

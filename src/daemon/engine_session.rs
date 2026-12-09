@@ -1,5 +1,3 @@
-//! Session-scoped scoring, persistence, and playback-outcome bookkeeping.
-
 use super::*;
 
 pub(super) const SESSION_EVENTS_CAP: usize = 20;

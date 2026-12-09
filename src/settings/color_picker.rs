@@ -1,16 +1,12 @@
-//! Settings color-picker state and the terminal-safe xterm palette.
-
 use std::cell::Cell;
 
 use crate::theme::ThemeRole;
 
-/// Number of real colors in the picker: the 216-color RGB cube plus 24 grays.
+/// 216-color xterm RGB cube plus 24 grays.
 pub const COLOR_PICKER_COLOR_COUNT: usize = 240;
-/// A transparent choice precedes the 240 real colors in the navigable grid.
 pub const COLOR_PICKER_CHOICE_COUNT: usize = COLOR_PICKER_COLOR_COUNT + 1;
 
-/// A selectable value in the picker grid. The current value is a separate header choice so an
-/// arbitrary 24-bit color (or `none`) can be accepted without being coerced into the palette.
+/// Grid value; current value stays a separate header choice to preserve arbitrary 24-bit colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorPickerChoice {
     Transparent,
@@ -26,7 +22,6 @@ impl ColorPickerChoice {
     }
 }
 
-/// Return one grid choice: transparent first, then the xterm RGB cube and gray ramp.
 pub fn color_picker_choice(index: usize) -> Option<ColorPickerChoice> {
     if index == 0 {
         return Some(ColorPickerChoice::Transparent);
@@ -52,8 +47,7 @@ pub enum ColorPickerSelection {
     Choice(usize),
 }
 
-/// Modal picker state owned by the Settings session. Layout facts are bridged from render with
-/// `Cell`s because only the render pass knows the terminal's current virtual cell grid.
+/// Layout metrics use `Cell` because only render knows the current virtual cell grid.
 #[derive(Debug, Clone)]
 pub struct ColorPickerState {
     pub role: ThemeRole,

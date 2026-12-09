@@ -1,10 +1,5 @@
-//! Local-playlist patch construction and post-durability checkpoint settlement.
-
 use super::*;
 
-/// Hand a create-or-append patch to the active playlist owner. The returned row outcomes are
-/// authoritative only after that owner has durably committed its candidate, so checkpoint rows
-/// are never advanced ahead of `playlists.json`.
 pub(super) async fn write_local(
     cp: &mut Checkpoint,
     writes: Vec<(usize, String)>,
@@ -72,8 +67,7 @@ pub(super) async fn write_local(
             progress_counts,
         ));
     }
-    // The owner commit above is durable. Advancing the checkpoint afterwards makes a crash in
-    // this narrow gap resume through the store's Duplicate result rather than losing a row.
+    // Advance checkpoint only after owner commit; a crash here resumes cleanly via Duplicate.
     cp.save().map_err(checkpoint_after_local_commit_error)?;
     Ok(())
 }
@@ -87,8 +81,6 @@ fn checkpoint_after_local_commit_error(error: std::io::Error) -> JobError {
     }
 }
 
-/// Reconstruct a playable `Song` for a write target. The candidate supplies the playable key;
-/// the source input supplies canonical music metadata for Local Deck grouping and ordering.
 pub(super) fn song_for_entry(
     entry: &TrackEntry,
     video_id: &str,
@@ -276,7 +268,6 @@ mod tests {
                     },
                     LocalPlaylistRowOutcome {
                         checkpoint_index: 1,
-                        // A crash after the owner commit and before checkpoint save resumes here.
                         result: crate::playlists::AddResult::Duplicate,
                     },
                     LocalPlaylistRowOutcome {

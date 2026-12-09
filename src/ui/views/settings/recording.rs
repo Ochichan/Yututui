@@ -1,5 +1,3 @@
-//! Radio-recording settings and recordings-browser overlays.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
@@ -13,8 +11,6 @@ use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
 use crate::ui::text::pad_to_width;
 
-/// The radio-recording settings popup (opened from the Playback tab's one radio item). Rows:
-/// mode · min · max · output folder · keep-recent · notifications · browse.
 pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
     use crate::config::{
         RECORDING_MAX_SECONDS_MAX, RECORDING_MAX_SECONDS_MIN, RECORDING_MIN_SECONDS_MAX,
@@ -126,7 +122,7 @@ pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), rows[0]);
-    // Publish whole-row targets first; finer arrow/slider targets registered later win hit tests.
+    // Register whole-row targets first so arrow/slider targets registered later win overlap.
     popup.rect.set(Some(popup_rect));
     let right = rows[0].right();
     for (i, (label, value)) in entries.iter().enumerate() {
@@ -143,7 +139,6 @@ pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
             },
             MouseTarget::RecordingRow(i),
         );
-        // Measure the same display-width-padded prefix that was rendered above.
         let marker = if i == popup.row { "\u{25b8} " } else { "  " };
         let vx = rows[0].x
             + buttons::text_width(marker)
@@ -163,7 +158,6 @@ pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
                 target,
             );
         };
-        // The adjustable rows expose arrow targets; numeric rows also expose their bar.
         if matches!(i, 0 | 1 | 2 | 4) {
             put(vx, 1, MouseTarget::RecordingChange { row: i, delta: -1 });
             let last = vx.saturating_add(vw.saturating_sub(1));
@@ -197,8 +191,6 @@ pub fn render_recording_settings(frame: &mut Frame, app: &App, area: Rect) {
     crate::ui::mark_art_rows_for_popup(frame, app, popup_rect);
 }
 
-/// The recordings browser: the in-progress track (if any) plus recent finished tracks, with
-/// per-row save/discard/play. Reads `app.recorder`.
 pub fn render_recordings_browser(frame: &mut Frame, app: &App, area: Rect) {
     let Some(browser) = app.overlays.recordings_browser.as_ref() else {
         return;
@@ -227,7 +219,6 @@ pub fn render_recordings_browser(frame: &mut Frame, app: &App, area: Rect) {
     let n = items.len();
     let h = ((n as u16) + 4).clamp(7, 20);
     let popup = centered_fixed(area, 64, h);
-    // Publish the browser rect so a click outside closes it (mirrors the queue window).
     browser.rect.set(Some(popup));
     crate::ui::render_modal_background(frame, app, popup);
     let block = Block::default()
@@ -276,7 +267,6 @@ pub fn render_recordings_browser(frame: &mut Frame, app: &App, area: Rect) {
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), rows[0]);
-        // One clickable rect per visible row → single-click selects that item.
         for (vis_idx, i) in (first..n).take(visible).enumerate() {
             app.register_mouse_button(
                 Rect {

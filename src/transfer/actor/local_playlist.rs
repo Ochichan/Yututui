@@ -1,5 +1,3 @@
-//! Correlated request/reply adapter from a transfer job to the active playlist owner.
-
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +20,6 @@ struct RequestInner {
     reply: Mutex<Option<oneshot::Sender<OwnerReply>>>,
 }
 
-/// Cloneable event payload whose single reply sender remains owned across ingress retries.
 #[derive(Clone)]
 pub struct LocalPlaylistRequest {
     inner: Arc<RequestInner>,
@@ -64,8 +61,6 @@ impl LocalPlaylistRequest {
         &self.inner.request
     }
 
-    /// Settle this exact request once. `false` means cancellation/shutdown already dropped the
-    /// waiting job or a duplicate owner path attempted to reply.
     pub(crate) fn respond(&self, reply: OwnerReply) -> bool {
         let sender = self
             .inner

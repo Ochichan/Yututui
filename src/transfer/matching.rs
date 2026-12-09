@@ -1,16 +1,3 @@
-//! The direction-agnostic track matcher.
-//!
-//! Normalization is CJK-safe by construction: NFKC folds fullwidth/compat forms (endemic
-//! in K-pop metadata), similarity is char-level normalized Levenshtein (no ASCII
-//! assumptions), and punctuation stripping never touches letters of any script. Titles
-//! are compared as the max over (full, annotation-stripped) forms, so dual-script names
-//! like `"TT (티티)"` match either half.
-//!
-//! Scoring is bounded to 1.0 and combines title, primary-artist identity, featured-artist
-//! coverage, duration, album/release year, requested version, and track position. Policy
-//! gates are symmetric: covers, karaoke/instrumental, live/remix, edit/remaster, language,
-//! and low-quality evidence can force review or rejection even when text similarity is high.
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -25,9 +12,7 @@ pub use crate::track_identity::{normalize, normalize_stripped, similarity};
 
 use super::{ImportMediaKind, MatchPolicy};
 
-// Seed-score weights. They sum to 1.0 so a perfect candidate scores exactly 1 and the
-// `MatchConfig` accept/margin thresholds stay comparable across releases; each term has a
-// distinct semantic role so missing metadata cannot be mistaken for negative evidence.
+// Weights sum to 1.0 so MatchConfig thresholds remain normalized.
 const W_TITLE: f32 = 0.42;
 const W_ARTIST: f32 = 0.23;
 const W_ARTIST_COVERAGE: f32 = 0.08;
@@ -50,7 +35,6 @@ pub use ytm_retrieval::{
 };
 pub(crate) use ytm_retrieval::{SharedYtmMatchState, match_track_ytm_shared};
 
-/// One track to find a counterpart for, whichever side it came from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackInput {
     pub title: String,
@@ -85,9 +69,7 @@ pub struct TrackInput {
     pub explicit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
-    /// Where this input came from (Spotify URI, file row, YTM video id) — for reports.
     pub source_key: String,
-    /// File-restore fast path: a known YouTube id skips matching entirely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_video_id: Option<String>,
 }
@@ -162,8 +144,7 @@ pub enum CandidateSourceKind {
     Unknown,
     YtmAlbumTrack,
     YtmCatalogSong,
-    /// Music-scoped video-filter result. This is better retrieval provenance than a
-    /// generic public search, but is not by itself proof of an official artist upload.
+    /// Music-scoped video result; does not prove an official artist upload.
     YtmCatalogVideo,
     YoutubeVideoSearch,
     SpotifyCatalog,
@@ -181,34 +162,27 @@ impl From<YoutubeSearchKind> for CandidateSourceKind {
     }
 }
 
-/// A candidate from the destination catalog's search.
 #[derive(Debug, Clone)]
 pub struct MatchCandidate {
-    /// Destination identity (YTM video id / Spotify URI).
     pub key: String,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
     pub duration_secs: Option<u32>,
     pub track_number: Option<u32>,
-    /// Structured metadata when the destination provider exposes it.  Search surfaces
-    /// that omit these fields leave them unknown rather than inferring them from noise.
     pub release_year: Option<u16>,
     pub explicit: Option<bool>,
     pub source_kind: CandidateSourceKind,
-    /// First-party YTM presentation subtype, when the video-filter response exposed it.
     pub music_video_type: Option<YtmMusicVideoType>,
     pub channel: Option<String>,
     pub channel_id: Option<String>,
-    /// Provider verification is corroboration only; it is not OAC/official-upload proof.
+    /// Corroboration only; not OAC or official-upload proof.
     pub channel_verified: Option<bool>,
     pub availability: Option<String>,
     pub has_audio_format: Option<bool>,
     pub max_audio_bitrate_kbps: Option<f64>,
     pub isrc: Option<String>,
-    /// Canonical title returned by full video metadata. Flat public-search rows can expose
-    /// a translated title while this contains the uploader's native title; scoring keeps
-    /// both independent identity signals instead of overwriting either one.
+    /// Uploader's native title from full metadata, kept alongside potentially translated flat-search title.
     pub(crate) metadata_title: Option<String>,
     pub(crate) preflighted: bool,
     pub(crate) preflight_reject_reason: Option<String>,
@@ -295,8 +269,6 @@ pub enum MatchOutcome {
         key: String,
         score: f32,
         display: String,
-        /// The winning candidate's metadata, kept so local-store destinations can write
-        /// a real `Song` without another lookup. Optional for old checkpoints.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,9 +284,7 @@ pub enum MatchOutcome {
         candidates: Vec<AmbiguousCandidate>,
     },
     NotFound,
-    /// Spotify local file / episode — never searched.
     SkippedLocal,
-    /// Destination capacity became certain before this row needed matching.
     SkippedCapacity,
 }
 
@@ -365,8 +335,7 @@ pub struct MatchScoreBreakdown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_delta_secs: Option<i32>,
     pub title: f32,
-    /// Primary-artist agreement. `artist` is retained for checkpoint/report
-    /// compatibility and carries the same value.
+    /// Kept equal to primary_artist for checkpoint/report schema compatibility.
     pub artist: f32,
     #[serde(default)]
     pub artist_coverage: f32,
@@ -474,10 +443,7 @@ fn title_similarity_text(input: &TrackInput, candidate_title: &str) -> f32 {
         .max(contain(&input_stripped, &cand_clean))
         .max(contain(&cand_stripped, &input_stripped));
 
-    // Full YouTube metadata commonly uses `native artist - native title`, while Spotify may
-    // spell the artist in another script. Compare the structured suffix directly instead of
-    // requiring the source spelling to be removable from the prefix. The independent artist
-    // gate still decides whether the upload belongs to the requested artist.
+    // Compare structured "artist - title" suffix directly when YouTube uses native script and Spotify romanizes.
     if let Some(suffix) = title_artist_credit_suffix(candidate_title) {
         let suffix_stripped = normalize_stripped(suffix);
         let suffix_clean = strip_video_noise(&normalize(&strip_annotations(suffix)));
@@ -528,16 +494,8 @@ fn title_artist_credit_suffix(title: &str) -> Option<&str> {
         .filter(|suffix| !suffix.is_empty())
 }
 
-/// Some official channels use a native-script channel name while spelling the artist in
-/// the video title (`Aimyon - Marigold` on the `あいみょん` channel). Treat that title
-/// credit as primary-artist evidence only when both halves are independently strong:
-///
-/// - the prefix is an almost-exact, symmetric match (never mere containment), and
-/// - the upload has a strong official signal plus trusted/catalog provenance, or verified
-///   metadata whose native title independently credits its channel.
-///
-/// This deliberately excludes an unverified user merely writing "Official" in a title,
-/// and excludes prefixes such as `Aimyon Fan Channel` which only contain the artist name.
+/// Accepts "Artist - Title" prefix as primary-artist evidence on native-script official
+/// channels only on near-exact match with strong official/catalog or verified metadata proof.
 fn corroborated_title_artist_similarity(input: &TrackInput, cand: &MatchCandidate) -> Option<f32> {
     if official_signal_score(cand) < 0.7 {
         return None;
@@ -589,8 +547,7 @@ fn artist_similarities(input: &TrackInput, cand: &MatchCandidate) -> (f32, f32, 
             .sum::<f32>()
             / input.artists.len() as f32
     };
-    // Compilation metadata occasionally names the album artist instead of the track
-    // artist.  It is useful corroboration but can never fully replace the primary artist.
+    // Compilation album artist corroborates but never replaces primary artist.
     let album_corroboration = input
         .album_artists
         .iter()
@@ -779,7 +736,6 @@ pub fn score_candidate(input: &TrackInput, cand: &MatchCandidate) -> f32 {
     score_candidate_breakdown(input, cand).total
 }
 
-/// Explain one candidate score against the input.
 pub fn score_candidate_breakdown(input: &TrackInput, cand: &MatchCandidate) -> MatchScoreBreakdown {
     score_candidate_breakdown_with_config(input, cand, &MatchConfig::default())
 }
@@ -817,8 +773,7 @@ pub fn score_candidate_breakdown_with_config(
     }
     let delta_secs = duration_delta_secs(input, cand);
     if let Some(delta) = delta_secs.map(i32::unsigned_abs) {
-        // An official video presentation is allowed a one-sided runtime difference up to
-        // `official_video_runtime_limit` (intros, credits, end cards), exempt from both limits.
+        // Official videos may run longer (intros/credits) up to official_video_runtime_limit.
         let official_runtime_exempt = delta_secs.is_some_and(|signed| signed > 0)
             && is_official_video_presentation(cand)
             && delta <= official_video_runtime_limit(input);
@@ -863,9 +818,7 @@ pub fn score_candidate_breakdown_with_config(
         gate.accept_blocked = true;
         gate.reasons.push("unverified_youtube_upload");
     }
-    // A failed metadata lookup is unknown evidence, never positive evidence. This block is
-    // policy-independent: `--allow-user-videos` may permit a complete generic row, but it must
-    // not turn a finalist whose verification actually failed into an automatic match.
+    // Failed metadata preflight blocks auto-match even under --allow-user-videos.
     if cand
         .preflight_reason_codes
         .iter()
@@ -981,7 +934,6 @@ fn candidate_cluster_key(candidate: &MatchCandidate) -> String {
     )
 }
 
-/// Rank candidates and classify against the thresholds.
 pub fn best_outcome(
     input: &TrackInput,
     candidates: &[MatchCandidate],
@@ -1035,9 +987,7 @@ pub fn best_outcome(
             })
             .collect::<Vec<_>>()
     };
-    // Auto-selection is a decision among candidates which are actually eligible under the
-    // current policy. A higher-scoring review-only upload must not hide a safe official result,
-    // and it must not consume the acceptance margin as though it could win automatically.
+    // Compare acceptance margin only among policy-eligible candidates so review-only uploads cannot block safe matches.
     let auto_eligible =
         |score: &MatchScoreBreakdown| score.reject_reason.is_none() && !score.accept_blocked;
     let policy_independent = |score: &MatchScoreBreakdown| {
@@ -1060,9 +1010,7 @@ pub fn best_outcome(
             .map_or(score.total, |(second, _)| score.total - second.total);
         if score.total >= cfg.accept && eligible_margin >= cfg.accept_margin {
             let mut score = score.clone();
-            // Persistent matches are policy-independent only when they would also survive the
-            // default Strict gate and margin. Loose-policy generic uploads are deliberately not
-            // marked and therefore never enter the reusable track cache.
+            // Mark cache-reusable only when the match also passes default Strict gates and margin.
             let mut seen_policy_clusters = HashSet::new();
             let mut policy_safe = scored.iter().filter(|(candidate_score, candidate)| {
                 policy_independent(candidate_score)

@@ -1,13 +1,8 @@
-//! Per-[`Field`] help text for the Settings detail line: what the setting does, kept apart from
-//! the row's label and value. The match is exhaustive on purpose, so a new field cannot ship
-//! without a description.
-
 use crate::t;
 
 use super::{AtlasField, Field};
 
-/// Average render cost of an animation toggle, 1 (lightest) to 5 (heaviest). Mirrors the
-/// Graphics-tab section order, which is sorted by the same measure.
+/// Render cost from 1 (lightest) to 5 (heaviest), matching Graphics-tab section order.
 pub fn anim_cost(field: Field) -> Option<u8> {
     Some(match field {
         Field::AnimErrorShake
@@ -55,8 +50,6 @@ pub fn anim_cost(field: Field) -> Option<u8> {
 }
 
 impl Field {
-    /// One or two sentences on what the setting changes. Shown under the list for the focused
-    /// row; the label and value stay on the row itself.
     pub fn description(self) -> &'static str {
         match self {
             Field::Atlas(field) => atlas_description(field),

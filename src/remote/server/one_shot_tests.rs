@@ -18,10 +18,7 @@ impl PrivateEndpointFixture {
             .find(u8::is_ascii_alphanumeric)
             .map(char::from)
             .unwrap_or('x');
-        // Unix socket names have a small fixed sun_path budget, and the process temp directory
-        // can itself be deeply nested (notably on macOS). Use a short, unpredictable child of
-        // /tmp; the socket and descriptor still live below a dedicated 0700 boundary rather
-        // than directly in the shared sticky directory.
+        // Short `/tmp` path stays under macOS `sun_path` limit inside a `0700` dir.
         let root = Path::new("/tmp").join(format!("yt{kind}-{:x}-{nonce}", std::process::id()));
         crate::util::safe_fs::ensure_private_dir(&root).expect("private endpoint directory");
         let socket = root.join("endpoint.sock").to_string_lossy().into_owned();
@@ -40,7 +37,6 @@ impl Drop for PrivateEndpointFixture {
     }
 }
 
-/// Connect to `path`, send one line, return the one-line response.
 async fn send_line(path: &str, line: &str) -> String {
     let name = path.to_fs_name::<GenericFilePath>().unwrap();
     let conn = Stream::connect(name).await.unwrap();
@@ -151,7 +147,6 @@ async fn server_round_trips_request_through_the_reducer() {
     let listener = bind(&path).unwrap();
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RemoteEvent>();
-    // Reducer stand-in: ack any remote command with a fixed message.
     tokio::spawn(async move {
         while let Some(RemoteEvent::Command(_cmd, reply)) = rx.recv().await {
             let _ = reply.send(RemoteResponse::ok("pong".to_string()));
@@ -164,7 +159,6 @@ async fn server_round_trips_request_through_the_reducer() {
         test_hub(),
     ));
 
-    // Correct token → the reducer's response is relayed back verbatim.
     let req = RemoteRequest {
         version: PROTOCOL_VERSION,
         token: "secret".to_string(),
@@ -175,8 +169,6 @@ async fn server_round_trips_request_through_the_reducer() {
     assert!(resp.ok);
     assert_eq!(resp.message.as_deref(), Some("pong"));
 
-    // A legacy v7 client (shipped `ytt -r` / tray) is accepted forever: the version
-    // check is a range, not equality.
     let legacy = RemoteRequest {
         version: PROTOCOL_VERSION_V7,
         token: "secret".to_string(),
@@ -187,7 +179,6 @@ async fn server_round_trips_request_through_the_reducer() {
     assert!(resp.ok, "v7 one-shot must keep working: {resp:?}");
     assert_eq!(resp.message.as_deref(), Some("pong"));
 
-    // Anything below the frozen floor fails loudly.
     let ancient = RemoteRequest {
         version: 6,
         token: "secret".to_string(),
@@ -198,7 +189,6 @@ async fn server_round_trips_request_through_the_reducer() {
     assert!(!resp.ok);
     assert_eq!(resp.reason.as_deref(), Some("bad_version"));
 
-    // Wrong token → rejected before reaching the reducer.
     let bad = RemoteRequest {
         version: PROTOCOL_VERSION,
         token: "nope".to_string(),
@@ -209,8 +199,6 @@ async fn server_round_trips_request_through_the_reducer() {
     assert!(!resp.ok);
     assert_eq!(resp.reason.as_deref(), Some("bad_token"));
 
-    // Valid JSON under the one-shot byte cap, but semantically too large: rejected
-    // before the reducer stand-in can answer with "pong".
     let bad_query = RemoteRequest {
         version: PROTOCOL_VERSION,
         token: "secret".to_string(),
@@ -223,7 +211,6 @@ async fn server_round_trips_request_through_the_reducer() {
     assert!(!resp.ok);
     assert_eq!(resp.reason.as_deref(), Some("query_too_long"));
 
-    // Unparseable line → bad_request (no panic, still one response line).
     let resp = parse(&send_line(&path, "{not json}").await);
     assert!(!resp.ok);
     assert_eq!(resp.reason.as_deref(), Some("bad_request"));
@@ -271,8 +258,6 @@ async fn late_guard_cleanup_preserves_a_rebound_successor_inode() {
         serve_task: Some(old_task),
     };
 
-    // Model an accept owner which ended before its host began teardown. Since name reclamation is
-    // disabled, the dead listener leaves its old socket file behind until the successor probes it.
     old_hub.shutdown_all();
     tokio::time::timeout(Duration::from_millis(200), async {
         while !guard
@@ -300,8 +285,6 @@ async fn late_guard_cleanup_preserves_a_rebound_successor_inode() {
     };
     crate::util::safe_fs::write_private_atomic_json(&descriptor, &successor_identity).unwrap();
 
-    // The retiring descriptor and socket now both point at the successor. The old identity must
-    // make both removals no-ops, including the synchronous Drop fallback.
     guard.release_endpoint();
     drop(guard);
 
@@ -325,7 +308,6 @@ async fn repeated_accept_failures_self_revoke_the_published_endpoint() {
     let socket_identity = socket_file_identity(&socket).unwrap();
     let endpoint_lease = Arc::new(EndpointLease::new(socket.clone(), Some(socket_identity)));
     let hub = test_hub();
-    // Match production ordering: create the accept owner before publishing the descriptor.
     let serve_task = spawn_accept_owner_with_faults(
         listener,
         Arc::from("old-token"),

@@ -1,5 +1,3 @@
-//! Local Deck reducer helpers.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -41,8 +39,7 @@ impl App {
             LocalModeConfirm::Enter
         });
         self.local_mode.pending_confirm_token = Some(confirmation_token);
-        // A new confirmation invalidates any older deferred plan. The runtime will reject that
-        // plan at its preflight; token-scoped cleanup keeps it from touching this request.
+        // Invalidate any older deferred plan; runtime preflight rejects it and token cleanup isolates it.
         self.local_mode.pending_intent_token = None;
         self.dropdowns.eq_open = false;
         self.dropdowns.streaming_open = false;
@@ -102,8 +99,6 @@ impl App {
         if self.local_mode.ui.filter_editing && self.keymap.text_edit_action(chord).is_some() {
             return self.on_key_local_filter(k);
         }
-        // Keep the remappable Local Deck toggle available for non-text keys while the
-        // Local Deck filter is focused. Typeable remaps still belong to the filter input.
         if self.local_mode.ui.filter_editing
             && !chord.is_typeable()
             && matches!(

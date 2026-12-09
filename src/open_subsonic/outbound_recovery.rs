@@ -1,8 +1,3 @@
-//! Offline owner-store recovery for ambiguously delivered playback reports.
-//!
-//! These functions never start an actor or perform network I/O. Mutating callers must already own
-//! the process-wide persistence writer lease.
-
 use super::actor::{OutboundScrobbleResolution, ServiceError};
 use super::bridge_runtime::BridgeRuntime;
 use super::profile::OpenSubsonicPaths;
@@ -11,7 +6,6 @@ use super::transaction::{load_store_set, load_store_set_read_only};
 const OPAQUE_EVENT_ID_PREFIX: &str = "sub-scrobble-";
 const OPAQUE_EVENT_ID_HEX_LEN: usize = 64;
 
-/// Return only opaque report IDs from one coherent read-only snapshot.
 pub fn list_scrobble_attention_ids(paths: &OpenSubsonicPaths) -> Result<Vec<String>, ServiceError> {
     let store_set = load_store_set_read_only(paths)?.ok_or(ServiceError::InvalidSetup)?;
     let ids = store_set.bridge_state.outbound_scrobble_attention_ids();
@@ -22,7 +16,6 @@ pub fn list_scrobble_attention_ids(paths: &OpenSubsonicPaths) -> Result<Vec<Stri
     }
 }
 
-/// Persist one explicit delivery decision without contacting the configured server.
 pub fn resolve_scrobble_attention(
     paths: &OpenSubsonicPaths,
     event_id: &str,

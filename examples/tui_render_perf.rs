@@ -1,24 +1,4 @@
-//! Deterministic in-process render/allocation benchmark.
-//!
-//! This is intentionally an `example`, not a criterion benchmark: the exact same source can
-//! be copied onto the frozen baseline tree, it needs no new dependency, and it emits one stable
-//! JSON schema that `scripts/tui-perf.py compare` can pair across revisions.
-//!
-//! ## Interactive Player performance TODO
-//!
-//! `TODO(interactive-player-canvas-perf)`: recover the full-field Player canvas cost without
-//! lowering configured FPS, density, animation phase, or visual cadence. Against frozen
-//! `origin/main` `435e362c8c0bea05df8f2688a6b748609d841a83`, seven alternating release-mode
-//! AB/BA pairs recorded median candidate/baseline draw-p95 ratios of 1.234 (art 100x30), 1.310
-//! (art 160x50), 1.366 (art + lyrics 100x30), and 1.547 (art + lyrics 160x50). The acceptance
-//! ceiling is 1.10; baseline mean-draw CV remained between 0.40% and 1.93%.
-//!
-//! The lyrics cases compare intentionally different work: the frozen baseline suppresses canvas
-//! rendering while lyrics are visible, whereas the interactive layout requires one full-Player
-//! canvas behind lyrics. Keep the four `canvas_art*` cases below until the debt is resolved, and
-//! report them separately from the pre-existing general `render_and_interaction` gate. Resolution
-//! requires a fresh seven-pair AB/BA run with baseline CV at most 10%, at least six passing pairs,
-//! draw p95 at most 1.10, and the original one-sided ytt/process-tree CPU bounds at most 1.05.
+//! Deterministic in-process render and allocation benchmark outputting JSON for `scripts/tui-perf.py compare`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::hash_map::DefaultHasher;
@@ -728,8 +708,7 @@ fn digest_hit_map(app: &App, width: u16, height: u16) -> String {
     app.hits.seekbar_rect().hash(&mut hasher);
     for y in 0..height {
         for x in 0..width {
-            // MouseTarget deliberately has no Hash implementation; Debug is stable enough for
-            // same-toolchain baseline/candidate equivalence and covers payload indices/actions.
+            // MouseTarget has no Hash; Debug is stable within one toolchain for baseline/candidate comparison.
             format!("{:?}", app.hits.target_at(x, y)).hash(&mut hasher);
         }
     }
@@ -871,9 +850,7 @@ fn configure_animation_heavy_half(app: &mut App) {
 
 fn animation_control_app() -> App {
     let mut app = player_app();
-    // The fixture mutates queue/volume directly. Let the ordinary reducer observe that
-    // steady state while animations are still disabled so the first measured AnimTick does
-    // not synthesize track-intro/volume-flash effects that real runtime setup already saw.
+    // Flush fixture setup through the reducer before enabling animations so AnimTick skips initial flashes.
     let _ = app.update(Msg::Noop);
     app.playback.paused = false;
     app
@@ -1051,9 +1028,7 @@ fn local_filter_korean_app() -> App {
     app
 }
 
-/// Deterministic real input path: key event -> `App::update(Msg::Key)` -> reducer -> render.
-/// Home/End avoid wall-clock key-repeat acceleration while still exercising keymap lookup,
-/// reducer dispatch, selection state, dirty tracking, overlay synchronization, and hit-map output.
+/// Alternating Home/End avoids key-repeat acceleration while exercising full key dispatch and rendering.
 fn reducer_input(app: &mut App, step: usize) {
     let code = if step.is_multiple_of(2) {
         KeyCode::End

@@ -1,5 +1,3 @@
-//! Fail-closed, ID-targeted Spotify playlist mirroring.
-
 use std::collections::HashMap;
 
 use anyhow::anyhow;
@@ -113,9 +111,7 @@ pub(super) async fn write(
         .map(|(_, uri)| uri.clone())
         .collect::<Vec<_>>();
 
-    // Every write pass, including recovery from a partially completed replacement, receives a
-    // fresh preview first. Re-check that preview's authorization snapshot immediately before
-    // either declaring a no-op or issuing the destructive PUT.
+    // Re-verify the fresh preview snapshot right before declaring a no-op or issuing the destructive PUT.
     let current = ctx
         .spotify()?
         .playlist_meta(&state.preview.target_id)

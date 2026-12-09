@@ -1,8 +1,3 @@
-//! Last-resort native error presentation for failures that happen before a WebView exists.
-
-/// Show a blocking native error dialog where the platform offers one. This is reserved for
-/// fatal desktop-shell failures (single-instance endpoint, event loop, or WebView creation),
-/// not routine player command errors, which belong in the correlated panel/main UI.
 pub fn show(title: &str, message: &str) {
     #[cfg(windows)]
     show_windows(title, message);
@@ -12,8 +7,6 @@ pub fn show(title: &str, message: &str) {
     eprintln!("{title}: {message}");
 }
 
-/// Show a non-blocking native toast for a recoverable command failure when no WebView owns a
-/// correlated result surface. Fatal startup failures still use [`show`].
 pub fn notify(title: &str, message: &str) {
     crate::notify::emit_native_notification(title, message);
 }
@@ -29,8 +22,7 @@ fn show_windows(title: &str, message: &str) {
 fn show_macos(title: &str, message: &str) {
     use std::process::Command;
 
-    // Passing user-controlled text through argv keeps it out of the AppleScript source.
-    // `display alert` is a native AppKit dialog and works before our accessory event loop starts.
+    // Pass text via argv to avoid AppleScript injection; works before the AppKit loop starts.
     let status = Command::new("/usr/bin/osascript")
         .args([
             "-e",

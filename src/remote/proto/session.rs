@@ -1,75 +1,41 @@
-//! Protocol v8 session mode: long-lived duplex connections with server push.
-//!
-//! Wire spec for protocol v8 session mode: long-lived duplex connections with server push.
-//! One listener, two connection modes — the first line of
-//! a connection either parses as a legacy one-shot [`super::RemoteRequest`] (`command`
-//! key) or as a [`HelloRequest`] (`hello` key); the two are structurally unambiguous.
-//! After a successful Hello the connection stays open: the client writes [`ClientFrame`]
-//! lines, the server writes [`ServerFrame`] lines (correlated replies interleaved with
-//! subscribed push events).
-//!
-//! Semantics pinned here (enforced by the server/session layer):
-//! - Subscribing emits **one initial snapshot event per topic before the `Reply{ok}`**,
-//!   so client state is always "snapshot + subsequent events" with no missed window.
-//! - `seq` is per-session monotonic across all topics; gaps are impossible — a session
-//!   that can't keep up is evicted with `Goodbye { reason: "slow_consumer" }`.
-//! - Reconnect rebuilds session state: re-Hello → re-Subscribe → fresh snapshots. There is
-//!   no unsolicited event replay. Stable-ID state-changing commands can join a retained owner
-//!   outcome, while the read-only `Status` executes again.
-//! - A command's `Reply` is written before any same-turn `Event`s it caused.
+//! Protocol v8 duplex sessions (shares the one-shot listener; distinguished by `hello` vs `command`).
+//! Invariants: initial snapshots precede Subscribe `Reply`, `Reply` precedes same-turn `Event`, `seq` has no gaps.
 
 use serde::{Deserialize, Serialize};
 
 use super::model_player::{PlayerModel, QueueModel};
 use super::{InstanceMode, RemoteCommand, RemoteResponse};
 
-/// First line of a session-mode connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloRequest {
-    /// Lowest is 8 on this path; the one-shot path serves 7.
     pub version: u8,
-    /// Same per-run token as one-shot mode, from the [`super::InstanceFile`].
     pub token: String,
     pub hello: HelloBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloBody {
-    /// Client name for logging only (`"yututray"`, `"yututray"`, `"test"`) — never trusted.
     pub client: String,
-    /// Lowest protocol version the client can speak on this connection (8).
     pub min_version: u8,
 }
 
-/// The server's answer to a [`HelloRequest`], and the session's capability surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloAck {
     pub ok: bool,
-    /// The version this session will speak.
     pub version: u8,
     pub session_id: u64,
-    /// Live per-owner feature strings; mirrors the instance descriptor.
     pub capabilities: Vec<String>,
     pub owner_mode: InstanceMode,
-    /// On `!ok`: `"bad_token"` | `"bad_version"` | `"sessions_full"` | `"shutting_down"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-/// One client line after Hello: a client-monotonic id plus the operation, flattened so
-/// the wire form is a single flat object (`{"id":1,"op":"subscribe","topics":[…]}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientFrame {
-    /// Client-monotonic; echoed in [`ServerFrame::Reply`] / [`ServerFrame::Pong`].
     pub id: u64,
-    /// Stable command identity across response timeouts or reconnects to the same advertised
-    /// owner within the current 60-second retention window. Never reuse a mutation identity after
-    /// that window or after the descriptor token/owner changes. State-changing outcomes are
-    /// retained under this identity; the read-only `Status` executes again for a fresh
-    /// live-session result. Ignored for non-command operations and optional for shipped v8 clients.
+    /// Stable ID for 60 s mutation retention on one owner; ignored for non-commands, and `Status` re-executes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    /// Page/WebView lifetime namespace. Additive for shipped v8 clients; legacy peers omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
     #[serde(flatten)]
@@ -79,32 +45,20 @@ pub struct ClientFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientOp {
-    Subscribe {
-        topics: Vec<Topic>,
-    },
-    Unsubscribe {
-        topics: Vec<Topic>,
-    },
-    /// The full command surface, identical to one-shot mode (`{"op":"command","cmd":…}`).
+    Subscribe { topics: Vec<Topic> },
+    Unsubscribe { topics: Vec<Topic> },
     Command(RemoteCommand),
-    /// Answered with [`ServerFrame::Pong`] directly on the session task — never routed
-    /// through the owner loop.
     Ping,
 }
 
-/// One server line: a correlated reply, a subscribed push, a pong, or the goodbye.
-// Reply carries the full RemoteResponse inline; frames are built, serialized, and
-// dropped one at a time (never stored in bulk), so boxing would buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ServerFrame {
-    /// Correlated with the triggering [`ClientFrame::id`].
     Reply {
         id: u64,
         resp: RemoteResponse,
     },
-    /// A subscribed push. `seq` is per-session monotonic across all topics.
     Event {
         seq: u64,
         topic: Topic,
@@ -113,14 +67,11 @@ pub enum ServerFrame {
     Pong {
         id: u64,
     },
-    /// Last frame before the server closes the connection.
-    /// `reason`: `"shutting_down"` | `"slow_consumer"` | `"idle_timeout"`.
     Goodbye {
         reason: String,
     },
 }
 
-/// A domain channel a session subscribes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Topic {
@@ -132,9 +83,7 @@ pub enum Topic {
 }
 
 impl Topic {
-    /// The exact wire string (serde snake_case). Used by the session writer to splice
-    /// event envelopes around pre-serialized payloads without re-serializing the enum;
-    /// a test pins each string to its serde form.
+    /// Exact serde snake_case string used by the session writer to splice event envelopes.
     pub fn wire_str(self) -> &'static str {
         match self {
             Topic::Player => "player",
@@ -145,7 +94,6 @@ impl Topic {
         }
     }
 
-    /// Every topic, for "subscribe to everything" clients and exhaustiveness tests.
     pub const ALL: [Topic; 5] = [
         Topic::Player,
         Topic::Queue,
@@ -155,32 +103,22 @@ impl Topic {
     ];
 }
 
-/// The payload of a push [`ServerFrame::Event`]. Internally tagged by `kind` so event
-/// kinds remain additive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PushEvent {
-    /// Full player state; also the initial snapshot for the `player` topic. A track
-    /// advance arrives here (via `queue_pos`) — never as a queue snapshot.
-    /// Boxed: the model dwarfs the unit variants, and events travel through queues.
-    PlayerSnapshot { model: Box<PlayerModel> },
-    /// Full queue contents; pushed on membership/order change only, and as the initial
-    /// snapshot for the `queue` topic.
-    QueueSnapshot { model: QueueModel },
-    /// `system` topic: the owner kind changed (only ever observed across reconnects).
-    OwnerChanged { mode: InstanceMode },
-    /// `system` topic: the owner is shutting down; a `Goodbye` follows.
+    PlayerSnapshot {
+        model: Box<PlayerModel>,
+    },
+    QueueSnapshot {
+        model: QueueModel,
+    },
+    OwnerChanged {
+        mode: InstanceMode,
+    },
     ShuttingDown,
-    /// `settings` topic: the full settings projection — the initial snapshot and the
-    /// push after every accepted mutation (a client's pending overlay reconciles on it).
-    /// Boxed like the player model: it dwarfs the unit variants.
     SettingsSnapshot {
         model: Box<super::model_settings::SettingsModelV8>,
     },
-    /// `lyrics` topic: the current track's lyrics — the initial snapshot for the topic,
-    /// a clearing push (empty `lines`) on track change, and the resolved lines when the
-    /// fetch completes. `video_id` names the track the lines belong to; empty `lines`
-    /// means none found (or none yet).
     LyricsSnapshot {
         video_id: Option<String>,
         lines: Vec<super::model::LyricLineModel>,
@@ -222,8 +160,6 @@ mod tests {
             line,
             r#"{"version":8,"token":"tok","hello":{"client":"test","min_version":8}}"#
         );
-        // The discrimination contract: a Hello line does not parse as
-        // a one-shot request (missing `command`), and vice versa (missing `hello`).
         assert!(serde_json::from_str::<super::super::RemoteRequest>(&line).is_err());
         let one_shot = r#"{"version":7,"token":"tok","command":{"cmd":"status"}}"#;
         assert!(serde_json::from_str::<HelloRequest>(one_shot).is_err());

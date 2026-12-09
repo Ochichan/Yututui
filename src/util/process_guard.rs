@@ -1,13 +1,7 @@
-//! Platform child-tree ownership for transient helper processes.
-
 use crate::util::process::ProcessProfile;
 
-/// Owns every process descended from a child that must not outlive its caller.
-///
-/// Tokio's `kill_on_drop` and `Child::kill` only target the direct child. Media and yt-dlp
-/// processes can also launch ffmpeg, a JavaScript runtime, or other helpers, so they are placed in
-/// a process group on Unix and a kill-on-close Job Object on Windows. Owners must terminate this
-/// guard before dropping the child because its Windows fallback borrows the process handle.
+/// Owns a child's process group (Unix) or kill-on-close Job Object (Windows) so helper descendants
+/// cannot outlive the caller. Must terminate before dropping the child (Windows fallback borrows its handle).
 pub(crate) struct ChildTreeGuard {
     #[cfg(unix)]
     pgid: Option<libc::pid_t>,
@@ -90,11 +84,7 @@ impl ChildTreeGuard {
         }
     }
 
-    /// Prove that a guardian is protected before allowing it to spawn mpv.
-    ///
-    /// On Windows this additionally duplicates the kill-on-close Job handle into the blocked
-    /// guardian. The returned value is meaningful only in that target process and is delivered
-    /// in the private spawn request. Unix needs no token: the process-group id is the proof.
+    /// Verifies tree isolation before mpv spawn; on Windows returns the duplicated inner Job handle.
     pub(crate) fn guardian_token(&self) -> std::io::Result<Option<u64>> {
         if !self.armed {
             return Err(std::io::Error::other("guardian tree guard is not armed"));
@@ -126,10 +116,6 @@ impl ChildTreeGuard {
         ))
     }
 
-    /// Synchronously terminates any remaining member of the owned process tree.
-    ///
-    /// This is also used after the direct child exits successfully: a detached helper that kept
-    /// no output pipe open must still not escape the lifetime of the media/helper invocation.
     pub(crate) fn terminate(&mut self) {
         if !self.armed {
             return;
@@ -142,9 +128,7 @@ impl ChildTreeGuard {
         match self.job.take() {
             Some(job) => super::process::close_child_job(job),
             None => {
-                // Assignment can fail when the host applies an incompatible parent job. Retain
-                // the borrowed process handle until this guard drops so cancellation still has
-                // a synchronous direct-child fallback in addition to Tokio's kill-on-drop.
+                // Direct-child fallback when host parent Job prevents nested Job assignment.
                 if let Some(process) = self.process {
                     super::process::terminate_child_process(process);
                 } else {
@@ -161,11 +145,7 @@ impl ChildTreeGuard {
         self.armed = false;
     }
 
-    /// Stop retaining a raw process-group id without signalling it.
-    ///
-    /// Unix guardian shutdown uses this only after non-reaping child observation failed and every
-    /// emergency pid hook was removed. It must then call `Child::wait` directly; signalling the
-    /// group after that wait could target a reused generation.
+    /// Disarms pgid tracking without signaling before `Child::wait` can release the pid for reuse.
     #[cfg(unix)]
     pub(crate) fn release_without_termination(&mut self) {
         self.pgid = None;

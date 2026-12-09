@@ -1,9 +1,3 @@
-//! Delivery policies shared by the standalone TUI and daemon owner loops.
-//!
-//! Only event domains with identical semantics belong here. AI streaming picks and lyrics
-//! intentionally have owner-specific stale handling, so their policies remain beside each
-//! owner's event taxonomy.
-
 use crate::util::event_policy::{EventKey as Key, EventLane as Lane, EventPolicy};
 
 pub(crate) fn remote_event_policy(event: &crate::remote::server::RemoteEvent) -> EventPolicy {

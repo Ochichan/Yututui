@@ -1,18 +1,3 @@
-//! The Gemini REST client: request/response models and a single `generate()` call with
-//! transport-level retry (429 / 5xx / network) and typed errors.
-//!
-//! Wire facts that are easy to get wrong, all enforced here:
-//! - Auth is the **`x-goog-api-key` header**, never `?key=` (keeps the key out of URLs and
-//!   request logs). The header value is marked sensitive.
-//! - **Every** request struct is `#[serde(rename_all = "camelCase")]` — Gemini 400s on
-//!   snake_case keys (`systemInstruction`, `functionDeclarations`, `maxOutputTokens`, …).
-//!   A unit test asserts the serialized keys to catch a regression the compiler can't.
-//! - [`Part`] keeps unknown fields via `#[serde(flatten)]` so echoing a model turn back
-//!   preserves `thoughtSignature`; dropping it makes the next turn 400 on thinking models.
-//!
-//! Model fallback is *not* here — it lives in the actor, which alone knows whether a
-//! side-effecting tool already ran (after which a retry on a different model is unsafe).
-
 use std::fmt;
 use std::time::Duration;
 
@@ -23,14 +8,9 @@ use tokio::time::sleep;
 use super::GeminiModel;
 use crate::util::{http, sanitize};
 
-/// Per-request transport retries (does not include the first attempt).
 const MAX_RETRIES: u32 = 3;
-/// Upper bound on how long a `Retry-After` (or backoff) sleep may park the single-threaded
-/// AI actor. A server (or hostile proxy) can send an arbitrarily large `Retry-After` (e.g.
-/// 3600 on a daily-quota reset); without this cap that value would wedge the actor — and
-/// every command queued behind it — for as long as the header dictates.
+/// Caps server-supplied `Retry-After` waits so one header cannot stall the actor.
 const RETRY_AFTER_CAP_SECS: u64 = 60;
-/// Cap on error-body text kept in messages/logs.
 const ERR_BODY_CAP: usize = 200;
 const RESPONSE_BODY_MAX: usize = 4 * 1024 * 1024;
 const ERROR_BODY_MAX: usize = 64 * 1024;
@@ -50,7 +30,6 @@ pub struct GenerateContentRequest {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
-    /// The 13 tool schemas, built in `tools.rs` as JSON values.
     pub function_declarations: Vec<serde_json::Value>,
 }
 
@@ -63,32 +42,26 @@ pub struct GenerationConfig {
     pub max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
-    /// `"application/json"` to force a JSON response (the structured-output path).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_mime_type: Option<String>,
-    /// An OpenAPI-subset schema constraining the JSON response shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_schema: Option<serde_json::Value>,
-    /// Disables/limits "thinking" tokens. `thinking_budget: 0` turns thinking off — important on
-    /// 2.5 Flash (defaults to dynamic thinking ON) so the budget isn't drained from output.
+    /// `thinking_budget: 0` disables dynamic thinking on Gemini 2.5 Flash so output tokens are not consumed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<ThinkingConfig>,
 }
 
-/// `generationConfig.thinkingConfig`. `thinking_budget` is `i32` so `-1` ("dynamic") is
-/// representable, though the reranker pins it to `0` (off).
+/// Signed so `-1` (dynamic thinking) is representable.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThinkingConfig {
     pub thinking_budget: i32,
 }
 
-/// A turn of conversation. Appears in both the request and the response, so it derives
-/// both `Serialize` and `Deserialize`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Content {
-    /// "user" or "model". Omitted for `systemInstruction`.
+    /// `"user"` or `"model"`; omitted for `systemInstruction`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub parts: Vec<Part>,
@@ -103,7 +76,7 @@ pub struct Part {
     pub function_call: Option<FunctionCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub function_response: Option<FunctionResponse>,
-    /// Unknown fields (notably `thoughtSignature`) preserved verbatim across an echo.
+    /// Preserves unknown fields (such as `thoughtSignature`) when echoing a model turn.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -118,7 +91,7 @@ pub struct FunctionCall {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FunctionResponse {
     pub name: String,
-    /// Gemini expects an object here; we wrap tool output as `{ "result": <value> }`.
+    /// Gemini requires a JSON object; tool output is wrapped as `{"result": <value>}`.
     pub response: serde_json::Value,
 }
 
@@ -129,13 +102,10 @@ pub struct GenerateContentResponse {
     pub candidates: Vec<Candidate>,
     #[serde(default)]
     pub prompt_feedback: Option<PromptFeedback>,
-    /// Token accounting for cost logging (see [`crate::ai::usage`]). Absent on error bodies.
     #[serde(default)]
     pub usage_metadata: Option<UsageMetadata>,
 }
 
-/// Gemini's per-response token counts. All optional/defaulted — the API omits zero fields and
-/// older responses may not carry every counter.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageMetadata {
@@ -145,10 +115,8 @@ pub struct UsageMetadata {
     pub candidates_token_count: u32,
     #[serde(default)]
     pub total_token_count: u32,
-    /// Thinking tokens (0 when thinking is off, as for the rerank path).
     #[serde(default)]
     pub thoughts_token_count: u32,
-    /// Tokens served from a context cache (billed at a discount).
     #[serde(default)]
     pub cached_content_token_count: u32,
 }
@@ -195,7 +163,6 @@ impl Content {
         }
     }
 
-    /// Concatenated text across all `text` parts.
     pub fn joined_text(&self) -> String {
         self.parts
             .iter()
@@ -204,7 +171,6 @@ impl Content {
             .join("")
     }
 
-    /// All `functionCall` parts in order.
     pub fn function_calls(&self) -> Vec<&FunctionCall> {
         self.parts
             .iter()
@@ -214,7 +180,6 @@ impl Content {
 }
 
 impl GenerateContentResponse {
-    /// The model's content for the (single) candidate, if present.
     pub fn content(&self) -> Option<&Content> {
         self.candidates.first()?.content.as_ref()
     }
@@ -234,19 +199,12 @@ impl GenerateContentResponse {
 
 #[derive(Debug)]
 pub enum GeminiError {
-    /// 401/403 — bad or unauthorized key. Not retried; no fallback.
     Auth,
-    /// 404 — the model id is gone. The actor may try a fallback model.
     ModelNotFound,
-    /// 429 after retries exhausted.
     RateLimited,
-    /// 5xx after retries exhausted.
     Server(String),
-    /// Any other non-success status.
     Http(String),
-    /// Transport failure / timeout.
     Network(String),
-    /// Response body didn't decode.
     Decode(String),
 }
 
@@ -267,7 +225,6 @@ impl fmt::Display for GeminiError {
 impl std::error::Error for GeminiError {}
 
 impl GeminiError {
-    /// Whether trying a fallback model could help (vs. a key/usage problem that won't).
     pub fn is_model_fallbackable(&self) -> bool {
         matches!(
             self,
@@ -275,10 +232,6 @@ impl GeminiError {
         )
     }
 
-    /// A short, human-facing description for the transcript / overlay. `Display` stays
-    /// verbose for logs; this one never dumps a raw response body at the user — an HTTP
-    /// error is mined for Google's own `error.message` (with the invalid-key case folded
-    /// into the key guidance) and firmly truncated.
     pub fn user_message(&self) -> String {
         let key_help = || {
             crate::t!(
@@ -321,7 +274,7 @@ impl GeminiError {
             )
             .to_owned(),
             GeminiError::Http(raw) => {
-                // Google reports a bad key as HTTP 400 API_KEY_INVALID, not 401/403.
+                // Gemini reports an invalid API key as HTTP 400 API_KEY_INVALID rather than 401/403.
                 if raw.contains("API_KEY_INVALID") || raw.contains("API key not valid") {
                     return key_help();
                 }
@@ -339,8 +292,6 @@ impl GeminiError {
     }
 }
 
-/// Pull Google's `error.message` out of an `HTTP <code>: <json body>` string, truncated
-/// to one short parenthetical. `None` when the body isn't the expected JSON shape.
 fn http_error_detail(raw: &str) -> Option<String> {
     let body = &raw[raw.find('{')?..];
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -355,16 +306,13 @@ fn http_error_detail(raw: &str) -> Option<String> {
     Some(out)
 }
 
-/// A Gemini REST client. Deliberately does NOT derive `Debug` — the key must never be
-/// printed.
+/// Omits `Debug` so the API key header is never logged.
 pub struct GeminiClient {
     http: reqwest::Client,
-    /// The `x-goog-api-key` value, marked sensitive.
     key: HeaderValue,
 }
 
 impl GeminiClient {
-    /// Build a client. Fails only if the key has bytes invalid for an HTTP header.
     pub fn new(api_key: &str) -> Result<Self, GeminiError> {
         let mut key = HeaderValue::from_str(api_key).map_err(|_| GeminiError::Auth)?;
         key.set_sensitive(true);
@@ -375,7 +323,6 @@ impl GeminiClient {
         Ok(Self { http, key })
     }
 
-    /// One `generateContent` call against `model`, retrying transient failures.
     pub async fn generate(
         &self,
         model: GeminiModel,
@@ -427,10 +374,8 @@ impl GeminiClient {
                             if attempt >= MAX_RETRIES {
                                 return Err(GeminiError::RateLimited);
                             }
-                            // Cap the server-controlled wait so a huge Retry-After can't wedge
-                            // the actor; after MAX_RETRIES we return RateLimited regardless.
                             let secs = retry_after
-                                .unwrap_or_else(|| 1u64 << attempt) // 1/2/4
+                                .unwrap_or_else(|| 1u64 << attempt)
                                 .min(RETRY_AFTER_CAP_SECS);
                             sleep(Duration::from_secs(secs)).await;
                         }
@@ -460,7 +405,6 @@ impl GeminiClient {
     }
 }
 
-/// 5xx/network backoff: 0.6 / 1.2 / 2.4 s.
 fn server_backoff(attempt: u32) -> Duration {
     Duration::from_millis(600 * (1u64 << attempt))
 }
@@ -470,10 +414,6 @@ fn truncate(s: &str) -> String {
     if s.len() <= ERR_BODY_CAP {
         s.to_owned()
     } else {
-        // ERR_BODY_CAP is a *byte* cap; snap it down to a char boundary before slicing.
-        // Gemini error bodies are multilingual (localized messages, echoed user content),
-        // so a multi-byte UTF-8 codepoint can straddle byte 200 — a raw `&s[..200]` would
-        // then panic with "byte index 200 is not a char boundary".
         let end = s.floor_char_boundary(ERR_BODY_CAP);
         format!("{}…", &s[..end])
     }
@@ -485,20 +425,14 @@ mod tests {
 
     #[test]
     fn truncate_caps_at_char_boundary_without_panicking() {
-        // Short bodies pass through verbatim (after trimming).
         assert_eq!(truncate("  short error  "), "short error");
 
-        // A long body whose byte cap lands inside a multi-byte codepoint must not panic
-        // (regression: a raw `&s[..200]` slice panicked on a non-ASCII Gemini error body).
-        // 199 ASCII bytes then a 3-byte Korean codepoint straddling byte 200.
         let body = format!("{}{}", "x".repeat(199), "가".repeat(10));
         let out = truncate(&body);
         assert!(out.ends_with('…'));
-        // Snapped *down* to the last char boundary ≤ 200, i.e. the 199 ASCII bytes.
         assert_eq!(out, format!("{}…", "x".repeat(199)));
 
-        // An all-multibyte body longer than the cap is likewise safe.
-        let cjk = "가".repeat(100); // 300 bytes
+        let cjk = "가".repeat(100);
         let out = truncate(&cjk);
         assert!(out.ends_with('…'));
         assert!(out.len() <= ERR_BODY_CAP + '…'.len_utf8());
@@ -506,7 +440,6 @@ mod tests {
 
     #[test]
     fn user_messages_stay_short_and_key_failures_guide_to_settings() {
-        // Google reports a bad key as HTTP 400 API_KEY_INVALID — fold into key guidance.
         let e = GeminiError::Http(
             "HTTP 400: {\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\"}}"
                 .to_owned(),
@@ -515,7 +448,6 @@ mod tests {
         assert!(msg.contains("Settings"), "got: {msg}");
         assert!(!msg.contains('{'), "no raw JSON reaches the user: {msg}");
 
-        // Other HTTP errors surface Google's own message, sans the JSON shell.
         let e = GeminiError::Http(
             "HTTP 400: {\"error\":{\"message\":\"Invalid JSON payload received.\"}}".to_owned(),
         );
@@ -523,11 +455,9 @@ mod tests {
         assert!(msg.contains("Invalid JSON payload received."), "got: {msg}");
         assert!(!msg.contains('{'));
 
-        // An unparseable body degrades to the generic one-liner, still no dump.
         let e = GeminiError::Http("HTTP 418: teapot".to_owned());
         assert_eq!(e.user_message(), "Gemini rejected the request.");
 
-        // A huge Google message truncates to one short parenthetical.
         let long = "x".repeat(500);
         let e = GeminiError::Http(format!(
             "HTTP 400: {{\"error\":{{\"message\":\"{long}\"}}}}"
@@ -540,7 +470,6 @@ mod tests {
         );
         assert!(msg.contains('…'));
 
-        // The non-HTTP variants are fixed one-liners.
         assert!(GeminiError::Auth.user_message().contains("Settings"));
         assert!(
             !GeminiError::Network("io".into())
@@ -570,7 +499,6 @@ mod tests {
             }),
         };
         let v = serde_json::to_value(&req).unwrap();
-        // The keys Gemini insists on being camelCase.
         assert!(v.get("systemInstruction").is_some());
         assert!(v.get("generationConfig").is_some());
         assert!(v["generationConfig"].get("maxOutputTokens").is_some());
@@ -578,7 +506,6 @@ mod tests {
         assert!(v["generationConfig"].get("responseSchema").is_some());
         assert_eq!(v["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0);
         assert!(v["tools"][0].get("functionDeclarations").is_some());
-        // snake_case must NOT appear.
         assert!(v.get("system_instruction").is_none());
         assert!(v["generationConfig"].get("max_output_tokens").is_none());
         assert!(v["generationConfig"].get("response_mime_type").is_none());
@@ -586,7 +513,6 @@ mod tests {
 
     #[test]
     fn part_roundtrips_and_preserves_thought_signature() {
-        // A model turn carrying an opaque thoughtSignature must survive a parse → re-emit.
         let raw = serde_json::json!({
             "role": "model",
             "parts": [
@@ -599,7 +525,6 @@ mod tests {
         assert_eq!(content.function_calls()[0].name, "play_music");
         let back = serde_json::to_value(&content).unwrap();
         assert_eq!(back["parts"][0]["thoughtSignature"], "abc123");
-        // functionCall key stays camelCase.
         assert!(back["parts"][1].get("functionCall").is_some());
     }
 

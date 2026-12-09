@@ -1,5 +1,3 @@
-//! Pure dot-grid rasterization and terminal-cell packing for Atlas.
-
 use std::sync::OnceLock;
 
 use crate::atlas::{LandLookup, LatLon, Marker, MarkerKind};
@@ -21,7 +19,6 @@ impl Renderer {
     }
 }
 
-/// Screen-space cell rectangle, deliberately independent of the UI framework.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellRect {
     pub x: u16,
@@ -45,8 +42,7 @@ pub enum DotClass {
 
 pub const CELL_H_OVER_W: f32 = 2.0;
 
-/// Physical-dot geometry. `dot_aspect_y` expresses one vertical dot pitch in horizontal-dot
-/// units, which makes Braille dots square and accounts for ASCII cells being twice as tall.
+/// `dot_aspect_y` is vertical dot pitch in horizontal-dot units (accounts for 2:1 cell aspect).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
     pub rect: CellRect,
@@ -204,7 +200,6 @@ fn fast_asin(value: f32, luts: &TrigLuts) -> f32 {
     )
 }
 
-/// Uses one LUT for the first octant, then reconstructs the quadrant from signs.
 #[inline]
 fn fast_atan2(y: f32, x: f32, luts: &TrigLuts) -> f32 {
     let ay = y.abs();
@@ -468,9 +463,7 @@ pub struct MarkerCell {
     pub depth: f32,
 }
 
-/// One aggregated entry per occupied cell, in first-seen order. A rect-sized slot table
-/// keeps this linear in the marker count: the catalog can hold thousands of stations and this
-/// runs on every drawn frame.
+/// Returns one aggregated entry per occupied cell in first-seen order via a flat slot table.
 pub fn project_markers(geom: &Geometry, cam: &Camera, markers: &[Marker]) -> Vec<MarkerCell> {
     let frame = cam.frame();
     let mut cells = Vec::new();

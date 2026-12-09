@@ -1,14 +1,3 @@
-//! OS media-session command application + snapshot production.
-//!
-//! Inbound: maps a [`MediaCommand`] (media keys, Now Playing / SMTC / MPRIS surfaces)
-//! onto the **same** reducer paths a keypress uses, so OS controls work regardless of
-//! the TUI's input mode — exactly like the `ytt -r` remote path. Commands the current
-//! state can't honor (Next at the queue end, seek on a live stream) are ignored
-//! quietly, since the OS button state was already reported as disabled.
-//!
-//! Outbound: [`App::media_snapshot`] is the single translation from app state to the
-//! platform-independent [`MediaSnapshot`] the adapters publish to the OS.
-
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
@@ -18,9 +7,6 @@ use crate::media::{
 };
 use crate::streaming::candidate::parse_duration_secs;
 
-/// Reducer projection paired with the ordered recorder-clear → Stop player batch. None of the
-/// playback, recorder, loaded-track, or video-latch state is changed until the runtime accepts
-/// the complete batch.
 #[derive(Clone)]
 pub struct PlaybackStopPlan {
     expected_queue_rev: u64,
@@ -95,11 +81,10 @@ impl App {
         h.finish()
     }
 
-    /// Apply one OS media-session command, returning effects for the run loop.
     pub(in crate::app) fn apply_media(&mut self, cmd: MediaCommand) -> Vec<Cmd> {
         tracing::debug!(?cmd, "media command");
         match cmd {
-            // Idempotent per the spec: Play while playing / Pause while paused no-op.
+            // MPRIS/OS media spec: Play while playing and Pause while paused are no-ops.
             MediaCommand::Play => {
                 if self.queue.current().is_some()
                     && (self.playback.paused || self.current_needs_load())
@@ -131,8 +116,6 @@ impl App {
                 Vec::new()
             }
             MediaCommand::Previous => {
-                // Mirrors the TUI key: steps back, or restarts the current track at
-                // the front of the queue — the usual media-key Previous semantics.
                 if self.queue.current().is_some() {
                     return self.on_player_action(Action::PrevTrack);
                 }
@@ -156,13 +139,11 @@ impl App {
                 )
             }
             MediaCommand::SeekTo(pos) => {
-                // Reject non-finite (a NaN/inf `SetPosition` would poison `time_pos`) and
-                // negatives — matching the daemon's `pos.is_finite() && pos >= 0.0` guard.
+                // Reject NaN/inf and negatives so bad SeekTo/SetPosition values cannot poison time_pos.
                 if !self.media_can_seek() || !pos.is_finite() || pos < 0.0 {
                     return Vec::new();
                 }
-                // Out-of-range SetPosition is ignored per the MPRIS spec (a stale
-                // scrubber drag for a longer, already-gone track).
+                // MPRIS spec: ignore out-of-range SetPosition.
                 if let Some(d) = self.playback.duration
                     && pos > d + 0.5
                 {
@@ -177,8 +158,6 @@ impl App {
                 )
             }
             MediaCommand::SetShuffle(on) => {
-                // On a live radio stream shuffle is meaningless (the TUI slot shows the
-                // live-sync state instead) — an OS widget toggle must not mutate it.
                 if self.current_is_radio_stream() || self.queue.shuffle == on {
                     return Vec::new();
                 }
@@ -187,9 +166,6 @@ impl App {
                 vec![self.save_playback_modes_cmd()]
             }
             MediaCommand::SetRepeat(mode) => {
-                // Same radio guard as SetShuffle — and never remote-trigger a re-sync. Also
-                // enforce the music-mode invariant: an OS widget can't enable repeat while
-                // autoplay streaming is on.
                 if self.current_is_radio_stream() {
                     return Vec::new();
                 }
@@ -205,8 +181,7 @@ impl App {
                 vec![self.save_playback_modes_cmd()]
             }
             MediaCommand::SetVolume(v) => {
-                // A non-finite MPRIS Volume write is ignored rather than silently muting
-                // (`NaN.clamp(0,1)*100` rounds to 0). Shared 0..1→percent map with the daemon.
+                // Ignore non-finite MPRIS Volume writes so NaN cannot clamp to mute.
                 let Some(volume) = crate::playback_policy::volume_percent_from_unit(v) else {
                     return Vec::new();
                 };
@@ -223,12 +198,10 @@ impl App {
                 )
             }
             MediaCommand::SetRate(rate) => {
-                // MPRIS: writing 0.0 to Rate must act as Pause.
+                // MPRIS spec: Rate 0.0 acts as Pause.
                 if rate == 0.0 {
                     return self.apply_media(MediaCommand::Pause);
                 }
-                // Shared with the daemon (`clamp_speed`): rounds/clamps and normalizes a
-                // non-finite rate to 1.0 so a stray NaN/inf can't poison `playback.speed`.
                 let speed = crate::config::clamp_speed(rate);
                 if (speed - self.playback.speed).abs() < f64::EPSILON {
                     return Vec::new();
@@ -277,9 +250,7 @@ impl App {
         self.playback.duration = Some(duration);
     }
 
-    /// MPRIS `Stop`: halt playback but keep the queue and current track, so a later
-    /// Play restarts the track from the top. (The TUI itself has no Stop control —
-    /// this exists purely for the OS media surface.)
+    /// MPRIS Stop: halt playback while keeping queue/cursor so a later Play restarts from 0.
     fn media_stop(&self) -> Vec<Cmd> {
         if self.queue.current().is_none() && self.prefetch.loaded_video_id.is_none() {
             return Vec::new();
@@ -338,8 +309,7 @@ impl App {
         self.playback.clock.jump(Discontinuity::Stop, None, None);
         self.playback.stream_now_playing = None;
         self.anim.last_shown_sec = -1;
-        // Dropping both loaded markers makes the next play action reload from the start
-        // instead of just unpausing mid-track, and allows idle lazy-mpv retirement after Stop.
+        // Clear loaded markers so next Play reloads from 0 and idle lazy-mpv can retire.
         self.playback.loaded = None;
         self.prefetch.loaded_video_id = None;
         self.video.paused_audio = false;
@@ -347,15 +317,11 @@ impl App {
         effects
     }
 
-    /// macOS like/dislike commands: a targeted set/clear of the same tri-state the
-    /// `f` key cycles (favorite ↔ dislike, mutually exclusive), with the same signal
-    /// bookkeeping so the streaming engine learns from OS-widget feedback too.
     fn media_set_rating(&mut self, like: bool) -> Vec<Cmd> {
         let Some(song) = self.queue.current().cloned() else {
             return Vec::new();
         };
         if song.is_radio_station() {
-            // Stations only have favorite membership; a dislike has no meaning.
             let change = if like {
                 crate::rating::toggle_liked(
                     Arc::make_mut(&mut self.library),
@@ -404,9 +370,6 @@ impl App {
             .collect()
     }
 
-    /// MPRIS `OpenUri`: parse a YouTube / YouTube Music URL and play it now (inserted
-    /// after the current track, like every other "play this" gesture). Known tracks
-    /// are recovered from favorites/history so the widget shows real metadata.
     fn media_open_uri(&mut self, uri: &str) -> Vec<Cmd> {
         let Some(id) = parse_youtube_video_id(uri) else {
             tracing::debug!(uri, "media OpenUri ignored: not a recognizable YouTube URL");
@@ -423,16 +386,10 @@ impl App {
         self.play_now(song)
     }
 
-    /// Build the point-in-time media-session snapshot from app state. Called by the
-    /// run loop after every reducer turn; the session facade diffs it and forwards
-    /// only real changes to the OS.
     pub fn media_snapshot(&self) -> MediaSnapshot {
         let current = self.queue.current();
         let track = current.map(|song| {
             let is_live = song.is_radio_station();
-            // Live radio: surface the stream's own now-playing metadata when the
-            // station exposes it (title = the song on air, artist = the station),
-            // mirroring what the player view shows.
             let (title, artist) = match (&self.playback.stream_now_playing, is_live) {
                 (Some(now), true) => {
                     let station = self.display_title(song).into_owned();
@@ -450,8 +407,6 @@ impl App {
             let duration = if is_live {
                 None
             } else {
-                // mpv's reported duration is authoritative once the track opens;
-                // until then fall back to the catalog's "3:45"-style string.
                 self.playback
                     .duration
                     .filter(|d| *d > 0.0)
@@ -461,8 +416,6 @@ impl App {
             let url = youtube_id
                 .as_deref()
                 .map(|id| format!("https://music.youtube.com/watch?v={id}"));
-            // Prefer embedded tag art for local files (no network); otherwise the
-            // YouTube thumbnail. Radio stations have no artwork source.
             let art_query = match (&song.local_path, &youtube_id) {
                 (Some(path), _) => Some(crate::media::artwork::ArtQuery::LocalFile(path.clone())),
                 (None, Some(id)) if !is_live => {
@@ -539,7 +492,6 @@ mod tests {
         app
     }
 
-    /// Simulate the track being loaded into mpv (media seeks require a loaded track).
     fn mark_loaded(app: &mut App) {
         let id = app.queue.current().unwrap().video_id.clone();
         app.prefetch.loaded_video_id = Some(id);
@@ -565,7 +517,6 @@ mod tests {
     #[test]
     fn play_on_seeded_track_loads_it() {
         let mut app = app_with_queue(1);
-        // Seeded but never loaded (restored session): Play must load, not unpause.
         app.playback.paused = true;
         let cmds = app.update(Msg::Media(MediaCommand::Play));
         assert!(
@@ -597,11 +548,9 @@ mod tests {
         mark_loaded(&mut app);
         let pos_before = app.playback.time_pos();
 
-        // A NaN Rate normalizes to a finite speed (via clamp_speed) instead of NaN.
         let _ = app.update(Msg::Media(MediaCommand::SetRate(f64::NAN)));
         assert!(app.playback.speed.is_finite());
 
-        // Non-finite SetPosition / Seek are ignored; time_pos stays finite (unchanged).
         assert!(
             app.update(Msg::Media(MediaCommand::SeekTo(f64::NAN)))
                 .is_empty()
@@ -634,7 +583,6 @@ mod tests {
         )));
         app.admit_player_intents_for_test(&cmds);
         assert!((app.playback.speed - 1.5).abs() < 1e-9);
-        // Clamped to the app's speed range.
         let cmds = app.update(Msg::Media(MediaCommand::SetRate(9.0)));
         assert!((app.playback.speed - 1.5).abs() < 1e-9);
         app.admit_player_intents_for_test(&cmds);
@@ -654,7 +602,6 @@ mod tests {
             cmd.player_command(),
             Some(PlayerCmd::Load(url)) if url.contains("dQw4w9WgXcQ")
         )));
-        // The rest of the queue is preserved (play-now semantics).
         assert_eq!(app.queue.len(), 2);
     }
 

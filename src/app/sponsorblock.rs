@@ -1,6 +1,3 @@
-//! App owner for non-music segment skipping. The daemon mirrors this in
-//! `daemon/engine/sponsorblock.rs`; both feed `yututui_core::sponsorblock::SkipPolicy`.
-
 use yututui_core::sponsorblock::{Observation, SkipGate};
 
 use super::*;
@@ -11,7 +8,6 @@ impl App {
         self.config.streaming.effective_skip_non_music()
     }
 
-    /// Borrowed YouTube id of the loaded track when it is the queue's current, eligible track.
     fn sponsorblock_loaded_id_str(&self) -> Option<&str> {
         let song = self.queue.current()?;
         (self.prefetch.loaded_video_id.as_deref() == Some(song.video_id.as_str()))
@@ -19,12 +15,10 @@ impl App {
             .flatten()
     }
 
-    /// YouTube id of the loaded track when it is the queue's current, eligible track.
     fn sponsorblock_loaded_id(&self) -> Option<String> {
         self.sponsorblock_loaded_id_str().map(str::to_owned)
     }
 
-    /// Sanitized SponsorBlock non-music segments for the currently loaded eligible track.
     pub(crate) fn sponsorblock_segments(&self) -> &[yututui_core::sponsorblock::Segment] {
         if !self.sponsorblock_enabled() {
             return &[];
@@ -94,8 +88,7 @@ impl App {
         )
     }
 
-    /// Runs inside the admitted-intent turn. The skip's own epoch bump is announced to the
-    /// policy first, so it is not read as a foreign discontinuity.
+    /// Announces the skip's epoch bump to the policy first so it is not read as a foreign discontinuity.
     pub(in crate::app) fn commit_sponsorblock_skip(&mut self, target: f64) {
         self.supersede_source_recovery();
         self.playback.skip_policy.skip_committed();
@@ -113,7 +106,6 @@ impl App {
         self.playback.skip_policy.skip_abandoned();
     }
 
-    /// Enable the setting and install `segments` for the loaded current track.
     #[cfg(test)]
     pub(crate) fn install_sponsorblock_parity_state(&mut self, segments: &[(f64, f64)]) {
         self.config.streaming.skip_non_music = Some(true);

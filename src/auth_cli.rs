@@ -1,7 +1,3 @@
-//! `ytt auth <service>` — one-shot terminal account connections. A thin router; each
-//! service's flow lives with its feature (scrobbling, Spotify transfer). Runs before any
-//! terminal/runtime setup, like `ytt daemon`/`ytt doctor`.
-
 const EXIT_USAGE: i32 = 2;
 
 const USAGE: &str = "\

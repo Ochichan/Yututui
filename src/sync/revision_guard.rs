@@ -5,11 +5,6 @@ use std::sync::{
 
 use super::{VaultError, manual::LocalRevisionGuard};
 
-/// A live revision fence shared by the primary owner and detached sync workers.
-///
-/// The owner publishes every accepted ledger revision. Workers retain a clone and check it
-/// immediately before each remote mutation, so a newer local generation retires stale network
-/// work before it can publish or delete more vault objects.
 #[derive(Debug)]
 pub struct OwnerRevisionGuard {
     shared: Arc<OwnerRevisionState>,
@@ -50,11 +45,7 @@ impl OwnerRevisionGuard {
         }
     }
 
-    /// Publish one accepted owner content replacement.
-    ///
-    /// Generation changes even when a corrupt or legacy caller tries to reuse the same revision,
-    /// so an already detached worker fails closed. Production personal-state mutation paths also
-    /// reject revision exhaustion before reaching this defensive fence.
+    /// Bumps generation even when the same revision is passed so detached workers abort.
     pub fn publish(&self, revision: u64) {
         if self
             .shared

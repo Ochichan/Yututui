@@ -45,16 +45,11 @@ use teardown::{LiveOwnerTeardown, complete_owner_teardown};
 use terminal_events::TerminalEventWorker;
 use terminal_output::{draw_app_frame, draw_full_app_frame, finish_draw_cycle};
 
-/// The animation tick period for a given frame rate. `fps` is expected pre-clamped (via
-/// [`config::AnimationsConfig::effective_fps`]); the `.max(1)` is a divide-by-zero guard only.
 fn anim_tick_period(fps: u16) -> Duration {
     Duration::from_millis((1000 / u64::from(fps.max(1))).max(1))
 }
 
-/// Build the animation tick for `fps`. The first tick is scheduled one full period out (via
-/// `interval_at`) instead of firing immediately, so rebuilding the interval when the rate changes
-/// in Settings doesn't emit a spurious extra frame on the very next loop iteration. `Skip` drops
-/// missed frames so a busy moment can't back up a redraw backlog.
+/// Start one full period out (`interval_at`) so FPS changes do not fire an immediate extra frame.
 fn anim_interval(fps: u16) -> tokio::time::Interval {
     let period = anim_tick_period(fps);
     anim_interval_at(tokio::time::Instant::now() + period, fps)
@@ -70,8 +65,6 @@ fn owner_exit_requested(app: &App, shutdown: &player::lifetime::ShutdownLatch) -
     app.should_quit || shutdown.is_triggered()
 }
 
-/// The walkthrough changes persisted config on every transition, so a writer lease alone is not
-/// sufficient: platforms without a resolvable config destination must keep it dormant too.
 fn beginner_profile_persistable(
     persistence_read_only: bool,
     config_destination_available: bool,
@@ -79,9 +72,7 @@ fn beginner_profile_persistable(
     !persistence_read_only && config_destination_available
 }
 
-/// Rebuild the long-lived interval only when the configured logical FPS changes. Animation
-/// activation and draw-cadence changes deliberately do not call this path, preserving the
-/// existing timer grid and reducer draw credit across a guarded (inactive) period.
+/// Rebuild only on logical FPS changes to preserve the timer grid across inactive periods.
 fn sync_animation_interval(
     app: &mut App,
     anim_fps: &mut u16,
@@ -99,22 +90,14 @@ fn sync_animation_interval(
 
 const IME_SCRUB_PERIOD: Duration = Duration::from_millis(80);
 
-/// Low-rate repaint clock for terminal-owned IME preedit text. The select branch is guarded
-/// while an application text field is active and parks entirely once the event-armed burst
-/// ([`app::IME_SCRUB_BURST_TICKS`] × 80 ms) runs out: preedit ghosts are created by terminal
-/// activity, and every received terminal event re-arms the burst. Accepted trade-off (approved
-/// in the CPU-plan UI/UX ledger): a terminal that repaints preedit without emitting any event
-/// keeps its ghost until the next event, in exchange for zero periodic wakeups on an idle
-/// screen — previously this clock woke the process ~12.5×/s forever.
+/// Event-armed burst (`IME_SCRUB_BURST_TICKS` * 80 ms) to scrub preedit ghosts without idle wakeups.
 fn ime_scrub_interval() -> tokio::time::Interval {
     let mut interval = tokio::time::interval(IME_SCRUB_PERIOD);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     interval
 }
 
-/// Cap on immediately-ready local input events drained in a single owner turn before drawing.
-/// Keeps key-repeat scrolling, wheel bursts, and pointer drags responsive without starving
-/// redraws or worker messages.
+/// Max ready input events drained per turn before drawing.
 const MAX_COALESCED_LOCAL_INPUTS: usize = 16;
 
 fn is_coalesceable_local_msg(msg: &Msg) -> bool {
@@ -167,9 +150,7 @@ fn drain_coalesced_local_inputs(
     batch
 }
 
-/// Take only an immediately-adjacent time/cache pair. Both messages still pass through
-/// `App::update` in their original order; sharing the post-update draw/observer work is safe while
-/// skipping over any intervening message would not be.
+/// Coalesce only adjacent time/cache pairs; skipping intervening messages would break ordering.
 fn take_adjacent_player_progress_pair(
     first: &Msg,
     pending: &mut BufferedWorkerEvents,
@@ -200,9 +181,7 @@ fn take_adjacent_player_progress_pair(
     }
 }
 
-/// Post-reducer observer work for one owner-loop turn. Progress is deliberately separate: mpv's
-/// high-rate clocks still feed the 1 Hz scrobbler, but elapsed time is not an OS/remote change and
-/// must not trigger media fingerprints, `CoreView`, topic hashes, models, or serialization.
+/// Progress turns feed the 1 Hz scrobbler without running OS/remote projections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ObserverPlan {
     project_state: bool,
@@ -252,22 +231,17 @@ fn ime_scrub_state_requires_full_draw(
 }
 
 fn ime_scrub_requires_full_draw(app: &App, reducer_turn_unrendered: bool) -> bool {
-    // Animation ticks own animation redraw cadence. The IME clock may scrub the current terminal
-    // buffer between them, but must not turn its independent 80 ms period into extra full frames.
+    // Do not turn the 80 ms IME scrub clock into extra full animation frames.
     ime_scrub_state_requires_full_draw(
         reducer_turn_unrendered,
         app.dirty,
         app.clear_before_draw_pending(),
-        // Live-radio rendering reads `cache_time_at.elapsed()` for its stale-edge verdict, even
-        // when the stream was started outside dedicated Radio mode.
+        // Live-radio rendering reads `cache_time_at` even outside dedicated Radio mode.
         app.current_is_radio_stream(),
     ) || !app.ime_scrub_local_projection_fresh()
 }
 
-/// Remember reducer turns whose state has not reached a successful full draw yet. Animation ticks
-/// are the exception: their draw credit deliberately leaves some ticks unrendered, and `dirty`
-/// already sends due ticks through [`draw_full_app_frame`]. Preserve an older pending turn, but do
-/// not let a skipped animation tick make the independent IME scrub clock bypass that cadence.
+/// Track unrendered turns except skipped animation ticks so IME scrub cannot bypass animation cadence.
 fn arm_unrendered_reducer_turn(reducer_turn_unrendered: &mut bool, msg: &Msg) {
     if !matches!(msg, Msg::AnimTick) {
         *reducer_turn_unrendered = true;
@@ -276,8 +250,7 @@ fn arm_unrendered_reducer_turn(reducer_turn_unrendered: &mut bool, msg: &Msg) {
 
 #[cfg(windows)]
 fn is_transient_terminal_draw_error(error: &std::io::Error) -> bool {
-    // Windows Terminal can briefly reject console writes while its taskbar/window state is
-    // changing. Treat only these known Win32 console transition errors as recoverable.
+    // Recoverable Win32 console errors during Windows Terminal window/taskbar transitions.
     matches!(error.raw_os_error(), Some(6 | 87 | 995))
 }
 
@@ -286,8 +259,6 @@ fn is_transient_terminal_draw_error(_: &std::io::Error) -> bool {
     false
 }
 
-/// Preserve the first fatal owner-loop I/O error so resource teardown can run before it is
-/// returned to the terminal owner. Callers leave the owner loop immediately on `None`.
 fn capture_owner_io_result<T>(
     result: std::io::Result<T>,
     owner_error: &mut Option<anyhow::Error>,
@@ -359,9 +330,6 @@ pub async fn run(
         return Ok(());
     }
     let persistence_read_only = persistence_access.is_read_only();
-    // Resolve every runtime store through the same override-aware roots covered by the writer
-    // lease. Observational (`--new-instance`) owners retain read access but receive no mutation
-    // destinations at all.
     let TerminalRuntimePaths {
         data_dir,
         writable_data_dir: player_registry_dir,
@@ -376,23 +344,16 @@ pub async fn run(
     startup.enable_logging();
     if let Some(dir) = &player_registry_dir {
         let _ = std::fs::create_dir_all(dir);
-        // Reap any mpv leaked by a prior run that died uncatchably (SIGKILL/power loss).
         player::lifetime::reap_orphans(dir);
     }
     startup.mark("dirs_ready");
 
-    // Detect the terminal's desktop-notification support once (env-only). Used by the
-    // `Cmd::DesktopNotify` arm in the loop below to pick OSC vs. the native fallback.
     let notifier = notify::Notifier::detect();
 
-    // Wrap the terminal-restoring panic hook so a panic also kills mpv (matters under
-    // `panic = "abort"`, where Drop never runs). Install after `tui::init`.
+    // Install after `tui::init` so panics also kill mpv under `panic = "abort"`.
     player::lifetime::install_panic_hook();
-    // Config is loaded in `async_main` (so mouse capture can reflect it) and passed in.
     let cookie = cfg.effective_cookie();
-    // Only hand mpv/yt-dlp a cookies file that actually exists: a configured/default
-    // path that has not been exported yet would make yt-dlp error and break anonymous
-    // playback.
+    // Omit nonexistent cookie paths or yt-dlp errors instead of falling back to anonymous playback.
     let (cookies_file, cookies_warning) =
         cfg.cookies_file_for_external_tools_with_warning(data_dir.as_deref());
     let player_runtime = cfg.player_runtime(cookies_file.clone());
@@ -408,19 +369,12 @@ pub async fn run(
     if let Some(warning) = cookies_warning {
         app.status.text = warning;
     }
-    // Radio recorder: point it at its temp dir. The dir wipe (only explicitly-saved files
-    // persist across runs) and the `stream-record` capability probe are deferred to just
-    // after `tools::init` below — off the pre-first-frame path. Neither is read by the first
-    // render (`recorder.supported` is only consulted when the user opens/uses the recorder),
-    // and the probe is an `mpv --version` fork/exec (~40-60ms) that must run *after*
-    // `tools::init` sets `mpv_program()`, so it probes the selected mpv, not the fallback.
+    // Defer temp wipe and `mpv --version` probe until after `tools::init` selects the mpv binary.
     if let Some(temp_dir) = recorder_temp_dir.as_ref() {
         app.recorder.temp_dir = temp_dir.clone();
     }
-    // Zoom wiring before `apply_config`, which restores the persisted scale (the handle
-    // carries the probed mode, so an unsupported terminal never sees a scale above 1).
+    // Wire zoom before `apply_config` restores the persisted scale.
     app.zoom = zoom.clone();
-    // Hand over the terminal image picker (present only when album art is enabled).
     app.art.picker = art_picker;
     log_art_picker(app.art.picker.as_ref());
     let PersistentStartupState {
@@ -440,9 +394,7 @@ pub async fn run(
     app.library = Arc::new(library);
     app.signals = Arc::new(signals);
     app.download_store = download_store;
-    // Load local playlists (the DJ Gem playlist tools read/write these). Hand-edited or old
-    // files are count-repaired on load; persist the repaired snapshot so startup does not keep
-    // redoing the same repair every run.
+    // Persist count-repaired playlists once so startup does not repeat repairs.
     app.playlists = Arc::new(loaded_playlists);
     if playlist_repair.changed() {
         tracing::warn!(?playlist_repair, "playlists file was repaired on load");
@@ -462,10 +414,8 @@ pub async fn run(
             );
         }
     }
-    // Load the active natural-language station profile (explore level + avoided artists), if any.
     app.station = station;
     app.apply_station_profile();
-    // Load Latin-script display overlays for CJK titles. Source metadata stays in the library.
     app.romanization.cache = romanization;
 
     if let Some(reason) = persistence_access.read_only_reason() {
@@ -480,15 +430,13 @@ pub async fn run(
             }
             _ => format!("Secondary instance — changes are not saved: {reason}"),
         };
-        // Keep the first-frame warning persistent rather than arming the ordinary toast expiry.
+        // Keep startup warning persistent without arming toast expiry.
         app.dirty = true;
     }
 
-    // Start persistence only after the binary-level typed preflight accepted every startup load.
-    // No actor or direct writer can run with a stale read-only fallback snapshot.
+    // Start persistence only after all startup loads pass preflight.
     let persist = persist::spawn();
     persist::install_panic_flush(persist.pending());
-    // Push persisted playback/EQ settings (preset, bands, normalize, speed, autoplay).
     app.apply_config(&cfg);
     app.restore_last_session_from_cache(&session_cache);
     startup.mark("app_state_loaded");
@@ -504,7 +452,6 @@ pub async fn run(
             }
         }
         Err(error) => {
-            // A draw failure during an already-requested shutdown is not the owner error.
             let error = (!shutdown.is_triggered()).then_some(error);
             return finish_interrupted_startup(&app, &persist, error).await;
         }
@@ -519,9 +466,7 @@ pub async fn run(
         return Ok(());
     }
 
-    // Establish exclusive input ownership and prove that the interactive terminal client is
-    // still present before any mpv process (including capability probes) may be spawned. Terminal
-    // liveness has its own out-of-band latch so a full worker queue can never delay teardown.
+    // Prove terminal client liveness before spawning any mpv process or probe.
     let (mut events, mut terminal_event_worker, terminal_output) =
         match terminal_events::start(shutdown.clone()) {
             Ok(source) => source,
@@ -540,8 +485,6 @@ pub async fn run(
         return finish_interrupted_startup(&app, &persist, terminal_error).await;
     }
 
-    // Build the owner lane after terminal readiness. The process-signal owner and this latch were
-    // installed before any raw-mode startup work and remain owned by main through final restore.
     let (worker_tx, mut worker_rx) = runtime::channel(crate::util::backpressure::OWNER_EVENT_QUEUE);
     persist.set_event_sink(runtime::sink(worker_tx.clone(), RuntimeEvent::Persist));
 
@@ -550,8 +493,6 @@ pub async fn run(
         config::config_path().is_some(),
     ));
 
-    // Latest-only in behavior: the bounded inbox caps memory and the drain loop below
-    // skips to the newest request whenever multiple resizes are already waiting.
     let (art_resize_tx, mut art_resize_rx) = crate::util::backpressure::bounded_channel::<
         ResizeRequest,
     >(crate::util::backpressure::ART_RESIZE_QUEUE);
@@ -576,8 +517,7 @@ pub async fn run(
             }
         });
 
-    // Maintainer and update check start once `AsyncStartup` finishes tool selection so they never
-    // compete with cold/warm launch or observe an unselected yt-dlp binary.
+    // Defer maintainer/update check until `AsyncStartup` finishes yt-dlp selection.
     let mut terminal_background = TerminalBackgroundTasks {
         terminal_events: terminal_event_worker,
         art_resize: art_resize_task,
@@ -598,12 +538,6 @@ pub async fn run(
         return finish_interrupted_startup(&app, &persist, terminal_error).await;
     }
 
-    // The remote-control accept loop is started - and the instance descriptor published - just
-    // before the reducer loop below (see `remote.map(..server.start..)`), NOT here. Publishing
-    // only once the app can actually service commands avoids a cold-start race where `ytt -r`
-    // found a live descriptor but nothing was accepting/answering yet. The socket itself is
-    // already bound (in `bind_or_detect`), so the single-instance guard is in force from launch.
-
     let open_subsonic_routes = crate::playback_target::PlaybackRouteProviderSlot::default();
     let eager_mpv_start =
         cfg.effective_autoplay_on_start() || std::env::var_os("YTM_PLAY_URL").is_some();
@@ -612,25 +546,18 @@ pub async fn run(
     let mut idle_mpv_retire_at: Option<Instant> = None;
     startup.mark("mpv_spawned");
 
-    // Spawn the API actor. Cookie auth runs inside the actor so first render and player setup
-    // don't wait on the network; commands sent before it settles stay queued in the channel.
     let api_handle = api::spawn(cookie, runtime::sink(worker_tx.clone(), RuntimeEvent::Api));
     startup.mark("api_spawned");
 
-    // Lyrics actor: fetches synced lyrics from lrclib on demand, cached per track.
     let lyrics_handle = lyrics::spawn(runtime::sink(worker_tx.clone(), RuntimeEvent::Lyrics));
 
-    // SponsorBlock actor: idle unless `streaming.skip_non_music` makes the reducer emit a fetch.
     let sponsorblock_handle =
         crate::sponsorblock::spawn(runtime::sink(worker_tx.clone(), |event| {
             RuntimeEvent::App(Msg::Player(app::PlayerMsg::SponsorBlock(event)))
         }));
 
-    // Artwork actor: fetches + decodes album art / thumbnails on demand (only used when
-    // album art is enabled; the reducer simply never emits a fetch otherwise).
     let artwork_handle = artwork::spawn(runtime::sink(worker_tx.clone(), RuntimeEvent::Artwork));
 
-    // Download actor: yt-dlp best-audio + tags + cover art, capped concurrency.
     let download_tx = worker_tx.clone();
     let download_handle = download::spawn(
         move |event| runtime::emit(&download_tx, RuntimeEvent::Download(event)),
@@ -639,14 +566,11 @@ pub async fn run(
         download_runtime.max_concurrent,
     );
 
-    // Resolver actor: pre-resolves the next track's stream URL for instant skip.
     let resolver_handle = resolver::spawn(
         runtime::sink(worker_tx.clone(), RuntimeEvent::Resolver),
         player_runtime.cookies_file.clone(),
     );
 
-    // Gemini actor: spawned when any Gemini-backed feature is active. DJ Gem can be off while
-    // title romanization is on, so UI assistant availability is tracked separately below.
     let ai_handle = ai_runtime.key.as_deref().and_then(|key| {
         ai::spawn(
             key,
@@ -656,8 +580,6 @@ pub async fn run(
     });
     app.ai.available = ai_runtime.assistant_enabled && ai_handle.is_some();
 
-    // Scrobble actor (Last.fm / ListenBrainz): fed playback snapshots from the loop below,
-    // delivers via a durable queue. Idles when no account is connected.
     let scrobble_handle = scrobble::spawn(
         cfg.scrobble_settings(),
         runtime::sink(worker_tx.clone(), RuntimeEvent::Scrobble),
@@ -676,9 +598,6 @@ pub async fn run(
         persist.clone(),
         open_subsonic_routes.clone(),
     );
-    // Warm InnerTube HTTP/visitorData and pre-spawn mpv in the background right after first draw +
-    // terminal liveness so the first local or YouTube play starts immediately without waiting on
-    // `AsyncStartup` probes or paying a cold mpv spawn.
     crate::innertube::prewarm();
     tools::init_mpv_program(&cfg.tools);
     tools::seed_cached_selection(&cfg.tools);
@@ -721,8 +640,6 @@ pub async fn run(
         handles.dispatch(&mut app, cmd);
     }
 
-    // Run tool probing (yt-dlp/mpv/JS runtime), download scan, and recorder crash recovery
-    // asynchronously in parallel while the owner loop immediately accepts user input.
     let recorder_rx = recorder_temp_dir
         .is_some()
         .then(|| {
@@ -745,10 +662,6 @@ pub async fn run(
     let update_check_enabled = cfg.update_check_enabled;
     startup.mark("recorder_ready");
 
-    // OS media session (macOS Now Playing / Windows SMTC / Linux MPRIS): commands from
-    // media keys and OS widgets come back through the normal message pump as
-    // `Msg::Media`; artwork-cache results as `Msg::MediaArtworkReady`. Non-fatal when
-    // the platform session can't initialize.
     let media_cmd_tx = worker_tx.clone();
     let media_art_tx = worker_tx.clone();
     let mut media = media::MediaSession::new_cancellable(
@@ -757,9 +670,7 @@ pub async fn run(
             let event = RuntimeEvent::App(Msg::Media(cmd));
             #[cfg(windows)]
             {
-                // SMTC invokes this on its dedicated worker and has no busy return surface.
-                // Retain the exact user command until admission, but let backend-generation
-                // cancellation release it before a live Settings disable joins the worker.
+                // SMTC runs on a dedicated thread without a busy-return path; block until admitted or generation cancels.
                 runtime::ingress::emit_callback_result_until(
                     &media_cmd_tx,
                     event,
@@ -771,8 +682,7 @@ pub async fn run(
                 if callback_cancellation.is_cancelled() {
                     return Err(crate::util::delivery::DeliveryError::Closed);
                 }
-                // MPRIS returns the error to D-Bus; macOS translates it to CommandFailed and is
-                // pumped by the owner thread, where blocking would self-deadlock.
+                // MPRIS returns busy over D-Bus; macOS runs on the owner thread where blocking would self-deadlock.
                 runtime::emit(&media_cmd_tx, event)
             }
         },
@@ -784,48 +694,26 @@ pub async fn run(
         },
     );
     media.publish(app.media_snapshot());
-    // macOS delivers remote-command callbacks through the main run loop, which a TUI
-    // never spins on its own - pump it briefly on a short interval while the session
-    // is live (no-op elsewhere; the `if` guard keeps the timer parked).
+    // macOS delivers remote-command callbacks via the main run loop; pump while active.
     let mut media_pump = tokio::time::interval(Duration::from_millis(100));
     media_pump.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut translator = event::Translator::default();
     let mut ime_scrub = ime_scrub_interval();
 
-    // 1 Hz while a radio recording is in progress; parked otherwise (like the other guarded
-    // ticks). Drives the max-duration force-split.
     let mut recording_tick = tokio::time::interval(Duration::from_secs(1));
     recording_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // 1 Hz while a sleep timer is armed; parked otherwise. Drives the countdown, fade steps,
-    // and the fire path.
     let mut sleep_tick = tokio::time::interval(Duration::from_secs(1));
     sleep_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // A saturated scrobble lane can reject the final pause/stop after playback heartbeats cease.
-    // Keep one parked retry clock so the current terminal snapshot is retried without requiring
-    // another player event; the handle disables the guard immediately after admission.
+    // Retries a saturated terminal pause/stop snapshot after playback heartbeats cease.
     let mut scrobble_retry_tick = tokio::time::interval(Duration::from_millis(250));
     scrobble_retry_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // Drives the optional player-view animations at the configured frame rate - but only ticks
-    // while `app.animation_active()` holds (player view, master + an effect enabled, a track
-    // playing, focused unless the user opted out of focus-pausing). With every animation toggle
-    // off (the default) the guard is false and this timer never wakes, so the loop pays nothing
-    // for animation support.
-    // `Skip` drops missed frames so a busy moment can't build up a backlog of redraws. The period
-    // is rebuilt below whenever the user changes the rate in Settings.
     let mut anim_fps = app.animation_tick_fps();
     let mut anim_tick = anim_interval(anim_fps);
-    // Every actor is up and the reducer loop is one statement away from draining `worker_rx`:
-    // now start the control server and publish the instance descriptor. Doing it here (rather
-    // than during setup) means a `ytt -r` that discovers the descriptor is guaranteed something
-    // is accepting and the reducer will answer promptly. `_remote_guard` lives to end of `run`;
-    // its owned shutdown removes the descriptor/socket and joins the accept tree. `None` =>
-    // remote control unavailable this run; the app still works as a normal player.
+    // Start control server and publish descriptor right before the reducer loop.
     let (mut publisher, mut remote_guard) = match remote {
         Some(server) => {
             let (guard, hub) = server.start(runtime::remote_sink(worker_tx.clone()));
-            // The v8 publisher shares the server's session hub; it runs on this loop
-            // (the owner lane) right next to the media/scrobble post-turn observers.
             (Some(remote::publish::Publisher::new(hub)), Some(guard))
         }
         None => (None, None),
@@ -835,7 +723,6 @@ pub async fn run(
     let mut pending_shutdown_events: VecDeque<RuntimeEvent> = VecDeque::new();
     let mut deferred_local_msg: Option<Msg> = None;
     let mut owner_error = None;
-    // First draw already painted the terminal unless later startup steps dirtied App.
     let mut reducer_turn_unrendered = app.dirty;
 
     enum OwnerTurnInput {
@@ -845,8 +732,6 @@ pub async fn run(
         Worker(RuntimeEvent),
     }
 
-    // Draw the full frame; a terminal write failure records the first owner error and leaves
-    // the loop so teardown can restore the terminal.
     macro_rules! draw_or_break {
         ($label:lifetime) => {
             if capture_owner_io_result(
@@ -881,9 +766,6 @@ pub async fn run(
             }
         }
 
-        // Mostly blocks until input or a worker message arrives. Outside text-entry fields,
-        // a low-rate redraw scrubs IME preedit text that some terminals paint without
-        // sending an input event to the app.
         let waiting_for_connectivity = app.automatic_sync_waiting_for_connectivity();
         if !waiting_for_connectivity && let Some(network_changes) = network_changes.as_ref() {
             network_changes.park();
@@ -896,9 +778,7 @@ pub async fn run(
         let input = if let Some(pending) =
             pending_worker_events.pop_current(|event| handles.player_event_is_current(event))
         {
-            // Once a keyed wake has been accepted, finish that bounded owner batch before a
-            // newer input mutation. Otherwise a terminal event buffered before `Next` could be
-            // reduced against the track selected by `Next` and double-advance the queue.
+            // Drain buffered batch before new input so a queued terminal event cannot reduce against a newer Next.
             OwnerTurnInput::BufferedWorker(pending)
         } else if let Some(local) = deferred_local_msg.take() {
             OwnerTurnInput::Local(local)
@@ -922,13 +802,7 @@ pub async fn run(
                     continue;
                 },
                 maybe = events.recv() => match maybe {
-                    // The translator maps physical mouse cells onto the zoom backend's
-                    // virtual grid, so hit-testing (and double-click identity) stay correct
-                    // while the UI is scaled.
                     Some(ev) => {
-                        // Terminal activity is what creates terminal-owned preedit ghosts, so
-                        // every received event — even one that translates to no message (focus,
-                        // key release) — re-arms the bounded IME scrub burst.
                         app.arm_ime_scrub_burst();
                         let (cs, rs) = zoom.mouse_scale();
                         match translator.translate_with_keymap(ev, cs, rs, &app.keymap) {
@@ -997,9 +871,7 @@ pub async fn run(
                             handles.dispatch(&mut app, cmd);
                         }
                     }
-                    // If async tool selection settled on a different yt-dlp binary than the early
-                    // cached seed (e.g. first run with no `ytdlp.json` yet) and playback is idle,
-                    // recycle the pre-warmed mpv once so `ytdl_hook` gets the authoritative pin.
+                    // Recycle pre-warmed idle mpv if async tool selection picked a different yt-dlp binary.
                     let settled_ytdlp_pin = tools::ytdlp_selection()
                         .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
                     let mut ytdlp_pin_changed = false;
@@ -1052,9 +924,7 @@ pub async fn run(
                     });
                     player_startup.join_finished().await;
                     if shutdown.is_triggered() {
-                        // A signal can race the tiny send/join boundary on the multi-thread
-                        // runtime. Drop a successful result here instead of installing a fresh
-                        // process after the shutdown latch has won.
+                        // Drop late startup result if shutdown won the race.
                         handles.begin_player_shutdown(&mut app);
                         drop(result);
                         break 'owner;
@@ -1137,8 +1007,6 @@ pub async fn run(
             }
         };
 
-        // The latch wins even if a queued TransportClosed or compatibility Signal event was
-        // selected in the same scheduler turn.
         if shutdown.is_triggered() {
             match input {
                 OwnerTurnInput::BufferedWorker(event) => pending_worker_events.push_front(event),
@@ -1157,9 +1025,7 @@ pub async fn run(
                 }
                 continue;
             }
-            // Owner lane: session subscribe ops run here, between reducer
-            // turns, and never become a Msg. Keeping it as RuntimeEvent through the shutdown
-            // latch check preserves the correlated request if shutdown wins this turn.
+            // Keep `SessionSubscribe` as `RuntimeEvent` past the shutdown check so pre-close requests settle.
             OwnerTurnInput::Worker(RuntimeEvent::Remote(
                 remote::server::RemoteEvent::SessionSubscribe {
                     session,
@@ -1245,9 +1111,7 @@ pub async fn run(
 
         let resized_artwork = matches!(&msg, Msg::ArtworkResized(_))
             || matches!(&paired_progress, Some(Msg::ArtworkResized(_)));
-        // Progress updates only interpolation/live-sync clocks. Neither clock is a projected
-        // facet: OS media and remote clients interpolate elapsed independently, while seeks bump
-        // `position_epoch` through a different message. Skip both hashes on this high-rate path.
+        // Skip fingerprints on progress turns; seeks bump `position_epoch` via a separate message.
         let media_before = observer_plan.project_state.then(|| app.media_fingerprint());
         arm_unrendered_reducer_turn(&mut reducer_turn_unrendered, &msg);
         for msg in std::iter::once(msg)
@@ -1260,8 +1124,7 @@ pub async fn run(
             }
             let cmds = app.update(msg);
             if owner_exit_requested(&app, &shutdown) {
-                // Quit has no follow-up effects. Retire transport before commands from the same
-                // reducer turn can enter background actors.
+                // Retire player before dispatching other commands from the Quit turn.
                 handles.begin_player_shutdown(&mut app);
                 break 'owner;
             }
@@ -1270,9 +1133,7 @@ pub async fn run(
                     handles.begin_player_shutdown(&mut app);
                     break 'owner;
                 }
-                // Desktop notifications are handled here (not in `RuntimeHandles`) because the
-                // OSC path writes to the terminal's stdout, which this scope owns; do it between
-                // frames (before the draw below) so it never interleaves with a partial frame.
+                // Handle OSC notifications here (owns stdout) before drawing so they never interleave a frame.
                 if let Cmd::DesktopNotify { title, body } = cmd {
                     if capture_owner_io_result(
                         terminal_output.run_io_for(
@@ -1292,18 +1153,13 @@ pub async fn run(
             }
         }
         if owner_exit_requested(&app, &shutdown) {
-            // A normal Quit or a signal can share a reducer turn with a queued TransportClosed.
-            // Revoke the replacement before the sole runner spawn point below; relying on the
-            // next `while` condition would leave this turn able to recreate mpv during teardown.
+            // Revoke pending replacement before spawn if Quit/signal shared this turn with TransportClosed.
             handles.begin_player_shutdown(&mut app);
             break;
         }
         if handles.take_player_restart_request() {
-            // The terminal event is the old actor's final emission. Reap the completed readiness
-            // producer before starting the only successor, so no startup task is ever detached.
             player_startup.cancel_and_join().await;
-            // The startup snapshot predates any crossfade toggle, and SetOverlap is only sent on
-            // a toggle, so the successor must be seeded from the live setting.
+            // Re-seed live crossfade setting since `SetOverlap` is only sent on toggles.
             let respawn_runtime = live_player_runtime(&app, &player_runtime);
             player_startup = spawn_audio_player(
                 worker_tx.clone(),
@@ -1330,25 +1186,14 @@ pub async fn run(
             perf.record_art_resize();
         }
 
-        // The frame rate may have changed in Settings (committed to `config.animations` on close).
-        // Rebuild the tick so the new rate applies without a relaunch - only when it actually
-        // changed, so the common path costs one `u16` compare. Kept before the draw so the new
-        // cadence is in force for this iteration.
         let _fps_changed = sync_animation_interval(&mut app, &mut anim_fps, &mut anim_tick);
 
-        // Draw first, so the keypress lands on screen with the least latency. Everything below
-        // is pure output bookkeeping - it reads post-update state but feeds no rendering - so
-        // running it *after* the frame lags the OS/remote surfaces by well under one frame while
-        // leaving the resting on-screen output identical.
+        // Draw before OS/remote bookkeeping to minimize keypress-to-frame latency.
         if app.dirty {
             draw_or_break!('owner);
         }
 
-        // Only a turn that can mutate projected state may toggle/rebuild OS metadata. Progress
-        // still checks the independent heartbeat gate below, so scrobbling remains ~1 Hz even
-        // when media controls are disabled or no remote topic is subscribed.
-        // Reconcile the live setting on every owner turn. The common progress path is a borrowed
-        // boolean comparison, while a re-enable must force one full current snapshot.
+        // Reconcile media controls every turn; re-enabling forces a full snapshot.
         let media_enabled = app.config.effective_media_controls();
         let media_enabled_changed = media.set_enabled(media_enabled);
         let media_enable_publish_due = media_enabled_changed && media_enabled;
@@ -1373,10 +1218,6 @@ pub async fn run(
                 media.publish(snapshot);
             }
         }
-        // Remote elapsed remains outside the player fingerprint. Observation is gated on
-        // `should_observe` rather than on the fingerprint so late subscriptions and follow-up
-        // snapshot ordering stay byte-for-byte stable; unchanged turns perform only borrowed
-        // comparisons and never build owned models.
         if observer_plan != ObserverPlan::INERT
             && let Some(publisher) = publisher.as_mut()
             && publisher.should_observe(media_changed || media_enabled_changed)
@@ -1386,19 +1227,13 @@ pub async fn run(
         perf.maybe_log(&app);
     }
 
-    // Stop terminal probing and input delivery at the owner-loop boundary, not several actor
-    // joins later. Otherwise a clean quit leaves an unconsumed event queue and live heartbeats
-    // which can manufacture a terminal failure while orderly teardown is already in progress.
+    // Trigger shutdown before actor joins so terminal heartbeats cannot manufacture a quit failure.
     shutdown.trigger();
     async_startup.cancel_and_join().await;
 
-    // A terminal failure is stored before its out-of-band latch is triggered. Preserve that cause
-    // even when the biased shutdown branch won the select turn and no channel item was consumed.
+    // Preserve primary terminal failure even if the biased shutdown branch won `select!`.
     owner_error = teardown::prefer_terminal_failure(owner_error, events.take_failure());
 
-    // Every loop exit, including a fatal draw error, reaches the same ownership barrier before
-    // any result is returned. The remote publisher is notified before slower actor/persistence
-    // work so clients can begin reconnect/daemon handling promptly.
     let mut teardown = LiveOwnerTeardown {
         app: &mut app,
         handles: &mut handles,

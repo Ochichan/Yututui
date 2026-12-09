@@ -1,8 +1,3 @@
-//! Second-wave element effects for the Now Playing surface: the seekbar's second-tick glow,
-//! sparkles riding the playhead, a comet chasing the Player border, and the play/pause light
-//! wave. All follow the parent module's contract — flag-gated one-liners at the call site,
-//! identity/no-op when off, phase from [`App::anim_frame`], retro-safe glyphs.
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -12,10 +7,6 @@ use super::{ease_out_cubic, fx_t, fx_window, hash32, lerp_color};
 use crate::app::App;
 use crate::theme::ThemeRole as R;
 
-/// The current sub-second glow amount (1 right after a second rolls over, decaying to 0), or
-/// `None` when the effect shouldn't run (flag off, paused, parked clock, radio stream — whose
-/// gauge doesn't mean elapsed time). Uses the same `time_pos_at` interpolation anchor as
-/// [`super::smooth_seek_ratio`], so the tick lands exactly when the label increments.
 fn second_glow(app: &App) -> Option<f64> {
     let a = app.animations();
     if !(a.master && a.time_glow)
@@ -30,13 +21,10 @@ fn second_glow(app: &App) -> Option<f64> {
     if !live.is_finite() || live < 0.0 {
         return None;
     }
-    // Fully lit at the rollover, gone ~450 ms later.
     let glow = 1.0 - (live.fract() / 0.45).min(1.0);
     (glow > 0.02).then_some(ease_out_cubic(glow))
 }
 
-/// The seekbar gauge style with the second-tick glow blended in; `base` unchanged when the
-/// effect is off or idle, so the plain gauge stays byte-identical.
 pub fn time_glow_gauge_style(app: &App, base: Style) -> Style {
     let Some(glow) = second_glow(app) else {
         return base;
@@ -45,8 +33,6 @@ pub fn time_glow_gauge_style(app: &App, base: Style) -> Style {
     base.fg(lerp_color(fg, app.theme.color(R::Accent), glow * 0.6))
 }
 
-/// The seekbar's time label as a span: glows toward the accent for a beat as each second
-/// lands, and stays the plain unstyled label the rest of the time (and always, when off).
 pub fn time_glow_label_style(app: &App) -> Style {
     let Some(glow) = second_glow(app) else {
         return Style::default();
@@ -70,9 +56,6 @@ pub fn time_glow_label(app: &App, label: String) -> Span<'static> {
 const SPARKLE_GLYPHS: [char; 3] = ['✦', '·', '*'];
 const SPARKLE_GLYPHS_RETRO: [char; 3] = ['*', '.', '+'];
 
-/// Tiny sparks dancing around the seekbar head while playback runs: up to three glyphs in the
-/// ±2 cells around the head, each twinkling on its own hashed phase. Foreground-only writes,
-/// so the gauge fill underneath stays put; a paused player draws nothing.
 pub fn progress_sparkle_overlay(frame: &mut Frame, app: &App, area: Rect, ratio: f64) {
     let a = app.animations();
     if !(a.master && a.progress_sparkle)
@@ -94,8 +77,6 @@ pub fn progress_sparkle_overlay(frame: &mut Frame, app: &App, area: Rect, ratio:
     let base = app.theme.color(R::Accent);
     let buf = frame.buffer_mut();
     for i in 0..3u64 {
-        // Each spark re-picks its offset every ~10 frames and twinkles independently;
-        // the dark part of the cycle leaves the underlying cell alone.
         let tw = super::wave(f + i * 13, 22 + i * 5);
         if tw < 0.35 {
             continue;
@@ -106,8 +87,7 @@ pub fn progress_sparkle_overlay(frame: &mut Frame, app: &App, area: Rect, ratio:
             continue;
         }
         if let Some(cell) = buf.cell_mut((x as u16, area.y)) {
-            // Only decorate the gauge's own fill/empty cells (spaces and block eighths) —
-            // never the time label's digits/punctuation, which must stay readable.
+            // Decorate gauge cells only so the centered timestamp digits remain readable.
             if !matches!(
                 cell.symbol(),
                 " " | "▏" | "▎" | "▍" | "▌" | "▋" | "▊" | "▉" | "█" | "░" | "▒" | "▓"
@@ -120,9 +100,6 @@ pub fn progress_sparkle_overlay(frame: &mut Frame, app: &App, area: Rect, ratio:
     }
 }
 
-/// A short bright comet running clockwise around a view's outer border. Recolours the
-/// foreground of the three cells behind its head — the border glyphs themselves are left
-/// exactly as the block drew them, so this composes with (and outshines) the breathing tint.
 pub fn border_chase_overlay(frame: &mut Frame, app: &App, area: Rect) {
     let a = app.animations();
     if !(a.master && a.border_chase) || area.width < 4 || area.height < 3 {
@@ -131,13 +108,12 @@ pub fn border_chase_overlay(frame: &mut Frame, app: &App, area: Rect) {
     let w = u64::from(area.width);
     let h = u64::from(area.height);
     let perimeter = 2 * (w + h) - 4;
-    let head = (app.anim_frame() * 2) % perimeter; // two cells per frame reads as a glide
+    let head = (app.anim_frame() * 2) % perimeter;
     let base = app.theme.color(R::BorderPrimary);
     let bright = app.theme.color(R::AccentAlt);
     let buf = frame.buffer_mut();
     for k in 0..3u64 {
         let pos = (head + perimeter - k) % perimeter;
-        // Unroll the perimeter index into (x, y), clockwise from the top-left corner.
         let (dx, dy) = if pos < w {
             (pos, 0)
         } else if pos < w + h - 1 {
@@ -154,9 +130,6 @@ pub fn border_chase_overlay(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// A light wave washing outward across the transport-controls row right after play/pause
-/// toggles: cells near the expanding ring get their existing foreground blended toward
-/// white, then everything settles. Recolour-only — glyphs and click targets are untouched.
 pub fn pause_flash_overlay(frame: &mut Frame, app: &App, area: Rect) {
     let a = app.animations();
     if !(a.master && a.pause_flash) || area.width < 8 || area.height == 0 {
@@ -173,7 +146,6 @@ pub fn pause_flash_overlay(frame: &mut Frame, app: &App, area: Rect) {
     for i in 0..area.width {
         let x = area.x + i;
         let d = (f64::from(x) - cx).abs();
-        // A 3-cell-wide ring, brightest at the wavefront.
         let band = (1.0 - (d - radius).abs() / 3.0).clamp(0.0, 1.0);
         if band <= 0.0 {
             continue;

@@ -20,7 +20,6 @@ const BATCH_KIND: &str = "yututui_vault_operation_batch";
 const BATCH_SIGNATURE_DOMAIN: &[u8] = b"yututui-vault-operation-batch-signature-v1";
 const BATCH_HASH_DOMAIN: &[u8] = b"yututui-vault-operation-batch-hash-v1";
 
-/// One immutable, contiguous segment authored by exactly one approved device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationBatchPayload {
@@ -45,7 +44,6 @@ pub struct SignedOperationBatch {
     pub signature: String,
 }
 
-/// Durable high-water state for one device's immutable segment stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchAnchor {
@@ -73,7 +71,6 @@ impl BatchAnchor {
         }
     }
 
-    /// Restores a trusted anchor retained alongside a checkpoint.
     pub fn from_checkpoint(
         signer_device_id: DeviceId,
         last_sequence: u64,
@@ -89,7 +86,6 @@ impl BatchAnchor {
         Ok(Self {
             signer_device_id,
             last_sequence,
-            // A checkpoint does not need to retain the first sequence of the last segment.
             last_batch_first_sequence: None,
             last_batch_hash,
         })
@@ -156,13 +152,9 @@ impl SignedOperationBatch {
         Ok(batch)
     }
 
-    /// Verifies the signature and all immutable segment invariants.
-    ///
-    /// Batches produced before revocation remain valid only through the sequence cutoff
-    /// recorded by the revocation membership operation.
+    /// Pre-revocation batches stay valid only up to the revocation op's sequence cutoff.
     pub fn verify(&self, membership: &VerifiedMembership) -> Result<(), VaultError> {
-        // Exact legacy coverage is structurally valid here; apply-time validation requires the
-        // referenced state to contain the deterministic baseline before accepting it.
+        // Structural validation only; apply-time checks that target state contains the baseline.
         validate_payload(&self.payload, membership, false, true, None)?;
         let signer = membership.device(&self.payload.signer_device_id)?;
         let identity = signer
@@ -218,10 +210,6 @@ impl SignedOperationBatch {
     }
 }
 
-/// Verifies, de-duplicates, and merges one batch before advancing its durable anchor.
-///
-/// The state and anchor are only replaced after the entire candidate validates, so callers
-/// never observe a partially applied segment.
 pub fn apply_operation_batch(
     state: &mut PersonalStateV2,
     anchor: &mut BatchAnchor,

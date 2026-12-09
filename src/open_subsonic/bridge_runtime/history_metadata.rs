@@ -1,5 +1,3 @@
-//! Bounded, durable metadata enrichment for exact native-history rows.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;

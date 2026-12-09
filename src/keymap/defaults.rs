@@ -2,8 +2,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{Action, Chord, KeyContext, chord_to_config};
 
-/// The built-in default bindings, ordered by context (which also drives the cheat-sheet /
-/// editor grouping). Mirrors the keys the app shipped with before remapping existed.
+/// Built-in bindings ordered by context; this order drives the Keys editor and help sheet.
 pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
     use Action as A;
     use KeyContext as C;
@@ -11,11 +10,8 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
     let ch = |c| Chord::new(KeyCode::Char(c), KeyModifiers::empty());
     let ctrl = |c| Chord::new(KeyCode::Char(c), KeyModifiers::CONTROL);
     let alt_shift = |c| Chord::new(KeyCode::Char(c), KeyModifiers::ALT | KeyModifiers::SHIFT);
-    // Shift + a non-`Char` key (arrows / Page / Home / End). `Chord::new` preserves Shift
-    // for these, so `Shift+Up` stays distinct from `Up` and can bind range-select.
     let shift = |code| Chord::new(code, KeyModifiers::SHIFT);
     vec![
-        // Player (the main screen; self-contained transport + screen switches).
         (C::Player, A::TogglePause, ch(' ')),
         (C::Player, A::ToggleRadioMode, alt_shift('r')),
         (C::Player, A::ToggleRecordings, alt_shift('e')),
@@ -25,8 +21,6 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Player, A::VolUp, key(KeyCode::Up)),
         (C::Player, A::VolDown, key(KeyCode::Down)),
         (C::Player, A::ToggleMute, ch('m')),
-        // mpv-style transport: `,`/`.` skip tracks (mpv's `<`/`>`), since a music player has
-        // no use for mpv's frame-step on `,`/`.`.
         (C::Player, A::PrevTrack, ch(',')),
         (C::Player, A::NextTrack, ch('.')),
         (C::Player, A::CycleRating, ch('f')),
@@ -42,16 +36,12 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Player, A::IdentifyNowPlaying, ch('i')),
         (C::Player, A::CycleEq, ch('e')),
         (C::Player, A::ToggleNormalize, ch('N')),
-        // Playback speed on `[`/`]` to match mpv (frees `<`/`>`).
         (C::Player, A::SpeedUp, ch(']')),
         (C::Player, A::SpeedDown, ch('[')),
-        // Chapter jumps on mpv's own `!`/`@` chords, so muscle memory carries over.
         (C::Player, A::ChapterPrev, ch('!')),
         (C::Player, A::ChapterNext, ch('@')),
-        // Track-scoped A–B loop (`b` cycles Off → A → A–B → Off; `Alt+Shift+B` clears).
         (C::Player, A::AbLoopCycle, ch('b')),
         (C::Player, A::AbLoopClear, alt_shift('b')),
-        // `Shift+S` opens the sleep-timer popup (plain `s` is Search).
         (C::Player, A::SleepTimer, ch('S')),
         (C::Player, A::OpenSettings, ch('o')),
         (C::Player, A::OpenAi, ch('g')),
@@ -61,12 +51,9 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Player, A::PlayVideo, ch('v')),
         (C::Player, A::ToggleVideoLayout, ch('V')),
         (C::Player, A::Back, ch('q')),
-        // The "what's playing" card's own actions (modal; `i`/Esc/Enter close it). `f`/`g`
-        // deliberately mirror the player's favorite / DJ Gem keys.
         (C::NowPlaying, A::NowPlayingFavorite, ch('f')),
         (C::NowPlaying, A::NowPlayingAskAi, ch('g')),
-        // Atlas globe (radio): arrows rotate, so volume moves to PageUp/PageDown here.
-        // `h/l/k/j`, `=`, `Esc` and Shift+arrows are fixed aliases in the handler.
+        // Arrows rotate the globe; h/l/k/j, =, Esc, and Shift+arrows are fixed aliases in the handler.
         (C::Atlas, A::AtlasRotateLeft, key(KeyCode::Left)),
         (C::Atlas, A::AtlasRotateRight, key(KeyCode::Right)),
         (C::Atlas, A::AtlasRotateUp, key(KeyCode::Up)),
@@ -90,22 +77,19 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Atlas, A::VolDown, key(KeyCode::PageDown)),
         (C::Atlas, A::AtlasClose, ch('q')),
         (C::Atlas, A::OpenPassport, ch('P')),
-        // External mpv video window controls. These are installed into mpv on the next
-        // overlay open; compatibility aliases (`<`, `>`, `p`) stay fixed in video.rs.
+        // Installed into mpv on next overlay open; `<`, `>`, and `p` stay fixed aliases in video.rs.
         (C::MpvOverlay, A::VideoTogglePause, ch(' ')),
         (C::MpvOverlay, A::VideoNext, ch('.')),
         (C::MpvOverlay, A::VideoPrev, ch(',')),
         (C::MpvOverlay, A::VideoClose, ch('q')),
         (C::MpvOverlay, A::VideoToggleFullscreen, ch('f')),
         (C::MpvOverlay, A::VideoToggleMute, ch('m')),
-        // Shared navigation (fallback for every list/text screen).
         (C::Common, A::MoveUp, key(KeyCode::Up)),
         (C::Common, A::MoveDown, key(KeyCode::Down)),
         (C::Common, A::PageUp, key(KeyCode::PageUp)),
         (C::Common, A::PageDown, key(KeyCode::PageDown)),
         (C::Common, A::JumpTop, key(KeyCode::Home)),
         (C::Common, A::JumpBottom, key(KeyCode::End)),
-        // Shift+nav range-select (extends the anchor..=cursor selection in Library/Queue).
         (C::Common, A::SelectUp, shift(KeyCode::Up)),
         (C::Common, A::SelectDown, shift(KeyCode::Down)),
         (C::Common, A::SelectPageUp, shift(KeyCode::PageUp)),
@@ -134,7 +118,6 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
             Chord::new(KeyCode::Right, KeyModifiers::CONTROL),
         ),
         (C::Common, A::Back, ch('q')),
-        // Global (active across screens; typeable globals are suppressed in text fields).
         (C::Global, A::Home, ctrl('h')),
         (C::Global, A::ToggleStreaming, ctrl('r')),
         (C::Global, A::ToggleHelp, ch('?')),
@@ -144,12 +127,8 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Global, A::ToggleAnimations, ch('A')),
         (C::Global, A::ToggleControlBox, ch('B')),
         (C::Global, A::WhyAi, ch('w')),
-        // Browser-style text zoom (`=` is the unshifted `+` key). Works only on terminals
-        // with the text sizing protocol; elsewhere the reducer answers with a hint toast.
         (C::Global, A::TextZoomIn, ctrl('=')),
         (C::Global, A::TextZoomOut, ctrl('-')),
-        // Freezes the Ctrl+wheel zoom gesture (an easy thing to fire by accident while
-        // scrolling with a modifier held); the Ctrl+-/= keys stay live either way.
         (C::Global, A::ToggleZoomWheelLock, ctrl('l')),
         (C::Global, A::Quit, ctrl('q')),
         (C::Global, A::OpenBookmarks, ctrl('b')),
@@ -166,7 +145,6 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Listening, A::ListeningRestart, ch('r')),
         (C::Listening, A::ListeningToggleResume, ch('a')),
         (C::Listening, A::ListeningClearPassport, ch('C')),
-        // Library list commands.
         (C::Library, A::Confirm, key(KeyCode::Enter)),
         (C::Library, A::ToggleLocalMode, alt_shift('l')),
         (C::Library, A::Enqueue, ch('\\')),
@@ -183,7 +161,6 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::LocalDeck, A::OpenLocalFind, ctrl('f')),
         (C::LocalDeck, A::LocalCrossfadeDown, ch('[')),
         (C::LocalDeck, A::LocalCrossfadeUp, ch(']')),
-        // Playlists tab (root list of playlists + opened-playlist drill-down).
         (C::Playlists, A::Confirm, key(KeyCode::Enter)),
         (C::Playlists, A::PlayAll, ch('a')),
         (C::Playlists, A::Enqueue, ch('\\')),
@@ -196,17 +173,14 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::Playlists, A::LibraryRemove, key(KeyCode::Delete)),
         (C::Playlists, A::LibraryFilter, ch('/')),
         (C::Playlists, A::Back, ch('q')),
-        // Queue window (overlay on the player; up/down nav comes from Common).
         (C::Queue, A::Confirm, key(KeyCode::Enter)),
         (C::Queue, A::QueueRemove, key(KeyCode::Delete)),
         (C::Queue, A::Back, ch('q')),
-        // Search box (text entry; Enter→search is handled in the input handler).
         (C::SearchInput, A::SelectAll, ctrl('a')),
         (C::SearchInput, A::ToggleSearchSourceMenu, key(KeyCode::Tab)),
         (C::SearchInput, A::ToggleSearchKind, ctrl('p')),
         (C::SearchInput, A::FocusPrev, key(KeyCode::BackTab)),
-        // Search results list commands (Enter→play is fixed to the physical key in the
-        // handler, so it's not listed here; the cheat-sheet shows it as a fixed row).
+        // Enter is fixed in the key handler and listed separately in the help sheet.
         (C::SearchResults, A::FocusPrev, key(KeyCode::BackTab)),
         (
             C::SearchResults,
@@ -220,16 +194,13 @@ pub fn default_bindings() -> Vec<(KeyContext, Action, Chord)> {
         (C::SearchResults, A::AddToPlaylist, ch('p')),
         (C::SearchResults, A::SearchFilter, ch('/')),
         (C::SearchResults, A::Back, ch('q')),
-        // DJ Gem box (text entry; Enter→send is handled in the input handler).
         (C::AiInput, A::SelectAll, ctrl('a')),
-        // Settings screen commands (nav comes from Common).
         (C::Settings, A::ChangeDecrease, key(KeyCode::Left)),
         (C::Settings, A::ChangeIncrease, key(KeyCode::Right)),
         (C::Settings, A::SettingsCancel, ch('q')),
     ]
 }
 
-/// The default chord for `(ctx, action)`, if it has one.
 pub(super) fn default_chord(ctx: KeyContext, action: Action) -> Option<Chord> {
     default_bindings()
         .into_iter()
@@ -237,8 +208,6 @@ pub(super) fn default_chord(ctx: KeyContext, action: Action) -> Option<Chord> {
         .map(|(.., ch)| ch)
 }
 
-/// The editable bindings grouped by context, in display order, for the editor and the
-/// `?` cheat-sheet (headers + rows).
 pub fn groups() -> Vec<(KeyContext, Vec<Action>)> {
     let mut out: Vec<(KeyContext, Vec<Action>)> = Vec::new();
     for (ctx, action, _) in default_bindings() {
@@ -250,9 +219,6 @@ pub fn groups() -> Vec<(KeyContext, Vec<Action>)> {
     out
 }
 
-/// A flat, header-free list of every editable `(context, action)`, in display order. The
-/// Keys-tab cursor indexes directly into this.
-/// One editable action row for the wire keymap catalog.
 pub struct WireAction {
     pub context: &'static str,
     pub id: &'static str,
@@ -260,8 +226,6 @@ pub struct WireAction {
     pub default_chord: String,
 }
 
-/// Every editable action with its context, human label, and factory chord — the
-/// settings model's `keymap.actions` catalog.
 pub fn wire_actions() -> Vec<WireAction> {
     default_bindings()
         .into_iter()

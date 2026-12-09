@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-/// Owns an in-progress download path so dropping the async future cannot strand it.
 pub(super) struct DownloadTemp {
     path: PathBuf,
     file: Option<tokio::fs::File>,
@@ -9,9 +8,7 @@ pub(super) struct DownloadTemp {
 
 impl DownloadTemp {
     pub(super) fn create(path: PathBuf) -> std::io::Result<Self> {
-        // File creation is synchronous on purpose: `tokio::fs::File::create` may finish
-        // its uncancellable blocking open after the outer future is aborted, which would
-        // create the path after a drop guard had already tried to remove it.
+        // Synchronous create avoids tokio::fs completing an open after future cancellation drops the guard.
         let file = std::fs::File::create(&path)?;
         Ok(Self {
             path,
@@ -31,7 +28,7 @@ impl DownloadTemp {
     }
 
     pub(super) fn finish(mut self) -> PathBuf {
-        // Close first so Windows can rename/remove the completed temp later.
+        // Close before returning so Windows can rename/remove the temp file.
         drop(self.file.take());
         self.remove_on_drop = false;
         self.path.clone()

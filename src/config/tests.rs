@@ -9,7 +9,6 @@ fn load_from_preserves_unloadable_config_before_defaulting() {
     let path = dir.join("config.json");
     const MARKER: &str = "SAPISID=super-secret-do-not-lose";
 
-    // (1) Oversize file → moved to *.too-large.bak (secret preserved), fresh config written.
     let big = format!(
         "{{\"cookie\":\"{MARKER}\",\"pad\":\"{}\"}}",
         "x".repeat(1024 * 1024)
@@ -34,7 +33,6 @@ fn load_from_preserves_unloadable_config_before_defaulting() {
     assert!(path.exists(), "a fresh config is written in place");
     let _ = std::fs::remove_file(&too_large);
 
-    // (2) Invalid UTF-8 → moved to *.corrupt.bak, original bytes preserved.
     std::fs::write(&path, [0xff, 0xfe, 0xfd, 0xfc]).unwrap();
     let recovered = Config::load_from(&path);
     assert!(
@@ -49,7 +47,6 @@ fn load_from_preserves_unloadable_config_before_defaulting() {
     );
     let _ = std::fs::remove_file(&corrupt);
 
-    // (3) First run (missing) → defaults written, no backup created.
     std::fs::remove_file(&path).unwrap();
     let fresh = recovery::load_from_path_with_legacy(&path, None);
     assert!(fresh.beginner_mode);
@@ -139,7 +136,6 @@ fn gemini_key_env_overrides_config() {
     with_var("GEMINI_API_KEY", Some("  from_env  "), || {
         assert_eq!(cfg.effective_gemini_api_key().as_deref(), Some("from_env"));
     });
-    // Empty/whitespace key reads as unset.
     let blank = Config {
         gemini_api_key: Some("   ".to_owned()),
         ..Config::default()
@@ -181,8 +177,6 @@ fn album_art_quality_defaults_to_legacy_high_and_cycles() {
 
 #[test]
 fn tools_config_defaults_and_overrides() {
-    // A config written before the tools section existed forward-migrates to the
-    // managed-on / nightly defaults.
     let back: Config = serde_json::from_str("{}").unwrap();
     assert!(back.tools.managed_enabled());
     assert_eq!(back.tools.channel(), crate::tools::YtdlpChannel::Nightly);
@@ -204,7 +198,6 @@ fn tools_config_defaults_and_overrides() {
         assert_eq!(pinned.mpv_program(), "/pin/mpv");
     });
 
-    // Env vars beat the config paths.
     with_vars(
         &[
             ("YTM_YTDLP", Some("/env/yt-dlp")),
@@ -224,7 +217,6 @@ fn animations_off_by_default_and_active_logic() {
     assert!(!a.any_effect());
     assert!(!a.active());
 
-    // An effect on but master off → inactive (global kill-switch wins).
     let effect_only = AnimationsConfig {
         rain: true,
         ..Default::default()
@@ -232,8 +224,6 @@ fn animations_off_by_default_and_active_logic() {
     assert!(effect_only.any_effect());
     assert!(!effect_only.active());
 
-    // The UI-wide effects count as effects too — master + only `caret` (or `toast`)
-    // must wake the clock, or the new toggles would silently never run.
     let ui_only = AnimationsConfig {
         master: true,
         caret: true,
@@ -248,14 +238,12 @@ fn animations_off_by_default_and_active_logic() {
     };
     assert!(toast_only.active());
 
-    // Master on but no effect → still inactive (nothing to draw).
     let master_only = AnimationsConfig {
         master: true,
         ..Default::default()
     };
     assert!(!master_only.active());
 
-    // Master + an effect → active.
     let on = AnimationsConfig {
         master: true,
         donut: true,
@@ -263,22 +251,18 @@ fn animations_off_by_default_and_active_logic() {
     };
     assert!(on.active());
 
-    // A missing "animations" key forward-migrates to all-off.
     let back: Config = serde_json::from_str("{}").unwrap();
     assert!(!back.animations.active());
 }
 
 #[test]
 fn normalize_user_dir_trims_and_expands_tilde() {
-    // Whitespace-only / empty → unset (falls through to the default), not a spaces-named dir.
     assert_eq!(normalize_user_dir("   "), None);
     assert_eq!(normalize_user_dir(""), None);
-    // Surrounding whitespace trimmed.
     assert_eq!(
         normalize_user_dir("  /tmp/x  "),
         Some(PathBuf::from("/tmp/x"))
     );
-    // Leading ~ / ~/ expands to home (was a literal `~` dir before).
     if let Some(base) = directories::BaseDirs::new() {
         let home = base.home_dir();
         assert_eq!(normalize_user_dir("~"), Some(home.to_path_buf()));
@@ -287,7 +271,6 @@ fn normalize_user_dir_trims_and_expands_tilde() {
             Some(home.join("Music/ytt"))
         );
     }
-    // A bare relative or absolute path is kept as-is.
     assert_eq!(
         normalize_user_dir("relative/dir"),
         Some(PathBuf::from("relative/dir"))
@@ -364,20 +347,15 @@ fn peek_saved_language_never_writes_and_mirrors_effective_language() {
     let path = dir.join("config.json");
     let peek = storage::peek_saved_language_at;
 
-    // Missing file → English, and the peek must not create it.
     assert_eq!(peek(&path), Language::English);
     assert!(!path.exists(), "a peek must never write a config file");
 
-    // Saved Korean → Korean.
     std::fs::write(&path, r#"{"language":"korean"}"#).unwrap();
     assert_eq!(peek(&path), Language::Korean);
 
-    // Retro mode forces English, mirroring `Config::effective_language`.
     std::fs::write(&path, r#"{"language":"korean","retro_mode":true}"#).unwrap();
     assert_eq!(peek(&path), Language::English);
 
-    // Corrupt JSON and oversize files degrade to English without touching the file
-    // (unlike `Config::load`, which would set the file aside and rewrite it).
     std::fs::write(&path, "{not json").unwrap();
     assert_eq!(peek(&path), Language::English);
     std::fs::write(&path, "x".repeat(2 * 1024 * 1024)).unwrap();

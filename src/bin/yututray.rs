@@ -1,6 +1,4 @@
-// GUI subsystem in EVERY profile: a console window popping up alongside the app reads
-// as broken to GUI users, debug builds included. Diagnostics live in the log file, and
-// the CLI verbs still print via AttachConsole when launched from a terminal.
+// Always GUI subsystem so no console window opens; CLI verbs re-attach via AttachConsole.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::error::Error;
@@ -23,10 +21,7 @@ fn main() {
 
 fn try_main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The release binary is a GUI-subsystem executable (no console), which makes
-    // every CLI verb print into the void when run from a terminal. Re-attach to the
-    // parent console for anything that isn't the tray itself; harmless no-op when
-    // launched from Explorer or a startup entry.
+    // Re-attach the parent console for CLI verbs since GUI-subsystem binaries have no stdio handle.
     #[cfg(windows)]
     {
         let launch_without_console = matches!(
@@ -42,7 +37,6 @@ fn try_main() -> Result<(), Box<dyn Error>> {
             println!("yututray {}", env!("CARGO_PKG_VERSION"));
         }
         Some("--help") | Some("-h") => print_help(),
-        // `--background` is the startup-entry verb: tray only, no window.
         Some("--background") => {
             run_default(ActivationIntent::EnsureTray, ActivationIntent::EnsureTray)?
         }
@@ -70,8 +64,6 @@ fn try_main() -> Result<(), Box<dyn Error>> {
             eprintln!("yututray: unknown option `{other}` (try `yututray --help`)");
             std::process::exit(2);
         }
-        // Compatibility: the first ordinary launch remains tray-only, while a second
-        // ordinary launch surfaces the existing instance's mini player.
         None => run_default(ActivationIntent::EnsureTray, ActivationIntent::ShowMini)?,
     }
     Ok(())
@@ -142,8 +134,6 @@ fn run_default(
     initial_intent: ActivationIntent,
     secondary_intent: ActivationIntent,
 ) -> Result<(), Box<dyn Error>> {
-    // Tray/menu/panel must have a useful locale even before a core session is online.
-    // A v8 settings snapshot may refine this later, but local config is authoritative offline.
     let config = Config::load();
     i18n::set_language(config.effective_language());
     #[cfg(target_os = "macos")]
@@ -189,7 +179,6 @@ async fn run_polling() {
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-    // Best-effort: fails when there is no parent console, which is fine.
     // SAFETY: ATTACH_PARENT_PROCESS is the documented sentinel; failure only means
     // this process has no attachable parent console.
     unsafe {

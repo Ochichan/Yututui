@@ -32,7 +32,6 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         card.selected.min(entries.len() - 1)
     };
     let list_height = entries.len().clamp(1, VISIBLE_ROWS) as u16;
-    // The key hint wraps to a second row on a narrow card rather than losing its end.
     let hint_lines: Vec<String> =
         crate::ui::text::wrap_to_width(&parse_hint(&card.input), usize::from(content_width))
             .into_iter()
@@ -100,7 +99,6 @@ fn draw_input(
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// What Enter will do with the typed term (or how to use the box while it is empty).
 fn parse_hint(raw: &str) -> String {
     if raw.trim().is_empty() {
         t!(

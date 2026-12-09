@@ -1,9 +1,3 @@
-//! Credential-owning, one-episode loopback playback proxy.
-//!
-//! mpv receives only an unguessable `127.0.0.1` route. The upstream implementation owns
-//! credentials and redirect policy; this boundary independently checks the final origin and
-//! forwards only a small allowlist of response headers.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
@@ -139,7 +133,6 @@ impl ProxyOrigin {
     }
 }
 
-/// Unbuffered upstream response paired with the exact origin snapshot used for that request.
 pub struct UpstreamStream {
     response: reqwest::Response,
     origin: ProxyOrigin,
@@ -154,7 +147,6 @@ impl UpstreamStream {
 pub type StreamSourceFuture =
     Pin<Box<dyn Future<Output = Result<UpstreamStream, ProxyUpstreamError>> + Send + 'static>>;
 
-/// Auth-owning OpenSubsonic client/actor hook.
 pub trait StreamSource: Send + Sync {
     fn open_stream(&self, item: OpenSubsonicItemRef, request: StreamRequest) -> StreamSourceFuture;
 }
@@ -204,11 +196,7 @@ impl RouteState {
         }
     }
 
-    /// Admit the first valid HTTP request before the short bearer-token deadline.
-    ///
-    /// Once admitted, the route remains reusable for HEAD/GET and Range reconnects while its
-    /// playback lease is alive. This keeps the pre-admission token exposure short without
-    /// imposing an absolute deadline on a long track.
+    /// Short deadline applies only before first admission; admitted routes stay open for Range reconnects.
     fn try_admit(&self) -> bool {
         if self.revoked.load(Ordering::Acquire) {
             return false;
@@ -936,12 +924,8 @@ mod tests {
         )
     }
 
-    /// Reads one whole proxy response off a real loopback socket.
-    ///
-    /// Callers must have Tokio's clock **running**. The timeout below is measured on that clock,
-    /// and with it paused Tokio auto-advances to the nearest timer whenever the runtime idles —
-    /// which is exactly what waiting on this socket does — so the timeout would fire before the
-    /// proxy could answer. A `start_paused` test must `tokio::time::resume()` first.
+    /// Requires a running Tokio clock: a paused clock auto-advances to the read timeout
+    /// while idling on the loopback socket. Call tokio::time::resume() in start_paused tests.
     async fn raw_proxy_request(url: &reqwest::Url, headers: &str) -> Vec<u8> {
         let mut stream = open_raw_proxy_request(url, headers).await;
         let mut response = Vec::new();
@@ -1020,10 +1004,7 @@ mod tests {
         assert_eq!(capacity_error.reason(), "route_capacity_reached");
 
         tokio::time::advance(unused_ttl + Duration::from_millis(1)).await;
-        // The expiry above needs the paused clock; the request below waits on a real loopback
-        // socket. Hand the clock back before doing real I/O, exactly as
-        // `admitted_body_stream_outlives_unused_route_deadline` does — otherwise Tokio
-        // auto-advances to `raw_proxy_request`'s timeout as soon as the runtime idles on the read.
+        // Resume clock before real loopback I/O so Tokio does not auto-advance to the read timeout.
         tokio::time::resume();
         let response = raw_proxy_request(&routes[0].0, "").await;
         assert!(response.starts_with(b"HTTP/1.1 404 Not Found\r\n"));

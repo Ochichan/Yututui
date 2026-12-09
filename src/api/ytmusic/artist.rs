@@ -1,5 +1,3 @@
-//! YouTube Music artist search, detail pages, and album-track mapping.
-
 use anyhow::{Context, Result};
 use ytmapi_rs::common::{AlbumID, ArtistChannelID, YoutubeID};
 use ytmapi_rs::query::GetArtistQuery;
@@ -8,7 +6,6 @@ use super::{YtMusicApi, auth_search_degraded, transfer_api, ytdlp_search};
 use crate::api::{ArtistPage, Song};
 use crate::util::sanitize;
 
-/// Rows for the artist screen's public yt-dlp top-songs fallback.
 const ARTIST_FALLBACK_SONGS: usize = 15;
 
 pub(super) async fn search_artists(api: &YtMusicApi, query: &str) -> Result<Vec<Song>> {
@@ -57,8 +54,7 @@ pub(super) async fn artist_page(api: &YtMusicApi, channel_id: &str) -> Result<Ar
             .context("fetching the YouTube Music artist page failed")?;
         artist_page_rows(channel_id, artist)
     };
-    // Anonymous artist pages can omit the songs shelf. Preserve the albums-only page if
-    // the public fallback fails; top songs are an enhancement, not page admission.
+    // Anonymous artist pages can omit the songs shelf; keep the albums-only page if fallback fails.
     if page.songs.is_empty() && !page.name.is_empty() {
         match ytdlp_search(&page.name, ARTIST_FALLBACK_SONGS).await {
             Ok(songs) => page.songs = songs,
@@ -71,7 +67,6 @@ pub(super) async fn artist_page(api: &YtMusicApi, channel_id: &str) -> Result<Ar
     Ok(page)
 }
 
-/// Resolve one artist-page album browse id through the album endpoint.
 pub(super) async fn album_tracks(api: &YtMusicApi, album_id: &str) -> Result<Vec<Song>> {
     if let YtMusicApi::Browser(client) = api
         && !auth_search_degraded()
@@ -100,7 +95,6 @@ fn artist_row(result: ytmapi_rs::parse::SearchResultArtist) -> Song {
     )
 }
 
-/// Plain-field seam for non-exhaustive ytmapi artist-result tests.
 pub(super) fn artist_row_parts(
     name: String,
     subscribers: Option<String>,

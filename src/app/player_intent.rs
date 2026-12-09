@@ -1,24 +1,15 @@
-//! Two-phase player admission for user-visible transport state.
-//!
-//! Reducers describe the mpv command and the state it would project, but do not mutate that
-//! state. The runtime admits the complete command batch first, then feeds [`PlayerCommit`] back
-//! through `App::update`. A busy or closed lane therefore leaves pause, volume, position, speed,
-//! and `position_epoch` unchanged and can return a truthful remote-control error.
+//! Two-phase player admission: reducers emit PlayerIntent and mutate state only on PlayerCommit.
 
 use super::*;
 
-/// Runtime-owned player controls which must not be forwarded blindly to the mpv actor.
 pub enum PlayerControl {
     Intent(Box<PlayerIntent>),
-    /// Tear down the dead audio-player lifetime and start at most one replacement actor.
-    /// The ordered restore batch is admitted atomically to the fresh actor's bounded pre-ready
-    /// backlog, so no prefix can become visible when the complete restore does not fit.
+    /// Atomic restore into a fresh actor's bounded pre-ready backlog; no partial prefix is admitted.
     Restart {
         restore: Vec<PlayerCmd>,
     },
 }
 
-/// A command batch plus the reducer commit that becomes valid once the batch is admitted.
 pub struct PlayerIntent {
     pub(crate) commands: Vec<PlayerCmd>,
     pub(crate) commit: PlayerCommit,
@@ -70,7 +61,6 @@ impl PlayerIntent {
     }
 }
 
-/// State changes whose validity depends on player command admission.
 #[derive(Clone)]
 pub enum PlayerCommit {
     AudioOutputRefresh,
@@ -129,8 +119,6 @@ pub enum PlayerCommit {
 }
 
 impl PlayerCommit {
-    /// Seek-like commits that show the seek flash. Each one announces its own discontinuity
-    /// through the position clock when it commits.
     pub(in crate::app) fn is_seek(&self) -> bool {
         matches!(
             self,
@@ -145,9 +133,7 @@ impl PlayerCommit {
         )
     }
 
-    /// Admission preflight for plans whose commands and reducer projection were prepared from
-    /// an exact owner-state snapshot. Simple absolute controls remain current by construction;
-    /// every stateful plan validates the same guards as its commit before mpv sees the batch.
+    /// Admission preflight matching commit guards before mpv receives stateful batches.
     pub(crate) fn is_current_for(&self, app: &App) -> bool {
         match self {
             Self::AudioOutputSelection { correlation_id, .. } => {
@@ -178,8 +164,6 @@ impl PlayerCommit {
     }
 }
 
-/// A remote response evaluated after the corresponding commit, so its snapshot cannot claim
-/// state which failed admission. `Fixed` is useful when the payload is playback-independent.
 pub enum RemoteReplyPlan {
     Fixed(Box<crate::remote::proto::RemoteResponse>),
     Pause,
@@ -195,7 +179,6 @@ pub struct PendingRemoteReply {
 }
 
 impl App {
-    /// Change playback speed by `delta`, but project the new value only after admission.
     pub(in crate::app) fn adjust_speed(&mut self, delta: f64) -> Vec<Cmd> {
         let speed =
             (((self.playback.speed + delta) * 10.0).round() / 10.0).clamp(SPEED_MIN, SPEED_MAX);
@@ -213,7 +196,6 @@ impl App {
         )
     }
 
-    /// Apply an EQ preset only after the complete filter update enters the player lane.
     pub(in crate::app) fn eq_preset_intent(
         &self,
         preset: EqPreset,
@@ -232,9 +214,6 @@ impl App {
         )
     }
 
-    /// Apply normalization only after the prospective filter chain enters the player lane.
-    /// Remote setting writes additionally persist the accepted value; ordinary controls remain
-    /// session-scoped.
     pub(in crate::app) fn normalize_intent(&self, normalize: bool, persist: bool) -> Vec<Cmd> {
         self.player_intent(
             "set_audio_filter",
@@ -293,7 +272,7 @@ impl App {
                         Some(position),
                         Some(Instant::now()),
                     ),
-                    // A relative seek lands where mpv says; keep the last report until then.
+                    // Relative seek target is unknown until mpv reports back; keep last position until then.
                     None => self.playback.clock.mark_discontinuity(Discontinuity::Seek),
                 }
             }
@@ -416,9 +395,6 @@ impl App {
         Vec::new()
     }
 
-    /// Attach a remote reply to the admission-sensitive intent returned by a shared reducer
-    /// path. Returns the sender when the command produced no intent, allowing an immediate
-    /// reply for read-only/non-player operations.
     pub(in crate::app) fn attach_remote_reply(
         cmds: &mut [Cmd],
         sender: crate::remote::RemoteReply,
@@ -434,8 +410,6 @@ impl App {
         Ok(())
     }
 
-    /// Reducer tests do not construct `RuntimeHandles`; explicitly simulate successful
-    /// admission so their state assertions exercise the same commit message as production.
     #[cfg(test)]
     pub(crate) fn admit_player_intents_for_test(&mut self, cmds: &[Cmd]) {
         let follow_ups = self.admit_player_intents_with_followups_for_test(cmds);
@@ -501,9 +475,6 @@ impl App {
 }
 
 impl Cmd {
-    /// Every underlying actor command in dispatch order. Track transitions intentionally carry
-    /// recorder-clear → Load/Stop → AF in one batch, so boundary tests must not inspect only
-    /// the first element.
     #[cfg(test)]
     pub(crate) fn player_commands(&self) -> impl Iterator<Item = &PlayerCmd> {
         let commands: &[PlayerCmd] = match self {
@@ -514,8 +485,6 @@ impl Cmd {
         commands.iter()
     }
 
-    /// First underlying actor command for assertions and boundary instrumentation. Runtime
-    /// admission supports ordered batches for both reducer intents and transport restoration.
     #[cfg(test)]
     pub(crate) fn player_command(&self) -> Option<&PlayerCmd> {
         self.player_commands().next()

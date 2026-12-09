@@ -1,5 +1,3 @@
-//! Music-server library renderer with explicit playlist access markers.
-
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -134,8 +132,7 @@ fn render_section_line(
                 .saturating_add((index > 0) as u16 * 2)
         })
         .sum::<u16>();
-    // A 30-column terminal leaves 28 inner cells. Use one consistent compact vocabulary for
-    // both section rows at that tier instead of mixing a compact first row with a full second.
+    // Keep both section rows on the same compact vocabulary at 30-col terminals (28 inner cells).
     let compact = area.width <= 28 || full_width > area.width;
     let gap = if compact { " " } else { "  " };
     let mut spans = Vec::new();
@@ -508,8 +505,7 @@ mod tests {
         ] {
             crate::i18n::set_language(language);
             let text = draw_server_library(&app, 30, 30);
-            // TestBackend retains the continuation cell after each double-width glyph as a
-            // space. Compare whitespace-free text so CJK labels are checked as words.
+            // TestBackend emits a trailing space cell after double-width glyphs; strip whitespace to compare CJK labels.
             let comparable: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
             for label in labels {
                 let label: String = label.chars().filter(|ch| !ch.is_whitespace()).collect();

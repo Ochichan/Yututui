@@ -1,5 +1,3 @@
-//! One-shot, position-preserving source-recovery contracts shared by App and daemon owners.
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RecoveryEpisodeId(u64);
 
@@ -18,10 +16,6 @@ impl TransportIntentEpoch {
     }
 }
 
-/// Correlation captured when one source-recovery episode begins.
-///
-/// Keeping the episode and transport epoch in one value prevents callers from accidentally
-/// pairing identities from different attempts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct RecoveryTicket {
     episode_id: RecoveryEpisodeId,
@@ -38,23 +32,17 @@ impl RecoveryTicket {
     }
 }
 
-/// Why one physical media replacement must restore transport state after `file-loaded`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ResumeOrigin {
-    /// Same logical item with a freshly resolved source URL.
     SourceRecovery(RecoveryTicket),
-    /// Cache-safety recycle which must force this replacement media to RAM only.
     CacheSafetyRamOnly,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadWithResume {
-    /// Freshly resolved direct target or a credential-owning provider reference.
-    /// The destination's `Debug` representation is always redacted.
     pub destination: crate::playback_target::PlaybackDestination,
     pub position_secs: f64,
     pub paused: bool,
-    /// Owner-known semantics for this exact replacement; never inherited from actor state.
     pub source_context: super::MediaSourceContext,
     pub episode_id: RecoveryEpisodeId,
     pub transport_epoch: TransportIntentEpoch,
@@ -93,7 +81,7 @@ impl LoadWithResume {
             position_secs,
             paused,
             source_context,
-            // Retained public compatibility values. Semantics now come only from `origin`.
+            // Unused for emergency resumes; semantics come from origin.
             episode_id: RecoveryEpisodeId(0),
             transport_epoch: TransportIntentEpoch(0),
             origin: ResumeOrigin::CacheSafetyRamOnly,
@@ -119,10 +107,6 @@ impl LoadWithResume {
     }
 }
 
-/// Ordered physical replay after an owner retires an unsafe or disconnected player.
-///
-/// The plan is shared by the standalone App and daemon so pause is always restored after the
-/// replacement load, while a cache-safety resume remains one correlated command.
 #[derive(Clone, PartialEq)]
 pub(crate) enum TransportRestorePlan {
     Idle,
@@ -169,8 +153,6 @@ impl TransportRestorePlan {
         ))
     }
 
-    /// Materialize the only legal replay ordering. Owner-specific setup may supply its current
-    /// audio filter, which stays between the load and a separate pause restoration.
     pub(crate) fn into_commands(self, audio_filter: Option<String>) -> Vec<super::PlayerCmd> {
         let (mut commands, restore_pause) = match self {
             Self::Idle => return Vec::new(),
@@ -212,11 +194,9 @@ impl RecoverableSourceFailure {
     }
 }
 
-/// URL-free error vocabulary used when mpv reports only `loading failed` (including legacy 0.32).
+/// URL-free fallback when mpv reports only "loading failed" (including mpv 0.32).
 pub const GENERIC_LOADING_FAILURE: &str = "mpv loading failed";
 
-/// Conservative v1 classifier. Authentication/provider denials outside these exact families keep
-/// the existing breaker/skip behavior rather than entering a retry loop.
 pub fn classify_source_failure(error: &str) -> Option<RecoverableSourceFailure> {
     let normalized = error.to_ascii_lowercase();
     if normalized.trim() == GENERIC_LOADING_FAILURE {
@@ -305,7 +285,6 @@ impl RecoveryEpisodeState {
     }
 }
 
-/// Owner-side episode and transport-intent arbiter.
 #[derive(Default)]
 pub struct RecoveryPlanner {
     next_episode: u64,
@@ -318,7 +297,6 @@ impl RecoveryPlanner {
         TransportIntentEpoch(self.transport_epoch)
     }
 
-    /// Call after admitting a newer user seek, play/pause, Load, Stop, or track change.
     pub fn supersede_transport(&mut self) -> TransportIntentEpoch {
         self.transport_epoch = self.transport_epoch.saturating_add(1);
         if let RecoveryEpisodeState::Active(active) = self.episode {
@@ -329,7 +307,6 @@ impl RecoveryPlanner {
         TransportIntentEpoch(self.transport_epoch)
     }
 
-    /// A logical queue-item change resets the one-attempt latch and invalidates pending work.
     pub fn begin_logical_item(&mut self, logical_item_generation: u64) {
         if self.episode.attempted_generation() != Some(logical_item_generation) {
             self.episode = RecoveryEpisodeState::Eligible;
@@ -376,7 +353,6 @@ impl RecoveryPlanner {
         })
     }
 
-    /// Async resolution may complete only while every captured identity remains current.
     pub fn accepts_resolved_source(
         &self,
         episode_id: RecoveryEpisodeId,
@@ -432,8 +408,6 @@ impl RecoveryPlanner {
         true
     }
 
-    /// Roll back an episode whose semantic command never entered the player lane. No retry was
-    /// attempted, so the same logical item remains eligible for a later admission attempt.
     pub fn cancel_unadmitted_episode(&mut self, episode_id: RecoveryEpisodeId) -> bool {
         let Some(ticket) = self.active_ticket() else {
             return false;

@@ -1,5 +1,3 @@
-//! Page/WebView lifetime state shared by both desktop platform shells.
-
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -11,9 +9,7 @@ use crate::remote::proto::{ClientFrame, ClientOp, PushEvent, RemoteResponse, Top
 
 use super::{GatewayAdmissionError, GatewayEvent, write_line};
 
-/// Latest subscriptions declared by one page lifetime. The page id is part of the value so a
-/// replacement WebView invalidates the previous declaration even when it asks for identical
-/// topics; the live session then performs a full unsubscribe/subscribe snapshot handshake.
+/// Changing `page_id` invalidates prior declarations so a replacement WebView gets fresh snapshots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SubscriptionState {
     pub(super) page_id: Option<String>,
@@ -24,16 +20,10 @@ pub(super) struct SubscriptionState {
 pub(super) struct FrontendCorrelation {
     pub(super) page_id: Option<String>,
     pub(super) id: u64,
-    /// Whether reply loss leaves a state change or dispatch outcome ambiguous. The envelope kind
-    /// supplies the initial value; `forward_command` refines it from the parsed remote command.
     pub(super) mutation: bool,
-    /// `req`-kind envelopes resolve to the reply's `data` payload (or `null`); `cmd`-kind
-    /// envelopes keep the response body with `data`'s members folded in.
     pub(super) req: bool,
 }
 
-/// A `sub`/`unsub` payload is a JSON array of wire topic strings. Empty is treated as nothing
-/// to do (the client already guards this, but be defensive).
 pub(super) fn parse_topics(payload: &serde_json::Value) -> Option<Vec<Topic>> {
     let topics: Vec<Topic> = serde_json::from_value(payload.clone()).ok()?;
     (!topics.is_empty()).then_some(topics)
@@ -49,8 +39,6 @@ pub(super) fn validate_page_id(page_id: Option<&str>) -> Result<(), GatewayAdmis
     Ok(())
 }
 
-/// Switch to a newly observed page and discard the previous page's desired topics. `None` is the
-/// legacy protocol and deliberately cannot identify replacement pages.
 pub(super) fn activate_page_state(page_id: Option<&str>, desired: &mut SubscriptionState) -> bool {
     let Some(page_id) = page_id else {
         return false;
@@ -63,8 +51,6 @@ pub(super) fn activate_page_state(page_id: Option<&str>, desired: &mut Subscript
     true
 }
 
-/// Fold a subscription declaration into a reconnect-surviving desired-topic snapshot.
-/// Order-preserving and deduplicated (the set stays tiny — at most the wire topic enum).
 pub(super) fn apply_subscription_change(
     kind: OutKind,
     topics: &[Topic],
@@ -96,8 +82,6 @@ pub(super) fn correlation(env: &OutEnvelope) -> Option<FrontendCorrelation> {
         })
 }
 
-/// Bind the frontend's stable identity to its page lifetime before it reaches the core deduper.
-/// Legacy envelopes have no page id and retain the exact pre-generation identity behavior.
 pub(super) fn request_identity(
     env: &OutEnvelope,
     correlation: Option<&FrontendCorrelation>,
@@ -159,8 +143,7 @@ pub(super) fn drain_offline_commands<F: Fn(GatewayEvent)>(
     }
 }
 
-/// Reconcile one live session from its applied topic set to the latest desired set. A page change
-/// deliberately cycles every page-owned topic so the server emits fresh initial snapshots.
+/// Cycles all page-owned topics on page change so the server emits fresh initial snapshots.
 pub(super) async fn reconcile_subscriptions(
     conn: &Stream,
     next_id: &mut u64,
@@ -219,8 +202,7 @@ pub(super) fn reject_pending<F: Fn(GatewayEvent)>(
     reason: &str,
     emit: &F,
 ) {
-    // A malformed/legacy frontend can reuse one correlation id. Collapse it to one reply while
-    // conservatively letting any mutating use dominate the classification.
+    // Collapse duplicate correlation ids per page, letting any mutating use win.
     let mut correlations = BTreeMap::<(Option<String>, u64), bool>::new();
     for correlation in pending.drain().map(|(_, value)| value) {
         correlations
@@ -242,8 +224,6 @@ pub(super) fn reject_pending<F: Fn(GatewayEvent)>(
     }
 }
 
-/// The session-opening subscribe: `system` first (the gateway's own keep-alive/shutdown
-/// listener), then every window-declared topic.
 pub(super) fn initial_topics(desired: &[Topic]) -> Vec<Topic> {
     let mut topics = vec![Topic::System];
     for topic in desired {
@@ -256,8 +236,6 @@ pub(super) fn initial_topics(desired: &[Topic]) -> Vec<Topic> {
 
 pub(super) fn reply_envelope(correlation: FrontendCorrelation, resp: RemoteResponse) -> InEnvelope {
     if resp.ok {
-        // `req` consumers were built against the demo core's data-lane replies; no
-        // surviving command produces a data payload, so a success `req` carries `null`.
         let payload = if correlation.req {
             serde_json::Value::Null
         } else {
@@ -266,8 +244,7 @@ pub(super) fn reply_envelope(correlation: FrontendCorrelation, resp: RemoteRespo
         InEnvelope::res_for_page(correlation.id, correlation.page_id, payload)
     } else {
         let mut reason = resp.reason.unwrap_or_else(|| "error".to_string());
-        // Protocol-v8 cores report this directly. Normalizing the legacy timeout here keeps a
-        // newer desktop shell honest while it is connected to an older compatible owner.
+        // Normalize legacy owner timeouts on mutations to confirmation_lost.
         if correlation.mutation && reason == "timeout" {
             reason = crate::remote::proto::CONFIRMATION_LOST_REASON.to_string();
         }
@@ -345,12 +322,10 @@ mod unit_tests {
             req: false,
         };
 
-        // req → null payload (no surviving command produces a data lane).
         let none = reply_envelope(req(1), RemoteResponse::ok("done".to_string()));
         assert_eq!(none.kind, InKind::Res);
         assert_eq!(none.payload, Some(serde_json::Value::Null));
 
-        // cmd → unchanged full body (the shipped shape).
         let plain = reply_envelope(cmd(4), RemoteResponse::ok("done".to_string()));
         let payload = plain.payload.expect("cmd reply keeps a body");
         assert_eq!(payload["ok"], serde_json::json!(true));

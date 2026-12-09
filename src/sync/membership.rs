@@ -60,7 +60,6 @@ pub enum MembershipAction {
         device_id: DeviceId,
         last_accepted_sequence: u64,
     },
-    /// Replace every active device after all device keys were lost.
     Recover {
         new_device: DeviceRecord,
         revoked_devices: Vec<RecoveryCutoff>,
@@ -217,11 +216,7 @@ impl MembershipChain {
         Ok(verified)
     }
 
-    /// Verify and reconstruct the exact historical membership named by an authenticated object.
-    ///
-    /// The complete chain is verified first, then the requested prefix is independently replayed.
-    /// This permits durable signatures made by a device that was active at that epoch to remain
-    /// valid after a later membership addition, revocation, or recovery.
+    /// Verifies the full chain then replays the requested prefix so prior epoch signatures stay valid.
     pub(crate) fn verify_epoch_head(
         &self,
         anchor: &MembershipAnchor,

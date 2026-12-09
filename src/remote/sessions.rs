@@ -1,21 +1,3 @@
-//! Runtime state for protocol-v8 sessions: the per-owner registry, per-session outbound
-//! queues with a byte budget, and the connection loop that speaks
-//! [`crate::remote::proto::ClientFrame`]/[`crate::remote::proto::ServerFrame`].
-//!
-//! Naming: `RemoteSession*` (not `Session*`) — `crate::session` is the unrelated
-//! last-session resume cache.
-//!
-//! Backpressure: each session owns a bounded outbound queue capped at
-//! **256 items or 8 MB of buffered bytes, whichever trips first**. Enqueue never blocks;
-//! an overflowing session is evicted with `Goodbye { reason: "slow_consumer" }`. A
-//! wedged client can never block the owner loop and can never pin unbounded memory.
-//! `Ping` is answered directly on the session task — it never enters the owner loop.
-//!
-//! Subscribe frames are forwarded to the owner loop, where the
-//! [`crate::remote::publish::Publisher`] records the subscription set, emits one initial
-//! snapshot per newly subscribed topic, and then the `Reply` — all into this session's
-//! outbound queue, making the snapshot-before-Reply order structural.
-
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,32 +21,19 @@ mod writer;
 pub(crate) use writer::SessionLine;
 use writer::{OutboundBudget, WriterTask, frame_line, run_session_writer};
 
-/// Hard cap on concurrent sessions per owner (`sessions_full` on the next Hello).
-/// TUI + GUI + tray + tests is ≤ 4 realistic.
 pub(crate) const MAX_SESSIONS: usize = 8;
-/// One session frame line (inbound). Commands can carry a track list, but bulk plays are
-/// server-side by contract, so this stays modest.
 pub(crate) const SESSION_MAX_FRAME_BYTES: usize = 256 * 1024;
 
-/// Tunables that tests shrink to make idleness/eviction observable in milliseconds.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SessionTuning {
-    /// A session silent this long is garbage-collected (clients ping every 15 s).
     pub idle_timeout: Duration,
-    /// Outbound queue caps: items and buffered bytes, whichever trips first.
     pub max_queued_items: usize,
     pub max_queued_bytes: usize,
-    /// How long a `Command` frame may wait on the owner loop for its reply.
     pub reply_timeout: Duration,
-    /// How long playback-loading `Command` frames may wait on the owner loop.
     pub playback_reply_timeout: Duration,
-    /// How long a personal-data export may wait on filesystem work.
     pub personal_export_reply_timeout: Duration,
-    /// How long a manual WebDAV merge may wait on its bounded network phase.
     pub manual_sync_reply_timeout: Duration,
-    /// Upper bound for one socket frame write/flush and for writer teardown.
     pub write_timeout: Duration,
-    /// Deterministic fault injection: hold an accepted response before its actual socket write.
     #[cfg(test)]
     pub wire_write_delay: Duration,
 }
@@ -112,7 +81,6 @@ impl SessionTuning {
     }
 }
 
-/// Why a session's outbound lane was closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloseReason {
     SlowConsumer,
@@ -134,8 +102,7 @@ impl CloseReason {
     }
 }
 
-/// First-writer-wins cancellation shared by the connection reader and socket writer. A hub-side
-/// eviction must wake both halves even when the peer never reads or sends another byte.
+/// First-writer-wins close signal waking both reader and writer halves on hub eviction.
 #[derive(Default)]
 struct SessionClose {
     closed: std::sync::atomic::AtomicBool,
@@ -169,16 +136,13 @@ impl SessionClose {
     }
 }
 
-/// One registered session as the hub sees it.
 pub(crate) struct RemoteSessionHandle {
     line_tx: mpsc::Sender<SessionLine>,
     budget: Arc<OutboundBudget>,
     subscriptions: Mutex<std::collections::HashSet<Topic>>,
     current_page: Mutex<Option<String>>,
     subscribe_admission: Mutex<SubscribeAdmission>,
-    /// Per-session monotonic event sequence.
     seq: AtomicU64,
-    /// Wakes both socket halves immediately on eviction/shutdown.
     close: Arc<SessionClose>,
 }
 
@@ -208,17 +172,12 @@ pub(crate) enum SubscribeIngress {
     StalePage,
 }
 
-/// A host-visible reference to one live session, carried inside
-/// [`RemoteEvent::SessionSubscribe`] so the owner loop (the Publisher) can emit the
-/// initial snapshots and the reply into exactly this session's outbound queue.
 #[derive(Clone)]
 pub struct RemoteSessionRef {
     pub(crate) session_id: u64,
     pub(crate) handle: Arc<RemoteSessionHandle>,
 }
 
-/// Identity of one session-originated command. `page_id` is optional only for
-/// compatibility with shipped protocol-v8 clients that predate page generations.
 #[derive(Clone, Debug)]
 pub struct RemoteSessionScope {
     session_id: u64,
@@ -259,8 +218,7 @@ impl std::fmt::Debug for RemoteSessionRef {
 }
 
 impl RemoteSessionRef {
-    /// Commit a page transition only for an event accepted by the owner ingress. A rejected
-    /// event never exposes the desired page, so `server_busy` cannot advance the command generation.
+    /// Commit page transition only when owner ingress accepts so `server_busy` never advances generation.
     pub(crate) fn admit_subscribe<F>(&self, page_id: Option<&str>, emit: F) -> SubscribeIngress
     where
         F: FnOnce() -> Option<bool>,
@@ -285,11 +243,7 @@ impl RemoteSessionRef {
     }
 }
 
-/// Exactly-once persistent-session reply shared by request retention and the owner loop.
-///
-/// The owner completes this through [`RemoteReply::send`]. Completion first claims the response,
-/// then synchronously enqueues the reply frame, and only then completes the retained outcome. A
-/// timeout or replay races through the same gate, so a late owner cannot emit a duplicate reply.
+/// Exactly-once reply gate; enqueues Reply before completing retained outcome.
 #[derive(Clone)]
 struct DirectSessionReply {
     inner: Arc<DirectSessionReplyInner>,
@@ -352,8 +306,6 @@ impl DirectSessionReply {
     }
 }
 
-/// Test-only: a hub with one registered session, exposed as the host-visible ref plus
-/// the raw outbound receiver so Publisher tests can assert enqueue order directly.
 #[cfg(test)]
 pub(crate) fn test_register(
     tuning: SessionTuning,
@@ -375,8 +327,6 @@ pub(crate) fn test_register(
     )
 }
 
-/// Test-only persistent reply wired through the same exactly-once/direct-enqueue primitive as a
-/// real v8 session. Owner ordering tests inspect the outbound session lane itself.
 #[cfg(test)]
 pub(crate) fn test_command_reply(
     hub: Arc<RemoteSessionHub>,
@@ -387,17 +337,10 @@ pub(crate) fn test_command_reply(
     RemoteReply::direct(move |response| direct_reply.complete(response))
 }
 
-/// The per-owner session registry. The server's accept path registers sessions here;
-/// the Publisher fans events out through [`broadcast`](Self::broadcast).
 pub struct RemoteSessionHub {
     next_id: AtomicU64,
     registry: Mutex<SessionRegistry>,
-    /// Wakes the accept owner without relying on the bounded remote event lane. The registry
-    /// boolean remains the monotonic source of truth; this notification only makes waiting
-    /// prompt.
     shutdown_notify: Notify,
-    /// Wakes the accept owner when producer admission closes without cancelling established
-    /// sessions; those writers remain alive through the wire-settlement barrier.
     quiesce_notify: Notify,
     settlements: WireSettlements,
     pub(crate) requests: CommandDeduper,
@@ -452,9 +395,7 @@ impl RemoteSessionHub {
             seq: AtomicU64::new(0),
             close: Arc::new(SessionClose::default()),
         });
-        // Session identity is retained by bounded value-only indexes after a socket closes.
-        // Never wrap the allocator: reusing `0` after `u64::MAX` could make a stale key alias a
-        // later session. Exhaustion maps onto the existing admission-safe `sessions_full` path.
+        // Never wrap session IDs: reusing an ID could alias retained index entries.
         let id = self
             .next_id
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
@@ -473,8 +414,6 @@ impl RemoteSessionHub {
             .remove(&id);
     }
 
-    /// Whether any live session subscribes to `topic` — lets the Publisher skip building
-    /// a model nobody would receive.
     pub(crate) fn any_subscribed(&self, topic: Topic) -> bool {
         self.registry
             .lock()
@@ -496,9 +435,7 @@ impl RemoteSessionHub {
         registry.owner_admission_open && !registry.shutting_down
     }
 
-    /// Monotonically stop new connections and owner events while preserving established socket
-    /// tasks. Token creation uses this same registry lock, so no settlement can begin after this
-    /// method returns.
+    /// Shares the registry lock with token creation so no settlement starts after quiesce returns.
     pub(crate) fn quiesce_owner_admission(&self) -> bool {
         let changed = {
             let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -524,8 +461,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Wait for the monotonic shutdown latch without losing a notification between the state
-    /// check and waiter registration.
     pub(crate) async fn wait_for_shutdown(&self) {
         loop {
             let notified = self.shutdown_notify.notified();
@@ -543,8 +478,7 @@ impl RemoteSessionHub {
         (registry.owner_admission_open && !registry.shutting_down).then(action)
     }
 
-    /// Linearize one owner-event attempt and its wire token against quiesce. The action either
-    /// returns a token created under this lock or observes the closed admission frontier.
+    /// Linearizes settlement token creation against quiesce under the registry lock.
     pub(crate) fn admit_tracked<T>(&self, action: impl FnOnce(WireSettlement) -> T) -> Option<T> {
         let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         if registry.shutting_down || !registry.owner_admission_open {
@@ -581,9 +515,7 @@ impl RemoteSessionHub {
         self.tuning.wire_write_delay
     }
 
-    /// Fan one pre-serialized push payload out to every session subscribed to `topic`.
-    /// A session whose outbound budget trips is evicted with `slow_consumer` — the
-    /// owner loop never blocks on a wedged client.
+    /// Non-blocking fan-out; overflowing sessions are evicted with `slow_consumer`.
     pub(crate) fn broadcast(&self, topic: Topic, payload: &Arc<Vec<u8>>) {
         let subscribed: Vec<(u64, Arc<RemoteSessionHandle>)> = {
             let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -601,8 +533,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Push one event into a single session (initial snapshots on subscribe). Returns
-    /// `false` after evicting the session on overflow.
     pub(crate) fn send_event_to(
         &self,
         session: &RemoteSessionRef,
@@ -617,7 +547,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Send one raw frame to a single session (replies). Returns `false` after evicting.
     pub(crate) fn send_raw_to(&self, session: &RemoteSessionRef, frame: &ServerFrame) -> bool {
         if session
             .handle
@@ -630,8 +559,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Enqueue the final frame for one owner-accepted request. The settlement token stays inside
-    /// the FIFO item until the writer flushes it (or proves the peer/write is gone).
     pub(crate) fn send_tracked_raw_to(
         &self,
         session: &RemoteSessionRef,
@@ -649,8 +576,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Broadcast a goodbye to every live session and drop them — the owner is exiting.
-    /// Best-effort: full queues just close without the goodbye.
     pub(crate) fn shutdown_all(&self) {
         let (all, first_shutdown): (Vec<Arc<RemoteSessionHandle>>, bool) = {
             let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -670,9 +595,6 @@ impl RemoteSessionHub {
         }
     }
 
-    /// Evict one session and remove it from the registry. Cancellation wakes a blocked reader
-    /// and interrupts a blocked writer; the writer sends the goodbye directly within its own
-    /// deadline, outside the user-frame queue.
     fn evict(&self, id: u64, handle: &RemoteSessionHandle) {
         handle.request_close(CloseReason::SlowConsumer);
         self.unregister(id);
@@ -680,13 +602,10 @@ impl RemoteSessionHub {
 }
 
 impl RemoteSessionHandle {
-    /// Enqueue one outbound line. `false` means the session was evicted, the item
-    /// budget tripped, or the writer is gone — the caller must treat it as dead.
     fn try_send_line(&self, line: SessionLine) -> bool {
         self.budget.try_send(&self.line_tx, &self.close, line)
     }
 
-    /// Enqueue one push event with the next per-session `seq`; `false` on budget trip.
     fn push_event(&self, topic: Topic, payload: &Arc<Vec<u8>>) -> bool {
         let Ok(previous) = self
             .seq
@@ -725,9 +644,7 @@ impl RemoteSessionHandle {
     where
         F: FnOnce() -> Option<bool>,
     {
-        // The event sink is a synchronous, non-blocking ingress attempt. Keep the admission lock
-        // through that linearization point: an owner concurrently applying an older accepted
-        // event must not observe a provisional page that a saturated newer send will roll back.
+        // Hold admission lock through the non-blocking send so concurrent owners never see a rolled-back page.
         let mut admission = self
             .subscribe_admission
             .lock()
@@ -752,10 +669,7 @@ impl RemoteSessionHandle {
         }
     }
 
-    /// Apply a subscribe event as one page-generation transaction. The lock order matches
-    /// targeted pushes: subscriptions, then applied page, then admitted page. Holding all three
-    /// through the callback makes page validation, topic insertion, initial snapshots, and the
-    /// final reply indivisible with respect to a newer page admission or unsubscribe.
+    /// Lock order (subscriptions -> applied_page -> admitted_page) matches pushes and keeps subscribe atomic.
     fn apply_subscribe<R, F>(&self, page_id: Option<&str>, topics: &[Topic], apply: F) -> Option<R>
     where
         F: FnOnce(&[Topic]) -> R,
@@ -811,12 +725,6 @@ impl RemoteSessionHandle {
     }
 }
 
-/// Run one accepted session connection to completion. `conn` has already consumed its
-/// Hello line; `hello` is that parsed first line.
-///
-/// The connection splits into this reader loop plus a writer task draining the outbound
-/// queue; the two halves share the hub registration, and either side ending tears the
-/// session down (registry entry removed, writer drained, socket closed).
 pub(crate) async fn run_session(
     mut reader: BufReader<tokio::io::ReadHalf<Stream>>,
     mut write_half: tokio::io::WriteHalf<Stream>,
@@ -827,8 +735,6 @@ pub(crate) async fn run_session(
 ) -> io::Result<()> {
     let tuning = hub.tuning;
 
-    // Handshake: validate, then ack (the ack is written directly — the writer task
-    // only exists for accepted sessions).
     let reject = |reason: &str| HelloAck {
         ok: false,
         version: PROTOCOL_VERSION,
@@ -837,8 +743,6 @@ pub(crate) async fn run_session(
         owner_mode: hub.owner_mode,
         reason: Some(reason.to_string()),
     };
-    // Hello is accepted for clients that can speak our version: they offer
-    // [min_version, version] and we speak PROTOCOL_VERSION.
     let version_ok =
         hello.hello.min_version <= PROTOCOL_VERSION && hello.version >= PROTOCOL_VERSION;
     let ack = if hello.token != token {
@@ -890,9 +794,6 @@ pub(crate) async fn run_session(
         return Ok(());
     }
 
-    // Writer task: drains the outbound queue to the socket, splicing the tiny event
-    // envelope around shared payloads at write time (serialize-once fan-out). Every write and
-    // flush is deadline-bounded, and hub cancellation interrupts an in-flight write.
     let budget = Arc::clone(&handle.budget);
     let writer_close = Arc::clone(&handle.close);
     let mut writer = WriterTask {
@@ -907,13 +808,9 @@ pub(crate) async fn run_session(
         )),
     };
 
-    // Reader loop: one ClientFrame line per iteration, idle-GC'd. Reuse the already-buffered
-    // reader handed off from the handshake so any pipelined frames remain intact.
     let mut line = Vec::with_capacity(256);
     let close_reason = loop {
-        // Quiesce stops new owner work but must not close this writer: it may still own a tracked
-        // reply accepted on the preceding turn. Full hub shutdown wakes this wait after the wire
-        // barrier has observed that reply's flush.
+        // Keep writer alive after quiesce for tracked replies; full shutdown wakes after wire settlement.
         if !hub.owner_admission_is_open() {
             hub.wait_for_shutdown().await;
             break CloseReason::ShuttingDown;
@@ -958,12 +855,7 @@ pub(crate) async fn run_session(
             })
         };
         let reply = match op {
-            // Pings never touch the owner loop: answered right here.
             ClientOp::Ping => Some(ServerFrame::Pong { id: frame_id }),
-            // Subscribe runs on the owner loop: the Publisher records
-            // the subscriptions, emits one initial snapshot per newly subscribed topic,
-            // and only then enqueues the Reply — all into this session's queue, so the
-            // snapshot-before-Reply order is structural, not raced.
             ClientOp::Subscribe { topics } => {
                 if page_id
                     .as_deref()
@@ -1115,8 +1007,6 @@ pub(crate) async fn run_session(
         }
     };
 
-    // Teardown: signal both socket halves. The writer emits a best-effort goodbye directly,
-    // then exits within the write deadline even if this peer never reads.
     handle.request_close(close_reason);
     hub.unregister(session_id);
     drop(handle);

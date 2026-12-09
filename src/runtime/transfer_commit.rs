@@ -1,5 +1,3 @@
-//! Targeted persistence coordination for transfer-owned playlist patches.
-
 use std::time::Duration;
 
 use super::task_set::RuntimeTaskEmitter;
@@ -73,9 +71,7 @@ async fn persist_transfer_playlist_commit(
         match persist.save_tracked(Snapshot::PersonalState(prepared.clone())) {
             Ok(target) => break target,
             Err(error) if restore => {
-                // A prior candidate may already be durable. Never release the checkpoint waiter
-                // while its compensating owner snapshot has no accepted order; shutdown aborts
-                // this task only before the final owner snapshot barrier.
+                // Hold checkpoint waiter until a compensating snapshot is accepted or shutdown aborts before final flush.
                 tracing::error!(%error, "transfer playlist restore admission blocked");
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }

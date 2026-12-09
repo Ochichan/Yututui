@@ -1,8 +1,3 @@
-//! Per-job durability: `<data dir>/transfers/<job-id>.json` snapshots the fetched track
-//! list, every match outcome, and per-track write status — so a crash, rate-limit abort,
-//! or dry-run picks up exactly where it left off (`ytt transfer resume <job-id>`). The
-//! human-facing summary lands next to it as `<job-id>.report.json`.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -25,44 +20,27 @@ pub struct Checkpoint {
     pub created_at: i64,
     pub updated_at: i64,
     pub stage: Stage,
-    /// The destination created for this job (idempotent creation: recorded before the
-    /// first write, so a resume never creates a second playlist).
+    /// Recorded before the first write so resume does not create a duplicate destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_id: Option<String>,
-    /// Human name of the destination (report/UX).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_name: Option<String>,
-    /// Human name of the fetched source, preserved for import-session review surfaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_name: Option<String>,
-    /// Source items that were never matchable (Spotify local files / episodes / removed
-    /// tracks), counted at fetch time for the report.
     #[serde(default)]
     pub skipped_local: u32,
-    /// True when the source contained more rows than the transfer work ceiling. Destructive
-    /// exact-sync destinations must fail closed instead of mirroring a truncated prefix.
+    /// Set when source exceeded the work cap; destructive exact-sync must reject truncated prefixes.
     #[serde(default)]
     pub source_truncated: bool,
-    /// Prepared Spotify exact-sync state. The preview snapshot is authorization context;
-    /// `started` records that a failed run may have left a partial destination, so resume
-    /// refreshes the preview and rebuilds the full destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spotify_sync: Option<SpotifySyncState>,
-    /// Diagnostic counters accumulated while matching. This is intentionally summary-level
-    /// so resumed jobs can explain why rows landed in review without storing every probe.
     #[serde(default, skip_serializing_if = "MatchStats::is_empty")]
     pub match_stats: MatchStats,
-    /// A systemic provider/budget failure pauses the job without fabricating
-    /// `NotFound` outcomes. Completed rows remain durable and unresolved rows stay
-    /// pending for the next resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer_reason: Option<JobDeferReason>,
-    /// Bounded, source-order keyed evidence for unresolved/review rows. Keeping this
-    /// outside `TrackEntry` preserves the compact hot row and old checkpoint shape.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub match_traces: BTreeMap<u32, MatchTrace>,
-    /// Snapshot generation makes journal compaction crash-safe: if the atomic
-    /// snapshot wins but deleting the old journal does not, stale records are ignored.
+    /// Snapshot generation lets replay ignore stale journal rows if old journal removal failed.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     journal_generation: u64,
     pub tracks: Vec<TrackEntry>,
@@ -159,15 +137,10 @@ impl Checkpoint {
         clear_checkpoint_journal(&self.job_id)
     }
 
-    /// Append one changed track to the compact checkpoint's outcome journal. A later
-    /// durable append syncs all earlier non-durable records in the same file, allowing
-    /// the engine to coalesce fsync while keeping a bounded crash-loss window.
     pub fn append_track_journal(&self, index: usize, durable: bool) -> std::io::Result<u64> {
         self.append_tracks_journal(std::slice::from_ref(&index), durable)
     }
 
-    /// Append several changed tracks with one file open and, when requested, one fsync.
-    /// Each row remains an independently checksummed JSONL record for crash replay.
     pub fn append_tracks_journal(&self, indexes: &[usize], durable: bool) -> std::io::Result<u64> {
         if indexes.is_empty() {
             return Ok(0);
@@ -213,7 +186,6 @@ impl Checkpoint {
         Ok(lines.join("\n"))
     }
 
-    /// Known jobs, newest first: `(job_id, stage, updated_at)`.
     pub fn list_all() -> Vec<(String, Stage, i64)> {
         let Some(dir) = transfers_dir() else {
             return Vec::new();
@@ -275,9 +247,7 @@ fn replay_checkpoint_journal(cp: &mut Checkpoint, path: &Path) -> anyhow::Result
         Err(error) => return Err(error.into()),
     };
     let ends_with_newline = bytes.ends_with(b"\n");
-    // Lossy decoding lets a crash in the middle of a multi-byte character become the
-    // same ignored final fragment as any other truncated JSON. Interior corruption is
-    // still rejected when that line fails JSON decoding.
+    // Lossy UTF-8 maps a mid-char crash tail to an ignored truncated line; interior corruption still fails JSON parse.
     let text = String::from_utf8_lossy(&bytes);
     let lines = text.split('\n').collect::<Vec<_>>();
     for (line_index, line) in lines.iter().enumerate() {
@@ -351,8 +321,7 @@ fn transfers_dir() -> Option<PathBuf> {
     crate::paths::data_dir().map(|d| d.join("transfers"))
 }
 
-/// Job ids are generated by [`super::new_job_id`] ([a-z0-9-]); reject anything else so a
-/// hostile `--resume ../../x` can't escape the transfers directory.
+/// Reject anything outside [a-z0-9-] to prevent path traversal via --resume.
 fn safe_job_id(job_id: &str) -> Option<&str> {
     (!job_id.is_empty()
         && job_id
@@ -380,7 +349,6 @@ pub struct JobDeferReason {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
-    /// Sanitized, bounded human-facing context; never store provider bodies/cookies.
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_secs: Option<u64>,
@@ -567,7 +535,6 @@ impl MatchStats {
     }
 }
 
-/// The end-of-job summary (also serialized next to the checkpoint).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransferReport {
@@ -579,7 +546,6 @@ pub struct TransferReport {
     pub written: u32,
     pub ambiguous: Vec<ReportRow>,
     pub not_found: Vec<ReportRow>,
-    /// Pending rows that were not searched to completion because the job was deferred.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<ReportRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -649,7 +615,6 @@ pub struct SpotifySyncState {
 pub struct ReportRow {
     pub title: String,
     pub artists: String,
-    /// Why it needs attention (top ambiguous candidates / "no match").
     pub note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_order: Option<u32>,
@@ -726,7 +691,6 @@ impl TransferReport {
         safe_fs::write_private_atomic_json(&path, self)
     }
 
-    /// A terminal/status-line friendly summary.
     pub fn render_text(&self) -> String {
         let mut out = format!(
             "{}/{} matched, {} written, {} ambiguous, {} not found",

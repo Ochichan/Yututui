@@ -26,11 +26,6 @@ impl OwnerIngressDrain {
     }
 }
 
-/// One ordered teardown protocol shared by clean exits and fatal owner-loop errors.
-///
-/// Keeping the ordering in a small driver makes it impossible for a newly added error branch to
-/// return between actor shutdown steps, and lets tests exercise the contract without launching a
-/// terminal, mpv, or any background actor.
 pub(super) trait OwnerTeardown {
     fn quiesce_remote(&mut self);
     fn seal_playback_observation(&mut self);
@@ -127,8 +122,6 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
     fn seal_playback_observation(&mut self) {
         let snapshot = self.app.media_snapshot();
         if let Err(error) = self.handles.scrobble_observe_shutdown(&snapshot) {
-            // Busy terminal observations are retained by ScrobbleHandle's shutdown retry slot.
-            // Other outcomes are diagnosed by the correlated actor shutdown receipt below.
             tracing::debug!(
                 delivery_outcome = error.reason(),
                 "final scrobble observation will settle at the shutdown frontier"
@@ -183,15 +176,13 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
             .map_err(|error| {
                 anyhow::anyhow!("music server playback report durability failed: {error}")
             });
-        // The credential owner remains live through the final receipt pump, but no loopback route
-        // or secret-bearing task may outlive the completed playback durability frontier.
+        // Retire credential routes once the final receipt pump completes.
         self.handles.retire_open_subsonic_runtime();
         result
     }
 
     fn close_ingress(&mut self) {
-        // Reject new producers without closing the receiver: callback retries are released, while
-        // already accepted main/deferred/coalesced events remain available to the final drain.
+        // Close admission without closing the receiver so already-accepted events stay drainable.
         self.handles.close_event_ingress();
     }
 
@@ -219,9 +210,7 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
                     ) => break,
                 }
             }
-            // The drainer may publish after the empty try-receive or may have completed its final
-            // send without retiring in-flight accounting yet. Yield and recheck both predicates;
-            // never wait on a receiver whose sender handles deliberately remain alive.
+            // Yield and recheck instead of awaiting `recv()`, because producer senders stay alive.
             tokio::task::yield_now().await;
         }
         for coalesced in self.handles.drain_background_coalesced() {
@@ -235,16 +224,12 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
         if let Some(publisher) = self.publisher
             && !publisher.wait_for_wire_settlements().await
         {
-            // The structural barrier owns the normal path. This tiny final window is only a
-            // scheduler fallback after the bounded writer budget was exhausted and logged.
             remote::await_shutdown_reply_grace().await;
         }
     }
 
     async fn shutdown_remote(&mut self) {
-        // The endpoint must be unlinked while this guard still owns the listener. If the hub were
-        // latched first, the listener could drop and a successor could rebind before our late
-        // path cleanup, letting the old process delete the new socket.
+        // Unlink endpoint while the listener is still owned so a fast successor cannot be unlinked later.
         if let Some(guard) = self.remote_guard.as_deref_mut() {
             guard.release_endpoint();
         }
@@ -275,25 +260,19 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
     }
 
     async fn shutdown_runtime_background(&mut self) -> runtime::BackgroundShutdown {
-        // Runtime-local jobs close admission together with the player barrier. Cancellable work
-        // is aborted; real blocking work gets a bounded join window and reports exact leftovers.
-        // The teardown driver preserves a timeout and invokes this once more after transfer and
-        // download actors stop, before persistence flush.
         self.handles
             .background_shutdown(Duration::from_millis(3500))
             .await
     }
 
     async fn shutdown_transfer(&mut self) {
-        // Transfer owns auth, playlist, and import child tasks. Stop it while the runtime ingress
-        // still exists so the actor can interrupt reliable retries, then reap every child.
+        // Stop transfer while runtime ingress is open so child tasks can interrupt retries.
         self.handles
             .transfer_shutdown(Duration::from_millis(3500))
             .await;
     }
 
     async fn shutdown_downloads(&mut self) {
-        // Stop yt-dlp/ffmpeg process groups before slower persistence/scrobble work.
         self.handles
             .download_shutdown(Duration::from_millis(3500))
             .await;
@@ -301,16 +280,12 @@ impl OwnerTeardown for LiveOwnerTeardown<'_> {
 
     async fn finalize_runtime_background(&mut self) {
         let fallback = self.handles.finalize_background().await;
-        // Main/deferred/coalesced work was settled before the remote/session owner closed. Only
-        // exact terminal completions which crossed the closed-ingress boundary remain here.
         for event in fallback {
             self.handles.reduce_shutdown_event(self.app, event);
         }
     }
 
     async fn flush_persistence(&mut self) -> Result<()> {
-        // Publish all authoritative quit snapshots, then drain the actor. A timeout retries every
-        // still-owned journal frontier and reports any operation whose durability is unconfirmed.
         flush_owner_persistence(self.app, self.persist).await
     }
 }
@@ -319,42 +294,24 @@ pub(super) async fn complete_owner_teardown<T: OwnerTeardown>(
     teardown: &mut T,
     owner_error: Option<anyhow::Error>,
 ) -> Result<()> {
-    // Remote token admission must close before player retirement closes the shared worker lane.
-    // Both boundaries are synchronous; this total order proves no untracked remote event can
-    // cross between owner-ingress close and the final drain.
+    // Quiesce remote before closing worker ingress so every accepted remote event carries a wire token.
     teardown.quiesce_remote();
-    // Capture a fresh monotonic observation while the player projection is still available.
-    // Converting it to a terminal observation credits the final wall-clock interval exactly once.
     teardown.seal_playback_observation();
     teardown.retire_player();
-    // Remove the OS media surface before slower durability work so a fast successor can become the
-    // active system media target.
+    // Unregister OS media before slow drains so a fast successor can claim it.
     teardown.deactivate_media();
-    // The scrobble actor can discover one final OpenSubsonic threshold while draining observations
-    // accepted before player retirement. Keep the owner ingress open and actively reduce those
-    // events until the actor joins.
+    // Keep ingress open and pumping until scrobble joins so a final OpenSubsonic threshold persists.
     let (mut ingress_drain, scrobble_result) = teardown.shutdown_scrobble_with_owner_pump().await;
-    // Every producer which can create a playback report is now joined. Close the remaining
-    // producer-facing ingress before other actor joins to break callback saturation cycles.
+    // Close remaining ingress before other actor joins to break callback saturation cycles.
     teardown.close_ingress();
-    // Settle every request/event accepted before the ingress boundary while the remote session
-    // writers and ordinary reducer dependencies are still live. Post-boundary task completions
-    // are retained separately and applied by the final background barrier below.
     ingress_drain.absorb(teardown.drain_owner_ingress().await);
-    // A threshold emitted immediately before the scrobble actor joined can be part of this final
-    // drain. Pump already-ready bridge receipts after the complete accepted set is visible; an
-    // unresolved Submission stays in the scrobble journal for restart replay.
     let open_subsonic_result = teardown.pump_open_subsonic();
     tracing::debug!(
         remote_requests = ingress_drain.remote_requests,
         subscribe_requests = ingress_drain.subscribe_requests,
         "terminal shutdown ingress drained"
     );
-    // Requests handled on the final normal reducer turn (not just events found by this drain) may
-    // still own wire tokens. The tracker returns immediately when none exist.
     teardown.await_remote_reply_flush().await;
-    // Release the advertised endpoint and stop accepting before any potentially slow actor or
-    // blocking-job wait. This also makes a fast successor safe while the old owner drains state.
     teardown.shutdown_remote().await;
     teardown.reap_player_startup().await;
     teardown.close_video();
@@ -363,15 +320,11 @@ pub(super) async fn complete_owner_teardown<T: OwnerTeardown>(
     let first_background_shutdown = teardown.shutdown_runtime_background().await;
     teardown.shutdown_transfer().await;
     teardown.shutdown_downloads().await;
-    // A started `spawn_blocking` closure cannot be aborted. Reap it again only after the actor
-    // shutdown windows have elapsed, but still before the final App snapshots are flushed. This
-    // both gives real work a second bounded completion window and prevents a timed-out deletion or
-    // recorder job from racing a clean-looking persistence barrier unnoticed.
+    // Reap non-abortable blocking tasks again before final persistence flush.
     if !first_background_shutdown.is_drained() {
         let _retry_diagnostic = teardown.shutdown_runtime_background().await;
     }
-    // Diagnostic deadlines may expire, but the persistence frontier may not cross a live direct
-    // mutator. Recover every non-abortable join and synchronously apply all retained completions.
+    // Wait for all remaining blocking mutators before crossing the persistence barrier.
     teardown.finalize_runtime_background().await;
     let persistence_error = teardown.flush_persistence().await.err();
     let scrobble_error = scrobble_result.err();
@@ -405,9 +358,7 @@ pub(super) async fn complete_owner_teardown<T: OwnerTeardown>(
     terminal_error.map_or(Ok(()), Err)
 }
 
-/// Preserve an already-observed owner failure while adding terminal-worker teardown diagnostics.
-/// A later FailureStore snapshot can be the same liveness failure with join context appended; in
-/// that case use the enriched snapshot instead of repeating the primary message twice.
+/// Use the enriched `FailureStore` snapshot when it wraps the same primary failure, avoiding duplication.
 pub(super) fn merge_terminal_shutdown_error(
     primary: Option<anyhow::Error>,
     terminal: Option<std::io::Error>,
@@ -448,9 +399,7 @@ pub(super) fn merge_terminal_shutdown_error(
     }
 }
 
-/// Prefer a terminal cause already published by FailureStore over the owner write error caused by
-/// its output cancellation. Preserve the derived owner failure as bounded string context while
-/// retaining the terminal I/O kind and terminal message as the top-level error.
+/// Prefer the terminal liveness cause over a derived owner write error from output cancellation.
 pub(super) fn prefer_terminal_failure(
     derived_owner: Option<anyhow::Error>,
     terminal: Option<std::io::Error>,

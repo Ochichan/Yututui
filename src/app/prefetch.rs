@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Resolved stream URLs are yt-dlp CDN URLs: useful for immediate skips, but not durable.
+/// yt-dlp direct CDN URLs expire; bound reuse to this window.
 pub(in crate::app) const PREFETCH_TTL: Duration = Duration::from_secs(30 * 60);
 pub(in crate::app) const PREFETCH_FAILURE_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub(in crate::app) const PREFETCH_DISABLE_DURATION: Duration = Duration::from_secs(30 * 60);
@@ -18,7 +18,6 @@ pub(in crate::app) struct ResolvedStream {
 #[derive(Default)]
 pub struct PrefetchCache {
     entries: HashMap<String, ResolvedStream>,
-    /// Most-recently-used last.
     order: VecDeque<String>,
 }
 
@@ -27,19 +26,14 @@ impl PrefetchCache {
         self.insert_at(video_id, url, Instant::now());
     }
 
-    /// Inspect a fresh direct URL without changing LRU order or pruning the cache. Track
-    /// transition preparation must be side-effect free because the player lane can still reject
-    /// the resulting load batch. [`claim_loaded_url`](Self::claim_loaded_url) performs the LRU
-    /// touch only after admission succeeds.
+    /// Pure lookup for transition preparation; claim_loaded_url performs the LRU touch after admission.
     pub(in crate::app) fn peek_fresh_url(&self, video_id: &str) -> Option<String> {
         self.is_fresh(video_id)
             .then(|| self.entries.get(video_id).map(|entry| entry.url.clone()))
             .flatten()
     }
 
-    /// Mark the exact URL selected during pure preparation as used. If the entry was replaced
-    /// meanwhile, leave the newer value alone; the already-admitted load still owns its cloned
-    /// URL and must not claim a different one.
+    /// Touch only if the entry still holds expected_url; leave any newer replacement untouched.
     pub(in crate::app) fn claim_loaded_url(&mut self, video_id: &str, expected_url: &str) {
         if self
             .entries
@@ -144,14 +138,10 @@ impl ResolvedStream {
 }
 
 impl super::Prefetch {
-    /// Whether ordinary skip-ahead prefetch is currently allowed. This also expires the session-only
-    /// cooldown once its deadline passes.
     pub(in crate::app) fn enabled(&mut self) -> bool {
         self.enabled_at(Instant::now())
     }
 
-    /// Record that a prefetched direct URL was loaded into mpv and failed. Returns true when this
-    /// failure crosses the threshold and pauses ordinary prefetch for the cooldown period.
     pub(in crate::app) fn record_direct_url_failure(&mut self) -> bool {
         self.record_direct_url_failure_at(Instant::now())
     }

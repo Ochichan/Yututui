@@ -23,7 +23,6 @@ reviews:
       - "wip"
   path_filters:
     - "!**/node_modules/**"
-    - "!ds-bundle/**"
     - "!assets/**"
     - "!Cargo.lock"
     - "!**/package-lock.json"
@@ -32,35 +31,33 @@ reviews:
     - path: "crates/**/*.rs"
       instructions: |
         Repo invariants — flag any violation as a blocking issue:
-        - Playback-mode logic is dual-implemented in App and in the daemon. A change to one
-          side must be mirrored into the other AND into the parity tests, in the same diff.
-        - Every playback position change must bump `position_epoch` through the central path.
-          Ad-hoc position mutation that skips that path is a stale-position bug.
-        - Music-mode streaming and repeat are mutually exclusive: correct behavior is
-          reject + toast. Silently toggling one off is a bug. Radio mode must read the
-          `streaming_active()` getter and leave the saved value untouched.
-        - `art_overlay_mask` is a u16 with a nearly exhausted bit budget. Claiming a new bit
-          without counting free bits in the same diff must be called out.
-        - Animation/fx `off` mode contract is byte-identical output. Any fx change that could
-          alter off-mode rendering is a regression.
+        - Shared playback rules live in `yututui-core`. Owner glue is dual-implemented in App
+          and DaemonEngine; glue changes must be mirrored in both owners and in
+          `src/daemon/parity_tests/` in the same diff.
+        - Playhead position changes must go through `PositionClock`; direct `position_epoch`
+          writes are a stale-position bug.
+        - Music-mode streaming and repeat are mutually exclusive: reject + toast, never silently
+          toggle. Radio mode must read `streaming_active()` without mutating the saved preference.
+        - `art_overlay_mask` is a `u32` centralized in `src/app/artwork.rs` (bit 18 reserved for
+          `fx_popup_mask`). Check free bits before claiming a new one.
+        - Animation/fx `off` mode must keep rendering byte-identical.
         - Every `unsafe { }` needs a `// SAFETY:` comment, and `unsafe fn` bodies must wrap
           ops in an explicit `unsafe {}` block. New `unsafe` outside the paths allowlisted in
           `scripts/check-unsafe-inventory.sh` fails the architecture gate.
         Also check: no `unwrap()`/`expect()` on paths reachable from user input or IO,
         no blocking IO on the render/UI path, and `clippy -D warnings` cleanliness including
-        feature-gated / cross-target dead code (a known CI-only trap).
+        feature-gated / cross-target dead code.
     - path: "src/**/*.rs"
       instructions: |
         Same invariants as `crates/**/*.rs`. Additionally, `src/tools/` is the managed yt-dlp
         downloader: `ytdl_hook` pins at spawn time and the downloader self-heals — behavior
         changes there need explicit justification.
-    - path: ".github/workflows/build.yml"
+    - path: ".github/workflows/{build,native-release-build}.yml"
       instructions: |
         This is the RELEASE pipeline: a `v*` tag push publishes to homebrew-tap, scoop-bucket
         and AUR. Treat every change as high risk. Flag anything that could publish
         unintentionally, widen the tag trigger, leak secrets into logs, or change artifact
-        naming/checksums. Version strings must be semver-comparable — decimal-style ordering
-        (treating 1.6.3 as newer than 1.6.28) is a past incident in this repo.
+        naming/checksums. Version strings must be semver-comparable.
     - path: ".github/workflows/ci-pr.yml"
       instructions: |
         Runs on self-hosted runners on the maintainer's LAN. Flag: any removal of the fork-PR
@@ -106,9 +103,3 @@ knowledge_base:
   opt_out: false
   learnings:
     scope: "local"
-  code_guidelines:
-    enabled: true
-    filePatterns:
-      - "AGENTS.md"
-      - "CLAUDE.md"
-      - "ARCHITECTURE.md"

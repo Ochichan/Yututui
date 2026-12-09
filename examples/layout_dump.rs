@@ -1,5 +1,4 @@
-//! Scratch: render the UI at small virtual sizes and dump the buffer as text.
-//! Run: cargo run --example layout_dump -- <w> <h> [mode]
+//! Render UI to a TestBackend buffer: `cargo run --example layout_dump -- <w> <h> [mode]`
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;

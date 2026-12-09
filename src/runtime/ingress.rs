@@ -275,16 +275,12 @@ pub fn emit(tx: &RuntimeSender, event: RuntimeEvent) -> DeliveryResult {
     tx.ingress.emit(event)
 }
 
-/// Apply callback-owned backpressure while preserving the delivery result for platforms whose
-/// callback runs off the owner thread. In particular, Windows SMTC has no return channel for a
-/// busy media button, so the dedicated callback thread retains the exact command until admitted.
+/// Off-owner callbacks without a busy-return channel (e.g. Windows SMTC) block until admitted.
 pub fn emit_callback_result(tx: &RuntimeSender, event: RuntimeEvent) -> DeliveryResult {
     tx.ingress.emit_callback_blocking(event)
 }
 
-/// Retain a callback-owned terminal event until owner admission or retirement of the platform
-/// producer generation. Unlike closing the runtime receiver, generation cancellation is safe for
-/// a live Settings toggle because unrelated producers and the owner loop stay open.
+/// Generation cancellation unblocks a live Settings toggle without closing the shared runtime receiver.
 #[cfg(any(windows, test))]
 pub(crate) fn emit_callback_result_until(
     tx: &RuntimeSender,
@@ -294,8 +290,6 @@ pub(crate) fn emit_callback_result_until(
     tx.ingress.emit_callback_blocking_until(event, cancellation)
 }
 
-/// Deliver from a callback which cannot return an owned saturation rejection. Terminal events
-/// retain bounded producer-side ownership until admitted; coalesced/busy policies stay nonblocking.
 pub fn emit_callback_observed(tx: &RuntimeSender, event: RuntimeEvent) {
     if let Err(error) = emit_callback_result(tx, event) {
         tracing::debug!(%error, "runtime callback event sink rejected event");
@@ -312,8 +306,6 @@ pub(super) fn emit_terminal_owned(
     tx.ingress.emit_must_deliver_owned(event)
 }
 
-/// Submit an event from a callback that cannot return delivery status to its caller.
-/// Rejections are still explicit in structured logs rather than being silently ignored.
 pub fn emit_observed(tx: &RuntimeSender, event: RuntimeEvent) {
     if let Err(error) = emit(tx, event) {
         tracing::debug!(%error, "runtime event sink rejected event");

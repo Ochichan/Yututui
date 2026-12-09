@@ -42,8 +42,6 @@ fn an_existing_directory_too_closed_for_publication_is_refused() {
     fs::create_dir(root.join("YuTuTui")).unwrap();
     set_mode(&root.join("YuTuTui"), 0o700);
 
-    // The server daemon could not traverse this, so publishing into it would silently produce a
-    // library the server cannot read.
     let error =
         ensure_scoped_directory(&root, Path::new("YuTuTui/Artist"), Some(0o755)).unwrap_err();
 
