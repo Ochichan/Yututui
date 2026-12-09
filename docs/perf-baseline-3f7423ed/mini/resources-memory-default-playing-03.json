@@ -1,0 +1,875 @@
+{
+  "close": {
+    "alive_tracked_pids": [],
+    "clean": true,
+    "command_response": {
+      "message": "quitting ytt",
+      "ok": true,
+      "reason": "ok"
+    },
+    "host": "mini",
+    "operation": "close",
+    "tmux_clients_after": [],
+    "tracked_processes": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 122112,
+        "ppid": 122111,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 122228,
+        "ppid": 122112,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 122233,
+        "ppid": 122228,
+        "role": "mpv"
+      }
+    ]
+  },
+  "controls": {
+    "audio_output": "null",
+    "fixture_transport": "local_file",
+    "media_session_disabled": true,
+    "os_media_pages": "warm after launch and state warmup"
+  },
+  "finished_utc": "2026-12-04T06:39:34.054296+00:00",
+  "host": "mini",
+  "kind": "memory",
+  "launch": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "channels": 1,
+      "codec": "pcm_s16le",
+      "duration_seconds": 1200,
+      "mode": "seeded",
+      "network_cache_claim": false,
+      "path": "/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "remote_urls_present": false,
+      "sample_rate_hz": 8000,
+      "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+      "size_bytes": 19200044,
+      "transport": "local_file"
+    },
+    "host": "mini",
+    "operation": "launch",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 122112,
+        "ppid": 122111,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 122228,
+        "ppid": 122112,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 122233,
+        "ppid": 122228,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-default-playing-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-default-playing-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-default-playing-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-default-playing-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-default-playing-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-default-playing-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-default-playing-03/profile/tools"
+    },
+    "root_pid": 122112,
+    "sampled_unix_ns": 1796366218143777328,
+    "state": "idle",
+    "status": {
+      "artist": "YuTuTui performance harness",
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 1,
+      "position_epoch": 1,
+      "queue": [
+        {
+          "artist": "YuTuTui performance harness",
+          "current": true,
+          "duration": "20:00",
+          "title": "3f7423ed deterministic fixture"
+        }
+      ],
+      "queue_rev": 2,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": "3f7423ed deterministic fixture",
+      "total": 1,
+      "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "volume": 0
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 122120,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-fd10d6264e"
+    },
+    "visual_mode": "default"
+  },
+  "loaded_config": {
+    "autoplay_on_start": false,
+    "download_dir": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+    "media_controls": false,
+    "update_check_enabled": false
+  },
+  "memory_pass_separate_from_cpu_timing": true,
+  "memory_snapshot_count": 2,
+  "memory_snapshot_interval_seconds": 5.0,
+  "ok": true,
+  "paired_cpu_result": "resources-cpu-default-playing-03.json",
+  "prepare": {
+    "audio": {
+      "mpv_extra": "--ao=null --volume=0",
+      "output": "null"
+    },
+    "binary": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+    "fixture": {
+      "channels": 1,
+      "codec": "pcm_s16le",
+      "duration_seconds": 1200,
+      "mode": "seeded",
+      "network_cache_claim": false,
+      "path": "/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "remote_urls_present": false,
+      "sample_rate_hz": 8000,
+      "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+      "size_bytes": 19200044,
+      "transport": "local_file"
+    },
+    "host": "mini",
+    "launch_script": "/tmp/rm/resources-cpu-default-playing-03/launch-ytt.sh",
+    "prepared_unix_ns": 1796366216676531923,
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-default-playing-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-default-playing-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-default-playing-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-default-playing-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-default-playing-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-default-playing-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-default-playing-03/profile/tools"
+    },
+    "run_dir": "/tmp/rm/resources-cpu-default-playing-03",
+    "schema": 1,
+    "state": "prepared",
+    "tmux": {
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "size": [
+        100,
+        30
+      ],
+      "socket_name": "ytt-perf-mini-fd10d6264e"
+    },
+    "tools": {
+      "mpv": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv",
+      "python": "/nix/store/l9k0anq0z7zz81zcwy035jfwap9ga6rl-python3-3.13.13/bin/python3.13",
+      "tmux": "/nix/store/p9khd7ksnl2kxrc8kqv5kpa5dqd207rd-tmux-3.6a/bin/tmux",
+      "yt_dlp": "/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp"
+    },
+    "visual_mode": "default"
+  },
+  "proof_after": {
+    "backend": {
+      "idle_active": false,
+      "time_pos_seconds": 155.563501
+    },
+    "fixture": {
+      "channels": 1,
+      "codec": "pcm_s16le",
+      "duration_seconds": 1200,
+      "mode": "seeded",
+      "network_cache_claim": false,
+      "path": "/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "remote_urls_present": false,
+      "sample_rate_hz": 8000,
+      "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+      "size_bytes": 19200044,
+      "transport": "local_file"
+    },
+    "host": "mini",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 122112,
+        "ppid": 122111,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 122228,
+        "ppid": 122112,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 122233,
+        "ppid": 122228,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-default-playing-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-default-playing-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-default-playing-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-default-playing-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-default-playing-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-default-playing-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-default-playing-03/profile/tools"
+    },
+    "root_pid": 122112,
+    "sampled_unix_ns": 1796366373807674356,
+    "state": "playing",
+    "status": {
+      "artist": "YuTuTui performance harness",
+      "duration_ms": 1200000,
+      "elapsed_ms": 155560,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 1,
+      "position_epoch": 2,
+      "queue": [
+        {
+          "artist": "YuTuTui performance harness",
+          "current": true,
+          "duration": "20:00",
+          "title": "3f7423ed deterministic fixture"
+        }
+      ],
+      "queue_rev": 2,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": "3f7423ed deterministic fixture",
+      "total": 1,
+      "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 122120,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-fd10d6264e"
+    },
+    "visual_mode": "default"
+  },
+  "proof_before": {
+    "backend": {
+      "idle_active": false,
+      "time_pos_seconds": 150.393106
+    },
+    "fixture": {
+      "channels": 1,
+      "codec": "pcm_s16le",
+      "duration_seconds": 1200,
+      "mode": "seeded",
+      "network_cache_claim": false,
+      "path": "/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "remote_urls_present": false,
+      "sample_rate_hz": 8000,
+      "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+      "size_bytes": 19200044,
+      "transport": "local_file"
+    },
+    "host": "mini",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 122112,
+        "ppid": 122111,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 122228,
+        "ppid": 122112,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 122233,
+        "ppid": 122228,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-default-playing-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-default-playing-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-default-playing-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-default-playing-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-default-playing-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-default-playing-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-default-playing-03/profile/tools"
+    },
+    "root_pid": 122112,
+    "sampled_unix_ns": 1796366368637488541,
+    "state": "playing",
+    "status": {
+      "artist": "YuTuTui performance harness",
+      "duration_ms": 1200000,
+      "elapsed_ms": 150389,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 1,
+      "position_epoch": 2,
+      "queue": [
+        {
+          "artist": "YuTuTui performance harness",
+          "current": true,
+          "duration": "20:00",
+          "title": "3f7423ed deterministic fixture"
+        }
+      ],
+      "queue_rev": 2,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": "3f7423ed deterministic fixture",
+      "total": 1,
+      "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 122120,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-fd10d6264e"
+    },
+    "visual_mode": "default"
+  },
+  "repeat": 3,
+  "revision": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "sample_duration_seconds": null,
+  "sample_interval_seconds": 5.0,
+  "samples": {
+    "actual_duration_seconds": 5.032573055999819,
+    "finished_utc": "2026-12-04T06:39:33.723679+00:00",
+    "kind": "memory",
+    "platform": "Linux-7.3.7-x86_64-with-glibc2.42",
+    "requested_count": 2,
+    "requested_interval_seconds": 5.0,
+    "root_pid": 122112,
+    "samples": [
+      {
+        "captured_utc": "2026-12-04T06:39:28.716432+00:00",
+        "collection_seconds": 0.025324387999717146,
+        "elapsed_seconds": 0.025339265004731715,
+        "index": 1,
+        "processes": [
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+            "dirty_bytes": 12058624,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122112,
+            "ppid": 122111,
+            "private_dirty_bytes": 12058624,
+            "role": "ytt",
+            "rss_bytes": 35328000,
+            "shared_dirty_bytes": 0,
+            "start_id": 3872942
+          },
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+            "dirty_bytes": 1339392,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122228,
+            "ppid": 122112,
+            "private_dirty_bytes": 1339392,
+            "role": "guardian",
+            "rss_bytes": 9281536,
+            "shared_dirty_bytes": 0,
+            "start_id": 3873074
+          },
+          {
+            "command": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+            "dirty_bytes": 57425920,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122233,
+            "ppid": 122228,
+            "private_dirty_bytes": 57425920,
+            "role": "mpv",
+            "rss_bytes": 97341440,
+            "shared_dirty_bytes": 0,
+            "start_id": 3873075
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 1339392,
+            "private_dirty_bytes": 1339392,
+            "rss_bytes": 9281536,
+            "shared_dirty_bytes": 0
+          },
+          "mpv": {
+            "dirty_bytes": 57425920,
+            "private_dirty_bytes": 57425920,
+            "rss_bytes": 97341440,
+            "shared_dirty_bytes": 0
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 70823936,
+            "private_dirty_bytes": 70823936,
+            "rss_bytes": 141950976,
+            "shared_dirty_bytes": 0
+          },
+          "ytt": {
+            "dirty_bytes": 12058624,
+            "private_dirty_bytes": 12058624,
+            "rss_bytes": 35328000,
+            "shared_dirty_bytes": 0
+          }
+        }
+      },
+      {
+        "captured_utc": "2026-12-04T06:39:33.722218+00:00",
+        "collection_seconds": 0.03070515099534532,
+        "elapsed_seconds": 5.031128147005802,
+        "index": 2,
+        "processes": [
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+            "dirty_bytes": 12058624,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122112,
+            "ppid": 122111,
+            "private_dirty_bytes": 12058624,
+            "role": "ytt",
+            "rss_bytes": 35328000,
+            "shared_dirty_bytes": 0,
+            "start_id": 3872942
+          },
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+            "dirty_bytes": 1339392,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122228,
+            "ppid": 122112,
+            "private_dirty_bytes": 1339392,
+            "role": "guardian",
+            "rss_bytes": 9281536,
+            "shared_dirty_bytes": 0,
+            "start_id": 3873074
+          },
+          {
+            "command": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+            "dirty_bytes": 57425920,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 122233,
+            "ppid": 122228,
+            "private_dirty_bytes": 57425920,
+            "role": "mpv",
+            "rss_bytes": 97341440,
+            "shared_dirty_bytes": 0,
+            "start_id": 3873075
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 1339392,
+            "private_dirty_bytes": 1339392,
+            "rss_bytes": 9281536,
+            "shared_dirty_bytes": 0
+          },
+          "mpv": {
+            "dirty_bytes": 57425920,
+            "private_dirty_bytes": 57425920,
+            "rss_bytes": 97341440,
+            "shared_dirty_bytes": 0
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 70823936,
+            "private_dirty_bytes": 70823936,
+            "rss_bytes": 141950976,
+            "shared_dirty_bytes": 0
+          },
+          "ytt": {
+            "dirty_bytes": 12058624,
+            "private_dirty_bytes": 12058624,
+            "rss_bytes": 35328000,
+            "shared_dirty_bytes": 0
+          }
+        }
+      }
+    ],
+    "schema": "ytt-resource-samples-v1",
+    "started_utc": "2026-12-04T06:39:28.691105+00:00"
+  },
+  "schema": "ytt-resource-run-v1",
+  "session_seed_present_at_launch": true,
+  "started_utc": "2026-12-04T06:36:56.585805+00:00",
+  "state": "playing",
+  "transitions": [
+    {
+      "after": {
+        "artist": "YuTuTui performance harness",
+        "duration_ms": 1200000,
+        "elapsed_ms": 109,
+        "owner_mode": "standalone_tui",
+        "paused": false,
+        "personal_sync": {
+          "configured": false,
+          "label": "Off",
+          "state": "off"
+        },
+        "position": 1,
+        "position_epoch": 2,
+        "queue": [
+          {
+            "artist": "YuTuTui performance harness",
+            "current": true,
+            "duration": "20:00",
+            "title": "3f7423ed deterministic fixture"
+          }
+        ],
+        "queue_rev": 2,
+        "repeat": "off",
+        "settings": {
+          "ai_enabled": true,
+          "autoplay_streaming": false,
+          "gapless": true,
+          "normalize": false,
+          "radio_mode": false,
+          "seek_seconds": 10,
+          "speed_tenths": 10,
+          "streaming_mode": "Balanced",
+          "streaming_source": "youtube"
+        },
+        "shuffle": false,
+        "streaming": false,
+        "title": "3f7423ed deterministic fixture",
+        "total": 1,
+        "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+        "volume": 100
+      },
+      "backend_idle_before": true,
+      "backend_time_pos_seconds": 0.110906,
+      "before": {
+        "artist": "YuTuTui performance harness",
+        "duration_ms": null,
+        "elapsed_ms": null,
+        "owner_mode": "standalone_tui",
+        "paused": false,
+        "personal_sync": {
+          "configured": false,
+          "label": "Off",
+          "state": "off"
+        },
+        "position": 1,
+        "position_epoch": 1,
+        "queue": [
+          {
+            "artist": "YuTuTui performance harness",
+            "current": true,
+            "duration": "20:00",
+            "title": "3f7423ed deterministic fixture"
+          }
+        ],
+        "queue_rev": 2,
+        "repeat": "off",
+        "settings": {
+          "ai_enabled": true,
+          "autoplay_streaming": false,
+          "gapless": true,
+          "normalize": false,
+          "radio_mode": false,
+          "seek_seconds": 10,
+          "speed_tenths": 10,
+          "streaming_mode": "Balanced",
+          "streaming_source": "youtube"
+        },
+        "shuffle": false,
+        "streaming": false,
+        "title": "3f7423ed deterministic fixture",
+        "total": 1,
+        "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+        "volume": 100
+      },
+      "command_response": {
+        "message": "[playing] 3f7423ed deterministic fixture \u2014 YuTuTui performance harness  \u2022  vol 100%  \u2022  1/1",
+        "ok": true,
+        "reason": "ok",
+        "status": {
+          "artist": "YuTuTui performance harness",
+          "duration_ms": null,
+          "elapsed_ms": null,
+          "owner_mode": "standalone_tui",
+          "paused": false,
+          "personal_sync": {
+            "configured": false,
+            "label": "Off",
+            "state": "off"
+          },
+          "position": 1,
+          "position_epoch": 2,
+          "queue": [
+            {
+              "artist": "YuTuTui performance harness",
+              "current": true,
+              "duration": "20:00",
+              "title": "3f7423ed deterministic fixture"
+            }
+          ],
+          "queue_rev": 2,
+          "repeat": "off",
+          "settings": {
+            "ai_enabled": true,
+            "autoplay_streaming": false,
+            "gapless": true,
+            "normalize": false,
+            "radio_mode": false,
+            "seek_seconds": 10,
+            "speed_tenths": 10,
+            "streaming_mode": "Balanced",
+            "streaming_source": "youtube"
+          },
+          "shuffle": false,
+          "streaming": false,
+          "title": "3f7423ed deterministic fixture",
+          "total": 1,
+          "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+          "volume": 100
+        }
+      },
+      "confirmed_progress_ms": 109,
+      "latency_ns": 139207832,
+      "operation": "play",
+      "proof": {
+        "backend": {
+          "idle_active": false,
+          "time_pos_seconds": 0.134497
+        },
+        "fixture": {
+          "channels": 1,
+          "codec": "pcm_s16le",
+          "duration_seconds": 1200,
+          "mode": "seeded",
+          "network_cache_claim": false,
+          "path": "/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+          "remote_urls_present": false,
+          "sample_rate_hz": 8000,
+          "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+          "size_bytes": 19200044,
+          "transport": "local_file"
+        },
+        "host": "mini",
+        "process_tree": [
+          {
+            "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+            "comm": "ytt",
+            "pid": 122112,
+            "ppid": 122111,
+            "role": "ytt"
+          },
+          {
+            "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+            "comm": "ytt",
+            "pid": 122228,
+            "ppid": 122112,
+            "role": "guardian"
+          },
+          {
+            "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-default-playing-03/profile/runtime/yututui-0/yututui-mpv-122112.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-default-playing-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=38916861e74a6c6fae73368108430107 --input-ipc-client=fd://4",
+            "comm": "mpv",
+            "pid": 122233,
+            "ppid": 122228,
+            "role": "mpv"
+          }
+        ],
+        "profile": {
+          "cache": "/tmp/rm/resources-cpu-default-playing-03/profile/cache",
+          "config": "/tmp/rm/resources-cpu-default-playing-03/profile/config",
+          "data": "/tmp/rm/resources-cpu-default-playing-03/profile/data",
+          "downloads": "/tmp/rm/resources-cpu-default-playing-03/profile/downloads",
+          "home": "/tmp/rm/resources-cpu-default-playing-03/profile/home",
+          "logs": "/tmp/rm/resources-cpu-default-playing-03/logs",
+          "runtime": "/tmp/rm/resources-cpu-default-playing-03/profile/runtime",
+          "tools": "/tmp/rm/resources-cpu-default-playing-03/profile/tools"
+        },
+        "root_pid": 122112,
+        "sampled_unix_ns": 1796366218376956176,
+        "state": "playing",
+        "status": {
+          "artist": "YuTuTui performance harness",
+          "duration_ms": 1200000,
+          "elapsed_ms": 130,
+          "owner_mode": "standalone_tui",
+          "paused": false,
+          "personal_sync": {
+            "configured": false,
+            "label": "Off",
+            "state": "off"
+          },
+          "position": 1,
+          "position_epoch": 2,
+          "queue": [
+            {
+              "artist": "YuTuTui performance harness",
+              "current": true,
+              "duration": "20:00",
+              "title": "3f7423ed deterministic fixture"
+            }
+          ],
+          "queue_rev": 2,
+          "repeat": "off",
+          "settings": {
+            "ai_enabled": true,
+            "autoplay_streaming": false,
+            "gapless": true,
+            "normalize": false,
+            "radio_mode": false,
+            "seek_seconds": 10,
+            "speed_tenths": 10,
+            "streaming_mode": "Balanced",
+            "streaming_source": "youtube"
+          },
+          "shuffle": false,
+          "streaming": false,
+          "title": "3f7423ed deterministic fixture",
+          "total": 1,
+          "track_id": "local:/tmp/rm/resources-cpu-default-playing-03/fixture/deterministic-20m-mono-8khz-s16le.wav",
+          "volume": 100
+        },
+        "tmux": {
+          "attached": true,
+          "clients": [
+            {
+              "pid": 122120,
+              "session": "playback-mini",
+              "tty": "/dev/pts/1"
+            }
+          ],
+          "pane": "playback-mini:0.0",
+          "session": "playback-mini",
+          "socket_name": "ytt-perf-mini-fd10d6264e"
+        },
+        "visual_mode": "default"
+      }
+    }
+  ],
+  "visual_mode": "default",
+  "warmup_seconds": 60.0,
+  "work_dir": "/tmp/rm/resources-cpu-default-playing-03"
+}

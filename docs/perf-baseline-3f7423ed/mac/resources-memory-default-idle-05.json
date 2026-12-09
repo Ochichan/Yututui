@@ -1,0 +1,561 @@
+{
+  "close": {
+    "alive_tracked_pids": [],
+    "clean": true,
+    "command_response": {
+      "message": "quitting ytt",
+      "ok": true,
+      "reason": "ok"
+    },
+    "host": "mac",
+    "operation": "close",
+    "tmux_clients_after": [],
+    "tracked_processes": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 13222,
+        "ppid": 13220,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 13392,
+        "ppid": 13222,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 13393,
+        "ppid": 13392,
+        "role": "mpv"
+      }
+    ]
+  },
+  "controls": {
+    "audio_output": "null",
+    "fixture_transport": "none",
+    "media_session_disabled": true,
+    "os_media_pages": "warm after launch and state warmup"
+  },
+  "finished_utc": "2026-12-04T06:27:44.964401+00:00",
+  "host": "mac",
+  "kind": "memory",
+  "launch": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "launch",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 13222,
+        "ppid": 13220,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 13392,
+        "ppid": 13222,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 13393,
+        "ppid": 13392,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm/c-d-i-05/profile/cache",
+      "config": "/private/tmp/rm/c-d-i-05/profile/config",
+      "data": "/private/tmp/rm/c-d-i-05/profile/data",
+      "downloads": "/private/tmp/rm/c-d-i-05/profile/downloads",
+      "home": "/private/tmp/rm/c-d-i-05/profile/home",
+      "logs": "/private/tmp/rm/c-d-i-05/logs",
+      "runtime": "/private/tmp/rm/c-d-i-05/profile/runtime",
+      "tools": "/private/tmp/rm/c-d-i-05/profile/tools"
+    },
+    "root_pid": 13222,
+    "sampled_unix_ns": 1796365576558209000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 13240,
+          "session": "playback-mac",
+          "tty": "/dev/ttys005"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-9c14691df9"
+    },
+    "visual_mode": "default"
+  },
+  "loaded_config": {
+    "autoplay_on_start": false,
+    "download_dir": "/private/tmp/rm/c-d-i-05/profile/downloads",
+    "media_controls": false,
+    "update_check_enabled": false
+  },
+  "memory_pass_separate_from_cpu_timing": true,
+  "memory_snapshot_count": 2,
+  "memory_snapshot_interval_seconds": 5.0,
+  "ok": true,
+  "paired_cpu_result": "resources-cpu-default-idle-05.json",
+  "prepare": {
+    "audio": {
+      "mpv_extra": "--ao=null --volume=0",
+      "output": "null"
+    },
+    "binary": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "launch_script": "/private/tmp/rm/c-d-i-05/launch-ytt.sh",
+    "prepared_unix_ns": 1796365573977265000,
+    "profile": {
+      "cache": "/private/tmp/rm/c-d-i-05/profile/cache",
+      "config": "/private/tmp/rm/c-d-i-05/profile/config",
+      "data": "/private/tmp/rm/c-d-i-05/profile/data",
+      "downloads": "/private/tmp/rm/c-d-i-05/profile/downloads",
+      "home": "/private/tmp/rm/c-d-i-05/profile/home",
+      "logs": "/private/tmp/rm/c-d-i-05/logs",
+      "runtime": "/private/tmp/rm/c-d-i-05/profile/runtime",
+      "tools": "/private/tmp/rm/c-d-i-05/profile/tools"
+    },
+    "run_dir": "/private/tmp/rm/c-d-i-05",
+    "schema": 1,
+    "state": "prepared",
+    "tmux": {
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "size": [
+        100,
+        30
+      ],
+      "socket_name": "ytt-perf-mac-9c14691df9"
+    },
+    "tools": {
+      "mpv": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv",
+      "python": "/Users/ochi/.local/share/mise/installs/python/3.11.15/bin/python3.11",
+      "tmux": "/opt/homebrew/Cellar/tmux/3.8/bin/tmux",
+      "yt_dlp": "/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp"
+    },
+    "visual_mode": "default"
+  },
+  "proof_after": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 13222,
+        "ppid": 13220,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 13392,
+        "ppid": 13222,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 13393,
+        "ppid": 13392,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm/c-d-i-05/profile/cache",
+      "config": "/private/tmp/rm/c-d-i-05/profile/config",
+      "data": "/private/tmp/rm/c-d-i-05/profile/data",
+      "downloads": "/private/tmp/rm/c-d-i-05/profile/downloads",
+      "home": "/private/tmp/rm/c-d-i-05/profile/home",
+      "logs": "/private/tmp/rm/c-d-i-05/logs",
+      "runtime": "/private/tmp/rm/c-d-i-05/profile/runtime",
+      "tools": "/private/tmp/rm/c-d-i-05/profile/tools"
+    },
+    "root_pid": 13222,
+    "sampled_unix_ns": 1796365664508682000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 13240,
+          "session": "playback-mac",
+          "tty": "/dev/ttys005"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-9c14691df9"
+    },
+    "visual_mode": "default"
+  },
+  "proof_before": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 13222,
+        "ppid": 13220,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 13392,
+        "ppid": 13222,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 13393,
+        "ppid": 13392,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm/c-d-i-05/profile/cache",
+      "config": "/private/tmp/rm/c-d-i-05/profile/config",
+      "data": "/private/tmp/rm/c-d-i-05/profile/data",
+      "downloads": "/private/tmp/rm/c-d-i-05/profile/downloads",
+      "home": "/private/tmp/rm/c-d-i-05/profile/home",
+      "logs": "/private/tmp/rm/c-d-i-05/logs",
+      "runtime": "/private/tmp/rm/c-d-i-05/profile/runtime",
+      "tools": "/private/tmp/rm/c-d-i-05/profile/tools"
+    },
+    "root_pid": 13222,
+    "sampled_unix_ns": 1796365656910878000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 13240,
+          "session": "playback-mac",
+          "tty": "/dev/ttys005"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-9c14691df9"
+    },
+    "visual_mode": "default"
+  },
+  "repeat": 5,
+  "revision": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "sample_duration_seconds": null,
+  "sample_interval_seconds": 5.0,
+  "samples": {
+    "actual_duration_seconds": 7.453737750009168,
+    "finished_utc": "2026-12-04T06:27:44.397275+00:00",
+    "kind": "memory",
+    "platform": "macOS-27.3-arm64-arm-64bit",
+    "requested_count": 2,
+    "requested_interval_seconds": 5.0,
+    "root_pid": 13222,
+    "samples": [
+      {
+        "captured_utc": "2026-12-04T06:27:40.837724+00:00",
+        "collection_seconds": 3.894205708988011,
+        "elapsed_seconds": 3.8942313749575987,
+        "index": 1,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "dirty_bytes": 5521408,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13222,
+            "ppid": 13220,
+            "role": "ytt",
+            "rss_bytes": 15908864,
+            "start_id": 10268233320965
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "dirty_bytes": 2850816,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13392,
+            "ppid": 13222,
+            "role": "guardian",
+            "rss_bytes": 6782976,
+            "start_id": 10268287282066
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+            "dirty_bytes": 43830477,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13393,
+            "ppid": 13392,
+            "role": "mpv",
+            "rss_bytes": 105054208,
+            "start_id": 10268287468088
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 2850816,
+            "private_dirty_bytes": null,
+            "rss_bytes": 6782976,
+            "shared_dirty_bytes": null
+          },
+          "mpv": {
+            "dirty_bytes": 43830477,
+            "private_dirty_bytes": null,
+            "rss_bytes": 105054208,
+            "shared_dirty_bytes": null
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 52202701,
+            "private_dirty_bytes": null,
+            "rss_bytes": 127746048,
+            "shared_dirty_bytes": null
+          },
+          "ytt": {
+            "dirty_bytes": 5521408,
+            "private_dirty_bytes": null,
+            "rss_bytes": 15908864,
+            "shared_dirty_bytes": null
+          }
+        }
+      },
+      {
+        "captured_utc": "2026-12-04T06:27:44.389038+00:00",
+        "collection_seconds": 2.4404869580175728,
+        "elapsed_seconds": 7.445527707983274,
+        "index": 2,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "dirty_bytes": 5521408,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13222,
+            "ppid": 13220,
+            "role": "ytt",
+            "rss_bytes": 15908864,
+            "start_id": 10268233320965
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "dirty_bytes": 2850816,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13392,
+            "ppid": 13222,
+            "role": "guardian",
+            "rss_bytes": 6782976,
+            "start_id": 10268287282066
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm/c-d-i-05/profile/runtime/yututui-501/yututui-mpv-13222.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm/c-d-i-05/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=f31d1cadb3e230d1faaff36036a0c9e2 --input-ipc-client=fd://4",
+            "dirty_bytes": 43830477,
+            "error": null,
+            "metric": "vmmap -summary TOTAL DIRTY",
+            "pid": 13393,
+            "ppid": 13392,
+            "role": "mpv",
+            "rss_bytes": 105054208,
+            "start_id": 10268287468088
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 2850816,
+            "private_dirty_bytes": null,
+            "rss_bytes": 6782976,
+            "shared_dirty_bytes": null
+          },
+          "mpv": {
+            "dirty_bytes": 43830477,
+            "private_dirty_bytes": null,
+            "rss_bytes": 105054208,
+            "shared_dirty_bytes": null
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 52202701,
+            "private_dirty_bytes": null,
+            "rss_bytes": 127746048,
+            "shared_dirty_bytes": null
+          },
+          "ytt": {
+            "dirty_bytes": 5521408,
+            "private_dirty_bytes": null,
+            "rss_bytes": 15908864,
+            "shared_dirty_bytes": null
+          }
+        }
+      }
+    ],
+    "schema": "ytt-resource-samples-v1",
+    "started_utc": "2026-12-04T06:27:36.943335+00:00"
+  },
+  "schema": "ytt-resource-run-v1",
+  "session_seed_present_at_launch": false,
+  "started_utc": "2026-12-04T06:26:13.948407+00:00",
+  "state": "idle",
+  "transitions": [],
+  "visual_mode": "default",
+  "warmup_seconds": 20.0,
+  "work_dir": "/tmp/rm/c-d-i-05"
+}

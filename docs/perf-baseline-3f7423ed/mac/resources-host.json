@@ -1,0 +1,114 @@
+{
+  "binary": {
+    "path": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+    "sha256": "b4e8bb4194cd83d2f1c30c69bf147c2ccf978b36005fea5fd299408699aac2fb",
+    "size_bytes": 15294240
+  },
+  "captured_utc": "2026-12-04T06:20:09.371207+00:00",
+  "details": {
+    "cpu_model": {
+      "arguments": [
+        "sysctl",
+        "-n",
+        "machdep.cpu.brand_string"
+      ],
+      "output": "Apple M5 Pro",
+      "returncode": 0
+    },
+    "loadavg": {
+      "arguments": [
+        "sysctl",
+        "-n",
+        "vm.loadavg"
+      ],
+      "output": "{ 4.91 5.55 10.82 }",
+      "returncode": 0
+    },
+    "memory_bytes": {
+      "arguments": [
+        "sysctl",
+        "-n",
+        "hw.memsize"
+      ],
+      "output": "68719476736",
+      "returncode": 0
+    },
+    "power_settings": {
+      "arguments": [
+        "pmset",
+        "-g",
+        "custom"
+      ],
+      "output": "Battery Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         60\n womp                 1\n networkoversleep     0\n sleep                1\n lessbright           1\n tcpkeepalive         1\n disksleep            10\nAC Power:\n Sleep On Power Button 1\n powermode            0\n standby              1\n ttyskeepawake        1\n hibernatemode        3\n powernap             1\n hibernatefile        /var/vm/sleepimage\n displaysleep         30\n womp                 1\n networkoversleep     0\n sleep                0\n tcpkeepalive         1\n disksleep            10",
+      "returncode": 0
+    },
+    "power_source": {
+      "arguments": [
+        "pmset",
+        "-g",
+        "batt"
+      ],
+      "output": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=26017891)\t80%; AC attached; not charging present: true",
+      "returncode": 0
+    }
+  },
+  "hostname": "Chisungs-MacBook-Pro.local",
+  "kind": "host",
+  "logical_cpus": 18,
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "schema": "ytt-resource-samples-v1",
+  "tools": {
+    "mpv": {
+      "path": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv",
+      "version": {
+        "arguments": [
+          "mpv",
+          "--version"
+        ],
+        "output": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects\nlibplacebo version: v7.387.0\nFFmpeg version: 9.0.2 (runtime 9.1)\nFFmpeg library versions:\n   libavcodec      63.1.102 (runtime 63.24.100)\n   libavdevice     63.1.102 (runtime 63.5.100)\n   libavfilter     12.1.102 (runtime 12.8.100)\n   libavformat     63.1.102 (runtime 63.16.100)\n   libavutil       61.1.102 (runtime 61.19.100)\n   libswresample   7.1.102 (runtime 7.6.100)\n   libswscale      10.1.102 (runtime 10.5.100)",
+        "returncode": 0
+      }
+    },
+    "python": {
+      "path": "/Users/ochi/.local/share/mise/installs/python/3.11.15/bin/python3.11",
+      "version": {
+        "arguments": [
+          "/Users/ochi/.local/share/mise/installs/python/3.11.15/bin/python3",
+          "--version"
+        ],
+        "output": "Python 3.11.15",
+        "returncode": 0
+      }
+    },
+    "tmux": {
+      "path": "/opt/homebrew/Cellar/tmux/3.8/bin/tmux",
+      "version": {
+        "arguments": [
+          "tmux",
+          "-V"
+        ],
+        "output": "tmux 3.8",
+        "returncode": 0
+      }
+    },
+    "yt-dlp": {
+      "path": "/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp",
+      "version": {
+        "arguments": [
+          "yt-dlp",
+          "--version"
+        ],
+        "output": "2026.10.26",
+        "returncode": 0
+      }
+    }
+  },
+  "uname": [
+    "Darwin",
+    "Chisungs-MacBook-Pro.local",
+    "27.3.0",
+    "Darwin Kernel Version 27.3.0: Mon Nov  9 23:53:10 PST 2026; root:xnu-13432.60.70.0.3~25/RELEASE_ARM64_T6050",
+    "arm64",
+    "arm"
+  ]
+}

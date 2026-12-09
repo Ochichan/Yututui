@@ -1,0 +1,142 @@
+{
+  "binary": {
+    "path": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+    "sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034",
+    "size_bytes": 20254216
+  },
+  "captured_utc": "2026-12-04T06:26:06.914003+00:00",
+  "details": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i5-1340P",
+    "drivers": {
+      "/sys/devices/system/cpu/cpufreq/policy0/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy1/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy10/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy11/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy12/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy13/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy14/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy15/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy2/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy3/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy4/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy5/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy6/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy7/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy8/scaling_driver": "intel_pstate",
+      "/sys/devices/system/cpu/cpufreq/policy9/scaling_driver": "intel_pstate"
+    },
+    "energy_preferences": {
+      "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy1/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy10/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy11/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy12/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy13/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy14/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy15/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy2/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy3/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy4/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy5/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy6/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy7/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy8/energy_performance_preference": "power",
+      "/sys/devices/system/cpu/cpufreq/policy9/energy_performance_preference": "power"
+    },
+    "governors": {
+      "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy1/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy10/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy11/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy12/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy13/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy14/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy15/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy2/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy3/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy4/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy5/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy6/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy7/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy8/scaling_governor": "powersave",
+      "/sys/devices/system/cpu/cpufreq/policy9/scaling_governor": "powersave"
+    },
+    "loadavg": "2.71 3.89 4.60 2/864 547694",
+    "memory_bytes": {
+      "MemAvailable": 13207830528,
+      "MemTotal": 16461533184
+    },
+    "power_supply_capacity": {
+      "/sys/class/power_supply/BAT0/capacity": "99"
+    },
+    "power_supply_online": {
+      "/sys/class/power_supply/ADP0/online": "1",
+      "/sys/class/power_supply/ucsi-source-psy-USBC000:001/online": "0",
+      "/sys/class/power_supply/ucsi-source-psy-USBC000:002/online": "1"
+    },
+    "power_supply_status": {
+      "/sys/class/power_supply/BAT0/status": "Not charging",
+      "/sys/class/power_supply/ucsi-source-psy-USBC000:001/status": "Not charging",
+      "/sys/class/power_supply/ucsi-source-psy-USBC000:002/status": "Charging"
+    }
+  },
+  "hostname": "gram",
+  "kind": "host",
+  "logical_cpus": 16,
+  "platform": "Linux-7.3.7-x86_64-with-glibc2.42",
+  "schema": "ytt-resource-samples-v1",
+  "tools": {
+    "mpv": {
+      "path": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv",
+      "version": {
+        "arguments": [
+          "mpv",
+          "--version"
+        ],
+        "output": "mpv v0.41.0 Copyright \u00a9 2000-2025 mpv/MPlayer/mplayer2 projects\n built on Jan  1 1980 00:00:00\nlibplacebo version: v7.360.1\nFFmpeg version: 8.1.1\nFFmpeg library versions:\n   libavcodec      62.28.101\n   libavdevice     62.3.101\n   libavfilter     11.14.101\n   libavformat     62.12.101\n   libavutil       60.26.101\n   libswresample   6.3.101\n   libswscale      9.5.101",
+        "returncode": 0
+      }
+    },
+    "python": {
+      "path": "/nix/store/l9k0anq0z7zz81zcwy035jfwap9ga6rl-python3-3.13.13/bin/python3.13",
+      "version": {
+        "arguments": [
+          "/tmp/ytt-baseline-3f7423ed.VIfqmw/runtime/bin/python3",
+          "--version"
+        ],
+        "output": "Python 3.13.13",
+        "returncode": 0
+      }
+    },
+    "tmux": {
+      "path": "/nix/store/p9khd7ksnl2kxrc8kqv5kpa5dqd207rd-tmux-3.6a/bin/tmux",
+      "version": {
+        "arguments": [
+          "tmux",
+          "-V"
+        ],
+        "output": "tmux 3.6a",
+        "returncode": 0
+      }
+    },
+    "yt-dlp": {
+      "path": "/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp",
+      "version": {
+        "arguments": [
+          "yt-dlp",
+          "--version"
+        ],
+        "output": "2026.06.09",
+        "returncode": 0
+      }
+    }
+  },
+  "uname": [
+    "Linux",
+    "gram",
+    "7.3.7",
+    "#1-NixOS SMP PREEMPT_DYNAMIC @1796039807",
+    "x86_64",
+    ""
+  ]
+}

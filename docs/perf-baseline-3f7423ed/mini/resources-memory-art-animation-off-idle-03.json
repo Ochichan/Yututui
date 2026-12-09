@@ -1,0 +1,577 @@
+{
+  "close": {
+    "alive_tracked_pids": [],
+    "clean": true,
+    "command_response": {
+      "message": "quitting ytt",
+      "ok": true,
+      "reason": "ok"
+    },
+    "host": "mini",
+    "operation": "close",
+    "tmux_clients_after": [],
+    "tracked_processes": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 124258,
+        "ppid": 124257,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 124374,
+        "ppid": 124258,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 124379,
+        "ppid": 124374,
+        "role": "mpv"
+      }
+    ]
+  },
+  "controls": {
+    "audio_output": "null",
+    "fixture_transport": "none",
+    "media_session_disabled": true,
+    "os_media_pages": "warm after launch and state warmup"
+  },
+  "finished_utc": "2026-12-04T06:43:55.523363+00:00",
+  "host": "mini",
+  "kind": "memory",
+  "launch": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mini",
+    "operation": "launch",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 124258,
+        "ppid": 124257,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 124374,
+        "ppid": 124258,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 124379,
+        "ppid": 124374,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-art-animation-off-idle-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/tools"
+    },
+    "root_pid": 124258,
+    "sampled_unix_ns": 1796366549899308680,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 124266,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-30a94093cd"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "loaded_config": {
+    "album_art": false,
+    "animations": {
+      "master": false
+    },
+    "autoplay_on_start": false,
+    "download_dir": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/downloads",
+    "media_controls": false,
+    "update_check_enabled": false
+  },
+  "memory_pass_separate_from_cpu_timing": true,
+  "memory_snapshot_count": 2,
+  "memory_snapshot_interval_seconds": 5.0,
+  "ok": true,
+  "paired_cpu_result": "resources-cpu-art-animation-off-idle-03.json",
+  "prepare": {
+    "audio": {
+      "mpv_extra": "--ao=null --volume=0",
+      "output": "null"
+    },
+    "binary": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mini",
+    "launch_script": "/tmp/rm/resources-cpu-art-animation-off-idle-03/launch-ytt.sh",
+    "prepared_unix_ns": 1796366548425918077,
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-art-animation-off-idle-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/tools"
+    },
+    "run_dir": "/tmp/rm/resources-cpu-art-animation-off-idle-03",
+    "schema": 1,
+    "state": "prepared",
+    "tmux": {
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "size": [
+        100,
+        30
+      ],
+      "socket_name": "ytt-perf-mini-30a94093cd"
+    },
+    "tools": {
+      "mpv": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv",
+      "python": "/nix/store/l9k0anq0z7zz81zcwy035jfwap9ga6rl-python3-3.13.13/bin/python3.13",
+      "tmux": "/nix/store/p9khd7ksnl2kxrc8kqv5kpa5dqd207rd-tmux-3.6a/bin/tmux",
+      "yt_dlp": "/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "proof_after": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mini",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 124258,
+        "ppid": 124257,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 124374,
+        "ppid": 124258,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 124379,
+        "ppid": 124374,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-art-animation-off-idle-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/tools"
+    },
+    "root_pid": 124258,
+    "sampled_unix_ns": 1796366635326503626,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 124266,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-30a94093cd"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "proof_before": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mini",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "comm": "ytt",
+        "pid": 124258,
+        "ppid": 124257,
+        "role": "ytt"
+      },
+      {
+        "args": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+        "comm": "ytt",
+        "pid": 124374,
+        "ppid": 124258,
+        "role": "guardian"
+      },
+      {
+        "args": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+        "comm": "mpv",
+        "pid": 124379,
+        "ppid": 124374,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache",
+      "config": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/config",
+      "data": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/data",
+      "downloads": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/downloads",
+      "home": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/home",
+      "logs": "/tmp/rm/resources-cpu-art-animation-off-idle-03/logs",
+      "runtime": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime",
+      "tools": "/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/tools"
+    },
+    "root_pid": 124258,
+    "sampled_unix_ns": 1796366630157305565,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 124266,
+          "session": "playback-mini",
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "pane": "playback-mini:0.0",
+      "session": "playback-mini",
+      "socket_name": "ytt-perf-mini-30a94093cd"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "repeat": 3,
+  "revision": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "sample_duration_seconds": null,
+  "sample_interval_seconds": 5.0,
+  "samples": {
+    "actual_duration_seconds": 5.031256422997103,
+    "finished_utc": "2026-12-04T06:43:55.242783+00:00",
+    "kind": "memory",
+    "platform": "Linux-7.3.7-x86_64-with-glibc2.42",
+    "requested_count": 2,
+    "requested_interval_seconds": 5.0,
+    "root_pid": 124258,
+    "samples": [
+      {
+        "captured_utc": "2026-12-04T06:43:50.236104+00:00",
+        "collection_seconds": 0.024578661999839824,
+        "elapsed_seconds": 0.024593328998889774,
+        "index": 1,
+        "processes": [
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+            "dirty_bytes": 12050432,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124258,
+            "ppid": 124257,
+            "private_dirty_bytes": 12050432,
+            "role": "ytt",
+            "rss_bytes": 33722368,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906117
+          },
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+            "dirty_bytes": 1339392,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124374,
+            "ppid": 124258,
+            "private_dirty_bytes": 1339392,
+            "role": "guardian",
+            "rss_bytes": 9367552,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906249
+          },
+          {
+            "command": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+            "dirty_bytes": 19415040,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124379,
+            "ppid": 124374,
+            "private_dirty_bytes": 19415040,
+            "role": "mpv",
+            "rss_bytes": 50974720,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906249
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 1339392,
+            "private_dirty_bytes": 1339392,
+            "rss_bytes": 9367552,
+            "shared_dirty_bytes": 0
+          },
+          "mpv": {
+            "dirty_bytes": 19415040,
+            "private_dirty_bytes": 19415040,
+            "rss_bytes": 50974720,
+            "shared_dirty_bytes": 0
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 32804864,
+            "private_dirty_bytes": 32804864,
+            "rss_bytes": 94064640,
+            "shared_dirty_bytes": 0
+          },
+          "ytt": {
+            "dirty_bytes": 12050432,
+            "private_dirty_bytes": 12050432,
+            "rss_bytes": 33722368,
+            "shared_dirty_bytes": 0
+          }
+        }
+      },
+      {
+        "captured_utc": "2026-12-04T06:43:55.241279+00:00",
+        "collection_seconds": 0.02940668499650201,
+        "elapsed_seconds": 5.029768979999062,
+        "index": 2,
+        "processes": [
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+            "dirty_bytes": 12050432,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124258,
+            "ppid": 124257,
+            "private_dirty_bytes": 12050432,
+            "role": "ytt",
+            "rss_bytes": 33722368,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906117
+          },
+          {
+            "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+            "dirty_bytes": 1339392,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124374,
+            "ppid": 124258,
+            "private_dirty_bytes": 1339392,
+            "role": "guardian",
+            "rss_bytes": 9367552,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906249
+          },
+          {
+            "command": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/runtime/yututui-0/yututui-mpv-124258.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/rm/resources-cpu-art-animation-off-idle-03/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=eef8d7461e601ca564b4593fff3976e4 --input-ipc-client=fd://4",
+            "dirty_bytes": 19415040,
+            "error": null,
+            "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+            "pid": 124379,
+            "ppid": 124374,
+            "private_dirty_bytes": 19415040,
+            "role": "mpv",
+            "rss_bytes": 50974720,
+            "shared_dirty_bytes": 0,
+            "start_id": 3906249
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "dirty_bytes": 1339392,
+            "private_dirty_bytes": 1339392,
+            "rss_bytes": 9367552,
+            "shared_dirty_bytes": 0
+          },
+          "mpv": {
+            "dirty_bytes": 19415040,
+            "private_dirty_bytes": 19415040,
+            "rss_bytes": 50974720,
+            "shared_dirty_bytes": 0
+          },
+          "other": {
+            "dirty_bytes": null,
+            "private_dirty_bytes": null,
+            "rss_bytes": null,
+            "shared_dirty_bytes": null
+          },
+          "tree": {
+            "dirty_bytes": 32804864,
+            "private_dirty_bytes": 32804864,
+            "rss_bytes": 94064640,
+            "shared_dirty_bytes": 0
+          },
+          "ytt": {
+            "dirty_bytes": 12050432,
+            "private_dirty_bytes": 12050432,
+            "rss_bytes": 33722368,
+            "shared_dirty_bytes": 0
+          }
+        }
+      }
+    ],
+    "schema": "ytt-resource-samples-v1",
+    "started_utc": "2026-12-04T06:43:50.211523+00:00"
+  },
+  "schema": "ytt-resource-run-v1",
+  "session_seed_present_at_launch": false,
+  "started_utc": "2026-12-04T06:42:28.373344+00:00",
+  "state": "idle",
+  "transitions": [],
+  "visual_mode": "art-animation-off",
+  "warmup_seconds": 20.0,
+  "work_dir": "/tmp/rm/resources-cpu-art-animation-off-idle-03"
+}

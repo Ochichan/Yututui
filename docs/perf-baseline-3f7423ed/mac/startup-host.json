@@ -1,0 +1,89 @@
+{
+  "binary": {
+    "path": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+    "sha256": "b4e8bb4194cd83d2f1c30c69bf147c2ccf978b36005fea5fd299408699aac2fb"
+  },
+  "captured_at": "2026-12-04T06:15:47.718157+00:00",
+  "commands": [
+    {
+      "argv": [
+        "uname",
+        "-a"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Darwin Chisungs-MacBook-Pro.local 27.3.0 Darwin Kernel Version 27.3.0: Mon Nov  9 23:53:10 PST 2026; root:xnu-13432.60.70.0.3~25/RELEASE_ARM64_T6050 arm64"
+    },
+    {
+      "argv": [
+        "tmux",
+        "-V"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "tmux 3.8"
+    },
+    {
+      "argv": [
+        "python3",
+        "--version"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Python 3.11.15"
+    },
+    {
+      "argv": [
+        "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "--version"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "ytt 1.8.1"
+    },
+    {
+      "argv": [
+        "sysctl",
+        "-n",
+        "machdep.cpu.brand_string"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Apple M5 Pro"
+    },
+    {
+      "argv": [
+        "sysctl",
+        "-n",
+        "hw.logicalcpu"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "18"
+    },
+    {
+      "argv": [
+        "sysctl",
+        "-n",
+        "hw.memsize"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "68719476736"
+    },
+    {
+      "argv": [
+        "pmset",
+        "-g",
+        "batt"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=26017891)\t80%; AC attached; not charging present: true"
+    }
+  ],
+  "hostname": "Chisungs-MacBook-Pro.local",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "python": "3.11.15 (main, Mar 10 2026, 18:01:34) [Clang 21.1.4 ]",
+  "schema": "ytt.startup-baseline.v1"
+}

@@ -1,0 +1,111 @@
+{
+  "conditions": {
+    "fresh": {
+      "failed_samples": 0,
+      "metrics_ms": {
+        "input_to_visible_response_ms": {
+          "count": 30,
+          "max": 2448.529781,
+          "median": 2185.6278174999998,
+          "min": 1586.76337,
+          "p95_nearest_rank": 2445.050317
+        },
+        "launch_to_first_draw_ms": {
+          "count": 30,
+          "max": 278.920688,
+          "median": 265.65669049999997,
+          "min": 174.292968,
+          "p95_nearest_rank": 277.867349
+        },
+        "launch_to_first_key_response_ms": {
+          "count": 30,
+          "max": 2727.462493,
+          "median": 2456.0229415000003,
+          "min": 1761.06702,
+          "p95_nearest_rank": 2713.479879
+        }
+      },
+      "successful_samples": 30
+    },
+    "populated_app_cold": {
+      "failed_samples": 0,
+      "metrics_ms": {
+        "input_to_visible_response_ms": {
+          "count": 30,
+          "max": 441.770564,
+          "median": 377.267386,
+          "min": 264.493862,
+          "p95_nearest_rank": 432.780728
+        },
+        "launch_to_first_draw_ms": {
+          "count": 30,
+          "max": 239.662437,
+          "median": 230.3013295,
+          "min": 163.680868,
+          "p95_nearest_rank": 237.972626
+        },
+        "launch_to_first_key_response_ms": {
+          "count": 30,
+          "max": 676.224333,
+          "median": 608.9062135,
+          "min": 428.691397,
+          "p95_nearest_rank": 672.449218
+        }
+      },
+      "successful_samples": 30
+    },
+    "populated_warm": {
+      "failed_samples": 0,
+      "metrics_ms": {
+        "input_to_visible_response_ms": {
+          "count": 30,
+          "max": 43.401422,
+          "median": 33.047180999999995,
+          "min": 27.592594,
+          "p95_nearest_rank": 41.788934
+        },
+        "launch_to_first_draw_ms": {
+          "count": 30,
+          "max": 71.235923,
+          "median": 59.2923595,
+          "min": 42.768725,
+          "p95_nearest_rank": 67.599604
+        },
+        "launch_to_first_key_response_ms": {
+          "count": 30,
+          "max": 107.078397,
+          "median": 95.1509745,
+          "min": 75.599969,
+          "p95_nearest_rank": 103.881936
+        }
+      },
+      "successful_samples": 30
+    }
+  },
+  "generated_at": "2026-12-04T06:21:15.129419+00:00",
+  "limitations": [
+    "OS page caches were not dropped; launch order rotates across conditions.",
+    "External timestamps include tmux respawn/send and capture-pane polling overhead.",
+    "Screen detection polls every 2.0 ms and requires the top navigation and bottom keybindings rows.",
+    "Halfblocks and text-sizing-off overrides model a deterministic non-graphics tmux terminal.",
+    "The populated fixture has 250 deterministic local WAV entries and no remote media."
+  ],
+  "schema": "ytt.startup-baseline.v1",
+  "statistic": "median and p95 nearest-rank within each host and condition",
+  "steady_state_interaction": {
+    "key": "Down",
+    "metrics_ms": {
+      "input_to_visible_selection_ms": {
+        "count": 30,
+        "max": 8.945185,
+        "median": 7.2838085,
+        "min": 4.79963,
+        "p95_nearest_rank": 8.94014
+      }
+    },
+    "successful_samples": 30,
+    "surface": "Settings.General"
+  },
+  "total_failures": 0,
+  "total_successes": 90
+}

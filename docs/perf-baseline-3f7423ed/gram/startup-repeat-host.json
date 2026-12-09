@@ -1,0 +1,95 @@
+{
+  "binary": {
+    "path": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+    "sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034"
+  },
+  "captured_at": "2026-12-04T06:21:47.660685+00:00",
+  "commands": [
+    {
+      "argv": [
+        "uname",
+        "-a"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Linux gram 7.3.7 #1-NixOS SMP PREEMPT_DYNAMIC @1796039807 x86_64 GNU/Linux"
+    },
+    {
+      "argv": [
+        "tmux",
+        "-V"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "tmux 3.6a"
+    },
+    {
+      "argv": [
+        "python3",
+        "--version"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Python 3.13.13"
+    },
+    {
+      "argv": [
+        "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+        "--version"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "ytt 1.8.1"
+    },
+    {
+      "argv": [
+        "lscpu"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  16\nOn-line CPU(s) list:                     0-15\nVendor ID:                               GenuineIntel\nModel name:                              13th Gen Intel(R) Core(TM) i5-1340P\nCPU family:                              6\nModel:                                   186\nThread(s) per core:                      2\nCore(s) per socket:                      12\nSocket(s):                               1\nStepping:                                2\nMicrocode version:                       0x6136\nCPU(s) scaling MHz:                      19%\nCPU max MHz:                             4600.0000\nCPU min MHz:                             400.0000\nBogoMIPS:                                4377.60\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities\nVirtualization:                          VT-x\nL1d cache:                               448 KiB (12 instances)\nL1i cache:                               640 KiB (12 instances)\nL2 cache:                                9 MiB (6 instances)\nL3 cache:                                12 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-15\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Mitigation; IBPB before exit to userspace"
+    },
+    {
+      "argv": [
+        "nproc"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "16"
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "MemTotal:       16075716 kB\nMemAvailable:   12330292 kB"
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -r \"$f\" ] && printf '%s=%s\\n' \"$f\" \"$(cat \"$f\")\"; done"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu10/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu11/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu12/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu13/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu14/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu15/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu1/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu2/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu3/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu4/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu5/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu6/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu7/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu8/cpufreq/scaling_governor=powersave\n/sys/devices/system/cpu/cpu9/cpufreq/scaling_governor=powersave"
+    },
+    {
+      "argv": [
+        "sh",
+        "-c",
+        "for f in /sys/class/power_supply/*/online /sys/class/power_supply/*/status; do [ -r \"$f\" ] && printf '%s=%s\\n' \"$f\" \"$(cat \"$f\")\"; done"
+      ],
+      "returncode": 0,
+      "stderr": "",
+      "stdout": "/sys/class/power_supply/ADP0/online=1\n/sys/class/power_supply/ucsi-source-psy-USBC000:001/online=0\n/sys/class/power_supply/ucsi-source-psy-USBC000:002/online=1\n/sys/class/power_supply/BAT0/status=Not charging\n/sys/class/power_supply/ucsi-source-psy-USBC000:001/status=Not charging\n/sys/class/power_supply/ucsi-source-psy-USBC000:002/status=Charging"
+    }
+  ],
+  "hostname": "gram",
+  "platform": "Linux-7.3.7-x86_64-with-glibc2.42",
+  "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [GCC 15.2.0]",
+  "schema": "ytt.startup-baseline.v1"
+}
