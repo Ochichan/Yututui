@@ -1,0 +1,157 @@
+{
+  "fixture": {
+    "channels": 1,
+    "codec": "pcm_s16le",
+    "duration_seconds": 1200,
+    "mode": "seeded",
+    "network_cache_claim": false,
+    "path": "/tmp/ytt-playback-final-gram-3f7423ed/fixture/deterministic-20m-mono-8khz-s16le.wav",
+    "remote_urls_present": false,
+    "sample_rate_hz": 8000,
+    "sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+    "size_bytes": 19200044,
+    "transport": "local_file"
+  },
+  "generated_unix_ns": 1796370889149428000,
+  "host": "gram",
+  "playback": {
+    "all_backend_confirmed": true,
+    "cold_seek_to_confirmed_backend_position_ns": {
+      "count": 30,
+      "max": 44777318,
+      "median": 31154447.0,
+      "min": 25837278,
+      "p95": 43403944
+    },
+    "cycles": 30,
+    "pause_to_confirmed_state_ns": {
+      "count": 30,
+      "max": 30509253,
+      "median": 21359256.5,
+      "min": 17957421,
+      "p95": 27303921
+    },
+    "play_to_confirmed_backend_progress_ns": {
+      "count": 30,
+      "max": 184104784,
+      "median": 151865323.5,
+      "min": 134815656,
+      "p95": 170202130
+    },
+    "temperature_definition": "cold is the first seek after reopening the local fixture; after a confirmed detour, warm reseeks the exact cold target in the same mpv load; OS file pages are not dropped",
+    "warm_seek_to_confirmed_backend_position_ns": {
+      "count": 30,
+      "max": 45520171,
+      "median": 30905650.5,
+      "min": 26190167,
+      "p95": 38498940
+    }
+  },
+  "raw": {
+    "playback": "docs/perf-baseline-3f7423ed/gram/playback-raw.jsonl",
+    "retention": "docs/perf-baseline-3f7423ed/gram/retention-raw.jsonl"
+  },
+  "retention": {
+    "cache_bytes": {
+      "count": 30,
+      "max": 68754,
+      "median": 50674.5,
+      "min": 31950,
+      "p95": 67803
+    },
+    "complete_memory_samples": 30,
+    "cycles": 30,
+    "data_bytes": {
+      "count": 30,
+      "max": 69429,
+      "median": 53412.0,
+      "min": 37395,
+      "p95": 68307
+    },
+    "elapsed_seconds": 875.7022889429936,
+    "incomplete_memory_cycles": [],
+    "requested_duration_seconds": 900.0,
+    "root_pids": [
+      592072
+    ],
+    "same_ytt_root_pid": true,
+    "settled_backend_idle": true,
+    "tree_memory": {
+      "dirty_bytes": {
+        "count": 30,
+        "first": 169676800,
+        "first_five_median": 169705472,
+        "last": 170594304,
+        "last_five_median": 170528768,
+        "last_five_minus_first_five_median": 823296,
+        "last_minus_first": 917504,
+        "max": 170594304,
+        "median": 170016768.0,
+        "min": 169676800,
+        "p95": 170590208
+      },
+      "private_dirty_bytes": {
+        "count": 30,
+        "first": 169676800,
+        "first_five_median": 169705472,
+        "last": 170594304,
+        "last_five_median": 170528768,
+        "last_five_minus_first_five_median": 823296,
+        "last_minus_first": 917504,
+        "max": 170594304,
+        "median": 170016768.0,
+        "min": 169676800,
+        "p95": 170590208
+      },
+      "rss_bytes": {
+        "count": 30,
+        "first": 238858240,
+        "first_five_median": 238858240,
+        "last": 240939008,
+        "last_five_median": 240865280,
+        "last_five_minus_first_five_median": 2007040,
+        "last_minus_first": 2080768,
+        "max": 240984064,
+        "median": 239968256.0,
+        "min": 238858240,
+        "p95": 240939008
+      },
+      "shared_dirty_bytes": {
+        "count": 30,
+        "first": 0,
+        "first_five_median": 0,
+        "last": 0,
+        "last_five_median": 0,
+        "last_five_minus_first_five_median": 0,
+        "last_minus_first": 0,
+        "max": 0,
+        "median": 0.0,
+        "min": 0,
+        "p95": 0
+      }
+    },
+    "tree_process_io": {
+      "read_bytes": {
+        "first": 0,
+        "last": 0,
+        "last_minus_first": 0
+      },
+      "read_chars": {
+        "first": 639969195,
+        "last": 1205114753,
+        "last_minus_first": 565145558
+      },
+      "write_bytes": {
+        "first": 34897920,
+        "last": 60022784,
+        "last_minus_first": 25124864
+      },
+      "write_chars": {
+        "first": 1461023,
+        "last": 4668952,
+        "last_minus_first": 3207929
+      }
+    }
+  },
+  "schema": "ytt-playback-baseline-v1"
+}

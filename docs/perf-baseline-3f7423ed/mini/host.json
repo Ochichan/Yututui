@@ -1,0 +1,31 @@
+{
+  "commit": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "build": "cargo build --release --locked --bin ytt --example tui_render_perf",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14) (built from a source tarball)",
+  "ytt_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034",
+  "ytt_bytes": 20254216,
+  "render_sha256": "ddb8ad025933474777de5252677f8a1fe21d2c82e98d38c5fd9825dc7151fae7",
+  "utc": "2026-12-04T06:00:37.519751+00:00",
+  "kernel": "7.3.7",
+  "arch": "x86_64",
+  "logical_cpus": 12,
+  "load_1m_5m_15m": [
+    0.85498046875,
+    1.39404296875,
+    0.98388671875
+  ],
+  "python": "3.13.13",
+  "versions": {
+    "mpv": "mpv v0.41.0 Copyright \u00a9 2000-2025 mpv/MPlayer/mplayer2 projects",
+    "yt-dlp": "2026.06.09",
+    "tmux": "tmux 3.6a",
+    "ffmpeg": "ffmpeg version 8.1.1 Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "cpu": "AMD Ryzen 5 7530U with Radeon Graphics",
+  "os": "NixOS 27.05 (Axolotl)",
+  "memory_bytes": 14566551552,
+  "governor": [
+    "powersave"
+  ],
+  "power": {}
+}

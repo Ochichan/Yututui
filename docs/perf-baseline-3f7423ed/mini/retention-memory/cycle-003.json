@@ -1,0 +1,92 @@
+{
+  "actual_duration_seconds": 0.033021496994479094,
+  "finished_utc": "2026-12-04T07:11:50.257019+00:00",
+  "kind": "memory",
+  "platform": "Linux-7.3.7-x86_64-with-glibc2.42",
+  "requested_count": 1,
+  "requested_interval_seconds": 0.0,
+  "root_pid": 145985,
+  "samples": [
+    {
+      "captured_utc": "2026-12-04T07:11:50.255570+00:00",
+      "collection_seconds": 0.031577149995428044,
+      "elapsed_seconds": 0.03159384199534543,
+      "index": 1,
+      "processes": [
+        {
+          "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt",
+          "dirty_bytes": 12828672,
+          "error": null,
+          "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+          "pid": 145985,
+          "ppid": 145984,
+          "private_dirty_bytes": 12828672,
+          "role": "ytt",
+          "rss_bytes": 35229696,
+          "shared_dirty_bytes": 0,
+          "start_id": 4070456
+        },
+        {
+          "command": "/tmp/ytt-baseline-3f7423ed.VIfqmw/src/target/release/ytt __mpv-guardian",
+          "dirty_bytes": 1335296,
+          "error": null,
+          "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+          "pid": 146104,
+          "ppid": 145985,
+          "private_dirty_bytes": 1335296,
+          "role": "guardian",
+          "rss_bytes": 9330688,
+          "shared_dirty_bytes": 0,
+          "start_id": 4070592
+        },
+        {
+          "command": "/nix/store/kpqs8yi2px91m9a7vnjriwf93gw13gg6-mpv-with-scripts-0.41.0/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/tmp/ytt-playback-final-mini-3f7423ed/profile/runtime/yututui-0/yututui-mpv-145985.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/tmp/ytt-playback-final-mini-3f7423ed/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/nix/store/mml0ivk85yp5yjll67vsq21a6rn10142-yt-dlp-2026.06.09/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=2cb0d1ee721e8c8a5582890c36c50fc0 --input-ipc-client=fd://4",
+          "dirty_bytes": 125800448,
+          "error": null,
+          "metric": "smaps_rollup Private_Dirty + Shared_Dirty",
+          "pid": 146109,
+          "ppid": 146104,
+          "private_dirty_bytes": 125800448,
+          "role": "mpv",
+          "rss_bytes": 166141952,
+          "shared_dirty_bytes": 0,
+          "start_id": 4070592
+        }
+      ],
+      "totals": {
+        "guardian": {
+          "dirty_bytes": 1335296,
+          "private_dirty_bytes": 1335296,
+          "rss_bytes": 9330688,
+          "shared_dirty_bytes": 0
+        },
+        "mpv": {
+          "dirty_bytes": 125800448,
+          "private_dirty_bytes": 125800448,
+          "rss_bytes": 166141952,
+          "shared_dirty_bytes": 0
+        },
+        "other": {
+          "dirty_bytes": null,
+          "private_dirty_bytes": null,
+          "rss_bytes": null,
+          "shared_dirty_bytes": null
+        },
+        "tree": {
+          "dirty_bytes": 139964416,
+          "private_dirty_bytes": 139964416,
+          "rss_bytes": 210702336,
+          "shared_dirty_bytes": 0
+        },
+        "ytt": {
+          "dirty_bytes": 12828672,
+          "private_dirty_bytes": 12828672,
+          "rss_bytes": 35229696,
+          "shared_dirty_bytes": 0
+        }
+      }
+    }
+  ],
+  "schema": "ytt-resource-samples-v1",
+  "started_utc": "2026-12-04T07:11:50.223993+00:00"
+}

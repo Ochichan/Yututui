@@ -1,0 +1,33 @@
+{
+  "validated": {
+    "mac": {
+      "startup_launches": 90,
+      "steady_input_events": 30,
+      "render_runs": 28,
+      "resource_files_checked": 52,
+      "play_seek_pairs": 30,
+      "retention_cycles": 30,
+      "binary_sha256": "b4e8bb4194cd83d2f1c30c69bf147c2ccf978b36005fea5fd299408699aac2fb"
+    },
+    "mini": {
+      "startup_launches": 90,
+      "steady_input_events": 30,
+      "render_runs": 28,
+      "resource_files_checked": 52,
+      "play_seek_pairs": 30,
+      "retention_cycles": 30,
+      "binary_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034"
+    },
+    "gram": {
+      "startup_launches": 90,
+      "steady_input_events": 30,
+      "render_runs": 28,
+      "resource_files_checked": 52,
+      "play_seek_pairs": 30,
+      "retention_cycles": 30,
+      "binary_sha256": "6e07f4de04af526055db0acb4b3284a5c2e5b78efcc0d529f6dfffe8dd263034"
+    }
+  },
+  "resource_wav_sha256": "3d14dafed8b9c9202cc80f50763d4f7c8c5b610c5b7f4998549c6d10bc8ca206",
+  "matching_render_digests_across_hosts": true
+}

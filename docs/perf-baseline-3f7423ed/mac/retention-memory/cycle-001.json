@@ -1,0 +1,86 @@
+{
+  "actual_duration_seconds": 2.944192665978335,
+  "finished_utc": "2026-12-04T07:38:37.387375+00:00",
+  "kind": "memory",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "requested_count": 1,
+  "requested_interval_seconds": 0.0,
+  "root_pid": 28095,
+  "samples": [
+    {
+      "captured_utc": "2026-12-04T07:38:37.376942+00:00",
+      "collection_seconds": 2.9337612920207903,
+      "elapsed_seconds": 2.9337912499904633,
+      "index": 1,
+      "processes": [
+        {
+          "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+          "dirty_bytes": 6995968,
+          "error": null,
+          "metric": "vmmap -summary TOTAL DIRTY",
+          "pid": 28095,
+          "ppid": 28094,
+          "role": "ytt",
+          "rss_bytes": 18284544,
+          "start_id": 10370776798351
+        },
+        {
+          "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+          "dirty_bytes": 2801664,
+          "error": null,
+          "metric": "vmmap -summary TOTAL DIRTY",
+          "pid": 28294,
+          "ppid": 28095,
+          "role": "guardian",
+          "rss_bytes": 6733824,
+          "start_id": 10370828241801
+        },
+        {
+          "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/ytt-playback-final-mac-3f7423ed/profile/runtime/yututui-501/yututui-mpv-28095.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/ytt-playback-final-mac-3f7423ed/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=72a20d120fe3d74791eb8edcdb8e2a7e --input-ipc-client=fd://4",
+          "dirty_bytes": 430755021,
+          "error": null,
+          "metric": "vmmap -summary TOTAL DIRTY",
+          "pid": 28295,
+          "ppid": 28294,
+          "role": "mpv",
+          "rss_bytes": 503742464,
+          "start_id": 10370828386996
+        }
+      ],
+      "totals": {
+        "guardian": {
+          "dirty_bytes": 2801664,
+          "private_dirty_bytes": null,
+          "rss_bytes": 6733824,
+          "shared_dirty_bytes": null
+        },
+        "mpv": {
+          "dirty_bytes": 430755021,
+          "private_dirty_bytes": null,
+          "rss_bytes": 503742464,
+          "shared_dirty_bytes": null
+        },
+        "other": {
+          "dirty_bytes": null,
+          "private_dirty_bytes": null,
+          "rss_bytes": null,
+          "shared_dirty_bytes": null
+        },
+        "tree": {
+          "dirty_bytes": 440552653,
+          "private_dirty_bytes": null,
+          "rss_bytes": 528760832,
+          "shared_dirty_bytes": null
+        },
+        "ytt": {
+          "dirty_bytes": 6995968,
+          "private_dirty_bytes": null,
+          "rss_bytes": 18284544,
+          "shared_dirty_bytes": null
+        }
+      }
+    }
+  ],
+  "schema": "ytt-resource-samples-v1",
+  "started_utc": "2026-12-04T07:38:34.443024+00:00"
+}

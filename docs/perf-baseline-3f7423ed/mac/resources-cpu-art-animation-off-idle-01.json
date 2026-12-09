@@ -1,0 +1,4259 @@
+{
+  "close": {
+    "alive_tracked_pids": [],
+    "clean": true,
+    "command_response": {
+      "message": "quitting ytt",
+      "ok": true,
+      "reason": "ok"
+    },
+    "host": "mac",
+    "operation": "close",
+    "tmux_clients_after": [],
+    "tracked_processes": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 79599,
+        "ppid": 79598,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 79701,
+        "ppid": 79599,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 79702,
+        "ppid": 79701,
+        "role": "mpv"
+      }
+    ]
+  },
+  "controls": {
+    "audio_output": "null",
+    "fixture_transport": "none",
+    "media_session_disabled": true,
+    "os_media_pages": "warm after launch and state warmup"
+  },
+  "diagnostic": false,
+  "diagnostic_label": null,
+  "finished_utc": "2026-12-04T07:54:51.899478+00:00",
+  "host": "mac",
+  "kind": "cpu",
+  "launch": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "launch",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 79599,
+        "ppid": 79598,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 79701,
+        "ppid": 79599,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 79702,
+        "ppid": 79701,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm5/c-o-i-01/profile/cache",
+      "config": "/private/tmp/rm5/c-o-i-01/profile/config",
+      "data": "/private/tmp/rm5/c-o-i-01/profile/data",
+      "downloads": "/private/tmp/rm5/c-o-i-01/profile/downloads",
+      "home": "/private/tmp/rm5/c-o-i-01/profile/home",
+      "logs": "/private/tmp/rm5/c-o-i-01/logs",
+      "runtime": "/private/tmp/rm5/c-o-i-01/profile/runtime",
+      "tools": "/private/tmp/rm5/c-o-i-01/profile/tools"
+    },
+    "root_pid": 79599,
+    "sampled_unix_ns": 1796370803158998000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 79606,
+          "session": "playback-mac",
+          "tty": "/dev/ttys006"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-6a706f4f1e"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "loaded_config": {
+    "album_art": false,
+    "animations": {
+      "master": false
+    },
+    "autoplay_on_start": false,
+    "download_dir": "/private/tmp/rm5/c-o-i-01/profile/downloads",
+    "media_controls": false,
+    "update_check_enabled": false
+  },
+  "ok": true,
+  "prepare": {
+    "audio": {
+      "mpv_extra": "--ao=null --volume=0",
+      "output": "null"
+    },
+    "binary": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "launch_script": "/private/tmp/rm5/c-o-i-01/launch-ytt.sh",
+    "prepared_unix_ns": 1796370800781151000,
+    "profile": {
+      "cache": "/private/tmp/rm5/c-o-i-01/profile/cache",
+      "config": "/private/tmp/rm5/c-o-i-01/profile/config",
+      "data": "/private/tmp/rm5/c-o-i-01/profile/data",
+      "downloads": "/private/tmp/rm5/c-o-i-01/profile/downloads",
+      "home": "/private/tmp/rm5/c-o-i-01/profile/home",
+      "logs": "/private/tmp/rm5/c-o-i-01/logs",
+      "runtime": "/private/tmp/rm5/c-o-i-01/profile/runtime",
+      "tools": "/private/tmp/rm5/c-o-i-01/profile/tools"
+    },
+    "run_dir": "/private/tmp/rm5/c-o-i-01",
+    "schema": 1,
+    "state": "prepared",
+    "tmux": {
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "size": [
+        100,
+        30
+      ],
+      "socket_name": "ytt-perf-mac-6a706f4f1e"
+    },
+    "tools": {
+      "mpv": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv",
+      "python": "/Users/ochi/.local/share/mise/installs/python/3.11.15/bin/python3.11",
+      "tmux": "/opt/homebrew/Cellar/tmux/3.8/bin/tmux",
+      "yt_dlp": "/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "proof_after": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 79599,
+        "ppid": 79598,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 79701,
+        "ppid": 79599,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 79702,
+        "ppid": 79701,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm5/c-o-i-01/profile/cache",
+      "config": "/private/tmp/rm5/c-o-i-01/profile/config",
+      "data": "/private/tmp/rm5/c-o-i-01/profile/data",
+      "downloads": "/private/tmp/rm5/c-o-i-01/profile/downloads",
+      "home": "/private/tmp/rm5/c-o-i-01/profile/home",
+      "logs": "/private/tmp/rm5/c-o-i-01/logs",
+      "runtime": "/private/tmp/rm5/c-o-i-01/profile/runtime",
+      "tools": "/private/tmp/rm5/c-o-i-01/profile/tools"
+    },
+    "root_pid": 79599,
+    "sampled_unix_ns": 1796370883513034000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 79606,
+          "session": "playback-mac",
+          "tty": "/dev/ttys006"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-6a706f4f1e"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "proof_before": {
+    "backend": {
+      "idle_active": true,
+      "time_pos_seconds": null
+    },
+    "fixture": {
+      "mode": "none",
+      "network_cache_claim": false,
+      "path": null,
+      "remote_urls_present": false
+    },
+    "host": "mac",
+    "operation": "sample",
+    "process_tree": [
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+        "comm": "/private/tmp/ytt",
+        "pid": 79599,
+        "ppid": 79598,
+        "role": "ytt"
+      },
+      {
+        "args": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+        "comm": "/private/tmp/ytt",
+        "pid": 79701,
+        "ppid": 79599,
+        "role": "guardian"
+      },
+      {
+        "args": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+        "comm": "/opt/homebrew/Ce",
+        "pid": 79702,
+        "ppid": 79701,
+        "role": "mpv"
+      }
+    ],
+    "profile": {
+      "cache": "/private/tmp/rm5/c-o-i-01/profile/cache",
+      "config": "/private/tmp/rm5/c-o-i-01/profile/config",
+      "data": "/private/tmp/rm5/c-o-i-01/profile/data",
+      "downloads": "/private/tmp/rm5/c-o-i-01/profile/downloads",
+      "home": "/private/tmp/rm5/c-o-i-01/profile/home",
+      "logs": "/private/tmp/rm5/c-o-i-01/logs",
+      "runtime": "/private/tmp/rm5/c-o-i-01/profile/runtime",
+      "tools": "/private/tmp/rm5/c-o-i-01/profile/tools"
+    },
+    "root_pid": 79599,
+    "sampled_unix_ns": 1796370823290802000,
+    "state": "idle",
+    "status": {
+      "artist": null,
+      "duration_ms": null,
+      "elapsed_ms": null,
+      "owner_mode": "standalone_tui",
+      "paused": false,
+      "personal_sync": {
+        "configured": false,
+        "label": "Off",
+        "state": "off"
+      },
+      "position": 0,
+      "queue": [],
+      "queue_rev": 1,
+      "repeat": "off",
+      "settings": {
+        "ai_enabled": true,
+        "autoplay_streaming": false,
+        "gapless": true,
+        "normalize": false,
+        "radio_mode": false,
+        "seek_seconds": 10,
+        "speed_tenths": 10,
+        "streaming_mode": "Balanced",
+        "streaming_source": "youtube"
+      },
+      "shuffle": false,
+      "streaming": false,
+      "title": null,
+      "total": 0,
+      "volume": 100
+    },
+    "tmux": {
+      "attached": true,
+      "clients": [
+        {
+          "pid": 79606,
+          "session": "playback-mac",
+          "tty": "/dev/ttys006"
+        }
+      ],
+      "pane": "playback-mac:0.0",
+      "session": "playback-mac",
+      "socket_name": "ytt-perf-mac-6a706f4f1e"
+    },
+    "visual_mode": "art-animation-off"
+  },
+  "repeat": 1,
+  "revision": "3f7423ed2c012cfa410c42a412e7d10e384d4a30",
+  "sample_duration_seconds": 60.0,
+  "sample_interval_seconds": 1.0,
+  "samples": {
+    "actual_duration_seconds": 60.09049454203341,
+    "cpu_percent_definition": "100 percent is one fully occupied logical core",
+    "finished_utc": "2026-12-04T07:54:43.409184+00:00",
+    "kind": "cpu",
+    "logical_cpus": 18,
+    "platform": "macOS-27.3-arm64-arm-64bit",
+    "requested_duration_seconds": 60.0,
+    "requested_interval_seconds": 1.0,
+    "root_pid": 79599,
+    "samples": [
+      {
+        "elapsed_seconds": 1.0028701670235023,
+        "index": 1,
+        "interval_seconds": 1.0028701670235023,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1914833,
+            "cpu_percent_one_core": 0.19093528384468594,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15859712,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 453291,
+            "cpu_percent_one_core": 0.045199370258002414,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 48375,
+            "cpu_percent_one_core": 0.004823655303614823,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 453291,
+            "cpu_percent_one_core": 0.045199370258002414,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 48375,
+            "cpu_percent_one_core": 0.004823655303614823,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 2416499,
+            "cpu_percent_one_core": 0.24095830940630317,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 1914833,
+            "cpu_percent_one_core": 0.19093528384468594,
+            "rss_bytes": 15859712
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 2.0046010420192033,
+        "index": 2,
+        "interval_seconds": 1.001730874995701,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1077542,
+            "cpu_percent_one_core": 0.1075680132155879,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 496084,
+            "cpu_percent_one_core": 0.0495226824272666,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 54750,
+            "cpu_percent_one_core": 0.00546553983376373,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 496084,
+            "cpu_percent_one_core": 0.0495226824272666,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 54750,
+            "cpu_percent_one_core": 0.00546553983376373,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1628376,
+            "cpu_percent_one_core": 0.16255623547661824,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 1077542,
+            "cpu_percent_one_core": 0.1075680132155879,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 3.003736749989912,
+        "index": 3,
+        "interval_seconds": 0.9991357079707086,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1174083,
+            "cpu_percent_one_core": 0.11750986283781385,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 521166,
+            "cpu_percent_one_core": 0.05216168292678805,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 56583,
+            "cpu_percent_one_core": 0.005663194653999778,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 521166,
+            "cpu_percent_one_core": 0.05216168292678805,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 56583,
+            "cpu_percent_one_core": 0.005663194653999778,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1751832,
+            "cpu_percent_one_core": 0.1753347404186017,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 1174083,
+            "cpu_percent_one_core": 0.11750986283781385,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 4.003791750001255,
+        "index": 4,
+        "interval_seconds": 1.0000550000113435,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1432083,
+            "cpu_percent_one_core": 0.14320042397505697,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 296375,
+            "cpu_percent_one_core": 0.02963587002681235,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 16750,
+            "cpu_percent_one_core": 0.001674907880047598,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 296375,
+            "cpu_percent_one_core": 0.02963587002681235,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 16750,
+            "cpu_percent_one_core": 0.001674907880047598,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1745208,
+            "cpu_percent_one_core": 0.1745112018819169,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 1432083,
+            "cpu_percent_one_core": 0.14320042397505697,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 5.0050386670045555,
+        "index": 5,
+        "interval_seconds": 1.0012469170033,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 446667,
+            "cpu_percent_one_core": 0.04461107369367588,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 201584,
+            "cpu_percent_one_core": 0.020133295451568976,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 19459,
+            "cpu_percent_one_core": 0.00194347664592468,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 201584,
+            "cpu_percent_one_core": 0.020133295451568976,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 19459,
+            "cpu_percent_one_core": 0.00194347664592468,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 667710,
+            "cpu_percent_one_core": 0.06668784579116953,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 446667,
+            "cpu_percent_one_core": 0.04461107369367588,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 6.003522416984197,
+        "index": 6,
+        "interval_seconds": 0.9984837499796413,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1033250,
+            "cpu_percent_one_core": 0.10348190443971347,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 493750,
+            "cpu_percent_one_core": 0.0494499785309543,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 49041,
+            "cpu_percent_one_core": 0.004911547133441073,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 493750,
+            "cpu_percent_one_core": 0.0494499785309543,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 49041,
+            "cpu_percent_one_core": 0.004911547133441073,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1576041,
+            "cpu_percent_one_core": 0.15784343010410887,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 1033250,
+            "cpu_percent_one_core": 0.10348190443971347,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 7.004864250018727,
+        "index": 7,
+        "interval_seconds": 1.0013418330345303,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 2133833,
+            "cpu_percent_one_core": 0.21309735892422432,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 443500,
+            "cpu_percent_one_core": 0.044290569450792766,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 57584,
+            "cpu_percent_one_core": 0.005750683542851073,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 443500,
+            "cpu_percent_one_core": 0.044290569450792766,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 57584,
+            "cpu_percent_one_core": 0.005750683542851073,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 2634917,
+            "cpu_percent_one_core": 0.2631386119178682,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 2133833,
+            "cpu_percent_one_core": 0.21309735892422432,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 8.004069624992553,
+        "index": 8,
+        "interval_seconds": 0.9992053749738261,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1127125,
+            "cpu_percent_one_core": 0.11280213539979453,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 520958,
+            "cpu_percent_one_core": 0.052137229547393735,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 58708,
+            "cpu_percent_one_core": 0.005875468794544649,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 520958,
+            "cpu_percent_one_core": 0.052137229547393735,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 58708,
+            "cpu_percent_one_core": 0.005875468794544649,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1706791,
+            "cpu_percent_one_core": 0.1708148337417329,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 1127125,
+            "cpu_percent_one_core": 0.11280213539979453,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 9.00420116703026,
+        "index": 9,
+        "interval_seconds": 1.0001315420377068,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 3001542,
+            "cpu_percent_one_core": 0.3001147222978831,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 442833,
+            "cpu_percent_one_core": 0.0442774756506284,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 40000,
+            "cpu_percent_one_core": 0.0039994739010533005,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 442833,
+            "cpu_percent_one_core": 0.0442774756506284,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 40000,
+            "cpu_percent_one_core": 0.0039994739010533005,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3484375,
+            "cpu_percent_one_core": 0.3483916718495648,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 3001542,
+            "cpu_percent_one_core": 0.3001147222978831,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 10.005024708982091,
+        "index": 10,
+        "interval_seconds": 1.0008235419518314,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 607833,
+            "cpu_percent_one_core": 0.06073328359308862,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 336709,
+            "cpu_percent_one_core": 0.03364319341882602,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6717440,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 25500,
+            "cpu_percent_one_core": 0.0025479016960641486,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 336709,
+            "cpu_percent_one_core": 0.03364319341882602,
+            "rss_bytes": 6717440
+          },
+          "mpv": {
+            "cpu_delta_ns": 25500,
+            "cpu_percent_one_core": 0.0025479016960641486,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 970042,
+            "cpu_percent_one_core": 0.09692437870797878,
+            "rss_bytes": 126746624
+          },
+          "ytt": {
+            "cpu_delta_ns": 607833,
+            "cpu_percent_one_core": 0.06073328359308862,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 11.00501758401515,
+        "index": 11,
+        "interval_seconds": 0.9999928750330582,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 610292,
+            "cpu_percent_one_core": 0.06102963483413066,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 287666,
+            "cpu_percent_one_core": 0.02876680496253438,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18000,
+            "cpu_percent_one_core": 0.001800012825031873,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 287666,
+            "cpu_percent_one_core": 0.02876680496253438,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18000,
+            "cpu_percent_one_core": 0.001800012825031873,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 915958,
+            "cpu_percent_one_core": 0.09159645262169692,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 610292,
+            "cpu_percent_one_core": 0.06102963483413066,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 12.00501925003482,
+        "index": 12,
+        "interval_seconds": 1.0000016660196707,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1305583,
+            "cpu_percent_one_core": 0.1305580824876664,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 240750,
+            "cpu_percent_one_core": 0.02407495989064325,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 84000,
+            "cpu_percent_one_core": 0.008399986005458082,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 240750,
+            "cpu_percent_one_core": 0.02407495989064325,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 84000,
+            "cpu_percent_one_core": 0.008399986005458082,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1630333,
+            "cpu_percent_one_core": 0.16303302838376774,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 1305583,
+            "cpu_percent_one_core": 0.1305580824876664,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 13.00501833402086,
+        "index": 13,
+        "interval_seconds": 0.9999990839860402,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 447584,
+            "cpu_percent_one_core": 0.044758440999356774,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 217417,
+            "cpu_percent_one_core": 0.02174171991571895,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 17750,
+            "cpu_percent_one_core": 0.001775001625926268,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 217417,
+            "cpu_percent_one_core": 0.02174171991571895,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 17750,
+            "cpu_percent_one_core": 0.001775001625926268,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 682751,
+            "cpu_percent_one_core": 0.068275162541002,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 447584,
+            "cpu_percent_one_core": 0.044758440999356774,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 14.000586792011745,
+        "index": 14,
+        "interval_seconds": 0.9955684579908848,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1176375,
+            "cpu_percent_one_core": 0.11816113603819806,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 197667,
+            "cpu_percent_one_core": 0.019854686878982036,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 20000,
+            "cpu_percent_one_core": 0.0020089025359804153,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 197667,
+            "cpu_percent_one_core": 0.019854686878982036,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 20000,
+            "cpu_percent_one_core": 0.0020089025359804153,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1394042,
+            "cpu_percent_one_core": 0.1400247254531605,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 1176375,
+            "cpu_percent_one_core": 0.11816113603819806,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 15.005023459030781,
+        "index": 15,
+        "interval_seconds": 1.0044366670190357,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 611375,
+            "cpu_percent_one_core": 0.0608674513859034,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 272625,
+            "cpu_percent_one_core": 0.02714207963047543,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 24958,
+            "cpu_percent_one_core": 0.002484775876817628,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 272625,
+            "cpu_percent_one_core": 0.02714207963047543,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 24958,
+            "cpu_percent_one_core": 0.002484775876817628,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 908958,
+            "cpu_percent_one_core": 0.09049430689319646,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 611375,
+            "cpu_percent_one_core": 0.0608674513859034,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 16.00502687500557,
+        "index": 16,
+        "interval_seconds": 1.0000034159747884,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 596458,
+            "cpu_percent_one_core": 0.059645596252146965,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 277958,
+            "cpu_percent_one_core": 0.02779570505057232,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 21500,
+            "cpu_percent_one_core": 0.002149992655679293,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104185856,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 277958,
+            "cpu_percent_one_core": 0.02779570505057232,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 21500,
+            "cpu_percent_one_core": 0.002149992655679293,
+            "rss_bytes": 104185856
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 895916,
+            "cpu_percent_one_core": 0.08959129395839859,
+            "rss_bytes": 126763008
+          },
+          "ytt": {
+            "cpu_delta_ns": 596458,
+            "cpu_percent_one_core": 0.059645596252146965,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 17.004618958977517,
+        "index": 17,
+        "interval_seconds": 0.9995920839719474,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1486500,
+            "cpu_percent_one_core": 0.1487106614623528,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 273458,
+            "cpu_percent_one_core": 0.027356959342194464,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 63459,
+            "cpu_percent_one_core": 0.006348489650682439,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 273458,
+            "cpu_percent_one_core": 0.027356959342194464,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 63459,
+            "cpu_percent_one_core": 0.006348489650682439,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1823417,
+            "cpu_percent_one_core": 0.18241611045522968,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1486500,
+            "cpu_percent_one_core": 0.1487106614623528,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 18.00501974998042,
+        "index": 18,
+        "interval_seconds": 1.0004007910029031,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 516667,
+            "cpu_percent_one_core": 0.051646000747564445,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 246084,
+            "cpu_percent_one_core": 0.024598541126032145,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18416,
+            "cpu_percent_one_core": 0.0018408621989930592,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 246084,
+            "cpu_percent_one_core": 0.024598541126032145,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18416,
+            "cpu_percent_one_core": 0.0018408621989930592,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 781167,
+            "cpu_percent_one_core": 0.07808540407258964,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 516667,
+            "cpu_percent_one_core": 0.051646000747564445,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 19.00472816702677,
+        "index": 19,
+        "interval_seconds": 0.9997084170463495,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1215291,
+            "cpu_percent_one_core": 0.12156454614942543,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 208041,
+            "cpu_percent_one_core": 0.020810167890219392,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18584,
+            "cpu_percent_one_core": 0.0018589420358094664,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 208041,
+            "cpu_percent_one_core": 0.020810167890219392,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18584,
+            "cpu_percent_one_core": 0.0018589420358094664,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1441916,
+            "cpu_percent_one_core": 0.1442336560754543,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1215291,
+            "cpu_percent_one_core": 0.12156454614942543,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 20.005160625034478,
+        "index": 20,
+        "interval_seconds": 1.0004324580077082,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 534375,
+            "cpu_percent_one_core": 0.053414400514770456,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 257375,
+            "cpu_percent_one_core": 0.025726374423371313,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 23583,
+            "cpu_percent_one_core": 0.002357280575138866,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 257375,
+            "cpu_percent_one_core": 0.025726374423371313,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 23583,
+            "cpu_percent_one_core": 0.002357280575138866,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 815333,
+            "cpu_percent_one_core": 0.08149805551328064,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 534375,
+            "cpu_percent_one_core": 0.053414400514770456,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 21.00490045902552,
+        "index": 21,
+        "interval_seconds": 0.9997398339910433,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 656834,
+            "cpu_percent_one_core": 0.06570049303505943,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 285584,
+            "cpu_percent_one_core": 0.028565831858467148,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 23917,
+            "cpu_percent_one_core": 0.0023923224009711986,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 285584,
+            "cpu_percent_one_core": 0.028565831858467148,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 23917,
+            "cpu_percent_one_core": 0.0023923224009711986,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 966335,
+            "cpu_percent_one_core": 0.09665864729449777,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 656834,
+            "cpu_percent_one_core": 0.06570049303505943,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 22.000711292028427,
+        "index": 22,
+        "interval_seconds": 0.9958108330029063,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1259875,
+            "cpu_percent_one_core": 0.12651750294790406,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 284000,
+            "cpu_percent_one_core": 0.028519472834372263,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 16291,
+            "cpu_percent_one_core": 0.0016359532814956286,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 284000,
+            "cpu_percent_one_core": 0.028519472834372263,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 16291,
+            "cpu_percent_one_core": 0.0016359532814956286,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1560166,
+            "cpu_percent_one_core": 0.15667292906377195,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1259875,
+            "cpu_percent_one_core": 0.12651750294790406,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 23.000771416991483,
+        "index": 23,
+        "interval_seconds": 1.0000601249630563,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 474666,
+            "cpu_percent_one_core": 0.04746374624401056,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 212000,
+            "cpu_percent_one_core": 0.021198725427416836,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 19750,
+            "cpu_percent_one_core": 0.0019748812603371814,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 212000,
+            "cpu_percent_one_core": 0.021198725427416836,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 19750,
+            "cpu_percent_one_core": 0.0019748812603371814,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 706416,
+            "cpu_percent_one_core": 0.07063735293176458,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 474666,
+            "cpu_percent_one_core": 0.04746374624401056,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 24.00050987501163,
+        "index": 24,
+        "interval_seconds": 0.9997384580201469,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1217625,
+            "cpu_percent_one_core": 0.12179435433656811,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 204333,
+            "cpu_percent_one_core": 0.02043864556382628,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 17709,
+            "cpu_percent_one_core": 0.001771363285860823,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 204333,
+            "cpu_percent_one_core": 0.02043864556382628,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 17709,
+            "cpu_percent_one_core": 0.001771363285860823,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1439667,
+            "cpu_percent_one_core": 0.14400436318625523,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1217625,
+            "cpu_percent_one_core": 0.12179435433656811,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 25.004629499977455,
+        "index": 25,
+        "interval_seconds": 1.0041196249658242,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 500792,
+            "cpu_percent_one_core": 0.0498737389000882,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 258250,
+            "cpu_percent_one_core": 0.02571904717117641,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 28291,
+            "cpu_percent_one_core": 0.0028174929855556705,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 258250,
+            "cpu_percent_one_core": 0.02571904717117641,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 28291,
+            "cpu_percent_one_core": 0.0028174929855556705,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 787333,
+            "cpu_percent_one_core": 0.07841027905682028,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 500792,
+            "cpu_percent_one_core": 0.0498737389000882,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 26.005023209028877,
+        "index": 26,
+        "interval_seconds": 1.0003937090514228,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 661500,
+            "cpu_percent_one_core": 0.06612396639591395,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 274875,
+            "cpu_percent_one_core": 0.027476682181522067,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 21709,
+            "cpu_percent_one_core": 0.0021700456333921332,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 274875,
+            "cpu_percent_one_core": 0.027476682181522067,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 21709,
+            "cpu_percent_one_core": 0.0021700456333921332,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 958084,
+            "cpu_percent_one_core": 0.09577069421082815,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 661500,
+            "cpu_percent_one_core": 0.06612396639591395,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 27.00072045897832,
+        "index": 27,
+        "interval_seconds": 0.9956972499494441,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1509833,
+            "cpu_percent_one_core": 0.1516357507341374,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 259917,
+            "cpu_percent_one_core": 0.026104019069370446,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 21791,
+            "cpu_percent_one_core": 0.002188516640083763,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 259917,
+            "cpu_percent_one_core": 0.026104019069370446,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 21791,
+            "cpu_percent_one_core": 0.002188516640083763,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1791541,
+            "cpu_percent_one_core": 0.17992828644359163,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1509833,
+            "cpu_percent_one_core": 0.1516357507341374,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 28.0010766669875,
+        "index": 28,
+        "interval_seconds": 1.0003562080091797,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 541625,
+            "cpu_percent_one_core": 0.05414321375361823,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 257125,
+            "cpu_percent_one_core": 0.02570334426291085,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 22042,
+            "cpu_percent_one_core": 0.0022034151258846124,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 257125,
+            "cpu_percent_one_core": 0.02570334426291085,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 22042,
+            "cpu_percent_one_core": 0.0022034151258846124,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 820792,
+            "cpu_percent_one_core": 0.08204997314241369,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 541625,
+            "cpu_percent_one_core": 0.05414321375361823,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 29.0006633339799,
+        "index": 29,
+        "interval_seconds": 0.9995866669923998,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1274209,
+            "cpu_percent_one_core": 0.1274735890419483,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 218000,
+            "cpu_percent_one_core": 0.02180901438550876,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18333,
+            "cpu_percent_one_core": 0.0018340580767409727,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 218000,
+            "cpu_percent_one_core": 0.02180901438550876,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18333,
+            "cpu_percent_one_core": 0.0018340580767409727,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1510542,
+            "cpu_percent_one_core": 0.15111666150419803,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1274209,
+            "cpu_percent_one_core": 0.1274735890419483,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 30.005065834033303,
+        "index": 30,
+        "interval_seconds": 1.004402500053402,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 471916,
+            "cpu_percent_one_core": 0.04698474963721309,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 213708,
+            "cpu_percent_one_core": 0.021277127445285888,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18667,
+            "cpu_percent_one_core": 0.0018585178749562564,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 213708,
+            "cpu_percent_one_core": 0.021277127445285888,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18667,
+            "cpu_percent_one_core": 0.0018585178749562564,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 704291,
+            "cpu_percent_one_core": 0.07012039495745523,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 471916,
+            "cpu_percent_one_core": 0.04698474963721309,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 31.002393167000264,
+        "index": 31,
+        "interval_seconds": 0.997327332966961,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 620292,
+            "cpu_percent_one_core": 0.06219542766913707,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 315542,
+            "cpu_percent_one_core": 0.03163875987047205,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 23917,
+            "cpu_percent_one_core": 0.002398109347795476,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 315542,
+            "cpu_percent_one_core": 0.03163875987047205,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 23917,
+            "cpu_percent_one_core": 0.002398109347795476,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 959751,
+            "cpu_percent_one_core": 0.0962322968874046,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 620292,
+            "cpu_percent_one_core": 0.06219542766913707,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 32.00502254202729,
+        "index": 32,
+        "interval_seconds": 1.002629375027027,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1543417,
+            "cpu_percent_one_core": 0.15393694204883987,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 248541,
+            "cpu_percent_one_core": 0.024788920631145513,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 30125,
+            "cpu_percent_one_core": 0.003004599780371281,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 248541,
+            "cpu_percent_one_core": 0.024788920631145513,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 30125,
+            "cpu_percent_one_core": 0.003004599780371281,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1822083,
+            "cpu_percent_one_core": 0.18173046246035668,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1543417,
+            "cpu_percent_one_core": 0.15393694204883987,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 33.00075783400098,
+        "index": 33,
+        "interval_seconds": 0.9957352919736877,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 533583,
+            "cpu_percent_one_core": 0.05358683219335967,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 229084,
+            "cpu_percent_one_core": 0.023006516073757234,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 20708,
+            "cpu_percent_one_core": 0.002079669181851918,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 229084,
+            "cpu_percent_one_core": 0.023006516073757234,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 20708,
+            "cpu_percent_one_core": 0.002079669181851918,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 783375,
+            "cpu_percent_one_core": 0.07867301744896882,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 533583,
+            "cpu_percent_one_core": 0.05358683219335967,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 34.00501754198922,
+        "index": 34,
+        "interval_seconds": 1.0042597079882398,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1480042,
+            "cpu_percent_one_core": 0.14737641948862612,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 267041,
+            "cpu_percent_one_core": 0.026590830825518604,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 19833,
+            "cpu_percent_one_core": 0.001974887555703096,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 267041,
+            "cpu_percent_one_core": 0.026590830825518604,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 19833,
+            "cpu_percent_one_core": 0.001974887555703096,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1766916,
+            "cpu_percent_one_core": 0.17594213786984783,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1480042,
+            "cpu_percent_one_core": 0.14737641948862612,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 35.00067408400355,
+        "index": 35,
+        "interval_seconds": 0.9956565420143306,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 528916,
+            "cpu_percent_one_core": 0.053122334628559816,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 282709,
+            "cpu_percent_one_core": 0.02839422914131075,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 18792,
+            "cpu_percent_one_core": 0.0018873978331907073,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 282709,
+            "cpu_percent_one_core": 0.02839422914131075,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 18792,
+            "cpu_percent_one_core": 0.0018873978331907073,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 830417,
+            "cpu_percent_one_core": 0.08340396160306128,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 528916,
+            "cpu_percent_one_core": 0.053122334628559816,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 36.00501287501538,
+        "index": 36,
+        "interval_seconds": 1.0043387910118327,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 816459,
+            "cpu_percent_one_core": 0.08129318585588524,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 326083,
+            "cpu_percent_one_core": 0.03246743060391842,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 22917,
+            "cpu_percent_one_core": 0.002281799747763601,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 326083,
+            "cpu_percent_one_core": 0.03246743060391842,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 22917,
+            "cpu_percent_one_core": 0.002281799747763601,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1165459,
+            "cpu_percent_one_core": 0.11604241620756726,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 816459,
+            "cpu_percent_one_core": 0.08129318585588524,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 37.00424729200313,
+        "index": 37,
+        "interval_seconds": 0.999234416987747,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 3069333,
+            "cpu_percent_one_core": 0.30716846295713984,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 454583,
+            "cpu_percent_one_core": 0.045493128766557915,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 49708,
+            "cpu_percent_one_core": 0.004974608475741638,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 454583,
+            "cpu_percent_one_core": 0.045493128766557915,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 49708,
+            "cpu_percent_one_core": 0.004974608475741638,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3573624,
+            "cpu_percent_one_core": 0.3576362001994394,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 3069333,
+            "cpu_percent_one_core": 0.30716846295713984,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 38.00434162502643,
+        "index": 38,
+        "interval_seconds": 1.0000943330232985,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1134083,
+            "cpu_percent_one_core": 0.11339760286128729,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 518959,
+            "cpu_percent_one_core": 0.05189100496461969,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 51583,
+            "cpu_percent_one_core": 0.0051578134478638534,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 518959,
+            "cpu_percent_one_core": 0.05189100496461969,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 51583,
+            "cpu_percent_one_core": 0.0051578134478638534,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1704625,
+            "cpu_percent_one_core": 0.17044642127377083,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1134083,
+            "cpu_percent_one_core": 0.11339760286128729,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 39.004389541980345,
+        "index": 39,
+        "interval_seconds": 1.0000479169539176,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1928542,
+            "cpu_percent_one_core": 0.19284495945696445,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 425833,
+            "cpu_percent_one_core": 0.04258125963574428,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 46959,
+            "cpu_percent_one_core": 0.00469567499755753,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 425833,
+            "cpu_percent_one_core": 0.04258125963574428,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 46959,
+            "cpu_percent_one_core": 0.00469567499755753,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 2401334,
+            "cpu_percent_one_core": 0.24012189409026624,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1928542,
+            "cpu_percent_one_core": 0.19284495945696445,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 40.0011542920256,
+        "index": 40,
+        "interval_seconds": 0.9967647500452586,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1050208,
+            "cpu_percent_one_core": 0.10536167134244212,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 441083,
+            "cpu_percent_one_core": 0.04425146454867836,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 50791,
+            "cpu_percent_one_core": 0.005095585492734751,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 441083,
+            "cpu_percent_one_core": 0.04425146454867836,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 50791,
+            "cpu_percent_one_core": 0.005095585492734751,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1542082,
+            "cpu_percent_one_core": 0.15470872138385522,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1050208,
+            "cpu_percent_one_core": 0.10536167134244212,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 41.005040124990046,
+        "index": 41,
+        "interval_seconds": 1.0038858329644427,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 806792,
+            "cpu_percent_one_core": 0.08036690762111555,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 428584,
+            "cpu_percent_one_core": 0.04269250406038754,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 20209,
+            "cpu_percent_one_core": 0.0020130775170243685,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 428584,
+            "cpu_percent_one_core": 0.04269250406038754,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 20209,
+            "cpu_percent_one_core": 0.0020130775170243685,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1255585,
+            "cpu_percent_one_core": 0.12507248919852745,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 806792,
+            "cpu_percent_one_core": 0.08036690762111555,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 42.004188833991066,
+        "index": 42,
+        "interval_seconds": 0.9991487090010196,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 2737125,
+            "cpu_percent_one_core": 0.27394570751501685,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 469750,
+            "cpu_percent_one_core": 0.04701502346629371,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 51000,
+            "cpu_percent_one_core": 0.0051043452831952725,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 469750,
+            "cpu_percent_one_core": 0.04701502346629371,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 51000,
+            "cpu_percent_one_core": 0.0051043452831952725,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3257875,
+            "cpu_percent_one_core": 0.3260650762645058,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 2737125,
+            "cpu_percent_one_core": 0.27394570751501685,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 43.00465850002365,
+        "index": 43,
+        "interval_seconds": 1.0004696660325862,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 954667,
+            "cpu_percent_one_core": 0.0954218835825159,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 429458,
+            "cpu_percent_one_core": 0.042925639285300646,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 49541,
+            "cpu_percent_one_core": 0.0049517743198009565,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 429458,
+            "cpu_percent_one_core": 0.042925639285300646,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 49541,
+            "cpu_percent_one_core": 0.0049517743198009565,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1433666,
+            "cpu_percent_one_core": 0.1432992971876175,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 954667,
+            "cpu_percent_one_core": 0.0954218835825159,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 44.000750834005885,
+        "index": 44,
+        "interval_seconds": 0.996092333982233,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 2649583,
+            "cpu_percent_one_core": 0.2659977302914631,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 491667,
+            "cpu_percent_one_core": 0.04935958075637291,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 54667,
+            "cpu_percent_one_core": 0.005488145841003439,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 491667,
+            "cpu_percent_one_core": 0.04935958075637291,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 54667,
+            "cpu_percent_one_core": 0.005488145841003439,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3195917,
+            "cpu_percent_one_core": 0.3208454568888395,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 2649583,
+            "cpu_percent_one_core": 0.2659977302914631,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 45.004759625007864,
+        "index": 45,
+        "interval_seconds": 1.0040087910019793,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 860750,
+            "cpu_percent_one_core": 0.08573132105158063,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 414500,
+            "cpu_percent_one_core": 0.04128449907160055,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 51958,
+            "cpu_percent_one_core": 0.005175054288931776,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 414500,
+            "cpu_percent_one_core": 0.04128449907160055,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 51958,
+            "cpu_percent_one_core": 0.005175054288931776,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1327208,
+            "cpu_percent_one_core": 0.13219087441211297,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 860750,
+            "cpu_percent_one_core": 0.08573132105158063,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 46.00485337502323,
+        "index": 46,
+        "interval_seconds": 1.0000937500153668,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1215958,
+            "cpu_percent_one_core": 0.1215844014604947,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 481333,
+            "cpu_percent_one_core": 0.04812878792539241,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 48500,
+            "cpu_percent_one_core": 0.004849545355048442,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 481333,
+            "cpu_percent_one_core": 0.04812878792539241,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 48500,
+            "cpu_percent_one_core": 0.004849545355048442,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1745791,
+            "cpu_percent_one_core": 0.17456273474093556,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1215958,
+            "cpu_percent_one_core": 0.1215844014604947,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 47.00491154199699,
+        "index": 47,
+        "interval_seconds": 1.0000581669737585,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 3225250,
+            "cpu_percent_one_core": 0.32250624078795515,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 510917,
+            "cpu_percent_one_core": 0.051088728323280264,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 51459,
+            "cpu_percent_one_core": 0.0051456006959793455,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 510917,
+            "cpu_percent_one_core": 0.051088728323280264,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 51459,
+            "cpu_percent_one_core": 0.0051456006959793455,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3787626,
+            "cpu_percent_one_core": 0.37874056980721477,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 3225250,
+            "cpu_percent_one_core": 0.32250624078795515,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 48.00393383402843,
+        "index": 48,
+        "interval_seconds": 0.9990222920314409,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1060167,
+            "cpu_percent_one_core": 0.10612045481429906,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 502875,
+            "cpu_percent_one_core": 0.05033671460698233,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 53791,
+            "cpu_percent_one_core": 0.005384364335916852,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 502875,
+            "cpu_percent_one_core": 0.05033671460698233,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 53791,
+            "cpu_percent_one_core": 0.005384364335916852,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1616833,
+            "cpu_percent_one_core": 0.16184153375719826,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1060167,
+            "cpu_percent_one_core": 0.10612045481429906,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 49.002104667015374,
+        "index": 49,
+        "interval_seconds": 0.9981708329869434,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1045167,
+            "cpu_percent_one_core": 0.1047082288381864,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 474125,
+            "cpu_percent_one_core": 0.04749938430691471,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 53209,
+            "cpu_percent_one_core": 0.005330650650327708,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 474125,
+            "cpu_percent_one_core": 0.04749938430691471,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 53209,
+            "cpu_percent_one_core": 0.005330650650327708,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1572501,
+            "cpu_percent_one_core": 0.15753826379542882,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1045167,
+            "cpu_percent_one_core": 0.1047082288381864,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 50.000588792026974,
+        "index": 50,
+        "interval_seconds": 0.9984841250116006,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1893166,
+            "cpu_percent_one_core": 0.18960401598553256,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 485708,
+            "cpu_percent_one_core": 0.04864453904005304,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 52000,
+            "cpu_percent_one_core": 0.005207894517040604,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 485708,
+            "cpu_percent_one_core": 0.04864453904005304,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 52000,
+            "cpu_percent_one_core": 0.005207894517040604,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 2430874,
+            "cpu_percent_one_core": 0.24345644954262619,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1893166,
+            "cpu_percent_one_core": 0.18960401598553256,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 51.001451583986636,
+        "index": 51,
+        "interval_seconds": 1.000862791959662,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 799292,
+            "cpu_percent_one_core": 0.07986029717769887,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 338917,
+            "cpu_percent_one_core": 0.033862483721311065,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 19375,
+            "cpu_percent_one_core": 0.0019358297816291362,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 338917,
+            "cpu_percent_one_core": 0.033862483721311065,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 19375,
+            "cpu_percent_one_core": 0.0019358297816291362,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1157584,
+            "cpu_percent_one_core": 0.11565861068063907,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 799292,
+            "cpu_percent_one_core": 0.07986029717769887,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 52.00504479202209,
+        "index": 52,
+        "interval_seconds": 1.0035932080354542,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 3309417,
+            "cpu_percent_one_core": 0.3297568151620141,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 438666,
+            "cpu_percent_one_core": 0.04370954252058899,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 55416,
+            "cpu_percent_one_core": 0.005521759170578435,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 438666,
+            "cpu_percent_one_core": 0.04370954252058899,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 55416,
+            "cpu_percent_one_core": 0.005521759170578435,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3803499,
+            "cpu_percent_one_core": 0.37898811685318157,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 3309417,
+            "cpu_percent_one_core": 0.3297568151620141,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 53.002368375018705,
+        "index": 53,
+        "interval_seconds": 0.9973235829966143,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 914416,
+            "cpu_percent_one_core": 0.09168699262605368,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 399167,
+            "cpu_percent_one_core": 0.04002382043354881,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 52375,
+            "cpu_percent_one_core": 0.005251555352038417,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 399167,
+            "cpu_percent_one_core": 0.04002382043354881,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 52375,
+            "cpu_percent_one_core": 0.005251555352038417,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1365958,
+            "cpu_percent_one_core": 0.1369623684116409,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 914416,
+            "cpu_percent_one_core": 0.09168699262605368,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 54.00200387497898,
+        "index": 54,
+        "interval_seconds": 0.9996354999602772,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1053292,
+            "cpu_percent_one_core": 0.10536760649675356,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 495792,
+            "cpu_percent_one_core": 0.049597278209877645,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 54500,
+            "cpu_percent_one_core": 0.005451987249569036,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 495792,
+            "cpu_percent_one_core": 0.049597278209877645,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 54500,
+            "cpu_percent_one_core": 0.005451987249569036,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1603584,
+            "cpu_percent_one_core": 0.16041687195620022,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1053292,
+            "cpu_percent_one_core": 0.10536760649675356,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 55.00249762501335,
+        "index": 55,
+        "interval_seconds": 1.0004937500343658,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 2136375,
+            "cpu_percent_one_core": 0.21353206853382323,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 462375,
+            "cpu_percent_one_core": 0.046214681499421456,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 52042,
+            "cpu_percent_one_core": 0.005201631694172244,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 462375,
+            "cpu_percent_one_core": 0.046214681499421456,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 52042,
+            "cpu_percent_one_core": 0.005201631694172244,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 2650792,
+            "cpu_percent_one_core": 0.2649483817274169,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 2136375,
+            "cpu_percent_one_core": 0.21353206853382323,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 56.005041584023274,
+        "index": 56,
+        "interval_seconds": 1.0025439590099268,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1106000,
+            "cpu_percent_one_core": 0.11031935209028065,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 548666,
+            "cpu_percent_one_core": 0.05472737579924586,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 52625,
+            "cpu_percent_one_core": 0.00524914638675499,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 548666,
+            "cpu_percent_one_core": 0.05472737579924586,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 52625,
+            "cpu_percent_one_core": 0.00524914638675499,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1707291,
+            "cpu_percent_one_core": 0.1702958742762815,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1106000,
+            "cpu_percent_one_core": 0.11031935209028065,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 57.00308075000066,
+        "index": 57,
+        "interval_seconds": 0.9980391659773886,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 3342042,
+            "cpu_percent_one_core": 0.33486080646215005,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 495417,
+            "cpu_percent_one_core": 0.04963903390653349,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 58375,
+            "cpu_percent_one_core": 0.00584896885713226,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 495417,
+            "cpu_percent_one_core": 0.04963903390653349,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 58375,
+            "cpu_percent_one_core": 0.00584896885713226,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3895834,
+            "cpu_percent_one_core": 0.39034880922581583,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 3342042,
+            "cpu_percent_one_core": 0.33486080646215005,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 58.000269084004685,
+        "index": 58,
+        "interval_seconds": 0.9971883340040222,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 952708,
+            "cpu_percent_one_core": 0.09553942495241398,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 410708,
+            "cpu_percent_one_core": 0.04118660297106358,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 46917,
+            "cpu_percent_one_core": 0.004704928688005565,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 410708,
+            "cpu_percent_one_core": 0.04118660297106358,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 46917,
+            "cpu_percent_one_core": 0.004704928688005565,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1410333,
+            "cpu_percent_one_core": 0.1414309566114831,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 952708,
+            "cpu_percent_one_core": 0.09553942495241398,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 59.00102266698377,
+        "index": 59,
+        "interval_seconds": 1.0007535829790868,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 1088333,
+            "cpu_percent_one_core": 0.10875134683607157,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 503667,
+            "cpu_percent_one_core": 0.05032877309323861,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 52000,
+            "cpu_percent_one_core": 0.005196084319299077,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 503667,
+            "cpu_percent_one_core": 0.05032877309323861,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 52000,
+            "cpu_percent_one_core": 0.005196084319299077,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 1644000,
+            "cpu_percent_one_core": 0.16427620424860925,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 1088333,
+            "cpu_percent_one_core": 0.10875134683607157,
+            "rss_bytes": 15843328
+          }
+        }
+      },
+      {
+        "elapsed_seconds": 60.000841709028464,
+        "index": 60,
+        "interval_seconds": 0.9998190420446917,
+        "processes": [
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt",
+            "cpu_delta_ns": 2545542,
+            "cpu_percent_one_core": 0.25460027194463203,
+            "pid": 79599,
+            "ppid": 79598,
+            "role": "ytt",
+            "rss_bytes": 15843328,
+            "start_id": 10393675890750
+          },
+          {
+            "command": "/private/tmp/ytt-baseline-3f7423ed.VIfqmw/mac-bin/ytt __mpv-guardian",
+            "cpu_delta_ns": 481750,
+            "cpu_percent_one_core": 0.048183719227310524,
+            "pid": 79701,
+            "ppid": 79599,
+            "role": "guardian",
+            "rss_bytes": 6733824,
+            "start_id": 10393726200852
+          },
+          {
+            "command": "/opt/homebrew/Cellar/mpv/0.42.0_1/bin/mpv --no-video --no-terminal --idle=yes --keep-open=yes --no-config --audio-display=no --gapless-audio=yes --cache=yes --input-ipc-server=/private/tmp/rm5/c-o-i-01/profile/runtime/yututui-501/yututui-mpv-79599.sock --audio-fallback-to-null=yes --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB --cache-on-disk=no --demuxer-cache-dir=/private/tmp/rm5/c-o-i-01/profile/cache/mpv-current-media --demuxer-cache-unlink-files=immediate --script-opts-append=ytdl_hook-ytdl_path=/opt/homebrew/Cellar/yt-dlp/2026.10.26/libexec/bin/yt-dlp --media-controls=no --ao=null --volume=0 --script-opts-append=yututui-lifeline=b0e7f9c3b28b5a82e8c544ddc18c1e4d --input-ipc-client=fd://4",
+            "cpu_delta_ns": 53708,
+            "cpu_percent_one_core": 0.0053717720648892445,
+            "pid": 79702,
+            "ppid": 79701,
+            "role": "mpv",
+            "rss_bytes": 104136704,
+            "start_id": 10393726336363
+          }
+        ],
+        "totals": {
+          "guardian": {
+            "cpu_delta_ns": 481750,
+            "cpu_percent_one_core": 0.048183719227310524,
+            "rss_bytes": 6733824
+          },
+          "mpv": {
+            "cpu_delta_ns": 53708,
+            "cpu_percent_one_core": 0.0053717720648892445,
+            "rss_bytes": 104136704
+          },
+          "other": {
+            "cpu_delta_ns": null,
+            "cpu_percent_one_core": null,
+            "rss_bytes": null
+          },
+          "tree": {
+            "cpu_delta_ns": 3081000,
+            "cpu_percent_one_core": 0.3081557632368318,
+            "rss_bytes": 126713856
+          },
+          "ytt": {
+            "cpu_delta_ns": 2545542,
+            "cpu_percent_one_core": 0.25460027194463203,
+            "rss_bytes": 15843328
+          }
+        }
+      }
+    ],
+    "schema": "ytt-resource-samples-v1",
+    "started_utc": "2026-12-04T07:53:43.318227+00:00"
+  },
+  "schema": "ytt-resource-run-v1",
+  "session_seed_present_at_launch": false,
+  "started_utc": "2026-12-04T07:53:20.753083+00:00",
+  "state": "idle",
+  "transitions": [],
+  "visual_mode": "art-animation-off",
+  "warmup_seconds": 20.0,
+  "work_dir": "/tmp/rm5/c-o-i-01"
+}
