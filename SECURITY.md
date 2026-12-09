@@ -25,7 +25,6 @@ Especially interesting areas, given what the app handles:
 - The local control endpoint / IPC surface (Unix socket permissions, token handling).
 - The managed yt-dlp downloader and its SHA-256 verification.
 - Release pipeline and packaging (Homebrew / Scoop / AUR artifacts).
-
 - The encrypted sync vault and device pairing (see the threat model below).
 - OpenSubsonic / Navidrome credential storage and per-request authentication.
 
@@ -73,11 +72,10 @@ state. Store it off the synced machines and treat it like a password. There is n
 server-side key escrow and the maintainer cannot reset anything, so if every device *and*
 the kit are lost, the data is gone.
 
-**Restoring from the kit is not wired up yet.** Setup requires the kit and verifies it,
-`ytt sync recovery export` re-checks and copies it, and the underlying operation exists
-and is tested — but no CLI or TUI command currently rebuilds a vault from a kit alone.
-Until that lands, treat the kit as the material you will need later rather than as a
-restore you can perform today, and keep at least one approved device.
+**Standalone kit restore is not yet available in the CLI or TUI.** Setup writes and
+verifies the recovery kit, and `ytt sync recovery export` re-checks and copies it,
+but no CLI or TUI command currently rebuilds a vault from the kit alone. Store the
+kit safely and keep at least one approved device active.
 
 **Out of scope.** A compromised operating-system account on a device that is already
 approved: at that point the attacker has the device's own keys. Local disk encryption is

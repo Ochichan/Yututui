@@ -1,8 +1,7 @@
 # Terminal Compatibility
 
-Status: initial public-beta matrix, updated 2026-08-25. Entries marked
-`Expected` still need a dated ytm-tui smoke run before they are marketed as
-fully verified.
+Status: terminal capability matrix, updated 2026-08-25. Entries marked
+`Expected` still need a dated smoke run before being claimed as verified.
 
 ytm-tui probes terminal capabilities and falls back where possible. Terminal
 graphics, text zoom, mouse reporting, CJK/IME behavior, and video overlay
@@ -37,7 +36,7 @@ ytm-tui configuration.
 | VS Code integrated terminal | Fallback: halfblocks | Expected | Expected | Yes | Expected only through the host desktop session | Unknown | Keep conservative fallback unless a specific VS Code build is verified. |
 | Apple Terminal | Fallback: halfblocks | Expected | Expected | Yes | Expected on macOS with mpv | Unknown / likely No | No native image protocol is expected. |
 | Bare Linux TTY | Fallback: retro ASCII or halfblocks | No for crossterm mouse capture | Limited by console font/input method | Yes | No | No | Recommend retro mode. |
-| Alacritty | Fallback: halfblocks; no native Sixel baseline | Expected | Expected | Yes | Expected on GUI OS with mpv | Unknown / likely No | Alacritty is a daily-driver beta model, but graphics support is deliberately conservative here. |
+| Alacritty | Fallback: halfblocks; no native Sixel baseline | Expected | Expected | Yes | Expected on GUI OS with mpv | Unknown / likely No | Graphics support stays on conservative halfblocks because Alacritty has no native Sixel baseline. |
 
 ## Atlas globe (radio mode)
 
@@ -216,8 +215,8 @@ Yakuake override. On 26.04 and newer, force
 
 ## Smoke Runbook
 
-Use the project verify workflow, not ad hoc `cargo run`, when recording runtime
-evidence.
+Run smoke checks in an isolated environment so your regular config and playback
+state stay untouched:
 
 1. Record terminal name, version, OS, shell, font, `$TERM`, `$TERM_PROGRAM`, and
    the output of `ytt doctor terminal --json`.
@@ -233,23 +232,26 @@ evidence.
 
 ## Verification Log
 
-No `Yes` entries are recorded yet. Keep entries in `Expected`, `Versioned`,
-`Fallback`, or `Unknown` until a dated smoke run is added here.
+No dated terminal smoke runs are recorded yet. Keep terminal-dependent
+capabilities (Album Art, Mouse, CJK / IME, Video Overlay, and Text Zoom) in
+`Expected`, `Versioned`, `Fallback`, or `Unknown` until a dated smoke run is
+added below; `Retro` uses plain CP437 text output and is marked `Yes` across
+terminals.
 
 | Date | Terminal | Version | OS | Evidence | Result |
 |---|---|---|---|---|---|
 | 2026-07-07 | Initial matrix | N/A | N/A | Documentation-only baseline | No runtime verification recorded. |
 
-## Beta Support Policy
+## Support Policy
 
-| Surface | Promise During Public Beta |
+| Surface | Support Policy |
 |---|---|
-| Local playback, search, library, downloads, scrobbling | Intended for daily use; bugs are treated as product bugs. |
+| Local playback, search, library, downloads, scrobbling | Intended for daily use; regressions are treated as bugs. |
 | v7 remote one-shot protocol | Frozen and backward-compatible. |
-| v8 sessions (watch / tray mini player) | Additive where possible; breaking changes need explicit release notes until declared stable. |
+| v8 sessions (watch / tray mini player) | Additive where possible; breaking changes require explicit release notes. |
 | Config files | Additive migrations; avoid destructive changes. |
-| Terminal graphics / zoom | Best-effort by terminal capability; this matrix owns support expectations. |
-| AI / DJ Gem | Optional; may change faster due model and provider behavior. |
+| Terminal graphics / zoom | Best-effort by terminal capability; this matrix defines support expectations. |
+| AI / DJ Gem | Optional; behavior may change with upstream models and providers. |
 
 ## References
 
@@ -271,7 +273,7 @@ No `Yes` entries are recorded yet. Keep entries in `Expected`, `Versioned`,
   https://github.com/microsoft/terminal/discussions/17809
 - Ghostty features:
   https://ghostty.org/docs/features
-- Alacritty beta/daily-driver positioning:
+- Alacritty:
   https://github.com/alacritty/alacritty
 - Sixel tracker, useful but not authoritative for Windows Terminal:
   https://www.arewesixelyet.com/

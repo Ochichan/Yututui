@@ -14,28 +14,28 @@ results out, so the tap / bucket / AUR package stay in sync with each release au
 Each renders from the release's `checksums.txt` (the SHA-256 of every archive), so the
 published formula/manifest always points at the exact bytes of that release.
 
-## What the CI does on a `v*` tag
+## What CI does on a `v*` tag
 
-After the `build` matrix and the `release` job (which publishes the archives, installer
-scripts, and a combined `checksums.txt`), three jobs run:
+After the native release build matrix and the `release` job (which publishes the archives,
+installer scripts, build-provenance attestations, and a combined `checksums.txt`), three publish
+jobs run on non-prerelease `v*` tags (tags without `-`):
 
-- **`publish-homebrew`** — fills the version + the four macOS/Linux SHAs into the formula
-  template and pushes it to the tap. The formula is a **prebuilt binary** install
-  (`bin.install "ytt"`), so `brew install` no longer compiles Rust, and it now
-  `depends_on` mpv, yt-dlp, **and ffmpeg**.
-- **`publish-scoop`** — fills the version + the Windows SHA into the manifest and pushes it
-  to the bucket. `suggest` became **`depends`** (`extras/mpv`, `main/yt-dlp`, `main/ffmpeg`),
-  the Windows archive exposes both `ytt.exe` and `yututray.exe`, and the manifest creates a
-  `YuTuTray!` shortcut for the notification-area helper. CI expands the packaged zip and re-checks
-  both executables plus the Scoop `bin`/`shortcuts` shape. Tray login startup remains opt-in via
-  `yututray --install-startup`. `autoupdate.hash` reads
-  `checksums.txt` so the ScoopInstaller bot can bump it too.
-- **`publish-aur`** — substitutes the version into the PKGBUILD and hands it to the
-  deploy-aur action, which runs `updpkgsums` (fills the real checksums), regenerates
-  `.SRCINFO`, and pushes to `yututui-bin`.
+- **`publish-homebrew`** — fills the version and the four macOS/Linux SHA-256 digests into
+  `homebrew/yututui.rb.tmpl` and pushes `Formula/yututui.rb` to `Ochichan/homebrew-tap`. The
+  formula installs prebuilt binaries (`bin.install "ytt"`, plus `bin.install "yututray"` on macOS)
+  and declares `depends_on` for `ffmpeg`, `mpv`, and `yt-dlp`.
+- **`publish-scoop`** — fills the version and the Windows SHA-256 digest into
+  `scoop/yututui.json.tmpl` and pushes `bucket/yututui.json` to `Ochichan/scoop-bucket`. The
+  manifest declares `depends` on `extras/mpv`, `main/yt-dlp`, and `main/ffmpeg`, exposes both
+  `ytt.exe` and `yututray.exe`, creates a `YuTuTray!` Start Menu shortcut for the notification-area
+  helper, registers media identity in `post_install`, and reads `checksums.txt` via
+  `autoupdate.hash`. Tray login startup is opt-in via `yututray --install-startup`.
+- **`publish-aur`** — substitutes the version into `aur/PKGBUILD.tmpl` and passes it to the
+  `deploy-aur` action, which runs `updpkgsums`, regenerates `.SRCINFO`, and pushes to
+  `yututui-bin`.
 
-Each job **no-ops cleanly if its secret is missing**, so tagging works before you finish the
-one-time setup below — the channels simply don't publish until their secret is present.
+Each publish job **no-ops cleanly if its secret is missing**, so tagging still publishes the GitHub
+Release even if a channel secret is unset.
 
 ## One-time setup (you, the maintainer)
 
@@ -50,9 +50,9 @@ one-time setup below — the channels simply don't publish until their secret is
 
 ### 2. Repos
 
-- `homebrew-tap` and `scoop-bucket` already exist — the first tagged run overwrites their
-  formula/manifest with the prebuilt versions. No manual edit needed.
-- AUR `yututui-bin` is live; tagged releases update it through `publish-aur`.
+- `Ochichan/homebrew-tap` (`Formula/yututui.rb`) and `Ochichan/scoop-bucket`
+  (`bucket/yututui.json`) are updated automatically on each non-prerelease `v*` tag.
+- AUR `yututui-bin` is updated automatically on each non-prerelease `v*` tag through `publish-aur`.
 
 ### 3. Windows users + the `extras` bucket
 
@@ -66,15 +66,15 @@ scoop bucket add yututui https://github.com/Ochichan/scoop-bucket
 scoop install yututui
 ```
 
-## Testing before the real tag
+## Testing before a release tag
 
-Per the release plan, exercise the whole pipeline on a throwaway pre-release first:
+To exercise the 5-leg native build matrix and GitHub Release packaging without pushing to external
+package channels, push a hyphenated pre-release tag:
 
 ```sh
 git tag vX.Y.Z-rc1 && git push origin vX.Y.Z-rc1
 ```
 
-That runs the 5-leg build matrix, publishes a pre-release with `checksums.txt`, and fires the
-three publish jobs — letting you confirm the tap/bucket/AUR pushes (and the unconfirmed
-`macos-15-intel` / `ubuntu-22.04-arm` runner labels) before tagging the real `vX.Y.Z`. Delete the
-pre-release + tag afterwards.
+That builds all five targets and publishes a GitHub Release with `checksums.txt` and build
+provenance, while skipping `publish-homebrew`, `publish-scoop`, and `publish-aur` (those jobs run
+only on final tags without `-`). Delete the pre-release and tag afterwards.
