@@ -151,38 +151,40 @@ For guided setup, enable **Beginner Mode** in Settings → General. The next lau
 
 ### Local playback (post-1.8.1 optimization)
 
-On December 5, 2026, we measured the process tree (`ytt`, its guardian, and mpv) in an attached 100×30 tmux terminal. We measured two states: an empty queue, and playback of a 20-minute local WAV through null audio output. Each state had 8 seconds of warmup and a 20-second measurement window. CPU is a percentage of one logical core. Dirty memory uses macOS `vmmap` TOTAL DIRTY and Linux `smaps_rollup` `Private_Dirty + Shared_Dirty`.
+We measured the process tree (`ytt`, its guardian, and mpv) in an attached 100×30 tmux terminal across two states: an empty queue, and playback of a 20-minute local WAV through null audio output (8 seconds of warmup before sampling). CPU is a percentage of one logical core. Dirty memory uses macOS `vmmap` TOTAL DIRTY (measured December 9, 2026) and Linux `smaps_rollup` `Private_Dirty + Shared_Dirty` (measured December 5, 2026).
 
 | Machine | Idle CPU (%) | Playing CPU (%) | Idle dirty (MiB) | Playing dirty (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| macOS · M5 Pro | 0.102 | 2.852 | 4.70 | 39.30 |
+| macOS · M5 Pro | 0.165 | 2.815 | 4.45 | 39.47 |
 | NixOS · Ryzen 5 7530U | 0.150 | 1.249 | 5.66 | 24.84 |
 | NixOS · i5-1340P | 0.150 | 1.498 | 5.68 | 24.78 |
 
-Once the guardian and mpv are retired after 5 minutes idle (and in the headless daemon before playback), only the main process remains resident — measured here at 13.77 MiB RSS on macOS, 34.57 MiB on Ryzen 5 7530U, and 31.70 MiB on i5-1340P. At interactive TUI startup, mpv is pre-warmed in the background so the first track starts without a cold launch. Headless audio flags and `--cache=auto` keep Mac playback dirty memory flat near 39 MiB instead of climbing past 300–500 MiB.
+Because `ytt` starts the guardian and mpv lazily on first play (and retires idle mpv after 30 seconds once media is unloaded), idle runs keep only the TUI process resident (4.45 MiB dirty on macOS; 34.57 MiB RSS on Ryzen 5 7530U; 31.70 MiB RSS on i5-1340P). Headless audio flags, `--cache=auto`, `--cache-secs=120` on network streams, and macOS allocator pressure relief keep Mac playback dirty memory flat near 39 MiB on local WAV and 32.04 MiB on HTTP WAV (23.86 MiB after stop) instead of climbing past 300–500 MiB. On macOS arm64, the stripped release `ytt` binary is 10.05 MiB (10,541,744 bytes), down 31.1% from 1.8.1 (14.59 MiB) and 47.8% from the pre-size-optimization `opt-level = 3` build (19.26 MiB) with no features removed.
 
 <details>
 <summary>Startup, seek, and rendering details</summary>
 
-Startup medians (p50 across 10 launches per profile, measured from tmux launch to first screen / visible key response):
+Startup medians (p50 across 30 launches per profile on macOS and 10 on NixOS, measured from tmux launch to first screen / visible key response):
 
 | Machine | Fresh (ms) | Populated, empty app cache (ms) | Populated, repeat launch (ms) |
 | --- | ---: | ---: | ---: |
-| macOS · M5 Pro | 82.1 / 109.8 | 88.1 / 142.1 | 83.1 / 103.3 |
+| macOS · M5 Pro | 44.0 / 60.8 (p95: 52.5 / 70.0) | 22.1 / 37.1 (p95: 26.1 / 41.6) | 22.7 / 37.2 (p95: 26.7 / 42.3) |
 | NixOS · Ryzen 5 7530U | 16.5 / 22.2 | 12.7 / 18.9 | 12.8 / 19.0 |
 | NixOS · i5-1340P | 48.7 / 59.0 | 37.6 / 48.7 | 37.9 / 48.2 |
 
-Local playback and seek medians across 15 cycles (null audio):
+On macOS, internal startup traces reach `first_draw` in 5.21 ms on a fresh profile and 6.60 ms on a populated profile (down from 227.1 / 152.8 ms in 1.8.1 and 14.2–20.5 ms in the December 5 run, and cutting attached-tmux fresh `first_screen` from 294.0 ms on `main` to 44.0 ms by preflighting the tmux liveness probe, short-circuiting known halfblocks-only terminals, and deferring first-run default config fsync until after the first frame).
+
+Local playback and seek medians (null audio; seek and pause measured December 5 across 15 cycles, macOS first play re-measured December 9):
 
 | Machine | Cold seek (ms) | Warm reseek (ms) | Pause (ms) | First play from idle (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| macOS · M5 Pro | 1.55 | 32.94 | 1.81 | 1952.2 |
+| macOS · M5 Pro | 1.55 | 32.94 | 1.81 | 295.1 (274.9 HTTP) |
 | NixOS · Ryzen 5 7530U | 1.18 | 32.84 | 0.73 | 509.2 |
 | NixOS · i5-1340P | 2.56 | 34.12 | 2.31 | 889.7 |
 
-In that December 5 run (before startup pre-warm), first play from idle included the one-time launch of the guardian and mpv (also incurred when playing again after 5-minute idle retirement). With mpv warm, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
+The first play from idle includes the one-time launch of the guardian and mpv (also incurred when playing again after 30-second idle retirement). With mpv warm, a new track reaches 100 ms of playback progress in a median of 112–126 ms.
 
-In `tui_render_perf`, all 8 player and canvas scenes make `0` heap allocations (`0 B`) per draw, down from 43–47 allocations and 21–27 KB, with all 21 buffer, style, and hit-map digests unchanged.
+In `tui_render_perf` (macOS M5 Pro, 21 cases × 4,000 draws), 17 of 21 scenes — player, search, library, DJ Gem, reducer input, all canvas scenes, all four half-animation scenes, and empty Local Deck — make `0` heap allocations (`0 B`) per draw. Total allocations across all 21 cases dropped 90.7% (1,339,144 → 124,467), total allocated bytes dropped 97.8% (222.74 MiB → 4.84 MiB), and p95 draw times improved 24.0%–44.2% across every case with all 21 buffer, style, and hit-map digests unchanged.
 
 </details>
 
