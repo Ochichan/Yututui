@@ -379,11 +379,7 @@ pub(crate) fn probe(
             exited,
             success,
             stdout,
-        } => ProbeOutput {
-            exited,
-            success,
-            stdout,
-        },
+        } => ProbeOutput::from_response(exited, success, stdout),
         GuardianResponse::Error { message } => bail!("mpv guardian probe failed: {message}"),
         GuardianResponse::Ready { .. } => bail!("mpv guardian returned an invalid probe reply"),
     };

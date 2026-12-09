@@ -152,12 +152,38 @@ impl Drop for ProtectedChild {
 }
 
 /// Bounded output from a probe executed under the same guardian boundary as playback.
-pub(crate) struct ProbeOutput {
-    /// True when the probed process exited on its own; false when terminated by timeout or lease
-    /// teardown so callers never persist an indeterminate probe failure to disk.
-    pub(crate) exited: bool,
-    pub(crate) success: bool,
-    pub(crate) stdout: Vec<u8>,
+///
+/// Only [`ProbeOutput::Exited`] carries a success bit. A timeout or lease teardown is
+/// [`ProbeOutput::Incomplete`] and must not be written to the probe cache.
+pub(crate) enum ProbeOutput {
+    Exited { success: bool, stdout: Vec<u8> },
+    Incomplete { stdout: Vec<u8> },
+}
+
+impl ProbeOutput {
+    /// `success` is kept only when `exited` is true. The guardian wire still sends both.
+    pub(crate) fn from_response(exited: bool, success: bool, stdout: Vec<u8>) -> Self {
+        if exited {
+            Self::Exited { success, stdout }
+        } else {
+            Self::Incomplete { stdout }
+        }
+    }
+
+    /// `Some` only when the process exited on its own. `None` is not a negative result
+    /// and must not be written to the probe cache.
+    pub(crate) fn decided_success(&self) -> Option<bool> {
+        match self {
+            Self::Exited { success, .. } => Some(*success),
+            Self::Incomplete { .. } => None,
+        }
+    }
+
+    pub(crate) fn into_stdout(self) -> Vec<u8> {
+        match self {
+            Self::Exited { stdout, .. } | Self::Incomplete { stdout } => stdout,
+        }
+    }
 }
 
 pub(super) fn new_identity_marker() -> Result<String> {
@@ -347,4 +373,31 @@ pub(super) fn read_startup_heartbeat(reader: &mut impl Read) -> Result<()> {
         bail!("mpv guardian owner sent an invalid startup heartbeat");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod probe_output_tests {
+    use super::ProbeOutput;
+
+    #[test]
+    fn a_timeout_has_no_success_bit_to_cache() {
+        // 60a0b42f^ stored `out.success` unconditionally. The guardian had already
+        // turned a timeout into `success: false`, so the cache learned "unsupported".
+        assert_eq!(
+            ProbeOutput::from_response(false, false, Vec::new()).decided_success(),
+            None
+        );
+        assert_eq!(
+            ProbeOutput::from_response(false, true, b"mpv 0.39".to_vec()).decided_success(),
+            None
+        );
+        assert_eq!(
+            ProbeOutput::from_response(true, false, Vec::new()).decided_success(),
+            Some(false)
+        );
+        assert_eq!(
+            ProbeOutput::from_response(true, true, Vec::new()).decided_success(),
+            Some(true)
+        );
+    }
 }

@@ -153,9 +153,9 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
 
         if let Ok(out) =
             super::guardian::probe(&program, args, std::time::Duration::from_secs(5), 64 * 1024)
-            && out.exited
+            && let Some(success) = out.decided_success()
         {
-            if out.success {
+            if success {
                 cache_lifeline_in_memory(&key, true);
                 cache_flag_in_memory(&key, "--stream-record=", true);
                 cache_flag_in_memory(&key, "--media-controls=no", true);
@@ -225,17 +225,18 @@ pub fn headless_audio_flags_supported() -> bool {
         64 * 1024,
     ) {
         Ok(out) => {
-            if out.exited
+            let decided = out.decided_success();
+            if let Some(success) = decided
                 && let Some(ref stamp) = stamp
             {
                 super::mpv_probe_cache::store_flag(
                     &program,
                     stamp,
                     HEADLESS_AUDIO_CACHE_KEY,
-                    out.success,
+                    success,
                 );
             }
-            out.exited && out.success
+            decided == Some(true)
         }
         Err(_) => false,
     };
@@ -259,9 +260,8 @@ pub fn flag_supported(flag: &str) -> bool {
         cache_flag_in_memory(&key, flag, supported);
         return supported;
     }
-    // Route through the timeout-bounded runner so a wedged/hung mpv binary can't block this
-    // synchronous startup probe forever; a timeout (or any error) is treated as "unsupported"
-    // and never persisted to disk.
+    // A wedged mpv must not block startup. A timeout is "unsupported" for this call only;
+    // `decided_success` is `None`, so it is not written to the probe cache.
     let probe = super::guardian::probe(
         &program,
         vec![
@@ -274,12 +274,13 @@ pub fn flag_supported(flag: &str) -> bool {
     );
     let supported = match probe {
         Ok(out) => {
-            if out.exited
+            let decided = out.decided_success();
+            if let Some(success) = decided
                 && let Some(ref stamp) = stamp
             {
-                super::mpv_probe_cache::store_flag(&program, stamp, flag, out.success);
+                super::mpv_probe_cache::store_flag(&program, stamp, flag, success);
             }
-            out.exited && out.success
+            decided == Some(true)
         }
         Err(_) => false,
     };
@@ -319,12 +320,13 @@ pub fn lifeline_supported() -> bool {
             64 * 1024,
         ) {
             Ok(output) => {
-                if output.exited
+                let decided = output.decided_success();
+                if let Some(success) = decided
                     && let Some(ref stamp) = stamp
                 {
-                    super::mpv_probe_cache::store_lifeline(&program, stamp, output.success);
+                    super::mpv_probe_cache::store_lifeline(&program, stamp, success);
                 }
-                output.exited && output.success
+                decided == Some(true)
             }
             Err(_) => false,
         };
@@ -367,16 +369,18 @@ pub fn version_line(program: &str) -> Option<String> {
     if !crate::deps::on_path(program) {
         return None;
     }
-    super::guardian::probe(
+    let out = super::guardian::probe(
         program,
         vec!["--version".to_owned()],
         std::time::Duration::from_secs(5),
         64 * 1024,
     )
-    .ok()
-    .filter(|out| out.exited && out.success)
-    .and_then(|out| String::from_utf8(out.stdout).ok())
-    .and_then(|stdout| stdout.lines().next().map(str::to_owned))
+    .ok()?;
+    if out.decided_success() != Some(true) {
+        return None;
+    }
+    let stdout = String::from_utf8(out.into_stdout()).ok()?;
+    stdout.lines().next().map(str::to_owned)
 }
 
 /// Whether mpv accepts `--media-controls` (added in mpv 0.39).
