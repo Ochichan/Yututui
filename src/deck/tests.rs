@@ -244,6 +244,28 @@ fn tall_sidebar_renders_card_visualizer_and_up_next_by_default() {
             expected_rev: 7,
         })
     );
+
+    // Volume `-` and `+` buttons must stay directly clickable (never shadowed by a container hit).
+    for (target, expected) in [
+        (DeckHitTarget::VolumeDown, RemoteCommand::VolumeDown),
+        (DeckHitTarget::VolumeUp, RemoteCommand::VolumeUp),
+    ] {
+        let hit = (0..20)
+            .flat_map(|row| (0..34).map(move |col| (col, row)))
+            .find_map(|(col, row)| hits.hit_test(col, row).filter(|r| r.target == target))
+            .expect("volume hit region missing");
+        let click = handle_event(
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: hit.rect.x,
+                row: hit.rect.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &mut state,
+            &hits,
+        );
+        assert_eq!(click, DeckAction::Command(expected));
+    }
 }
 
 #[test]
@@ -435,4 +457,49 @@ async fn duplex_session_subscribes_receives_snapshots_and_forwards_commands() {
     let reconnect = session_task.await.unwrap();
     assert!(reconnect, "Goodbye should allow outer reconnect loop");
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn artwork_latest_wins_slot_delivers_final_image_under_rapid_skips() {
+    let dir = std::env::temp_dir().join(format!("ytt-deck-art-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([255, 160, 80, 255]),
+    ));
+    let mut paths = Vec::new();
+    for i in 0..8 {
+        let path = dir.join(format!("cover-{i}.png"));
+        img.save(&path).unwrap();
+        paths.push(path);
+    }
+
+    let mut artwork = DeckArtwork::new(Some(ratatui_image::picker::Picker::halfblocks()));
+    for (i, path) in paths.iter().enumerate() {
+        let art_ref = crate::remote::proto::ArtworkRef {
+            key: format!("track-{i}"),
+            path: Some(path.to_string_lossy().into_owned()),
+            mime: Some("image/png".to_owned()),
+        };
+        artwork.sync_target(true, Some(&art_ref));
+    }
+
+    let decoded = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(item) = artwork.recv().await
+                && artwork.apply_decoded(item)
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        decoded.is_ok(),
+        "final artwork target must decode and apply without dropping"
+    );
+    assert!(artwork.protocol_mut().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }

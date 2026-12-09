@@ -108,7 +108,6 @@ fn handle_mouse(mouse: MouseEvent, state: &mut DeckState, hits: &DeckHitMap) -> 
                 DeckHitTarget::Next => DeckAction::Command(RemoteCommand::Next),
                 DeckHitTarget::VolumeDown => DeckAction::Command(RemoteCommand::VolumeDown),
                 DeckHitTarget::VolumeUp => DeckAction::Command(RemoteCommand::VolumeUp),
-                DeckHitTarget::VolumeArea => DeckAction::None,
                 DeckHitTarget::Shuffle => DeckAction::Command(RemoteCommand::ToggleShuffle),
                 DeckHitTarget::Repeat => DeckAction::Command(RemoteCommand::CycleRepeat),
                 DeckHitTarget::Streaming => DeckAction::Command(RemoteCommand::Streaming {

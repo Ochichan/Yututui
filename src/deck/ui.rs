@@ -32,7 +32,6 @@ pub enum DeckHitTarget {
     SeekBar,
     VolumeDown,
     VolumeUp,
-    VolumeArea,
     Shuffle,
     Repeat,
     Streaming,
@@ -799,7 +798,6 @@ fn render_transport_row(
     x = x.saturating_add(2);
 
     // Volume group: `- 80% +`
-    let vol_start = x;
     emit_hit_label(
         frame,
         hits,
@@ -830,12 +828,6 @@ fn render_transport_row(
         state.theme.style(R::TextMuted),
         DeckHitTarget::VolumeUp,
     );
-    if x > vol_start {
-        hits.push(
-            Rect::new(vol_start, area.y, x.saturating_sub(vol_start), 1),
-            DeckHitTarget::VolumeArea,
-        );
-    }
 
     // Right-aligned compact mode pills (Shuffle / Repeat / Autoplay)
     let shuf_lbl = if retro { "S" } else { "⇄" };

@@ -94,25 +94,32 @@ async fn run_client_loop(
 ) {
     let mut pending_auto_start = auto_start_initial;
     let mut backoff = BACKOFF_MIN;
+    let mut announce_connecting = true;
+    let mut shown_offline_reason: Option<String> = None;
+    let mut sticky_error: Option<String> = None;
 
     loop {
-        if event_tx.send(DeckClientEvent::Connecting).await.is_err() {
-            return;
+        if announce_connecting {
+            announce_connecting = false;
+            if event_tx.send(DeckClientEvent::Connecting).await.is_err() {
+                return;
+            }
         }
 
         match connect_current_instance().await {
             Ok((stream, token)) => {
                 pending_auto_start = false;
                 backoff = BACKOFF_MIN;
+                sticky_error = None;
                 let keep_going =
                     run_duplex_session(stream, token, &mut control_rx, &event_tx).await;
                 if !keep_going {
                     return;
                 }
+                let reason = "disconnected".to_owned();
+                shown_offline_reason = Some(reason.clone());
                 if event_tx
-                    .send(DeckClientEvent::Offline {
-                        reason: "disconnected".to_owned(),
-                    })
+                    .send(DeckClientEvent::Offline { reason })
                     .await
                     .is_err()
                 {
@@ -122,28 +129,47 @@ async fn run_client_loop(
             Err(ConnectFailure::NotRunning(reason)) => {
                 if pending_auto_start {
                     pending_auto_start = false;
-                    if !launch_daemon_and_report(resume_initial, &mut control_rx, &event_tx).await {
-                        return;
+                    match launch_daemon_and_report(resume_initial, &mut control_rx, &event_tx).await
+                    {
+                        LaunchOutcome::Ready => {
+                            sticky_error = None;
+                            shown_offline_reason = None;
+                            announce_connecting = true;
+                            backoff = BACKOFF_MIN;
+                            continue;
+                        }
+                        LaunchOutcome::Failed(err_reason) => {
+                            sticky_error = Some(err_reason.clone());
+                            shown_offline_reason = Some(err_reason);
+                        }
+                        LaunchOutcome::Shutdown => return,
                     }
-                    backoff = BACKOFF_MIN;
-                    continue;
-                }
-                if event_tx
-                    .send(DeckClientEvent::Offline { reason })
-                    .await
-                    .is_err()
-                {
-                    return;
+                } else {
+                    let effective = sticky_error.clone().unwrap_or(reason);
+                    if shown_offline_reason.as_deref() != Some(effective.as_str()) {
+                        shown_offline_reason = Some(effective.clone());
+                        if event_tx
+                            .send(DeckClientEvent::Offline { reason: effective })
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                 }
             }
             Err(ConnectFailure::Fatal(reason)) => {
                 pending_auto_start = false;
-                if event_tx
-                    .send(DeckClientEvent::Offline { reason })
-                    .await
-                    .is_err()
-                {
-                    return;
+                sticky_error = None;
+                if shown_offline_reason.as_deref() != Some(reason.as_str()) {
+                    shown_offline_reason = Some(reason.clone());
+                    if event_tx
+                        .send(DeckClientEvent::Offline { reason })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -159,14 +185,27 @@ async fn run_client_loop(
                     Some(DeckControl::Shutdown) | None => return,
                     Some(DeckControl::Reconnect) => {
                         backoff = BACKOFF_MIN;
+                        sticky_error = None;
+                        shown_offline_reason = None;
+                        announce_connecting = true;
                         break;
                     }
                     Some(DeckControl::StartDaemon { resume }) => {
                         backoff = BACKOFF_MIN;
-                        if !launch_daemon_and_report(resume, &mut control_rx, &event_tx).await {
-                            return;
+                        sticky_error = None;
+                        shown_offline_reason = None;
+                        match launch_daemon_and_report(resume, &mut control_rx, &event_tx).await {
+                            LaunchOutcome::Ready => {
+                                announce_connecting = true;
+                                break;
+                            }
+                            LaunchOutcome::Failed(err_reason) => {
+                                sticky_error = Some(err_reason.clone());
+                                shown_offline_reason = Some(err_reason);
+                                sleep.as_mut().reset(Instant::now() + BACKOFF_MAX);
+                            }
+                            LaunchOutcome::Shutdown => return,
                         }
-                        break;
                     }
                     Some(DeckControl::Command(_)) => {
                         if event_tx
@@ -184,17 +223,23 @@ async fn run_client_loop(
     }
 }
 
+enum LaunchOutcome {
+    Ready,
+    Failed(String),
+    Shutdown,
+}
+
 async fn launch_daemon_and_report(
     resume: bool,
     control_rx: &mut mpsc::Receiver<DeckControl>,
     event_tx: &mpsc::Sender<DeckClientEvent>,
-) -> bool {
+) -> LaunchOutcome {
     if event_tx
         .send(DeckClientEvent::StartingDaemon)
         .await
         .is_err()
     {
-        return false;
+        return LaunchOutcome::Shutdown;
     }
     let options = StartOptions {
         resume,
@@ -207,18 +252,26 @@ async fn launch_daemon_and_report(
         tokio::select! {
             biased;
             ctrl = control_rx.recv() => match ctrl {
-                Some(DeckControl::Shutdown) | None => return false,
+                Some(DeckControl::Shutdown) | None => return LaunchOutcome::Shutdown,
                 Some(_) => {}
             },
             res = &mut start_fut => {
                 return match res {
-                    Ok(_) | Err(DaemonError::StandaloneOwner) => true,
-                    Err(error) => event_tx
-                        .send(DeckClientEvent::Offline {
-                            reason: error.to_string(),
-                        })
-                        .await
-                        .is_ok(),
+                    Ok(_) | Err(DaemonError::StandaloneOwner) => LaunchOutcome::Ready,
+                    Err(error) => {
+                        let reason = error.to_string();
+                        if event_tx
+                            .send(DeckClientEvent::Offline {
+                                reason: reason.clone(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            LaunchOutcome::Shutdown
+                        } else {
+                            LaunchOutcome::Failed(reason)
+                        }
+                    }
                 };
             }
         }

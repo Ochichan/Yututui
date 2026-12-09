@@ -250,40 +250,20 @@ impl TerminalOwnerLayer {
                     Ok(output) if output.status.success() => {
                         parse_tmux_client_listing("tmux", &output.stdout)
                     }
-                    Ok(output) => {
-                        let primary = command_failure("tmux attachment query", &output);
-                        if stderr_has_protocol_mismatch(&output.stderr)
+                    Ok(output) => Err(command_failure("tmux attachment query", &output)),
+                    Err(primary) => {
+                        // Fall back to `masil` only when stock `tmux` is absent AND `$TMUX` names an
+                        // explicit socket (never on timeout, and never onto masil's default socket).
+                        if primary.kind() == io::ErrorKind::NotFound
+                            && std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
                             && let Some(remaining) = remaining_budget(deadline)
                         {
-                            match check_tmux_compatible_attached(
+                            return check_tmux_compatible_attached(
                                 "masil",
                                 "masil attachment query",
                                 pane,
                                 remaining,
-                            ) {
-                                Ok(()) => return Ok(()),
-                                Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
-                                    return Err(err);
-                                }
-                                Err(_) => {}
-                            }
-                        }
-                        Err(primary)
-                    }
-                    Err(primary) => {
-                        if let Some(remaining) = remaining_budget(deadline) {
-                            match check_tmux_compatible_attached(
-                                "masil",
-                                "masil attachment query",
-                                pane,
-                                remaining,
-                            ) {
-                                Ok(()) => return Ok(()),
-                                Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
-                                    return Err(err);
-                                }
-                                Err(_) => {}
-                            }
+                            );
                         }
                         Err(primary)
                     }
@@ -361,12 +341,6 @@ fn remaining_budget(deadline: Instant) -> Option<Duration> {
         .filter(|remaining| !remaining.is_zero())
 }
 
-fn stderr_has_protocol_mismatch(stderr: &[u8]) -> bool {
-    String::from_utf8_lossy(stderr)
-        .to_ascii_lowercase()
-        .contains("protocol version mismatch")
-}
-
 fn parse_tmux_client_listing(program: &str, stdout: &[u8]) -> io::Result<()> {
     match tmux_has_attached_client(stdout) {
         Some(true) => Ok(()),
@@ -411,10 +385,20 @@ fn run_command_bounded(
         timeout,
         64 * 1024,
     )
-    .map_err(|_error| {
-        io::Error::other(format!(
-            "{program} attachment query failed or exceeded its bound"
-        ))
+    .map_err(|error| {
+        let kind = if error.chain().any(|cause| {
+            cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io_err| io_err.kind() == io::ErrorKind::NotFound)
+        }) {
+            io::ErrorKind::NotFound
+        } else {
+            io::ErrorKind::Other
+        };
+        io::Error::new(
+            kind,
+            format!("{program} attachment query failed or exceeded its bound"),
+        )
     })?;
     Ok(CommandOutput {
         status: output.status,
@@ -715,14 +699,5 @@ mod tests {
             TerminalOwnerProbe::detect_with(|key| missing_pane.get(key).cloned()),
             TerminalOwnerProbe::Unsupported { ref reason } if reason.contains("masil")
         ));
-    }
-
-    #[test]
-    fn protocol_mismatch_stderr_matcher_is_case_insensitive() {
-        assert!(stderr_has_protocol_mismatch(
-            b"protocol version mismatch (client 8, server 136)\n"
-        ));
-        assert!(stderr_has_protocol_mismatch(b"Protocol Version Mismatch"));
-        assert!(!stderr_has_protocol_mismatch(b"no server running"));
     }
 }

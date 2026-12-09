@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use image::DynamicImage;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 use crate::remote::proto::ArtworkRef;
 
 const MAX_ARTWORK_BYTES: u64 = 8 * 1024 * 1024;
-const DECODE_CHANNEL_CAPACITY: usize = 4;
 
 pub struct DecodedDeckArt {
+    pub generation: u64,
     pub key: String,
     pub path: PathBuf,
     pub image: DynamicImage,
@@ -21,20 +23,21 @@ pub struct DeckArtwork {
     active_key: Option<String>,
     active_path: Option<PathBuf>,
     protocol: Option<StatefulProtocol>,
-    tx: mpsc::Sender<DecodedDeckArt>,
-    rx: mpsc::Receiver<DecodedDeckArt>,
+    generation: Arc<AtomicU64>,
+    latest: Arc<Mutex<Option<DecodedDeckArt>>>,
+    notify: Arc<Notify>,
 }
 
 impl DeckArtwork {
     pub fn new(picker: Option<Picker>) -> Self {
-        let (tx, rx) = mpsc::channel(DECODE_CHANNEL_CAPACITY);
         Self {
             picker,
             active_key: None,
             active_path: None,
             protocol: None,
-            tx,
-            rx,
+            generation: Arc::new(AtomicU64::new(0)),
+            latest: Arc::new(Mutex::new(None)),
+            notify: Arc::new(Notify::new()),
         }
     }
 
@@ -43,9 +46,14 @@ impl DeckArtwork {
     }
 
     pub fn clear(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
         self.active_key = None;
         self.active_path = None;
         self.protocol = None;
+        self.latest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     pub fn sync_target(&mut self, enabled: bool, art: Option<&ArtworkRef>) {
@@ -59,6 +67,7 @@ impl DeckArtwork {
         };
         let Some(path_str) = art.path.as_deref().filter(|path| !path.is_empty()) else {
             if self.active_key.as_deref() != Some(art.key.as_str()) {
+                self.generation.fetch_add(1, Ordering::AcqRel);
                 self.active_key = Some(art.key.clone());
                 self.active_path = None;
                 self.protocol = None;
@@ -71,26 +80,55 @@ impl DeckArtwork {
         {
             return;
         }
+        let gen_id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.active_key = Some(art.key.clone());
         self.active_path = Some(path.clone());
         self.protocol = None;
 
         let key = art.key.clone();
-        let tx = self.tx.clone();
+        let latest = Arc::clone(&self.latest);
+        let notify = Arc::clone(&self.notify);
+        let current_gen = Arc::clone(&self.generation);
         tokio::task::spawn_blocking(move || {
+            if current_gen.load(Ordering::Acquire) != gen_id {
+                return;
+            }
             let Some(image) = load_artwork_image(&path) else {
                 return;
             };
-            let _ = tx.try_send(DecodedDeckArt { key, path, image });
+            // Latest-wins slot guarantees the active track's decoded image is never dropped.
+            if current_gen.load(Ordering::Acquire) == gen_id {
+                *latest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(DecodedDeckArt {
+                    generation: gen_id,
+                    key,
+                    path,
+                    image,
+                });
+                notify.notify_one();
+            }
         });
     }
 
     pub async fn recv(&mut self) -> Option<DecodedDeckArt> {
-        self.rx.recv().await
+        loop {
+            let notified = self.notify.notified();
+            if let Some(decoded) = self
+                .latest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                return Some(decoded);
+            }
+            notified.await;
+        }
     }
 
     pub fn apply_decoded(&mut self, decoded: DecodedDeckArt) -> bool {
-        if self.active_key.as_deref() != Some(decoded.key.as_str())
+        if decoded.generation != self.generation.load(Ordering::Acquire)
+            || self.active_key.as_deref() != Some(decoded.key.as_str())
             || self.active_path.as_deref() != Some(decoded.path.as_path())
         {
             return false;
