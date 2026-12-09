@@ -832,7 +832,7 @@ pub(crate) async fn run_session(
                 let Ok(text) = std::str::from_utf8(&line) else {
                     break CloseReason::BadFrame;
                 };
-                match serde_json::from_str(text.trim()) {
+                match serde_json::from_slice(text.trim().as_bytes()) {
                     Ok(frame) => frame,
                     Err(_) => break CloseReason::BadFrame,
                 }

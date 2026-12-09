@@ -114,16 +114,50 @@ pub(in crate::ui) fn render_title_row(
 ) {
     if !app.status.text.is_empty() {
         crate::ui::render_status_band(frame, app, area);
-    } else if let Some(line) = app.queue.current().filter(|_| animated).and_then(|s| {
+    } else if animated && let Some(s) = app.queue.current() {
         let title = app.display_title(s);
         let artist = app.display_artist(s);
         let liked = app.library.is_favorite(&s.video_id);
-        crate::ui::anim::title_intro_line(app, title.as_ref(), artist.as_ref(), liked, area.width)
-            .or_else(|| {
-                crate::ui::anim::title_line(app, title.as_ref(), artist.as_ref(), liked, area.width)
-            })
-    }) {
-        frame.render_widget(Paragraph::new(line), area);
+        if let Some(line) = crate::ui::anim::title_intro_line(
+            app,
+            title.as_ref(),
+            artist.as_ref(),
+            liked,
+            area.width,
+        ) {
+            frame.render_widget(Paragraph::new(line), area);
+        } else if !crate::ui::anim::render_title_line(
+            frame,
+            app,
+            area,
+            title.as_ref(),
+            artist.as_ref(),
+            liked,
+        ) {
+            if !marquee {
+                render_plain_title_row(frame, app, area);
+            } else {
+                let heart = if liked { "♥ " } else { "" };
+                let mut text = format!("{heart}{title} — {artist}");
+                if let Some(chapter) = app.current_chapter_name() {
+                    text.push_str(" · ");
+                    text.push_str(chapter);
+                }
+                let crawled = crate::ui::anim::selected_marquee(
+                    app,
+                    crate::app::ScrollSurface::PlayerTitle,
+                    0,
+                    &text,
+                    usize::from(area.width),
+                );
+                let title_widget = Paragraph::new(
+                    Line::from(crawled)
+                        .style(app.theme.style(R::TextPrimary).bold())
+                        .alignment(Alignment::Center),
+                );
+                frame.render_widget(title_widget, area);
+            }
+        }
     } else if !marquee {
         render_plain_title_row(frame, app, area);
     } else {

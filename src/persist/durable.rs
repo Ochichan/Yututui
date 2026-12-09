@@ -264,7 +264,7 @@ fn observed_process_epoch_in_dir(directory: &Path) -> std::io::Result<u64> {
             )?;
             let text = String::from_utf8_lossy(&bytes);
             for line in text.lines() {
-                if let Ok(record) = serde_json::from_str::<serde_json::Value>(line)
+                if let Ok(record) = serde_json::from_slice::<serde_json::Value>(line.as_bytes())
                     && let Some(order) = parse_journal_order(&record)
                 {
                     maximum = maximum.max(order.process_epoch);

@@ -142,7 +142,8 @@ pub(super) fn parse_romanized_titles(
     text: &str,
     items: &[RomanizeItem],
 ) -> Option<Vec<RomanizedResult>> {
-    let v: serde_json::Value = serde_json::from_str(strip_code_fence(text.trim())).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_slice(strip_code_fence(text.trim()).as_bytes()).ok()?;
     let arr = v.get("items")?.as_array()?;
     let mut out = Vec::new();
     for item in arr {
@@ -207,7 +208,8 @@ pub(super) fn build_feedback_request(digest: &str) -> GenerateContentRequest {
 }
 
 pub(super) fn parse_feedback_patch(text: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let v: serde_json::Value = serde_json::from_str(strip_code_fence(text.trim())).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_slice(strip_code_fence(text.trim()).as_bytes()).ok()?;
     if !v.is_object() {
         return None;
     }
@@ -265,7 +267,8 @@ pub(super) fn build_rerank_request(prompt: &str) -> GenerateContentRequest {
 }
 
 pub(super) fn parse_rerank_picks(text: &str) -> Option<(Vec<AiPick>, Option<f32>)> {
-    let v: serde_json::Value = serde_json::from_str(strip_code_fence(text.trim())).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_slice(strip_code_fence(text.trim()).as_bytes()).ok()?;
     let ids: Vec<String> = v
         .get("ids")?
         .as_array()?

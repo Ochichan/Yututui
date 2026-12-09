@@ -767,35 +767,85 @@ impl App {
     #[cfg(test)]
     pub(crate) fn local_details_lines(&self) -> Vec<String> {
         let snapshot = self.local_rows_snapshot();
-        self.local_details_lines_for_snapshot(&snapshot)
+        let mut lines = Vec::new();
+        self.for_each_local_details_line_for_snapshot(&snapshot, usize::MAX, |_, line| {
+            lines.push(line.to_owned());
+        });
+        lines
     }
 
-    pub(crate) fn local_details_lines_for_snapshot(
+    pub(crate) fn for_each_local_details_line_for_snapshot(
         &self,
         snapshot: &LocalRowsSnapshot,
-    ) -> Vec<String> {
-        let mut lines = Vec::new();
-        lines.push(t!("Selected", "선택", "選択").to_owned());
+        max_lines: usize,
+        mut visit: impl FnMut(usize, &str),
+    ) {
+        let mut idx = 0usize;
+        let mut emit = |line: &str| -> bool {
+            if idx >= max_lines {
+                return false;
+            }
+            visit(idx, line);
+            idx += 1;
+            true
+        };
+        if !emit(t!("Selected", "선택", "選択")) {
+            return;
+        }
         if snapshot.rows().get(self.local_mode.ui.selected).is_some() {
-            lines.extend(
-                self.local_row_details_at(snapshot, self.local_mode.ui.selected)
-                    .iter()
-                    .cloned(),
-            );
-        } else {
-            lines.push(
-                t!(
-                    "No local item selected.",
-                    "선택된 로컬 항목이 없습니다.",
-                    "ローカル項目が選択されていません。"
-                )
-                .to_owned(),
-            );
+            let details = self.local_row_details_at(snapshot, self.local_mode.ui.selected);
+            for line in details.iter() {
+                if !emit(line.as_str()) {
+                    return;
+                }
+            }
+        } else if !emit(t!(
+            "No local item selected.",
+            "선택된 로컬 항목이 없습니다.",
+            "ローカル項目が選択されていません。"
+        )) {
+            return;
         }
 
-        lines.push(String::new());
-        self.push_local_queue_details(&mut lines);
-        lines
+        if !emit("") || !emit(t!("Now playing", "재생 중", "再生中")) {
+            return;
+        }
+        if let Some(current) = self.queue.current() {
+            let (position, total) = self.queue.position();
+            let text = local_song_text(self, current);
+            if !emit(text.as_str()) {
+                return;
+            }
+            let mut qline = crate::ui::text::StackStr::<64>::new();
+            let _ = std::fmt::Write::write_fmt(
+                &mut qline,
+                format_args!("{}: {position}/{total}", t!("Queue", "큐", "キュー")),
+            );
+            if !emit(qline.as_str()) {
+                return;
+            }
+        } else if !emit(t!(
+            "Queue is empty.",
+            "큐가 비어 있습니다.",
+            "キューは空です。"
+        )) {
+            return;
+        }
+
+        if !emit("") || !emit(t!("Up next", "다음 곡", "次の再生")) {
+            return;
+        }
+        let upcoming = self.queue.upcoming(3);
+        if upcoming.is_empty() {
+            let _ = emit(t!("End of queue.", "큐의 끝입니다.", "キューの最後です。"));
+        } else {
+            for (index, song) in upcoming.into_iter().enumerate() {
+                let line = format!("{}. {}", index + 1, local_song_text(self, song));
+                if !emit(line.as_str()) {
+                    return;
+                }
+            }
+        }
     }
 
     pub(crate) fn local_details_summary_for_snapshot(

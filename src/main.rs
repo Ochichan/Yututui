@@ -331,6 +331,7 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         server.with_host_terminal(hint)
     });
     startup.mark("remote_bound");
+    let owner_probe = terminal_runtime::StartupOwnerProbe::start();
 
     // Acquire the writer lease before `Config::load` can migrate state; restart retries while
     // a previous owner finishes flushing behind its released socket.
@@ -405,6 +406,7 @@ async fn async_main(new_instance: bool, mut startup: StartupTrace) -> Result<()>
         startup,
         zoom,
         cli_identity().1,
+        owner_probe,
     )
     .await;
     // Drop first so `AppTerminal`'s fence discards Ratatui teardown writes before `tui::restore`.

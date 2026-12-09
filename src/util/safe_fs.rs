@@ -1201,30 +1201,63 @@ const MAX_ELEMENTWISE_ARRAY: usize = 20_000;
 /// Total `T::deserialize` budget across one [`recover_lenient`] pass.
 const MAX_RECOVERY_DESERIALIZES: usize = 50_000;
 
-/// Loads `T` with lenient schema-drift recovery; moves unreadable or non-JSON files aside to `*.bak`.
-pub fn load_json_or_default<T>(path: &Path) -> T
+fn read_json_bytes_or_backup(path: &Path, max_bytes: Option<u64>) -> Option<Vec<u8>> {
+    let bytes = match max_bytes {
+        Some(limit) => match read_no_symlink_limited(path, limit) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = backup_with_label(path, "too-large");
+                return None;
+            }
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    let _ = backup_with_label(path, "unreadable");
+                }
+                return None;
+            }
+        },
+        None => match read_to_string_no_symlink(path) {
+            Ok(text) => return Some(text.into_bytes()),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    let _ = backup_with_label(path, "unreadable");
+                }
+                return None;
+            }
+        },
+    };
+    if std::str::from_utf8(&bytes).is_err() {
+        let _ = backup_with_label(path, "unreadable");
+        return None;
+    }
+    Some(bytes)
+}
+
+fn load_json_bytes_or_recover<T>(path: &Path, max_bytes: Option<u64>) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    let text = match read_to_string_no_symlink(path) {
-        Ok(text) => text,
-        Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
-                let _ = backup_with_label(path, "unreadable");
-            }
-            return T::default();
-        }
+    let Some(bytes) = read_json_bytes_or_backup(path, max_bytes) else {
+        return T::default();
     };
-    if let Ok(value) = serde_json::from_str::<T>(&text) {
+    if let Ok(value) = serde_json::from_slice::<T>(&bytes) {
         return value;
     }
-    match serde_json::from_str::<Value>(&text) {
+    match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) => recover_lenient::<T>(value),
         Err(_) => {
             let _ = backup_aside(path);
             T::default()
         }
     }
+}
+
+/// Loads `T` with lenient schema-drift recovery; moves unreadable or non-JSON files aside to `*.bak`.
+pub fn load_json_or_default<T>(path: &Path) -> T
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    load_json_bytes_or_recover(path, None)
 }
 
 /// Bounded variant of [`load_json_or_default`]; moves files exceeding `max_bytes` to `*.too-large.bak`.
@@ -1232,62 +1265,49 @@ pub fn load_json_or_default_limited<T>(path: &Path, max_bytes: u64) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    let bytes = match read_no_symlink_limited(path, max_bytes) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            let _ = backup_with_label(path, "too-large");
-            return T::default();
-        }
-        Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
-                let _ = backup_with_label(path, "unreadable");
-            }
-            return T::default();
-        }
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        let _ = backup_with_label(path, "unreadable");
-        return T::default();
-    };
-    if let Ok(value) = serde_json::from_str::<T>(&text) {
-        return value;
-    }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(value) => recover_lenient::<T>(value),
-        Err(_) => {
-            let _ = backup_aside(path);
-            T::default()
-        }
-    }
+    load_json_bytes_or_recover(path, Some(max_bytes))
+}
+
+fn deserialize_value_via_slice<T: DeserializeOwned>(value: &Value) -> Option<T> {
+    let encoded = serde_json::to_vec(value).ok()?;
+    serde_json::from_slice::<T>(&encoded).ok()
 }
 
 pub fn recover_lenient<T>(value: Value) -> T
 where
     T: DeserializeOwned + Serialize + Default,
 {
-    if let Ok(value) = T::deserialize(&value) {
-        return value;
+    if let Some(parsed) = deserialize_value_via_slice::<T>(&value) {
+        return parsed;
     }
     let Ok(mut root) = serde_json::to_value(T::default()) else {
         return T::default();
     };
-    if let (Value::Object(_), Value::Object(incoming)) = (&root, &value) {
+    let is_valid = |candidate: &Value| deserialize_value_via_slice::<T>(candidate).is_some();
+    recover_lenient_graft(&mut root, &value, &is_valid);
+    deserialize_value_via_slice::<T>(&root).unwrap_or_default()
+}
+
+fn recover_lenient_graft(root: &mut Value, value: &Value, is_valid: &dyn Fn(&Value) -> bool) {
+    if let (Value::Object(_), Value::Object(incoming)) = (&*root, value) {
         let incoming = incoming.clone();
         let mut path: Vec<String> = Vec::new();
         let mut budget: usize = MAX_RECOVERY_DESERIALIZES;
         for (key, sub) in &incoming {
             path.push(key.clone());
-            graft::<T>(&mut root, &mut path, sub, &mut budget);
+            graft(root, &mut path, sub, &mut budget, is_valid);
             path.pop();
         }
     }
-    T::deserialize(&root).unwrap_or_default()
 }
 
-fn graft<T>(root: &mut Value, path: &mut Vec<String>, incoming: &Value, budget: &mut usize)
-where
-    T: DeserializeOwned,
-{
+fn graft(
+    root: &mut Value,
+    path: &mut Vec<String>,
+    incoming: &Value,
+    budget: &mut usize,
+    is_valid: &dyn Fn(&Value) -> bool,
+) {
     if *budget == 0 {
         return;
     }
@@ -1295,7 +1315,7 @@ where
 
     path_set(root, path, incoming.clone());
     *budget -= 1;
-    if T::deserialize(&*root).is_ok() {
+    if is_valid(root) {
         return;
     }
 
@@ -1307,7 +1327,7 @@ where
                     break;
                 }
                 path.push(key.clone());
-                graft::<T>(root, path, child, budget);
+                graft(root, path, child, budget, is_valid);
                 path.pop();
             }
         }
@@ -1322,7 +1342,7 @@ where
                     path_set(root, path, Value::Array(vec![item.clone()]));
                     *budget -= 1;
                     attempted += 1;
-                    if T::deserialize(&*root).is_ok() {
+                    if is_valid(root) {
                         kept.push(item.clone());
                     } else if attempted >= 256 && kept.len() * 10 < attempted {
                         // Element type drifted; abort element-wise probing once keep-ratio collapses.

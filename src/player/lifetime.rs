@@ -724,7 +724,7 @@ fn append_lifeline(path: std::path::PathBuf, record: Lifeline) -> std::io::Resul
 
 fn read_lifeline_records(path: &Path) -> Option<Vec<Lifeline>> {
     let data = safe_fs::read_to_string_no_symlink(path).ok()?;
-    match serde_json::from_str::<LifelineFile>(&data).ok()? {
+    match serde_json::from_slice::<LifelineFile>(data.as_bytes()).ok()? {
         LifelineFile::Registry(registry) if registry.version == 2 => Some(registry.records),
         LifelineFile::Registry(_) => None,
         LifelineFile::Legacy(record) => Some(vec![record]),
@@ -749,6 +749,12 @@ fn write_lifeline_records(path: &Path, records: &[Lifeline]) -> std::io::Result<
 /// Reaps orphaned exact-marker mpv processes via pinned OS handles (pidfd / Windows HANDLE).
 pub fn reap_orphans(dir: &Path) {
     let path = registry_path(dir);
+    if matches!(
+        std::fs::symlink_metadata(&path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return;
+    }
     let _guard = LIFELINE_FILE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

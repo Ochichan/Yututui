@@ -35,7 +35,7 @@ impl SpotifyToken {
     pub fn load() -> Option<Self> {
         let path = token_path()?;
         let text = safe_fs::read_to_string_no_symlink(&path).ok()?;
-        serde_json::from_str(&text).ok()
+        serde_json::from_slice(text.as_bytes()).ok()
     }
 
     pub fn save(&self) -> std::io::Result<()> {

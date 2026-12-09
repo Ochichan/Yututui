@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -11,6 +13,7 @@ use crate::library::FavoriteLookup;
 use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
+use crate::ui::text::{StackStr, write_paragraph_text};
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     if !app.local_dedicated_mode && app.server.library.source == LibrarySource::OpenSubsonic {
@@ -35,14 +38,36 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(crate::ui::control_box::docked_rows(app)),
-        Constraint::Length(1),
-    ])
-    .split(inner);
+    let docked = crate::ui::control_box::docked_rows(app);
+    let fixed = 1u16
+        .saturating_add(1)
+        .saturating_add(docked)
+        .saturating_add(1);
+    let rows = if inner.height >= fixed {
+        let list_h = inner.height - fixed;
+        let y0 = inner.y;
+        let y1 = y0 + 1;
+        let y2 = y1 + 1;
+        let y3 = y2 + list_h;
+        let y4 = y3 + docked;
+        [
+            Rect::new(inner.x, y0, inner.width, 1),
+            Rect::new(inner.x, y1, inner.width, 1),
+            Rect::new(inner.x, y2, inner.width, list_h),
+            Rect::new(inner.x, y3, inner.width, docked),
+            Rect::new(inner.x, y4, inner.width, 1),
+        ]
+    } else {
+        let split = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(docked),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        [split[0], split[1], split[2], split[3], split[4]]
+    };
 
     let playlists_root = app.playlists_root();
     let library_rows_len = app.library_rows_len();
@@ -76,33 +101,56 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
-    let mut spans = Vec::new();
-    let mut x = area.x;
     let tabs = app.library_tabs();
     let active_tab = if app.library_tab_available(app.library_ui.tab) {
         app.library_ui.tab
     } else {
         tabs[0]
     };
-    let counts: Vec<usize> = tabs
-        .iter()
-        .copied()
-        .map(|t| app.library_count_for(t))
-        .collect();
-    let full_width: u16 = tabs
-        .iter()
-        .copied()
-        .zip(counts.iter().copied())
-        .enumerate()
-        .map(|(i, (t, count))| {
-            let label = format!(" {} ({count}) ", t.label());
-            buttons::text_width(&label).saturating_add((i > 0) as u16 * 2)
-        })
-        .sum();
+    let mut counts = [0usize; 8];
+    let mut full_width: u16 = 0;
+    for (i, &t) in tabs.iter().enumerate() {
+        let count = app.library_count_for(t);
+        if i < counts.len() {
+            counts[i] = count;
+        }
+        let mut label = StackStr::<64>::new();
+        let _ = write!(label, " {} ({count}) ", t.label());
+        full_width = full_width
+            .saturating_add(buttons::text_width(label.as_str()))
+            .saturating_add((i > 0) as u16 * 2);
+    }
     let compact = full_width > area.width;
-    for (i, (t, count)) in tabs.iter().copied().zip(counts).enumerate() {
+    let active_style = crate::ui::anim::active_tab_style(
+        app,
+        crate::ui::anim::TabPop::Inner,
+        Style::default()
+            .fg(app.theme.color(R::SelectionFg))
+            .bg(app.theme.color(R::SelectionBg))
+            .add_modifier(Modifier::BOLD),
+    );
+    let muted_style = app.theme.style(R::TextMuted);
+    let plain_style = Style::default();
+    let can_draw = area.height > 0 && area.width > 0;
+    let buf = frame.buffer_mut();
+    let mut x = area.x;
+    let mut draw_x = area.x;
+    let mut truncated = false;
+    let area_right = area.x.saturating_add(area.width);
+
+    for (i, &t) in tabs.iter().enumerate() {
+        let count = if i < counts.len() {
+            counts[i]
+        } else {
+            app.library_count_for(t)
+        };
         if i > 0 {
-            spans.push(Span::raw("  "));
+            if can_draw && !truncated {
+                let (nx, hit) =
+                    write_paragraph_text(buf, draw_x, area.y, area_right, "  ", plain_style);
+                draw_x = nx;
+                truncated = hit;
+            }
             x = x.saturating_add(2);
         }
         let tab_label = if compact {
@@ -110,9 +158,9 @@ fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             t.label()
         };
-        let label = format!(" {tab_label} ({count}) ");
-        let w = buttons::text_width(&label);
-        let area_right = area.x.saturating_add(area.width);
+        let mut label = StackStr::<64>::new();
+        let _ = write!(label, " {tab_label} ({count}) ");
+        let w = buttons::text_width(label.as_str());
         if x < area_right {
             app.register_mouse_button(
                 Rect {
@@ -126,20 +174,17 @@ fn render_tabs(frame: &mut Frame, app: &App, area: Rect) {
         }
         x = x.saturating_add(w);
         let style = if active_tab == t {
-            crate::ui::anim::active_tab_style(
-                app,
-                crate::ui::anim::TabPop::Inner,
-                Style::default()
-                    .fg(app.theme.color(R::SelectionFg))
-                    .bg(app.theme.color(R::SelectionBg))
-                    .add_modifier(Modifier::BOLD),
-            )
+            active_style
         } else {
-            app.theme.style(R::TextMuted)
+            muted_style
         };
-        spans.push(Span::styled(label, style));
+        if can_draw && !truncated {
+            let (nx, hit) =
+                write_paragraph_text(buf, draw_x, area.y, area_right, label.as_str(), style);
+            draw_x = nx;
+            truncated = hit;
+        }
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_filter(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
@@ -306,11 +351,17 @@ fn render_list(
     const ROW_GUTTER: usize = 4;
     const ROW_RIGHT_MARGIN: usize = 1;
     let body_w = area.width.saturating_sub(del_w) as usize;
-    let render_rows = app.library_render_window(start, visible);
-    for (vis, song) in render_rows.into_iter().enumerate() {
+    let sel_hl = crate::ui::selection_highlight(app);
+    let primary_style = app.theme.style(R::TextPrimary);
+    let muted_theme = app.theme.style(R::TextMuted);
+    let err_style = app.theme.style(R::Error);
+    let sel_del_style = Style::default()
+        .fg(app.theme.color(R::SelectionFg))
+        .bg(app.theme.color(R::SelectionBg));
+    app.for_each_library_render_row(start, visible, |vis, song| {
         let i = start + vis;
         let Some(song) = song else {
-            continue;
+            return;
         };
         let y = area.y + vis as u16;
         let selected = row_selected(i);
@@ -321,28 +372,40 @@ fn render_list(
             "  "
         };
         let row_w = body_w.saturating_sub(ROW_GUTTER + ROW_RIGHT_MARGIN);
-        let marquee = (i == cursor).then(|| {
-            crate::ui::anim::selected_marquee(
-                app,
-                ScrollSurface::Library,
-                i,
-                &app.library_row_text_at(i, song),
-                crate::ui::track_row::body_width(&song.duration, row_w),
-            )
-        });
-
-        let base = if selected {
-            crate::ui::selection_highlight(app)
-        } else {
-            app.theme.style(R::TextPrimary)
-        };
-        let muted = if selected {
-            Style::default()
-        } else {
-            app.theme.style(R::TextMuted)
-        };
         let title = app.display_title(song);
         let artist = app.display_artist(song);
+        let marquee_avail = crate::ui::track_row::body_width(&song.duration, row_w);
+        let is_cursor = i == cursor;
+        let marquee = is_cursor
+            .then(|| {
+                let title_w = UnicodeWidthStr::width(title.as_ref());
+                let total_w = if artist.is_empty() {
+                    title_w
+                } else {
+                    title_w
+                        + UnicodeWidthStr::width(crate::ui::track_row::ARTIST_SEPARATOR)
+                        + UnicodeWidthStr::width(artist.as_ref())
+                };
+                if marquee_avail <= 4 || total_w <= marquee_avail {
+                    None
+                } else {
+                    Some(crate::ui::anim::selected_marquee(
+                        app,
+                        ScrollSurface::Library,
+                        i,
+                        &app.library_row_text_at(i, song),
+                        marquee_avail,
+                    ))
+                }
+            })
+            .flatten();
+
+        let base = if selected { sel_hl } else { primary_style };
+        let muted = if selected || is_cursor {
+            Style::default()
+        } else {
+            muted_theme
+        };
         let base = crate::ui::anim::stagger_style(app, crate::app::Mode::Library, vis, base);
         let row = Rect {
             x: area.x,
@@ -385,19 +448,14 @@ fn render_list(
                 height: 1,
             };
             // Use selection fg on highlighted rows; red on selection bg drops to ~1.1:1 contrast.
-            let mut del_style = app.theme.style(R::Error);
-            if selected {
-                del_style = Style::default()
-                    .fg(app.theme.color(R::SelectionFg))
-                    .bg(app.theme.color(R::SelectionBg));
-            }
+            let del_style = if selected { sel_del_style } else { err_style };
             let buf = frame.buffer_mut();
             if let Some(cell) = buf.cell_mut((del_x, y)) {
                 cell.set_symbol("✗").set_style(del_style);
             }
             app.register_mouse_button(del_rect, MouseTarget::LibraryDel(i));
         }
-    }
+    });
 
     buttons::render_list_scrollbar(
         frame,

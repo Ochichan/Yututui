@@ -1,19 +1,22 @@
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap,
-};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{AiFocus, AiRole, App, MouseTarget, ScrollSurface};
 use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
+use crate::ui::text::{
+    StackStr, editable_window_slices, paragraph_line_offset, paragraph_truncated_width,
+    write_paragraph_text,
+};
 
 const SUGGESTIONS_HEIGHT: u16 = 7;
 
@@ -43,15 +46,40 @@ pub fn render(frame: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    let rows = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Min(0),
-        Constraint::Length(suggestions_rows),
-        Constraint::Length(3),
-        Constraint::Length(crate::ui::control_box::docked_rows(app)),
-        Constraint::Length(1),
-    ])
-    .split(inner);
+    let docked = crate::ui::control_box::docked_rows(app);
+    let fixed = 2u16
+        .saturating_add(suggestions_rows)
+        .saturating_add(3)
+        .saturating_add(docked)
+        .saturating_add(1);
+    let rows = if inner.height >= fixed {
+        let transcript_h = inner.height - fixed;
+        let y0 = inner.y;
+        let y1 = y0 + 2;
+        let y2 = y1 + transcript_h;
+        let y3 = y2 + suggestions_rows;
+        let y4 = y3 + 3;
+        let y5 = y4 + docked;
+        [
+            Rect::new(inner.x, y0, inner.width, 2),
+            Rect::new(inner.x, y1, inner.width, transcript_h),
+            Rect::new(inner.x, y2, inner.width, suggestions_rows),
+            Rect::new(inner.x, y3, inner.width, 3),
+            Rect::new(inner.x, y4, inner.width, docked),
+            Rect::new(inner.x, y5, inner.width, 1),
+        ]
+    } else {
+        let split = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Min(0),
+            Constraint::Length(suggestions_rows),
+            Constraint::Length(3),
+            Constraint::Length(docked),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        [split[0], split[1], split[2], split[3], split[4], split[5]]
+    };
 
     if crate::ui::status_band_active(app) {
         crate::ui::render_status_band(frame, app, rows[0]);
@@ -85,17 +113,26 @@ fn render_mascot(frame: &mut Frame, app: &App, inner: Rect, transcript: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     buttons::render_help_button(frame, app, area);
 
-    let label = format!(" Model: {} ", app.ai.model.label());
-    let label_w = buttons::text_width(&label);
-    let key_label = app.help_footer();
+    let mut label = StackStr::<64>::new();
+    let _ = write!(label, " Model: {} ", app.ai.model.label());
+    let label_w = buttons::text_width(label.as_str());
+    let mut key_label = StackStr::<64>::new();
+    app.keymap.write_label_for_display(
+        crate::keymap::KeyContext::Global,
+        crate::keymap::Action::ToggleHelp,
+        app.retro_mode(),
+        &mut key_label,
+    );
+    key_label.push_str("  ");
+    key_label.push_str(t!("keybindings", "단축키", "ショートカット"));
     let mouse_label = if app.retro_mode() {
-        t!("mouse", "마우스", "マウス").to_owned()
+        t!("mouse", "마우스", "マウス")
     } else {
-        format!("🖱 {}", t!("mouse", "마우스", "マウス"))
+        t!("🖱 mouse", "🖱 마우스", "🖱 マウス")
     };
     let help_w = buttons::text_width(key_label.as_str())
-        .saturating_add(buttons::text_width("   "))
-        .saturating_add(buttons::text_width(mouse_label.as_str()));
+        .saturating_add(3)
+        .saturating_add(buttons::text_width(mouse_label));
     let help_left = area.x + area.width.saturating_sub(help_w) / 2;
     if area.x.saturating_add(label_w).saturating_add(1) <= help_left {
         let model_area = Rect {
@@ -669,13 +706,24 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         R::BorderMuted
     };
+    let primary = app.theme.style(R::TextPrimary);
+    let border_style = app.theme.style(border);
     let block = Block::default()
-        .title(t!(" Suggestions ", " 추천 곡 ", " おすすめ "))
         .borders(Borders::TOP)
-        .border_style(app.theme.style(border))
-        .style(app.theme.style(R::TextPrimary));
+        .border_style(border_style)
+        .style(primary);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if area.width > 0 && area.height > 0 {
+        let _ = write_paragraph_text(
+            frame.buffer_mut(),
+            area.x,
+            area.y,
+            area.right(),
+            t!(" Suggestions ", " 추천 곡 ", " おすすめ "),
+            primary.patch(border_style),
+        );
+    }
 
     let len = app.ai.suggestions.len();
     let offset = app.bridges.ai_scroll.resolve(
@@ -688,35 +736,7 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
         .then(|| app.ai.suggestions_selected.min(len - 1))
         .filter(|sel| (offset..offset + inner.height as usize).contains(sel));
 
-    let items: Vec<ListItem> = app
-        .ai
-        .suggestions
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let title = app.display_title(s);
-            let artist = app.display_artist(s);
-            let heart = if app.library.is_favorite(&s.video_id) {
-                "♥ "
-            } else {
-                "  "
-            };
-            let text = format!("{title} — {artist}");
-            let text = if focused && visible_sel == Some(i) {
-                crate::ui::anim::selected_marquee(
-                    app,
-                    ScrollSurface::AiSuggestions,
-                    i,
-                    &text,
-                    (inner.width as usize).saturating_sub(2 + 2 + 1),
-                )
-            } else {
-                text
-            };
-            ListItem::new(format!("{heart}{text}")).style(app.theme.style(R::TextPrimary))
-        })
-        .collect();
-
+    let primary = app.theme.style(R::TextPrimary);
     let highlight = if focused {
         crate::ui::selection_highlight(app)
     } else {
@@ -724,20 +744,67 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
             .fg(app.theme.color(R::SelectionInactiveFg))
             .bg(app.theme.color(R::SelectionInactiveBg))
     };
-    let list = List::new(items)
-        .style(app.theme.style(R::TextPrimary))
-        .highlight_style(highlight)
-        .highlight_symbol("▶ ")
-        // Keep the 2-cell marker gutter reserved when selection scrolls off-view.
-        .highlight_spacing(HighlightSpacing::Always);
-
-    // Only select while visible so ratatui does not snap the wheel offset back.
-    let mut state = ListState::default().with_offset(offset);
-    if let Some(sel) = visible_sel {
-        state.select(Some(sel));
+    let highlight_row_style = primary.patch(highlight);
+    let buf = frame.buffer_mut();
+    let max_vis = inner.height as usize;
+    let avail = (inner.width as usize).saturating_sub(2 + 2 + 1);
+    for (vis, (i, s)) in app
+        .ai
+        .suggestions
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(max_vis)
+        .enumerate()
+    {
+        let y = inner.y + vis as u16;
+        let is_sel = visible_sel == Some(i);
+        let row_style = if is_sel { highlight_row_style } else { primary };
+        buf.set_style(Rect::new(inner.x, y, inner.width, 1), row_style);
+        let marker = if is_sel { "▶ " } else { "  " };
+        let heart = if app.library.is_favorite(&s.video_id) {
+            "♥ "
+        } else {
+            "  "
+        };
+        let title = app.display_title(s);
+        let artist = app.display_artist(s);
+        let (x, truncated) =
+            write_paragraph_text(buf, inner.x, y, inner.right(), marker, row_style);
+        if truncated {
+            continue;
+        }
+        let (x, truncated) = write_paragraph_text(buf, x, y, inner.right(), heart, row_style);
+        if truncated {
+            continue;
+        }
+        let total_w = UnicodeWidthStr::width(title.as_ref())
+            + UnicodeWidthStr::width(" — ")
+            + UnicodeWidthStr::width(artist.as_ref());
+        if focused && is_sel && avail > 4 && total_w > avail {
+            let full = format!("{title} — {artist}");
+            let crawled = crate::ui::anim::selected_marquee(
+                app,
+                ScrollSurface::AiSuggestions,
+                i,
+                &full,
+                avail,
+            );
+            let _ = write_paragraph_text(buf, x, y, inner.right(), &crawled, row_style);
+        } else {
+            let (x, truncated) =
+                write_paragraph_text(buf, x, y, inner.right(), title.as_ref(), row_style);
+            if !truncated {
+                let (x, truncated) =
+                    write_paragraph_text(buf, x, y, inner.right(), " — ", row_style);
+                if !truncated {
+                    let _ =
+                        write_paragraph_text(buf, x, y, inner.right(), artist.as_ref(), row_style);
+                }
+            }
+        }
     }
-    frame.render_stateful_widget(list, inner, &mut state);
-    register_suggestion_rows(app, inner, state.offset(), len);
+    register_suggestion_rows(app, inner, offset, len);
     buttons::render_list_scrollbar(
         frame,
         app,
@@ -749,7 +816,7 @@ fn render_suggestions(frame: &mut Frame, app: &App, area: Rect) {
         },
         ScrollSurface::AiSuggestions,
         len,
-        state.offset(),
+        offset,
         inner.height as usize,
     );
 }
@@ -773,10 +840,17 @@ fn register_suggestion_rows(app: &App, area: Rect, offset: usize, count: usize) 
 }
 
 fn render_input(frame: &mut Frame, app: &App, area: Rect) {
-    let cols =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(AI_SEND_BTN_W)]).split(area);
-    let input_area = cols[0];
-    let button_area = cols[1];
+    let (input_area, button_area) = if area.width >= AI_SEND_BTN_W {
+        let input_w = area.width - AI_SEND_BTN_W;
+        (
+            Rect::new(area.x, area.y, input_w, area.height),
+            Rect::new(area.x + input_w, area.y, AI_SEND_BTN_W, area.height),
+        )
+    } else {
+        let cols =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(AI_SEND_BTN_W)]).split(area);
+        (cols[0], cols[1])
+    };
 
     let focused = app.ai.focus == AiFocus::Input;
     let border = if focused {
@@ -784,36 +858,56 @@ fn render_input(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         R::BorderMuted
     };
+    let primary = app.theme.style(R::TextPrimary);
+    let border_style = app.theme.style(border);
     let block = Block::default()
-        .title(t!(" Ask ", " 질문 ", " 質問 "))
         .borders(Borders::ALL)
-        .border_style(app.theme.style(border))
-        .style(app.theme.style(R::TextPrimary));
-    let content_width = block.inner(input_area).width as usize;
-    let para = if focused && app.ai.select_all && !app.ai.input.is_empty() {
-        let hl = Style::default()
-            .fg(app.theme.color(R::SelectionFg))
-            .bg(app.theme.color(R::SelectionBg));
-        Paragraph::new(Line::from(Span::styled(app.ai.input.clone(), hl)))
-    } else {
-        if focused {
+        .border_style(border_style)
+        .style(primary);
+    let inner = block.inner(input_area);
+    frame.render_widget(block, input_area);
+    if input_area.width > 2 && input_area.height > 0 {
+        let _ = write_paragraph_text(
+            frame.buffer_mut(),
+            input_area.x + 1,
+            input_area.y,
+            input_area.right() - 1,
+            t!(" Ask ", " 질문 ", " 質問 "),
+            primary.patch(border_style),
+        );
+    }
+    if inner.width > 0 && inner.height > 0 {
+        let buf = frame.buffer_mut();
+        if focused && app.ai.select_all && !app.ai.input.is_empty() {
+            let hl = Style::default()
+                .fg(app.theme.color(R::SelectionFg))
+                .bg(app.theme.color(R::SelectionBg));
+            let _ = write_paragraph_text(buf, inner.x, inner.y, inner.right(), &app.ai.input, hl);
+        } else if focused {
             let cursor = app.ai.input_cursor.byte_index(&app.ai.input);
-            let window = crate::ui::text::editable_window(&app.ai.input, cursor, content_width);
-            let caret = crate::ui::anim::caret_span(
-                app,
-                app.theme.style(R::TextPrimary),
-                app.theme.color(R::Background),
-            );
-            Paragraph::new(Line::from(vec![
-                Span::styled(window.before, app.theme.style(R::TextPrimary)),
-                caret,
-                Span::styled(window.after, app.theme.style(R::TextPrimary)),
-            ]))
+            let (before, after) =
+                editable_window_slices(&app.ai.input, cursor, inner.width as usize);
+            let caret = crate::ui::anim::caret_span(app, primary, app.theme.color(R::Background));
+            let (x, truncated) =
+                write_paragraph_text(buf, inner.x, inner.y, inner.right(), before, primary);
+            if !truncated {
+                let (x, truncated) = write_paragraph_text(
+                    buf,
+                    x,
+                    inner.y,
+                    inner.right(),
+                    caret.content.as_ref(),
+                    caret.style,
+                );
+                if !truncated {
+                    let _ = write_paragraph_text(buf, x, inner.y, inner.right(), after, primary);
+                }
+            }
         } else {
-            Paragraph::new(app.ai.input.clone()).style(app.theme.style(R::TextPrimary))
+            let _ =
+                write_paragraph_text(buf, inner.x, inner.y, inner.right(), &app.ai.input, primary);
         }
-    };
-    frame.render_widget(para.block(block), input_area);
+    }
     app.register_mouse_button(input_area, MouseTarget::AiInput);
     render_send_button(frame, app, button_area);
 }
@@ -827,10 +921,13 @@ fn render_send_button(frame: &mut Frame, app: &App, area: Rect) {
         .style(app.theme.style(R::TextPrimary));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let label = Line::from(t!("Send", "전송", "送信"))
-        .style(app.theme.style(R::Accent).add_modifier(Modifier::BOLD))
-        .alignment(Alignment::Center);
-    frame.render_widget(Paragraph::new(label), inner);
+    if inner.width > 0 && inner.height > 0 {
+        let label = t!("Send", "전송", "送信");
+        let style = app.theme.style(R::Accent).add_modifier(Modifier::BOLD);
+        let fitted = paragraph_truncated_width([label], inner.width);
+        let x = inner.x + paragraph_line_offset(fitted, inner.width, Alignment::Center);
+        let _ = write_paragraph_text(frame.buffer_mut(), x, inner.y, inner.right(), label, style);
+    }
     app.register_mouse_button(area, MouseTarget::AiSubmit);
 }
 

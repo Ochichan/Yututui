@@ -70,7 +70,7 @@ fn load_report(job_id: &str) -> anyhow::Result<TransferReport> {
     let path = report_path(job_id).ok_or_else(|| anyhow!("bad job id `{job_id}`"))?;
     let text = crate::util::safe_fs::read_to_string_no_symlink(&path)
         .with_context(|| format!("no saved report for job `{job_id}`"))?;
-    serde_json::from_str(&text).context("saved report is corrupt")
+    serde_json::from_slice(text.as_bytes()).context("saved report is corrupt")
 }
 
 fn format_text_report(report: &TransferReport) -> String {

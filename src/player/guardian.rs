@@ -718,6 +718,9 @@ fn supervise_unix_event_driven_inner(
     let stdin_fd = owner_stdin.as_raw_fd();
     let lease_fd = mpv_lease.as_raw_fd();
     let wake_fd = GUARDIAN_WAKE_READ_FD.load(Ordering::Acquire);
+    if timeout.is_none() {
+        crate::util::process::trim_allocator_memory();
+    }
     set_nonblocking_fd(stdin_fd);
     set_nonblocking_fd(lease_fd);
     let mut probe_fd = probe_stdout.as_ref().map(|(s, _, _)| s.as_raw_fd());

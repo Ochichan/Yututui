@@ -223,12 +223,11 @@ pub(super) fn status_line_parts_with_labels_reusing(
         parts.push((None, PartText::Inline(buf)));
     }
     push_eq(&mut parts, app, labels, gap, retro);
-    if !minimal
-        && animated
-        && let Some(mut bars) = crate::ui::anim::eq_bars(app)
-    {
-        bars.insert_str(0, gap);
-        parts.push((None, PartText::Owned(bars)));
+    if !minimal && animated {
+        let mut bars = StackStr::<32>::new();
+        if crate::ui::anim::write_eq_bars(app, gap, &mut bars) {
+            parts.push((None, PartText::Inline(bars)));
+        }
     }
     push_streaming_mode(&mut parts, app, labels, gap, retro);
     push_taste_counts(&mut parts, app, labels, gap, minimal, retro);

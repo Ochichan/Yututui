@@ -49,6 +49,9 @@ pub async fn build_art_picker_with_access_until_bounded(
         if image_protocol_override() == Some(ProtocolType::Halfblocks) {
             return Ok(Picker::halfblocks());
         }
+        if image_protocol_override().is_none() && known_halfblocks_only_terminal() {
+            return Ok(Picker::halfblocks());
+        }
         if let Some(picker) = cached_halfblocks_art_picker() {
             return Ok(picker);
         }
@@ -90,16 +93,18 @@ pub async fn build_art_picker_with_access_until_bounded(
         };
 
         let access = persistence_access.clone();
+        let cache_access = persistence_access.clone();
         let worker_cancellation = query_cancellation.clone();
         let (worker_tx, mut worker_rx) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("ytt-terminal-graphics-probe".to_owned())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let result = try_build_art_picker_with_access_deadline_controlled(
+                let result = try_build_art_picker_with_access_deadline_controlled_inner(
                     &access,
                     Some(deadline),
                     &worker_cancellation,
+                    false,
                 );
                 let _ = worker_tx.send(result);
             });
@@ -143,6 +148,14 @@ pub async fn build_art_picker_with_access_until_bounded(
             result = &mut worker_rx => match result {
                 Ok(Ok(picker)) => {
                     let _ = cleanup_request_tx.try_send(GraphicsProbeCleanupRequest::Disarm);
+                    if picker.protocol_type() == ProtocolType::Halfblocks
+                        && !cache_access.is_read_only()
+                        && !terminal_has_native_image_hint()
+                    {
+                        tokio::task::spawn_blocking(move || {
+                            store_halfblocks_art_picker_cache(&cache_access);
+                        });
+                    }
                     Ok(picker)
                 }
                 Ok(Err(error)) => request_failed_probe_cleanup(
@@ -316,6 +329,20 @@ fn try_build_art_picker_with_access_deadline_controlled(
     deadline: Option<Instant>,
     cancellation: &ratatui_image::picker::QueryCancellation,
 ) -> std::io::Result<ratatui_image::picker::Picker> {
+    try_build_art_picker_with_access_deadline_controlled_inner(
+        persistence_access,
+        deadline,
+        cancellation,
+        true,
+    )
+}
+
+fn try_build_art_picker_with_access_deadline_controlled_inner(
+    persistence_access: &crate::persist::PersistenceAccess,
+    deadline: Option<Instant>,
+    cancellation: &ratatui_image::picker::QueryCancellation,
+    persist_cache_sync: bool,
+) -> std::io::Result<ratatui_image::picker::Picker> {
     use ratatui_image::picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions};
     use std::io::IsTerminal;
     let override_protocol = image_protocol_override();
@@ -334,6 +361,9 @@ fn try_build_art_picker_with_access_deadline_controlled(
         return Ok(Picker::halfblocks());
     }
     if override_protocol == Some(ProtocolType::Halfblocks) {
+        return Ok(Picker::halfblocks());
+    }
+    if override_protocol.is_none() && known_halfblocks_only_terminal() {
         return Ok(Picker::halfblocks());
     }
     if let Some(picker) = cached_halfblocks_art_picker() {
@@ -379,7 +409,7 @@ fn try_build_art_picker_with_access_deadline_controlled(
         );
         picker.set_protocol_type(protocol);
     }
-    if picker.protocol_type() == ProtocolType::Halfblocks {
+    if persist_cache_sync && picker.protocol_type() == ProtocolType::Halfblocks {
         store_halfblocks_art_picker_cache(persistence_access);
     }
     Ok(picker)
@@ -471,8 +501,21 @@ fn env_nonempty(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
+fn known_halfblocks_only_terminal() -> bool {
+    if terminal_has_native_image_hint() {
+        return false;
+    }
+    let term = std::env::var("TERM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let term_program = std::env::var("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    term == "dumb" || term_program == "apple_terminal" || env_nonempty("TMUX")
+}
+
 fn terminal_image_probe_timeout(has_native_hint: bool) -> Duration {
-    Duration::from_millis(if has_native_hint { 700 } else { 250 })
+    Duration::from_millis(if has_native_hint { 700 } else { 50 })
 }
 
 fn terminal_probe_timeout_until(

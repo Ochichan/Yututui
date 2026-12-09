@@ -294,7 +294,7 @@ impl GeminiError {
 
 fn http_error_detail(raw: &str) -> Option<String> {
     let body = &raw[raw.find('{')?..];
-    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(body.as_bytes()).ok()?;
     let msg = v.get("error")?.get("message")?.as_str()?.trim();
     if msg.is_empty() {
         return None;

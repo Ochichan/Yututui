@@ -39,6 +39,29 @@ pub(super) enum TerminalOwnerLayer {
     Zellij { session: OsString },
 }
 
+pub(super) struct OwnerProbePreflight {
+    handle: Option<std::thread::JoinHandle<OwnerProbeCheck>>,
+}
+
+impl OwnerProbePreflight {
+    pub(super) fn start() -> Self {
+        let probe = TerminalOwnerProbe::detect_with(|key| std::env::var_os(key));
+        if !matches!(probe, TerminalOwnerProbe::Layers(_)) {
+            return Self { handle: None };
+        }
+        let handle = std::thread::Builder::new()
+            .name("ytt-owner-probe-preflight".to_owned())
+            .stack_size(256 * 1024)
+            .spawn(move || probe.check())
+            .ok();
+        Self { handle }
+    }
+
+    pub(super) fn take_result(&mut self) -> Option<OwnerProbeCheck> {
+        self.handle.take().and_then(|handle| handle.join().ok())
+    }
+}
+
 impl TerminalOwnerProbe {
     pub(super) fn detect_with(mut env: impl FnMut(&str) -> Option<OsString>) -> Self {
         let term = env("TERM")

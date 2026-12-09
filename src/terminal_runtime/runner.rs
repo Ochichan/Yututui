@@ -42,6 +42,7 @@ use player_startup::{
 use recorder_status::recorder_capacity_blocked_status;
 use runtime_paths::{TerminalRuntimePaths, resolve as terminal_runtime_paths};
 use teardown::{LiveOwnerTeardown, complete_owner_teardown};
+pub use terminal_events::StartupOwnerProbe;
 use terminal_events::TerminalEventWorker;
 use terminal_output::{draw_app_frame, draw_full_app_frame, finish_draw_cycle};
 
@@ -310,6 +311,7 @@ async fn finish_interrupted_startup(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     terminal: &mut tui::AppTerminal,
     startup_state: TerminalStartupState,
@@ -318,6 +320,7 @@ pub async fn run(
     mut startup: StartupTrace,
     zoom: zoom::ZoomHandle,
     current_version: &'static str,
+    owner_probe: StartupOwnerProbe,
 ) -> Result<()> {
     let TerminalStartupState {
         config: cfg,
@@ -388,6 +391,7 @@ pub async fn run(
         playlist_repair,
         station,
         romanization,
+        deferred_config_persist,
     } = persistent;
     app.personal_state.replace_ledger(personal_state);
     app.personal_state.device_id = personal_state_device_id;
@@ -468,7 +472,7 @@ pub async fn run(
 
     // Prove terminal client liveness before spawning any mpv process or probe.
     let (mut events, mut terminal_event_worker, terminal_output) =
-        match terminal_events::start(shutdown.clone()) {
+        match terminal_events::start(shutdown.clone(), owner_probe) {
             Ok(source) => source,
             Err(error) => {
                 let error = (!shutdown.was_triggered_by_signal()).then_some(error);
@@ -598,12 +602,19 @@ pub async fn run(
         persist.clone(),
         open_subsonic_routes.clone(),
     );
-    crate::innertube::prewarm();
     tools::init_mpv_program(&cfg.tools);
-    tools::seed_cached_selection(&cfg.tools);
-    let seeded_ytdlp_pin = tools::ytdlp_selection()
-        .and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf));
-    if crate::deps::on_path(&tools::mpv_program()) {
+    let seeded_ytdlp_pin = if eager_mpv_start {
+        tools::seed_cached_selection(&cfg.tools);
+        tools::ytdlp_selection().and_then(|sel| sel.pin_for_mpv().map(std::path::Path::to_path_buf))
+    } else {
+        None
+    };
+    let mut innertube_prewarmed = false;
+    if eager_mpv_start {
+        crate::innertube::prewarm();
+        innertube_prewarmed = true;
+    }
+    if eager_mpv_start && crate::deps::on_path(&tools::mpv_program()) {
         let initial_runtime = live_player_runtime(&app, &player_runtime);
         player_startup = spawn_audio_player(
             worker_tx.clone(),
@@ -638,6 +649,9 @@ pub async fn run(
 
     if let Some(cmd) = app.take_beginner_startup_persist() {
         handles.dispatch(&mut app, cmd);
+    } else if deferred_config_persist && !persistence_read_only {
+        let config = Box::new(app.config.clone());
+        handles.dispatch(&mut app, Cmd::Persist(app::PersistCmd::Config(config)));
     }
 
     let recorder_rx = recorder_temp_dir
@@ -855,6 +869,7 @@ pub async fn run(
                         }
                     }
                     startup.mark("deps_checked");
+                    crate::util::process::trim_allocator_memory();
                     if !persistence_read_only {
                         terminal_background.ytdlp_maintainer = tools::ytdlp::spawn_maintainer(
                             tools_cfg.clone(),
@@ -1123,6 +1138,10 @@ pub async fn run(
                 break 'owner;
             }
             let cmds = app.update(msg);
+            if !innertube_prewarmed && app.mode == app::Mode::Search {
+                crate::innertube::prewarm();
+                innertube_prewarmed = true;
+            }
             if owner_exit_requested(&app, &shutdown) {
                 // Retire player before dispatching other commands from the Quit turn.
                 handles.begin_player_shutdown(&mut app);
@@ -1151,6 +1170,10 @@ pub async fn run(
                 }
                 handles.dispatch(&mut app, cmd);
             }
+        }
+        if !innertube_prewarmed && app.mode == app::Mode::Search {
+            crate::innertube::prewarm();
+            innertube_prewarmed = true;
         }
         if owner_exit_requested(&app, &shutdown) {
             // Revoke pending replacement before spawn if Quit/signal shared this turn with TransportClosed.

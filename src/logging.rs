@@ -1,10 +1,12 @@
 //! Non-blocking file tracing; never write to stdout/stderr while the TUI owns the terminal.
 
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::prelude::*;
 
 /// Overrides upstream's 128,000-line default so diagnostic bursts stay bounded and lossy.
 const BUFFERED_LINES_LIMIT: usize = 512;
@@ -25,13 +27,18 @@ pub fn init_named(dir: &Path, file_name: &str) -> Option<WorkerGuard> {
     let (writer, guard) = non_blocking_writer(appender);
     let error_counter = writer.error_counter();
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|raw| Targets::from_str(&raw).ok())
+        .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO));
 
-    let ok = tracing_subscriber::fmt()
+    let layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
-        .with_env_filter(filter)
         .with_ansi(false)
         .with_target(false)
+        .with_filter(filter);
+    let ok = tracing_subscriber::registry()
+        .with(layer)
         .try_init()
         .is_ok();
 

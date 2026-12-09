@@ -1431,32 +1431,6 @@ impl App {
         }
     }
 
-    fn push_local_queue_details(&self, lines: &mut Vec<String>) {
-        lines.push(t!("Now playing", "재생 중", "再生中").to_owned());
-        if let Some(current) = self.queue.current() {
-            let (position, total) = self.queue.position();
-            lines.push(local_song_text(self, current));
-            push_detail_line(
-                lines,
-                t!("Queue", "큐", "キュー"),
-                format!("{position}/{total}"),
-            );
-        } else {
-            lines.push(t!("Queue is empty.", "큐가 비어 있습니다.", "キューは空です。").to_owned());
-        }
-
-        lines.push(String::new());
-        lines.push(t!("Up next", "다음 곡", "次の再生").to_owned());
-        let upcoming = self.queue.upcoming(3);
-        if upcoming.is_empty() {
-            lines.push(t!("End of queue.", "큐의 끝입니다.", "キューの最後です。").to_owned());
-        } else {
-            for (index, song) in upcoming.into_iter().enumerate() {
-                lines.push(format!("{}. {}", index + 1, local_song_text(self, song)));
-            }
-        }
-    }
-
     fn local_path_for_display(&self, path: &Path) -> String {
         for root in self.local_detail_roots() {
             if let Ok(relative) = path.strip_prefix(&root)

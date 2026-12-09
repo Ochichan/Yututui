@@ -1,7 +1,9 @@
+use std::fmt::Write as _;
+
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::{
@@ -12,6 +14,10 @@ use crate::i18n::Language;
 use crate::t;
 use crate::theme::ThemeRole as R;
 use crate::ui::buttons;
+use crate::ui::text::{
+    StackStr, editable_window_slices, paragraph_line_offset, paragraph_truncated_width,
+    write_paragraph_text,
+};
 
 pub fn render(frame: &mut Frame, app: &App, area: Rect) {
     let local_rows = app.local_rows_snapshot();
@@ -37,14 +43,36 @@ fn render_with_snapshot(frame: &mut Frame, app: &App, area: Rect, local_rows: &L
         },
     );
 
-    let rows = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(crate::ui::control_box::docked_rows(app)),
-        Constraint::Length(1),
-    ])
-    .split(inner);
+    let docked = crate::ui::control_box::docked_rows(app);
+    let fixed = 1u16
+        .saturating_add(1)
+        .saturating_add(docked)
+        .saturating_add(1);
+    let rows = if inner.height >= fixed {
+        let body_h = inner.height - fixed;
+        let y0 = inner.y;
+        let y1 = y0 + 1;
+        let y2 = y1 + 1;
+        let y3 = y2 + body_h;
+        let y4 = y3 + docked;
+        [
+            Rect::new(inner.x, y0, inner.width, 1),
+            Rect::new(inner.x, y1, inner.width, 1),
+            Rect::new(inner.x, y2, inner.width, body_h),
+            Rect::new(inner.x, y3, inner.width, docked),
+            Rect::new(inner.x, y4, inner.width, 1),
+        ]
+    } else {
+        let split = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(docked),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        [split[0], split[1], split[2], split[3], split[4]]
+    };
 
     render_header(frame, app, local_rows, rows[0]);
     render_status(frame, app, local_rows, rows[1]);
@@ -64,23 +92,39 @@ pub(crate) fn render_test_snapshot(
 }
 
 fn render_header(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let count = local_rows.total_len();
     let visible_count = local_rows.rows().len();
-    let count_label = if !app.local_mode.ui.filter_query.is_empty() {
+    let mut count_label = StackStr::<32>::new();
+    if !app.local_mode.ui.filter_query.is_empty() {
         match crate::i18n::current() {
-            Language::Korean => format!("{visible_count}/{count}개"),
-            Language::Japanese => format!("{visible_count}/{count}件"),
-            _ => format!("{visible_count}/{count} rows"),
+            Language::Korean => {
+                let _ = write!(count_label, "{visible_count}/{count}개");
+            }
+            Language::Japanese => {
+                let _ = write!(count_label, "{visible_count}/{count}件");
+            }
+            _ => {
+                let _ = write!(count_label, "{visible_count}/{count} rows");
+            }
         }
     } else if count == 1 {
-        t!("1 row", "1개", "1件").to_owned()
+        count_label.push_str(t!("1 row", "1개", "1件"));
     } else {
         match crate::i18n::current() {
-            Language::Korean => format!("{count}개"),
-            Language::Japanese => format!("{count}件"),
-            _ => format!("{count} rows"),
+            Language::Korean => {
+                let _ = write!(count_label, "{count}개");
+            }
+            Language::Japanese => {
+                let _ = write!(count_label, "{count}件");
+            }
+            _ => {
+                let _ = write!(count_label, "{count} rows");
+            }
         }
-    };
+    }
     let scan_label = if app.local_mode.index.scanning {
         t!("scan: running", "스캔: 진행 중", "スキャン: 実行中")
     } else if app.local_mode.index.loading {
@@ -88,72 +132,115 @@ fn render_header(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, a
     } else {
         t!("scan: idle", "스캔: 대기", "スキャン: 待機")
     };
-    let section = app.local_section_title();
-    let line = Line::from(vec![
-        Span::styled(
-            " LOCAL DECK ",
-            app.theme.style(R::Accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  ", app.theme.style(R::TextMuted)),
-        Span::styled(section, app.theme.style(R::TextPrimary)),
-        Span::styled("  -  ", app.theme.style(R::TextMuted)),
-        Span::styled(count_label, app.theme.style(R::TextMuted)),
-        Span::styled("  -  ", app.theme.style(R::TextMuted)),
-        Span::styled(scan_label, app.theme.style(R::TextMuted)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    let section_owned = (!app.local_mode.ui.drill.is_empty()).then(|| app.local_section_title());
+    let section = section_owned
+        .as_deref()
+        .unwrap_or_else(|| app.local_mode.ui.section.label());
+    let accent = app.theme.style(R::Accent).add_modifier(Modifier::BOLD);
+    let primary = app.theme.style(R::TextPrimary);
+    let muted = app.theme.style(R::TextMuted);
+    let buf = frame.buffer_mut();
+    let mut x = area.x;
+    for (text, style) in [
+        (" LOCAL DECK ", accent),
+        ("  ", muted),
+        (section, primary),
+        ("  -  ", muted),
+        (count_label.as_str(), muted),
+        ("  -  ", muted),
+        (scan_label, muted),
+    ] {
+        let (nx, hit) = write_paragraph_text(buf, x, area.y, area.right(), text, style);
+        x = nx;
+        if hit {
+            break;
+        }
+    }
 }
 
 fn render_status(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let muted = app.theme.style(R::TextMuted);
+    let primary = app.theme.style(R::TextPrimary);
     if app.local_mode.ui.filter_editing {
         let query = &app.local_mode.ui.filter_query;
         let cursor = app.local_mode.ui.filter_cursor.byte_index(query);
-        let window = crate::ui::text::editable_window(
-            query,
-            cursor,
-            (area.width as usize).saturating_sub(1),
+        let (before, after) =
+            editable_window_slices(query, cursor, (area.width as usize).saturating_sub(1));
+        let caret = crate::ui::anim::caret_span(
+            app,
+            app.theme.style(R::Accent),
+            app.theme.color(R::Background),
         );
-        let line = Line::from(vec![
-            Span::styled("/", app.theme.style(R::TextMuted)),
-            Span::styled(window.before, app.theme.style(R::TextPrimary)),
-            crate::ui::anim::caret_span(
-                app,
-                app.theme.style(R::Accent),
-                app.theme.color(R::Background),
-            ),
-            Span::styled(window.after, app.theme.style(R::TextPrimary)),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+        let buf = frame.buffer_mut();
+        let (x, truncated) = write_paragraph_text(buf, area.x, area.y, area.right(), "/", muted);
+        if truncated {
+            return;
+        }
+        let (x, truncated) = write_paragraph_text(buf, x, area.y, area.right(), before, primary);
+        if truncated {
+            return;
+        }
+        let (x, truncated) = write_paragraph_text(
+            buf,
+            x,
+            area.y,
+            area.right(),
+            caret.content.as_ref(),
+            caret.style,
+        );
+        if !truncated {
+            let _ = write_paragraph_text(buf, x, area.y, area.right(), after, primary);
+        }
         return;
     }
-    let text = if !app.local_mode.ui.filter_query.is_empty() {
-        format!(
-            "{}: /{}",
-            t!("Filter", "필터", "フィルター"),
-            app.local_mode.ui.filter_query
-        )
-    } else if let Some(hint) = app.local_import_action_hint_for_snapshot(local_rows) {
-        hint
-    } else if app.local_mode.index.loading {
-        t!(
+    let buf = frame.buffer_mut();
+    if !app.local_mode.ui.filter_query.is_empty() {
+        let label = t!("Filter", "필터", "フィルター");
+        let (x, truncated) = write_paragraph_text(buf, area.x, area.y, area.right(), label, muted);
+        if !truncated {
+            let (x, truncated) = write_paragraph_text(buf, x, area.y, area.right(), ": /", muted);
+            if !truncated {
+                let _ = write_paragraph_text(
+                    buf,
+                    x,
+                    area.y,
+                    area.right(),
+                    &app.local_mode.ui.filter_query,
+                    muted,
+                );
+            }
+        }
+        return;
+    }
+    if let Some(hint) = app.local_import_action_hint_for_snapshot(local_rows) {
+        let _ = write_paragraph_text(buf, area.x, area.y, area.right(), &hint, muted);
+        return;
+    }
+    let static_text: Option<&str> = if app.local_mode.index.loading {
+        Some(t!(
             "Loading the Local Deck index...",
             "로컬 덱 인덱스를 불러오는 중...",
             "ローカルデッキのインデックスを読み込み中..."
-        )
-        .to_owned()
+        ))
     } else if app.local_mode.index.scanning {
-        app.local_scan_progress_text().unwrap_or_else(|| {
-            t!(
-                "Scanning the download folder for local audio...",
-                "다운로드 폴더의 로컬 오디오를 스캔 중...",
-                "ダウンロードフォルダーのローカルオーディオをスキャン中..."
-            )
-            .to_owned()
-        })
+        if let Some(progress) = app.local_scan_progress_text() {
+            let _ = write_paragraph_text(buf, area.x, area.y, area.right(), &progress, muted);
+            return;
+        }
+        Some(t!(
+            "Scanning the download folder for local audio...",
+            "다운로드 폴더의 로컬 오디오를 스캔 중...",
+            "ダウンロードフォルダーのローカルオーディオをスキャン中..."
+        ))
     } else if let Some(summary) = &app.local_mode.index.last_summary {
         let issue_count = app.local_scan_issue_count();
+        let mut line = StackStr::<128>::new();
         if issue_count > 0 {
-            format!(
+            let _ = write!(
+                line,
                 "{}: {} {} (+{} / ~{} / -{} / {} {})",
                 t!("Last scan", "마지막 스캔", "前回のスキャン"),
                 summary.indexed,
@@ -163,9 +250,10 @@ fn render_status(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, a
                 summary.removed,
                 issue_count,
                 t!("errors", "오류", "エラー")
-            )
+            );
         } else {
-            format!(
+            let _ = write!(
+                line,
                 "{}: {} {} (+{} / ~{} / -{})",
                 t!("Last scan", "마지막 스캔", "前回のスキャン"),
                 summary.indexed,
@@ -173,38 +261,36 @@ fn render_status(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, a
                 summary.added,
                 summary.changed,
                 summary.removed
-            )
+            );
         }
+        let _ = write_paragraph_text(buf, area.x, area.y, area.right(), line.as_str(), muted);
+        return;
     } else if !app.local_mode.index.index.is_empty() {
-        t!(
+        Some(t!(
             "Indexed local audio. Press r to rescan or R for a full rebuild.",
             "로컬 오디오 인덱스 사용 중. r로 재스캔, R로 전체 재빌드.",
             "ローカルオーディオのインデックスを使用中。r で再スキャン、R で完全再構築。"
-        )
-        .to_owned()
+        ))
     } else if app.library_ui.downloaded.is_empty()
         && app.local_mode.ui.section == LocalSection::Home
     {
-        t!("Not indexed yet", "아직 인덱스 없음", "未インデックス").to_owned()
+        Some(t!("Not indexed yet", "아직 인덱스 없음", "未インデックス"))
     } else if app.library_ui.downloaded.is_empty() {
-        t!(
+        Some(t!(
             "No local downloads indexed yet - press r to scan the download folder.",
             "아직 로컬 다운로드가 없어요 - r로 다운로드 폴더를 스캔하세요.",
             "まだローカルダウンロードがありません - r でダウンロードフォルダーをスキャンしてください。"
-        )
-        .to_owned()
+        ))
     } else {
-        t!(
+        Some(t!(
             "Showing downloaded audio until the Local Deck index is built.",
             "로컬 덱 인덱스가 만들어질 때까지 다운로드 오디오를 표시합니다.",
             "ローカルデッキのインデックスができるまでダウンロード済みオーディオを表示します。"
-        )
-        .to_owned()
+        ))
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(text).style(app.theme.style(R::TextMuted))),
-        area,
-    );
+    if let Some(text) = static_text {
+        let _ = write_paragraph_text(buf, area.x, area.y, area.right(), text, muted);
+    }
 }
 
 fn render_body(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, area: Rect) {
@@ -216,36 +302,38 @@ fn render_body(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, are
         return;
     }
     if area.width >= 110 {
-        let panes = Layout::new(
-            Direction::Horizontal,
-            [
-                Constraint::Length(18),
-                Constraint::Min(32),
-                Constraint::Length(30),
-            ],
-        )
-        .split(area);
-        render_sidebar(frame, app, panes[0]);
-        render_rows(frame, app, local_rows, panes[1]);
-        render_details(frame, app, local_rows, panes[2]);
+        let left = Rect::new(area.x, area.y, 18, area.height);
+        let mid_w = area.width - 48;
+        let mid = Rect::new(area.x + 18, area.y, mid_w, area.height);
+        let right = Rect::new(area.x + 18 + mid_w, area.y, 30, area.height);
+        render_sidebar(frame, app, left);
+        render_rows(frame, app, local_rows, mid);
+        render_details(frame, app, local_rows, right);
     } else if area.width >= 80 {
-        let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
-        let panes = Layout::new(
-            Direction::Horizontal,
-            [Constraint::Length(18), Constraint::Min(0)],
-        )
-        .split(rows[0]);
-        render_sidebar(frame, app, panes[0]);
-        render_rows(frame, app, local_rows, panes[1]);
-        render_details_strip(frame, app, local_rows, rows[1]);
+        let (top_row, bottom_row) = if area.height >= 2 {
+            (
+                Rect::new(area.x, area.y, area.width, area.height - 1),
+                Rect::new(area.x, area.y + area.height - 1, area.width, 1),
+            )
+        } else {
+            let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
+            (rows[0], rows[1])
+        };
+        let left = Rect::new(top_row.x, top_row.y, 18, top_row.height);
+        let right = Rect::new(
+            top_row.x + 18,
+            top_row.y,
+            top_row.width - 18,
+            top_row.height,
+        );
+        render_sidebar(frame, app, left);
+        render_rows(frame, app, local_rows, right);
+        render_details_strip(frame, app, local_rows, bottom_row);
     } else if area.width >= 72 {
-        let panes = Layout::new(
-            Direction::Horizontal,
-            [Constraint::Length(18), Constraint::Min(0)],
-        )
-        .split(area);
-        render_sidebar(frame, app, panes[0]);
-        render_rows(frame, app, local_rows, panes[1]);
+        let left = Rect::new(area.x, area.y, 18, area.height);
+        let right = Rect::new(area.x + 18, area.y, area.width - 18, area.height);
+        render_sidebar(frame, app, left);
+        render_rows(frame, app, local_rows, right);
     } else {
         render_rows(frame, app, local_rows, area);
     }
@@ -260,9 +348,8 @@ fn render_details(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, 
     let muted = app.theme.style(R::TextMuted);
     let now_label = t!("Now playing", "재생 중", "再生中");
     let next_label = t!("Up next", "다음 곡", "次の再生");
-    let lines = app.local_details_lines_for_snapshot(local_rows);
     let buf = frame.buffer_mut();
-    for (i, line) in lines.iter().take(area.height as usize).enumerate() {
+    app.for_each_local_details_line_for_snapshot(local_rows, area.height as usize, |i, line| {
         let style = if line.is_empty() {
             muted
         } else if i == 0 || line == now_label || line == next_label {
@@ -270,31 +357,43 @@ fn render_details(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, 
         } else {
             muted
         };
-        let row = Rect {
-            x: area.x,
-            y: area.y + i as u16,
-            width: area.width,
-            height: 1,
-        };
         let (clipped, _) = crate::ui::text::truncate_str_to_width(line, max_w);
         if !clipped.is_empty() {
-            buf.set_stringn(row.x, row.y, clipped, max_w, style);
+            buf.set_stringn(area.x, area.y + i as u16, clipped, max_w, style);
         }
-    }
+    });
 }
 
 fn render_details_strip(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, area: Rect) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let text = crate::ui::text::truncate_owned_to_width(
-        app.local_details_summary_for_snapshot(local_rows),
-        area.width.saturating_sub(1) as usize,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(text).style(app.theme.style(R::TextMuted))),
-        area,
-    );
+    let max_w = area.width.saturating_sub(1);
+    let right = area.x.saturating_add(max_w);
+    let style = app.theme.style(R::TextMuted);
+    let buf = frame.buffer_mut();
+    if app.queue.current().is_none() {
+        let selected_label = t!("Selected", "선택", "選択");
+        let selected_arc = local_rows
+            .rows()
+            .get(app.local_mode.ui.selected)
+            .map(|_| app.local_row_text_at(local_rows, app.local_mode.ui.selected));
+        let selected_text = selected_arc
+            .as_deref()
+            .unwrap_or_else(|| t!("No selection", "선택 없음", "選択なし"));
+        let mut x = area.x;
+        for piece in [selected_label, ": ", selected_text] {
+            let (nx, hit) = write_paragraph_text(buf, x, area.y, right, piece, style);
+            x = nx;
+            if hit {
+                break;
+            }
+        }
+        return;
+    }
+    let summary = app.local_details_summary_for_snapshot(local_rows);
+    let (clipped, _) = crate::ui::text::truncate_str_to_width(&summary, usize::from(max_w));
+    let _ = write_paragraph_text(buf, area.x, area.y, area.right(), clipped, style);
 }
 
 fn render_home(frame: &mut Frame, app: &App, area: Rect) {
@@ -447,18 +546,25 @@ fn render_rows(frame: &mut Frame, app: &App, local_rows: &LocalRowsSnapshot, are
         let buf = frame.buffer_mut();
         if max_w > 0 {
             if selected {
-                let marquee = crate::ui::anim::selected_marquee(
-                    app,
-                    ScrollSurface::Library,
-                    i,
-                    text.as_ref(),
-                    body_w.saturating_sub(3),
-                );
+                let marquee_avail = body_w.saturating_sub(3);
+                let text_ref = text.as_ref();
+                let marquee_owned = (marquee_avail > 4
+                    && unicode_width::UnicodeWidthStr::width(text_ref) > marquee_avail)
+                    .then(|| {
+                        crate::ui::anim::selected_marquee(
+                            app,
+                            ScrollSurface::Library,
+                            i,
+                            text_ref,
+                            marquee_avail,
+                        )
+                    });
+                let display = marquee_owned.as_deref().unwrap_or(text_ref);
                 let (m_str, m_w) = crate::ui::text::truncate_str_to_width(marker, max_w);
                 let (nx, _) = buf.set_stringn(row.x, y, m_str, max_w, style);
                 let rem = max_w.saturating_sub(m_w);
                 if rem > 0 {
-                    let (head, _) = crate::ui::text::truncate_str_to_width(&marquee, rem);
+                    let (head, _) = crate::ui::text::truncate_str_to_width(display, rem);
                     buf.set_stringn(nx, y, head, rem, style);
                 }
             } else {
@@ -570,12 +676,14 @@ fn render_empty_section(frame: &mut Frame, app: &App, area: Rect) {
             "ローカル項目はまだありません。"
         ),
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(msg))
-            .alignment(Alignment::Center)
-            .style(app.theme.style(R::TextMuted)),
-        area,
-    );
+    if area.width > 0 && area.height > 0 {
+        let style = app.theme.style(R::TextMuted);
+        let buf = frame.buffer_mut();
+        buf.set_style(area, style);
+        let fitted = paragraph_truncated_width([msg], area.width);
+        let x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
+        let _ = write_paragraph_text(buf, x, area.y, area.right(), msg, style);
+    }
 }
 
 fn render_no_filter_matches(frame: &mut Frame, app: &App, area: Rect) {
@@ -593,12 +701,14 @@ fn render_no_filter_matches(frame: &mut Frame, app: &App, area: Rect) {
             app.local_mode.ui.filter_query
         ),
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(msg))
-            .alignment(Alignment::Center)
-            .style(app.theme.style(R::TextMuted)),
-        area,
-    );
+    if area.width > 0 && area.height > 0 {
+        let style = app.theme.style(R::TextMuted);
+        let buf = frame.buffer_mut();
+        buf.set_style(area, style);
+        let fitted = paragraph_truncated_width([msg.as_str()], area.width);
+        let x = area.x + paragraph_line_offset(fitted, area.width, Alignment::Center);
+        let _ = write_paragraph_text(buf, x, area.y, area.right(), msg.as_str(), style);
+    }
 }
 
 pub fn render_local_mode_confirm(

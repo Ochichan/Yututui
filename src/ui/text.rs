@@ -47,54 +47,59 @@ pub struct EditableWindow {
 }
 
 /// `width` includes 1 cell for the caret; fills left/right alternately without splitting graphemes.
-pub fn editable_window(value: &str, cursor: usize, width: usize) -> EditableWindow {
+pub fn editable_window_slices(value: &str, cursor: usize, width: usize) -> (&str, &str) {
     let text_width = width.saturating_sub(1);
     if text_width == 0 {
-        return EditableWindow {
-            before: String::new(),
-            after: String::new(),
-        };
+        return ("", "");
     }
 
     let cursor = previous_grapheme_boundary(value, cursor.min(value.len()));
-    let before: Vec<&str> = value[..cursor].graphemes(true).collect();
-    let after: Vec<&str> = value[cursor..].graphemes(true).collect();
     if UnicodeWidthStr::width(value) <= text_width {
-        return EditableWindow {
-            before: value[..cursor].to_owned(),
-            after: value[cursor..].to_owned(),
-        };
+        return (&value[..cursor], &value[cursor..]);
     }
 
-    let mut left = before.len();
-    let mut right = 0usize;
+    let before_str = &value[..cursor];
+    let after_str = &value[cursor..];
+    let mut before_iter = before_str.grapheme_indices(true).rev().peekable();
+    let mut after_iter = after_str.grapheme_indices(true).peekable();
+    let mut left_byte = cursor;
+    let mut right_byte = 0usize;
     let mut left_width = 0usize;
     let mut right_width = 0usize;
     let mut left_blocked = false;
     let mut right_blocked = false;
+
     while left_width + right_width < text_width && !(left_blocked && right_blocked) {
         let prefer_left = left_width <= right_width;
         let mut added = false;
         for use_left in [prefer_left, !prefer_left] {
             if use_left {
-                if left == 0 || left_blocked {
+                if left_blocked {
                     continue;
                 }
-                let candidate_width = UnicodeWidthStr::width(before[left - 1]);
+                let Some(&(idx, g)) = before_iter.peek() else {
+                    continue;
+                };
+                let candidate_width = UnicodeWidthStr::width(g);
                 if left_width + right_width + candidate_width <= text_width {
-                    left -= 1;
+                    before_iter.next();
+                    left_byte = idx;
                     left_width += candidate_width;
                     added = true;
                     break;
                 }
                 left_blocked = true;
             } else {
-                if right == after.len() || right_blocked {
+                if right_blocked {
                     continue;
                 }
-                let candidate_width = UnicodeWidthStr::width(after[right]);
+                let Some(&(idx, g)) = after_iter.peek() else {
+                    continue;
+                };
+                let candidate_width = UnicodeWidthStr::width(g);
                 if left_width + right_width + candidate_width <= text_width {
-                    right += 1;
+                    after_iter.next();
+                    right_byte = idx + g.len();
                     right_width += candidate_width;
                     added = true;
                     break;
@@ -102,14 +107,28 @@ pub fn editable_window(value: &str, cursor: usize, width: usize) -> EditableWind
                 right_blocked = true;
             }
         }
-        if !added && (left_blocked || left == 0) && (right_blocked || right == after.len()) {
+        if !added
+            && (left_blocked || before_iter.peek().is_none())
+            && (right_blocked || after_iter.peek().is_none())
+        {
             break;
         }
     }
 
+    (&before_str[left_byte..], &after_str[..right_byte])
+}
+
+/// Keep the graphemes nearest `cursor` visible inside a one-line editor.
+///
+/// `width` includes the caret's one terminal cell. When the full value does not fit, cells are
+/// filled alternately to the left and right of the caret, then naturally backfilled from the side
+/// that still has room. This makes the caret visible without keeping another scroll offset and
+/// never slices a wide or multi-scalar grapheme.
+pub fn editable_window(value: &str, cursor: usize, width: usize) -> EditableWindow {
+    let (before, after) = editable_window_slices(value, cursor, width);
     EditableWindow {
-        before: before[left..].concat(),
-        after: after[..right].concat(),
+        before: before.to_owned(),
+        after: after.to_owned(),
     }
 }
 
