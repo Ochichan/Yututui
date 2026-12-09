@@ -1,5 +1,5 @@
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
 use crate::remote::proto::{RemoteCommand, ToggleState};
@@ -14,12 +14,13 @@ pub enum DeckAction {
     Command(RemoteCommand),
     StartDaemon { resume: bool },
     Reconnect,
+    ArtDisabled,
     Redraw,
 }
 
 pub fn handle_event(event: Event, state: &mut DeckState, hits: &DeckHitMap) -> DeckAction {
     match event {
-        Event::Key(key) => handle_key(key, state),
+        Event::Key(key) => handle_key(key, state, hits),
         Event::Mouse(mouse) => handle_mouse(mouse, state, hits),
         Event::Resize(_, _) => DeckAction::Redraw,
         Event::FocusGained => {
@@ -34,12 +35,29 @@ pub fn handle_event(event: Event, state: &mut DeckState, hits: &DeckHitMap) -> D
     }
 }
 
-fn handle_key(key: KeyEvent, state: &mut DeckState) -> DeckAction {
+fn is_repeatable_key(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Char('+' | '=' | '-' | '[' | ']' | 'h' | 'l' | 'j' | 'k')
+            | KeyCode::Up
+            | KeyCode::Down
+    )
+}
+
+fn handle_key(key: KeyEvent, state: &mut DeckState, hits: &DeckHitMap) -> DeckAction {
+    match key.kind {
+        KeyEventKind::Release => return DeckAction::None,
+        KeyEventKind::Repeat if !is_repeatable_key(key.code) => return DeckAction::None,
+        KeyEventKind::Press | KeyEventKind::Repeat => {}
+    }
+
     if key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('c' | 'q' | 'C' | 'Q'))
     {
         return DeckAction::Quit;
     }
+
+    let up_next_visible = state.drawer == LowerDrawer::UpNext && hits.drawer_rect.is_some();
 
     match key.code {
         KeyCode::Char('q' | 'Q') | KeyCode::Esc => DeckAction::Quit,
@@ -67,6 +85,9 @@ fn handle_key(key: KeyEvent, state: &mut DeckState) -> DeckAction {
             DeckAction::Redraw
         }
         KeyCode::Char('c') => {
+            if !state.art_allowed {
+                return DeckAction::ArtDisabled;
+            }
             state.show_art = !state.show_art;
             DeckAction::Redraw
         }
@@ -74,15 +95,15 @@ fn handle_key(key: KeyEvent, state: &mut DeckState) -> DeckAction {
             state.drawer = state.drawer.next();
             DeckAction::Redraw
         }
-        KeyCode::Char('j') | KeyCode::Down if state.drawer == LowerDrawer::UpNext => {
+        KeyCode::Char('j') | KeyCode::Down if up_next_visible => {
             state.move_up_next(1);
             DeckAction::Redraw
         }
-        KeyCode::Char('k') | KeyCode::Up if state.drawer == LowerDrawer::UpNext => {
+        KeyCode::Char('k') | KeyCode::Up if up_next_visible => {
             state.move_up_next(-1);
             DeckAction::Redraw
         }
-        KeyCode::Enter if state.drawer == LowerDrawer::UpNext => {
+        KeyCode::Enter if up_next_visible => {
             if let Some((position, rev)) = state.selected_up_next_queue_index() {
                 DeckAction::Command(RemoteCommand::QueuePlayIfRevision {
                     position,

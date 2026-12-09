@@ -11,7 +11,7 @@ use ratatui_image::{Resize, StatefulImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::queue::Repeat;
-use crate::remote::proto::TrackModel;
+use crate::remote::proto::{InstanceMode, TrackModel};
 use crate::t;
 use crate::theme::{ThemePreset, ThemeRole as R};
 use crate::ui::marquee::col_window;
@@ -148,7 +148,7 @@ pub fn render(
             render_offline_body(frame, state, hits, body, reason, now);
         }
         ConnStatus::Connecting | ConnStatus::StartingDaemon => {
-            render_connecting_body(frame, state, hits, body, now);
+            render_connecting_body(frame, state, body, now);
         }
         ConnStatus::Online { .. } => {
             render_online_body(frame, state, artwork, hits, body, now, retro);
@@ -240,13 +240,7 @@ fn render_header(frame: &mut Frame, state: &DeckState, content: Rect, retro: boo
     frame.render_widget(Paragraph::new(line), header_rect);
 }
 
-fn render_connecting_body(
-    frame: &mut Frame,
-    state: &DeckState,
-    hits: &mut DeckHitMap,
-    body: Rect,
-    now: Instant,
-) {
+fn render_connecting_body(frame: &mut Frame, state: &DeckState, body: Rect, now: Instant) {
     let spin = SPINNER[(state.anim_frame as usize) % SPINNER.len()];
     let headline = match state.conn {
         ConnStatus::StartingDaemon => t!(
@@ -270,11 +264,12 @@ fn render_connecting_body(
         Rect::new(body.x, mid_y, body.width, 1),
     );
     if body.height >= 3 {
-        let quit_y = body.bottom().saturating_sub(1);
-        render_footer_row(frame, state, Rect::new(body.x, quit_y, body.width, 1), now);
-        hits.push(
-            Rect::new(body.x, quit_y, body.width, 1),
-            DeckHitTarget::Quit,
+        let footer_y = body.bottom().saturating_sub(1);
+        render_footer_row(
+            frame,
+            state,
+            Rect::new(body.x, footer_y, body.width, 1),
+            now,
         );
     }
 }
@@ -373,8 +368,8 @@ fn render_online_body(
     now: Instant,
     retro: bool,
 ) {
-    // Reserve 1 bottom row for the subtle footer / transient toast when space allows.
-    let has_footer = body.height >= 7;
+    // Always reserve 1 bottom row when an error/info toast is active so short cards surface feedback.
+    let has_footer = body.height >= 7 || state.active_toast(now).is_some();
     let main_h = if has_footer {
         body.height.saturating_sub(1)
     } else {
@@ -1028,9 +1023,23 @@ fn render_up_next_list(
 
 fn render_lyrics_preview(frame: &mut Frame, state: &DeckState, area: Rect, now: Instant) {
     let Some(active_idx) = state.active_lyric_index(now) else {
+        let msg = if matches!(
+            state.conn,
+            ConnStatus::Online {
+                owner_mode: InstanceMode::StandaloneTui
+            }
+        ) {
+            t!(
+                "Lyrics require daemon mode",
+                "가사는 데몬 모드에서 지원",
+                "歌詞はデーモンモード対応"
+            )
+        } else {
+            t!("No synced lyrics", "동기화 가사 없음", "同期歌詞なし")
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                t!("No synced lyrics", "동기화 가사 없음", "同期歌詞なし"),
+                truncate_cols(msg, usize::from(area.width)),
                 state.theme.style(R::TextSubtle),
             ))),
             Rect::new(area.x, area.y, area.width, 1),

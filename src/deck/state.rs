@@ -53,7 +53,6 @@ struct PlayheadAnchor {
     elapsed_ms: u64,
     captured_at: Instant,
     position_epoch: u64,
-    video_id_hash: u64,
 }
 
 pub struct DeckState {
@@ -64,6 +63,7 @@ pub struct DeckState {
     pub lyrics_video_id: Option<String>,
     pub lyrics: Vec<LyricLineModel>,
     pub drawer: LowerDrawer,
+    pub art_allowed: bool,
     pub show_art: bool,
     pub show_visualizer: bool,
     pub focused: bool,
@@ -85,6 +85,7 @@ impl DeckState {
             lyrics_video_id: None,
             lyrics: Vec::new(),
             drawer: LowerDrawer::default(),
+            art_allowed: show_art,
             show_art,
             show_visualizer,
             focused: true,
@@ -163,13 +164,13 @@ impl DeckState {
     pub fn apply_push_event(&mut self, event: PushEvent, now: Instant) {
         match event {
             PushEvent::PlayerSnapshot { model } => {
-                let next_hash = model
-                    .track
+                let prev_video = self
+                    .player
                     .as_ref()
-                    .map(|track| fnv1a_64(track.video_id.as_bytes()))
-                    .unwrap_or(0);
-                let prev_hash = self.anchor.map(|anchor| anchor.video_id_hash);
-                if prev_hash != Some(next_hash) {
+                    .and_then(|player| player.track.as_ref())
+                    .map(|track| track.video_id.as_str());
+                let next_video = model.track.as_ref().map(|track| track.video_id.as_str());
+                if prev_video != next_video {
                     self.up_next_cursor = 0;
                     self.up_next_scroll = 0;
                 }
@@ -177,7 +178,6 @@ impl DeckState {
                     elapsed_ms,
                     captured_at: now,
                     position_epoch: model.position_epoch,
-                    video_id_hash: next_hash,
                 });
                 self.player = Some(*model);
                 self.clamp_up_next_cursor();
@@ -197,6 +197,37 @@ impl DeckState {
                 self.set_offline("owner shutting down".to_owned());
             }
             PushEvent::SettingsSnapshot { .. } => {}
+        }
+    }
+
+    pub fn apply_position_refresh(
+        &mut self,
+        track_id: Option<&str>,
+        elapsed_ms: Option<u64>,
+        duration_ms: Option<u64>,
+        paused: bool,
+        position_epoch: u64,
+        now: Instant,
+    ) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let current_id = player.track.as_ref().map(|track| track.video_id.as_str());
+        if track_id.is_some() && current_id.is_some() && track_id != current_id {
+            return;
+        }
+        player.paused = paused;
+        if duration_ms.is_some() {
+            player.duration_ms = duration_ms;
+        }
+        player.position_epoch = position_epoch;
+        if let Some(ms) = elapsed_ms {
+            player.elapsed_ms = Some(ms);
+            self.anchor = Some(PlayheadAnchor {
+                elapsed_ms: ms,
+                captured_at: now,
+                position_epoch,
+            });
         }
     }
 
@@ -322,13 +353,4 @@ fn clamp_to_duration(ms: u64, duration_ms: Option<u64>) -> u64 {
         Some(duration) if duration > 0 => ms.min(duration),
         _ => ms,
     }
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }

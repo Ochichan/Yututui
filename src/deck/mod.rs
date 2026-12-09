@@ -28,7 +28,7 @@ Options:
       --no-visualizer    Disable animated equalizer bars
       --no-auto-start    Stay on the standby card instead of starting the daemon
       --resume           Resume the last saved session when auto-starting the daemon
-      --theme <preset>   Override theme preset (e.g. default, gruvbox, nord, rose-pine)
+      --theme <preset>   Override theme preset (e.g. default, gruvbox, nord, rose_pine)
   -h, --help             Show this help
 ";
 
@@ -77,12 +77,14 @@ fn parse_args(args: &[String]) -> Result<DeckOptions, ParseError> {
                         "--theme requires a preset name".to_owned(),
                     ));
                 };
-                if ThemePreset::from_id(value).is_none() {
+                let Some(preset) = ThemePreset::from_id(value)
+                    .or_else(|| ThemePreset::from_id(&value.replace('-', "_")))
+                else {
                     return Err(ParseError::Invalid(format!(
                         "unknown theme preset `{value}`"
                     )));
-                }
-                opts.theme_override = Some(value.clone());
+                };
+                opts.theme_override = Some(preset.id().to_owned());
             }
             other => {
                 return Err(ParseError::Invalid(format!(

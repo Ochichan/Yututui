@@ -20,17 +20,32 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
-const MAX_FRAME_BYTES: usize = MAX_ONESHOT_REPLY_BYTES;
+const SEEK_REFRESH_DELAY: Duration = Duration::from_millis(350);
+const MAX_HANDSHAKE_BYTES: usize = MAX_ONESHOT_REPLY_BYTES;
+// Matches the owner's 8 MiB session writer budget so large 999-track QueueSnapshots fit.
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const CONTROL_CHANNEL_CAPACITY: usize = 16;
+const SUBSCRIBE_ID: u64 = 1;
 
 #[derive(Debug, Clone)]
 pub enum DeckClientEvent {
     Connecting,
     StartingDaemon,
-    Online { owner_mode: InstanceMode },
-    Offline { reason: String },
+    Online {
+        owner_mode: InstanceMode,
+    },
+    Offline {
+        reason: String,
+    },
     Push(PushEvent),
+    PositionRefresh {
+        track_id: Option<String>,
+        elapsed_ms: Option<u64>,
+        duration_ms: Option<u64>,
+        paused: bool,
+        position_epoch: u64,
+    },
     CommandError(String),
 }
 
@@ -343,7 +358,7 @@ where
 
     let ack = match timeout(
         IO_TIMEOUT,
-        read_json_line::<_, HelloAck>(&mut reader, MAX_FRAME_BYTES),
+        read_json_line::<_, HelloAck>(&mut reader, MAX_HANDSHAKE_BYTES),
     )
     .await
     {
@@ -351,18 +366,8 @@ where
         _ => return true,
     };
 
-    if event_tx
-        .send(DeckClientEvent::Online {
-            owner_mode: ack.owner_mode,
-        })
-        .await
-        .is_err()
-    {
-        return false;
-    }
-
     let subscribe = ClientFrame {
-        id: 1,
+        id: SUBSCRIBE_ID,
         request_id: None,
         page_id: None,
         op: ClientOp::Subscribe {
@@ -376,16 +381,25 @@ where
         return true;
     }
 
-    let mut next_id = 2_u64;
+    let mut next_id = SUBSCRIBE_ID + 1;
+    let mut subscribed = false;
+    let subscribe_deadline = tokio::time::sleep(IO_TIMEOUT);
+    tokio::pin!(subscribe_deadline);
+    let mut initial_events: Vec<PushEvent> = Vec::new();
     let mut ping_timer = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pending_ping: Option<u64> = None;
     let mut pong_deadline: Option<Instant> = None;
+    let mut status_refresh_id: Option<u64> = None;
+    let mut seek_refresh_at: Option<Instant> = None;
+    let mut last_player_video: Option<String> = None;
+    let mut last_player_epoch: Option<u64> = None;
     let mut line_buf = Vec::with_capacity(2048);
 
     loop {
-        let next_pong =
-            pong_deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
+        let distant = Instant::now() + Duration::from_secs(24 * 60 * 60);
+        let next_pong = pong_deadline.unwrap_or(distant);
+        let next_seek_refresh = seek_refresh_at.unwrap_or(distant);
         tokio::select! {
             biased;
             ctrl = control_rx.recv() => match ctrl {
@@ -393,8 +407,14 @@ where
                 Some(DeckControl::Reconnect) => return true,
                 Some(DeckControl::StartDaemon { .. }) => {}
                 Some(DeckControl::Command(cmd)) => {
+                    let is_seek = matches!(
+                        cmd,
+                        RemoteCommand::SeekBack
+                            | RemoteCommand::SeekForward
+                            | RemoteCommand::SeekTo { .. }
+                    );
                     let id = next_id;
-                    next_id = next_id.wrapping_add(1).max(2);
+                    next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
                     let frame = ClientFrame {
                         id,
                         request_id: None,
@@ -404,17 +424,38 @@ where
                     if write_json_line(&mut write_half, &frame, IO_TIMEOUT).await.is_err() {
                         return true;
                     }
+                    if is_seek {
+                        seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAY);
+                    }
                 }
             },
+            _ = &mut subscribe_deadline, if !subscribed => {
+                return true;
+            }
             _ = tokio::time::sleep_until(next_pong), if pong_deadline.is_some() => {
                 return true;
             }
-            _ = ping_timer.tick() => {
+            _ = tokio::time::sleep_until(next_seek_refresh), if subscribed && seek_refresh_at.is_some() => {
+                seek_refresh_at = None;
+                let id = next_id;
+                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                let frame = ClientFrame {
+                    id,
+                    request_id: None,
+                    page_id: None,
+                    op: ClientOp::Command(RemoteCommand::Status),
+                };
+                if write_json_line(&mut write_half, &frame, IO_TIMEOUT).await.is_err() {
+                    return true;
+                }
+                status_refresh_id = Some(id);
+            }
+            _ = ping_timer.tick(), if subscribed => {
                 if pending_ping.is_some() {
                     continue;
                 }
                 let id = next_id;
-                next_id = next_id.wrapping_add(1).max(2);
+                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
                 let frame = ClientFrame {
                     id,
                     request_id: None,
@@ -434,12 +475,35 @@ where
                 if len == 0 {
                     return true;
                 }
-                let Ok(frame) = serde_json::from_slice::<ServerFrame>(&line_buf) else {
+                let parsed = serde_json::from_slice::<ServerFrame>(&line_buf);
+                line_buf.clear();
+                let Ok(frame) = parsed else {
                     return true;
                 };
                 match frame {
                     ServerFrame::Event { event, .. } => {
                         let shutting_down = matches!(event, PushEvent::ShuttingDown);
+                        if let PushEvent::PlayerSnapshot { model } = &event {
+                            let video = model.track.as_ref().map(|t| t.video_id.clone());
+                            // Standalone relative seeks can bump `position_epoch` before mpv reports
+                            // the landed position; schedule one authoritative Status refresh.
+                            if model.owner_mode == InstanceMode::StandaloneTui
+                                && video.is_some()
+                                && video == last_player_video
+                                && last_player_epoch.is_some_and(|prev| prev != model.position_epoch)
+                            {
+                                seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAY);
+                            }
+                            last_player_video = video;
+                            last_player_epoch = Some(model.position_epoch);
+                        }
+                        if !subscribed {
+                            if shutting_down {
+                                return true;
+                            }
+                            initial_events.push(event);
+                            continue;
+                        }
                         if event_tx.send(DeckClientEvent::Push(event)).await.is_err() {
                             return false;
                         }
@@ -447,7 +511,47 @@ where
                             return true;
                         }
                     }
-                    ServerFrame::Reply { resp, .. } => {
+                    ServerFrame::Reply { id, resp } => {
+                        if id == SUBSCRIBE_ID && !subscribed {
+                            if !resp.ok {
+                                return true;
+                            }
+                            subscribed = true;
+                            if event_tx
+                                .send(DeckClientEvent::Online {
+                                    owner_mode: ack.owner_mode,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return false;
+                            }
+                            for event in initial_events.drain(..) {
+                                if event_tx.send(DeckClientEvent::Push(event)).await.is_err() {
+                                    return false;
+                                }
+                            }
+                            continue;
+                        }
+                        if status_refresh_id == Some(id) {
+                            status_refresh_id = None;
+                            if resp.ok
+                                && let Some(status) = resp.status
+                                && event_tx
+                                    .send(DeckClientEvent::PositionRefresh {
+                                        track_id: status.track_id,
+                                        elapsed_ms: status.elapsed_ms,
+                                        duration_ms: status.duration_ms,
+                                        paused: status.paused,
+                                        position_epoch: status.position_epoch,
+                                    })
+                                    .await
+                                    .is_err()
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
                         if !resp.ok
                             && let Some(err) = resp.message.or(resp.reason)
                             && event_tx.send(DeckClientEvent::CommandError(err)).await.is_err()
@@ -500,6 +604,7 @@ where
     serde_json::from_slice(&buf).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
+/// Accumulates into `buf` without clearing on entry so `tokio::select!` cancellation preserves partial frames.
 async fn read_bounded_line<R>(
     reader: &mut BufReader<R>,
     buf: &mut Vec<u8>,
@@ -508,11 +613,10 @@ async fn read_bounded_line<R>(
 where
     R: AsyncRead + Unpin,
 {
-    buf.clear();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            return Ok(buf.len());
+            return Ok(0);
         }
         if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
             let chunk = &available[..=newline_idx];

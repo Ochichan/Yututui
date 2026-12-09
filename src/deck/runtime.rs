@@ -85,7 +85,17 @@ pub async fn run(options: DeckOptions, persistence_access: PersistenceAccess) ->
 
     let (client_handle, mut client_rx, client_task) =
         spawn_client(options.auto_start, options.resume);
-    let mut input = spawn_input_reader()?;
+    let mut input = match spawn_input_reader() {
+        Ok(input) => input,
+        Err(err) => {
+            client_handle.shutdown();
+            let _ = tokio::time::timeout(Duration::from_millis(400), client_task).await;
+            drop(terminal);
+            let _ = tui::restore(mouse);
+            signals.shutdown().await;
+            return Err(err.into());
+        }
+    };
 
     let mut state = DeckState::new(theme, options.show_art, options.show_visualizer);
     let mut artwork = DeckArtwork::new(picker);
@@ -149,26 +159,48 @@ pub async fn run(options: DeckOptions, persistence_access: PersistenceAccess) ->
                             dirty = true;
                         }
                         DeckAction::Command(cmd) => {
-                            let _ = client_handle.send_command(cmd);
+                            if !client_handle.send_command(cmd) {
+                                state.set_toast(
+                                    "command queue busy",
+                                    ToastKind::Error,
+                                    Instant::now(),
+                                );
+                            }
                             dirty = true;
                         }
                         DeckAction::StartDaemon { resume } => {
-                            state.set_starting_daemon();
-                            state.set_toast(
-                                if resume {
-                                    "resuming daemon…"
-                                } else {
-                                    "starting daemon…"
-                                },
-                                ToastKind::Info,
-                                Instant::now(),
-                            );
-                            let _ = client_handle.start_daemon(resume);
+                            let now = Instant::now();
+                            if client_handle.start_daemon(resume) {
+                                state.set_starting_daemon();
+                                state.set_toast(
+                                    if resume {
+                                        "resuming daemon…"
+                                    } else {
+                                        "starting daemon…"
+                                    },
+                                    ToastKind::Info,
+                                    now,
+                                );
+                            } else {
+                                state.set_toast("command queue busy", ToastKind::Error, now);
+                            }
                             dirty = true;
                         }
                         DeckAction::Reconnect => {
-                            state.set_connecting();
-                            let _ = client_handle.reconnect();
+                            let now = Instant::now();
+                            if client_handle.reconnect() {
+                                state.set_connecting();
+                            } else {
+                                state.set_toast("command queue busy", ToastKind::Error, now);
+                            }
+                            dirty = true;
+                        }
+                        DeckAction::ArtDisabled => {
+                            state.set_toast(
+                                "artwork disabled by --no-art",
+                                ToastKind::Info,
+                                Instant::now(),
+                            );
                             dirty = true;
                         }
                     }
@@ -184,6 +216,20 @@ pub async fn run(options: DeckOptions, persistence_access: PersistenceAccess) ->
                         DeckClientEvent::Online { owner_mode } => state.set_online(owner_mode),
                         DeckClientEvent::Offline { reason } => state.set_offline(reason),
                         DeckClientEvent::Push(push) => state.apply_push_event(push, now),
+                        DeckClientEvent::PositionRefresh {
+                            track_id,
+                            elapsed_ms,
+                            duration_ms,
+                            paused,
+                            position_epoch,
+                        } => state.apply_position_refresh(
+                            track_id.as_deref(),
+                            elapsed_ms,
+                            duration_ms,
+                            paused,
+                            position_epoch,
+                            now,
+                        ),
                         DeckClientEvent::CommandError(err) => {
                             state.set_toast(err, ToastKind::Error, now);
                         }
@@ -204,6 +250,9 @@ pub async fn run(options: DeckOptions, persistence_access: PersistenceAccess) ->
     }
 
     input.stop.store(true, Ordering::Release);
+    // Close and drop the receiver before join so a full-channel `blocking_send` unblocks immediately.
+    input.rx.close();
+    drop(input.rx);
     client_handle.shutdown();
     let _ = tokio::time::timeout(Duration::from_millis(400), client_task).await;
     drop(terminal);
