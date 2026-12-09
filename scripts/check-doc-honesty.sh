@@ -11,8 +11,8 @@ fi
 # Load-bearing architecture symbols must still exist (presence gate).
 grep -q 'pub enum Msg'         src/app/types.rs  || fail "Msg moved/renamed"
 grep -q 'pub enum Cmd'         src/app/types.rs  || fail "Cmd moved/renamed"
-grep -q 'enum PersistCmd'      src/app/types.rs  || fail "PersistCmd missing (M3 regressed)"
-grep -q 'struct HitMap'        src/app/mouse.rs  || fail "HitMap missing (M1 regressed)"
+grep -q 'enum PersistCmd'      src/app/types.rs  || fail "PersistCmd missing"
+grep -q 'struct HitMap'        src/app/mouse.rs  || fail "HitMap missing"
 grep -q 'struct RenderBridges' src/app/state.rs  || fail "RenderBridges moved/renamed"
 grep -q 'struct App'           src/app/mod.rs    || fail "App moved/renamed"
 public_docs=()
@@ -33,9 +33,7 @@ if [ "${#public_docs[@]}" -gt 0 ] &&
   fail "public docs contain unsupported beta/terminal overclaims"
 fi
 
-# Helpers (mpv/yt-dlp/ffmpeg) are bundled only by the package managers; install.sh /
-# install.ps1 merely check for them. Blanket "every command installs helpers" claims
-# contradicted the troubleshooting section once — keep them out.
+# Package managers bundle mpv/yt-dlp/ffmpeg; install.sh / install.ps1 only check for them.
 if [ "${#public_docs[@]}" -gt 0 ] &&
   grep -nE 'Each command installs|각 명령은 .*설치|各コマンド[はが].*入れ' "${public_docs[@]}"; then
   fail "public docs claim every install command bundles the helper tools"

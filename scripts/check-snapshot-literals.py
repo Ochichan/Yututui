@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
 """Fail when a StatusSnapshot literal omits a field.
 
-Adding a field to StatusSnapshot is a compile error (E0063) only in the crate
-graphs that typecheck the literal. The default PR gate does not build
-`--features desktop`, and the macOS and Windows tray files are cfg-split from
-each other, so the same missing field has shipped twice and broken the native
-release build:
+The default PR gate does not build `--features desktop` and the macOS/Windows tray files
+are cfg-split, so rustc alone will not catch missing fields in every target literal.
 
-- 2f8a1aef added `sleep_remaining_secs`; e332633e filled the tray literals
-- 31d1bb90 / 9749a202 added `ab_loop`; 3719222e filled the same literals
-
-This check reads every Rust source, cfg guards included. A literal must name
-every field. `..Default::default()` / `..StatusSnapshot::default()` is rejected:
-Default stays compilable when a field is added and silently fills it. Copying
-another fully-spelled snapshot (`..base`) is allowed, because the base literal
-is still checked and rustc rejects a new field there.
+Reads every Rust source across all cfg arms. Rejects `..Default::default()` /
+`..StatusSnapshot::default()`; allows copying a checked base literal (`..base`).
 """
 
 from __future__ import annotations

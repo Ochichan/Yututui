@@ -1,8 +1,7 @@
 name: native release build
 
-# RELEASE PIPELINE CORE: edits require the same release-work sanction as build.yml and packaging/.
-# This reusable workflow builds, tests, smokes, packages, checksums, and uploads every native
-# release archive, but never publishes or receives release secrets itself.
+# Release pipeline core: builds, tests, smokes, packages, checksums, and uploads native
+# release archives without publishing or handling release secrets.
 
 on:
   workflow_call:
@@ -387,22 +386,11 @@ jobs:
         shell: pwsh
         run: |
           choco install mpvio.portable --version 0.41.0 -y --no-progress
-          # choco's mpvio.portable drops mpv.exe in its package tools dir and appends that
-          # dir to the *machine* PATH — which later steps in this job do not inherit (there
-          # is no refreshenv between steps). Surface it via $GITHUB_PATH so the daemon
-          # smoke's `Get-Command mpv` resolves in the next step.
+          # choco updates machine PATH, which later steps do not inherit; expose mpv via GITHUB_PATH.
           $mpv = Get-ChildItem -Path "$env:ChocolateyInstall\lib" -Recurse -Filter mpv.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $mpv) { throw "mpv.exe not found under $env:ChocolateyInstall\lib after choco install" }
           Split-Path $mpv.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      # GATING again (was continue-on-error while "the hang" was unexplained). Root cause
-      # found on real hardware 2026-07-04: `ytt daemon start` spawned the daemon with
-      # bInheritHandles=TRUE, leaking the client's inheritable std-pipe write end into the
-      # long-lived daemon — any shell CAPTURING the client's output then never saw EOF.
-      # Fixed at the spawn site (HANDLE_FLAG_INHERIT stripped, src/daemon/mod.rs); the
-      # SMTC guess in the old comment was wrong (YTM_NO_MEDIA_SESSION stays as a separate,
-      # still-needed guard for the runner's non-interactive session). The timeout stays as
-      # a cheap backstop against runner flakiness burning the job budget.
       - name: Smoke Windows daemon and tray CLI
         if: runner.os == 'Windows'
         shell: pwsh

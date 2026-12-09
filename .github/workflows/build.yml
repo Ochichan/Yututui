@@ -1,17 +1,8 @@
 name: build
 
-# Release / packaging pipeline on GitHub-hosted runners (no cross-compilation): `ytt` for
-# every platform, plus the `yututray` tray companion on macOS and Windows only. Linux ships
-# the TUI binary only; its desktop integration lives in `ytt` via MPRIS. native-tls means
-# each OS uses its system TLS —
-# Security.framework / SChannel / OpenSSL — so Windows needs no NASM/C-crypto toolchain and
-# Linux only needs libssl-dev. Every archive gets a SHA-256 sidecar; the release job folds
-# them into a single checksums.txt. On a v* tag, three publish jobs render the packaging/
-# templates from those checksums and push the Homebrew formula, Scoop manifest, and AUR
-# PKGBUILD to their external repos (see packaging/README.md).
-#
-# Daily PR / main merge gates live in ci-pr.yml (debian-ts self-hosted). This entrypoint is
-# release-only; native-release-build.yml is also called by the current release-preflight workflow.
+# Release and packaging pipeline on GitHub-hosted runners.
+# Builds ytt for all platforms plus yututray on macOS/Windows, writes checksums.txt,
+# and on v* tags publishes Homebrew/Scoop/AUR packages (see packaging/README.md).
 
 on:
   push:
@@ -133,11 +124,7 @@ jobs:
           name: checksums
           path: checksums.txt
 
-  # --- one-click packaging channels -----------------------------------------------------
-  # Each job renders its packaging/ template from the release checksums and pushes to the
-  # external repo. Each is a clean no-op when its secret is absent (forks, or a tag pushed
-  # before the secrets are set up), so it never fails the run. Secrets + one-time setup are
-  # documented in packaging/README.md.
+  # Packaging channels: each renders its packaging/ template and skips cleanly if its secret is unset.
 
   publish-homebrew:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')

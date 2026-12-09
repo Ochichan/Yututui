@@ -1,4 +1,4 @@
-# YuTuTui! installer (Windows) — makes `ytt` runnable from any terminal, no manual setup.
+﻿# YuTuTui! installer (Windows) — makes `ytt` runnable from any terminal, no manual setup.
 # Release/source installs also place the `yututray` tray companion beside it.
 #
 #   irm https://raw.githubusercontent.com/Ochichan/Yututui/main/install.ps1 | iex
@@ -117,9 +117,6 @@ function Install-ViaCargo {
     }
 }
 
-# --- choose a strategy -----------------------------------------------------------------
-# Order: explicit --build -> a local dist\ prebuilt (repo-dev fast path) -> download a prebuilt
-# (works with no clone). dist\ is gitignored, so a fresh `git clone` falls through to download.
 if ($ForceBuild) {
     Install-ViaCargo
 }
@@ -130,13 +127,10 @@ else {
     Install-Download
 }
 
-# --- make sure the install dir is on the user PATH -------------------------------------
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $parts = @()
 if ($userPath) {
-    # GetEnvironmentVariable returns the raw REG_EXPAND_SZ string, so rustup's entry is the
-    # literal "%USERPROFILE%\.cargo\bin". Expand each entry before comparing, or it never matches
-    # the resolved $InstallDir and we append a duplicate on every run.
+    # Expand REG_EXPAND_SZ entries (e.g. %USERPROFILE%\.cargo\bin) before comparing.
     $parts = $userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }
 }
 if ($parts -notcontains $InstallDir) {
@@ -153,8 +147,6 @@ if (($env:Path -split ';') -notcontains $InstallDir) {
     $env:Path = "$env:Path;$InstallDir"
 }
 
-# --- preflight the runtime tools -------------------------------------------------------
-# mpv + yt-dlp are required for playback/search; ffmpeg is needed for downloads.
 $missing = @()
 foreach ($t in 'mpv', 'yt-dlp', 'ffmpeg') {
     if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { $missing += $t }
@@ -167,11 +159,7 @@ else {
     Ok "Runtime tools present (mpv, yt-dlp, ffmpeg)"
 }
 
-# --- register the Windows media identity ------------------------------------------------
-# Names the OS media flyout entry ("YuTuTui!" + icon instead of "Unknown app"). Idempotent;
-# writes only HKCU\Software\Classes\AppUserModelId. Version-gated because on older builds
-# an unknown subcommand falls through to launching the TUI, which must never happen inside
-# this script (e.g. YTT_VERSION pinned to a pre-1.6 release).
+# Register Windows AppUserModelId for the media flyout (guarded for < 1.6 builds).
 $yttExe = Join-Path $InstallDir "$Bin.exe"
 $supportsIdentity = $false
 $verLine = & $yttExe --version 2>$null

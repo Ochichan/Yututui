@@ -19,11 +19,7 @@ fn main() {
         .display()
         .to_string()
         .replace('\\', "/");
-    // Icon + VERSIONINFO. Windows shell surfaces (Task Manager, the media flyout's
-    // identity fallbacks) read FileDescription/ProductName off the exe when nothing
-    // better is registered (see src/media/identity.rs). One crate-wide resource links
-    // into BOTH bins, so the strings stay binary-neutral (no OriginalFilename), and
-    // the FILEVERSION digits derive from CARGO_PKG_VERSION so they can't rot.
+    // Shared across crate binaries, so omit OriginalFilename.
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let mut nums = version.split('.').map(|part| {
         part.chars()
@@ -70,11 +66,8 @@ END
         .manifest_required()
         .expect("failed to embed Windows icon resource");
 
-    // PerMonitorV2 DPI manifest, scoped to the `yututray` bin only: the mini player's
-    // WebView2 renders crisply on mixed-DPI setups. Passed as a per-bin LINKER input —
-    // MSVC merges every /MANIFESTINPUT with rustc's default manifest — because a
-    // crate-wide `1 24` resource would leak into `ytt.exe` and risk duplicate-manifest
-    // link errors.
+    // PerMonitorV2 DPI manifest for yututray only; per-bin /MANIFESTINPUT avoids leaking a
+    // crate-wide resource into ytt.exe.
     let manifest = out_dir.join("yututray.manifest");
     std::fs::write(&manifest, DPI_MANIFEST).expect("failed to write yututray manifest");
     println!("cargo:rustc-link-arg-bin=yututray=/MANIFEST:EMBED");

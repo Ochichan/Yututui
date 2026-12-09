@@ -82,9 +82,6 @@ install_macos_desktop_companion() {
 
   if [ -f "$src_dir/$DESKTOP_BIN" ]; then
     companion="$DESKTOP_BIN"
-  elif [ -f "$src_dir/yututray" ]; then
-    # Backward-compatible with older pinned release archives.
-    companion="yututray"
   else
     return 0
   fi
@@ -107,19 +104,13 @@ install_linux_desktop() {
   local desktop_src="$1" icon_src="$2"
   local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
   local apps_dir="$data_dir/applications"
-  # The freedesktop icon theme spec only searches size dirs that hicolor's index.theme
-  # declares. 1024x1024 is NOT a standard entry, so an icon dropped there is never resolved
-  # by name and the launcher shows a blank icon. 512x512 IS standard on every modern hicolor
-  # theme, and icon loaders downscale our 1024px source cleanly. We also drop a copy into the
-  # pixmaps dir, which implementations scan as a fallback regardless of the active theme.
+  # hicolor's index.theme resolves 512x512 (not 1024x1024); pixmaps acts as theme fallback.
   local icon_dir="$data_dir/icons/hicolor/512x512/apps"
   local pixmaps_dir="$data_dir/pixmaps"
   mkdir -p "$apps_dir" "$icon_dir" "$pixmaps_dir"
   install -m 0644 "$desktop_src" "$apps_dir/yututui.desktop"
   install -m 0644 "$icon_src" "$icon_dir/yututui.png"
   install -m 0644 "$icon_src" "$pixmaps_dir/yututui.png"
-  # Sweep away an icon left in the old non-standard 1024x1024 dir by earlier installers so
-  # the stale copy doesn't linger (it was never resolvable anyway).
   rm -f "$data_dir/icons/hicolor/1024x1024/apps/yututui.png" 2>/dev/null || true
   update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
   gtk-update-icon-cache -q -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || true
@@ -171,9 +162,6 @@ install_via_cargo() {
   fi
 }
 
-# --- download a prebuilt release archive (the `curl | bash` path) ----------------------
-# Map (OS, ARCH) -> the release archive CI publishes (see .github/workflows/build.yml).
-# Empty when we don't ship a prebuilt for this platform.
 release_archive_for_platform() {
   case "$OS/$ARCH" in
     Darwin/arm64)              echo "yututui-macos-arm64.tar.gz" ;;
@@ -223,13 +211,9 @@ download_release() {
   info "Extracting…"
   tar -xzf "$tmp/$archive" -C "$tmp" "$BIN" || die "archive did not contain $BIN"
   if [ "$OS" = Darwin ]; then
-    tar -xzf "$tmp/$archive" -C "$tmp" "$DESKTOP_BIN" 2>/dev/null \
-      || tar -xzf "$tmp/$archive" -C "$tmp" yututray 2>/dev/null \
-      || true
+    tar -xzf "$tmp/$archive" -C "$tmp" "$DESKTOP_BIN" 2>/dev/null || true
   fi
   install_prebuilt "$tmp/$BIN"
-  # Linux archives also carry a .desktop entry + icon (releases after v1.5.9); place them in
-  # the XDG user dirs. Older archives just skip this quietly.
   if [ "$OS" = Linux ] && tar -xzf "$tmp/$archive" -C "$tmp" yututui.desktop yututui.png 2>/dev/null; then
     install_linux_desktop "$tmp/yututui.desktop" "$tmp/yututui.png"
   fi
@@ -237,9 +221,6 @@ download_release() {
   DOWNLOAD_TMP=""
 }
 
-# --- choose a strategy -----------------------------------------------------------------
-# Order: explicit --build -> a local dist/ prebuilt (repo-dev fast path) -> a release download
-# (works with no clone) -> cargo build from a checkout.
 if [ "$FORCE_BUILD" -eq 1 ]; then
   install_via_cargo
 else
@@ -254,7 +235,6 @@ else
   fi
 fi
 
-# --- make sure the install dir is on PATH ----------------------------------------------
 on_path() { case ":${PATH:-}:" in *":$1:"*) return 0 ;; *) return 1 ;; esac; }
 
 line="export PATH=\"$INSTALL_DIR:\$PATH\""
@@ -292,8 +272,6 @@ else
   printf '    %s\n' "$line"
 fi
 
-# --- preflight the runtime tools -------------------------------------------------------
-# mpv + yt-dlp are required for playback/search; ffmpeg is needed for downloads.
 missing=()
 for t in mpv yt-dlp ffmpeg; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
 if [ "${#missing[@]}" -gt 0 ]; then
