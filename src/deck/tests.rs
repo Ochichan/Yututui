@@ -1,0 +1,438 @@
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use crate::queue::Repeat;
+use crate::remote::proto::{
+    ClientFrame, ClientOp, EqModel, HelloAck, HelloRequest, InstanceMode, LyricLineModel,
+    PROTOCOL_VERSION, PlayerModel, PushEvent, QueueModel, RemoteCommand, RemoteResponse,
+    ServerFrame, Topic, TrackModel,
+};
+use crate::search_source::SearchSource;
+use crate::theme::ThemeConfig;
+
+use super::artwork::DeckArtwork;
+use super::client::{DeckClientEvent, run_duplex_session};
+use super::input::{DeckAction, handle_event};
+use super::state::{ConnStatus, DeckState, LowerDrawer};
+use super::ui::{DeckHitMap, DeckHitTarget, render};
+use super::{DeckOptions, ParseError, parse_args};
+
+fn sample_track(id: &str, title: &str, artist: &str) -> TrackModel {
+    TrackModel {
+        video_id: id.to_owned(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        album: None,
+        duration_ms: Some(240_000),
+        source: SearchSource::Youtube,
+        is_local: false,
+        downloaded: false,
+        favorite: false,
+        disliked: false,
+        display_title: None,
+        display_artist: None,
+        artwork: None,
+        watch_url: None,
+        is_live: false,
+    }
+}
+
+fn sample_player(track: Option<TrackModel>, paused: bool) -> PlayerModel {
+    PlayerModel {
+        track,
+        paused,
+        volume: 75,
+        speed_tenths: 10,
+        elapsed_ms: Some(62_000),
+        duration_ms: Some(240_000),
+        position_epoch: 1,
+        shuffle: false,
+        repeat: Repeat::Off,
+        streaming: true,
+        radio_mode: false,
+        stream_now_playing: None,
+        chapter: None,
+        ab_loop: None,
+        owner_mode: InstanceMode::Daemon,
+        eq: EqModel {
+            preset: "Flat".to_owned(),
+            bands: [0.0; 10],
+            normalize: false,
+        },
+        queue_pos: 0,
+        queue_len: 3,
+    }
+}
+
+fn render_to_lines(
+    state: &DeckState,
+    width: u16,
+    height: u16,
+    now: Instant,
+) -> (Vec<String>, DeckHitMap) {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test backend");
+    let mut artwork = DeckArtwork::new(None);
+    let mut hits = DeckHitMap::default();
+    terminal
+        .draw(|frame| render(frame, state, &mut artwork, &mut hits, now))
+        .expect("render");
+    let buf = terminal.backend().buffer();
+    let mut lines = Vec::with_capacity(usize::from(height));
+    for y in 0..height {
+        let mut row = String::with_capacity(usize::from(width));
+        let mut skip = 0usize;
+        for x in 0..width {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let sym = buf[(x, y)].symbol();
+            row.push_str(sym);
+            skip = unicode_width::UnicodeWidthStr::width(sym).saturating_sub(1);
+        }
+        lines.push(row);
+    }
+    (lines, hits)
+}
+
+#[test]
+fn cli_args_default_to_auto_start_and_parse_flags() {
+    let def = parse_args(&[]).expect("empty args");
+    assert_eq!(def, DeckOptions::default());
+    assert!(def.auto_start);
+    assert!(def.show_art);
+    assert!(def.show_visualizer);
+    assert!(!def.resume);
+
+    let custom = parse_args(&[
+        "--no-art".to_owned(),
+        "--no-visualizer".to_owned(),
+        "--no-auto-start".to_owned(),
+        "--resume".to_owned(),
+        "--theme".to_owned(),
+        "gruvbox".to_owned(),
+    ])
+    .expect("valid custom flags");
+    assert!(!custom.show_art);
+    assert!(!custom.show_visualizer);
+    assert!(!custom.auto_start);
+    assert!(custom.resume);
+    assert_eq!(custom.theme_override.as_deref(), Some("gruvbox"));
+
+    assert_eq!(parse_args(&["--help".to_owned()]), Err(ParseError::Usage));
+    assert!(matches!(
+        parse_args(&["--theme".to_owned(), "nonexistent".to_owned()]),
+        Err(ParseError::Invalid(_))
+    ));
+}
+
+#[test]
+fn playhead_interpolates_while_playing_and_freezes_when_paused() {
+    let t0 = Instant::now();
+    let mut state = DeckState::new(ThemeConfig::default(), true, true);
+    state.set_online(InstanceMode::Daemon);
+    let mut model = sample_player(Some(sample_track("v1", "Mitsu no Yoake", "Holo")), false);
+    model.speed_tenths = 15; // 1.5x
+    state.apply_push_event(
+        PushEvent::PlayerSnapshot {
+            model: Box::new(model),
+        },
+        t0,
+    );
+    assert_eq!(state.elapsed_ms(t0 + Duration::from_secs(10)), Some(77_000));
+    assert_eq!(
+        state.elapsed_ms(t0 + Duration::from_secs(500)),
+        Some(240_000),
+        "interpolated playhead clamps to track duration"
+    );
+
+    let paused = sample_player(Some(sample_track("v1", "Mitsu no Yoake", "Holo")), true);
+    state.apply_push_event(
+        PushEvent::PlayerSnapshot {
+            model: Box::new(paused),
+        },
+        t0,
+    );
+    assert_eq!(state.elapsed_ms(t0 + Duration::from_secs(30)), Some(62_000));
+}
+
+#[test]
+fn tall_sidebar_renders_card_visualizer_and_up_next_by_default() {
+    let now = Instant::now();
+    let mut state = DeckState::new(ThemeConfig::default(), true, true);
+    assert_eq!(state.drawer, LowerDrawer::UpNext);
+    state.set_online(InstanceMode::Daemon);
+    state.viz_energy = 1.0;
+    state.apply_push_event(
+        PushEvent::PlayerSnapshot {
+            model: Box::new(sample_player(
+                Some(sample_track("v1", "Mitsu no Yoake", "Fireside Deck")),
+                false,
+            )),
+        },
+        now,
+    );
+    state.apply_push_event(
+        PushEvent::QueueSnapshot {
+            model: QueueModel {
+                rev: 7,
+                items: vec![
+                    sample_track("v1", "Mitsu no Yoake", "Fireside Deck"),
+                    sample_track("v2", "모닥불과 사과주", "오치"),
+                    sample_track("v3", "Night Coding", "LoFi"),
+                ],
+            },
+        },
+        now,
+    );
+
+    let (lines, hits) = render_to_lines(&state, 34, 20, now);
+    let joined = lines.join("\n");
+    assert!(joined.contains("YUTUTUI DECK"), "missing header:\n{joined}");
+    assert!(joined.contains("PLAY"), "missing play pill:\n{joined}");
+    assert!(
+        joined.contains("Mitsu no Yoake"),
+        "missing track title:\n{joined}"
+    );
+    assert!(
+        joined.contains("Up Next (2)") || joined.contains("다음 곡 (2)"),
+        "missing up next drawer:\n{joined}"
+    );
+    assert!(
+        joined.contains("모닥불과 사과주"),
+        "missing upcoming Korean track:\n{joined}"
+    );
+    assert!(hits.seekbar_rect.is_some(), "seekbar hit rect missing");
+
+    // Clicking the Up Next item should emit QueuePlayIfRevision with exact rev.
+    let queue_hit = (0..20)
+        .flat_map(|row| (0..34).map(move |col| (col, row)))
+        .find_map(|(col, row)| {
+            hits.hit_test(col, row).filter(|region| {
+                matches!(
+                    region.target,
+                    DeckHitTarget::QueueItem {
+                        queue_index: 1,
+                        rev: 7
+                    }
+                )
+            })
+        })
+        .expect("queue item hit region missing");
+    let action = handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: queue_hit.rect.x,
+            row: queue_hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &hits,
+    );
+    assert_eq!(
+        action,
+        DeckAction::Command(RemoteCommand::QueuePlayIfRevision {
+            position: 1,
+            expected_rev: 7,
+        })
+    );
+}
+
+#[test]
+fn card_strip_and_offline_sizes_render_without_panicking() {
+    let now = Instant::now();
+    let mut state = DeckState::new(ThemeConfig::default(), true, true);
+    assert_eq!(state.conn, ConnStatus::Connecting);
+    state.set_offline("no running player".to_owned());
+    let (offline_lines, offline_hits) = render_to_lines(&state, 32, 12, now);
+    let offline_text = offline_lines.join("\n");
+    assert!(
+        offline_text.contains("OFF"),
+        "offline badge:\n{offline_text}"
+    );
+    assert!(
+        offline_text.contains("[s]"),
+        "offline start action:\n{offline_text}"
+    );
+
+    let start_action = handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE)),
+        &mut state,
+        &offline_hits,
+    );
+    assert_eq!(start_action, DeckAction::StartDaemon { resume: false });
+
+    // Tiny strip tier (22x4)
+    state.set_online(InstanceMode::Daemon);
+    state.apply_push_event(
+        PushEvent::PlayerSnapshot {
+            model: Box::new(sample_player(
+                Some(sample_track(
+                    "v1",
+                    "긴 한글 노래 제목 테스트입니다",
+                    "아티스트",
+                )),
+                false,
+            )),
+        },
+        now,
+    );
+    let (strip_lines, _) = render_to_lines(&state, 22, 4, now);
+    assert_eq!(strip_lines.len(), 4);
+
+    // Tab cycles UpNext -> Lyrics -> Hidden -> UpNext
+    state.apply_push_event(
+        PushEvent::LyricsSnapshot {
+            video_id: Some("v1".to_owned()),
+            lines: vec![
+                LyricLineModel {
+                    ms: Some(0),
+                    text: "First line".to_owned(),
+                },
+                LyricLineModel {
+                    ms: Some(60_000),
+                    text: "Active lyric line".to_owned(),
+                },
+            ],
+        },
+        now,
+    );
+    assert_eq!(state.drawer, LowerDrawer::UpNext);
+    let empty_hits = DeckHitMap::default();
+    let _ = handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+        &mut state,
+        &empty_hits,
+    );
+    assert_eq!(state.drawer, LowerDrawer::Lyrics);
+    let (lyric_lines, _) = render_to_lines(&state, 34, 20, now);
+    assert!(
+        lyric_lines.join("\n").contains("Active lyric line"),
+        "lyrics drawer should render active synced line"
+    );
+}
+
+#[tokio::test]
+async fn duplex_session_subscribes_receives_snapshots_and_forwards_commands() {
+    let (client_stream, server_stream) = tokio::io::duplex(16 * 1024);
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let (control_tx, mut control_rx) = mpsc::channel(16);
+
+    let server_task = tokio::spawn(async move {
+        let (read_half, mut write_half) = tokio::io::split(server_stream);
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        // 1) Read Hello
+        reader.read_line(&mut line).await.unwrap();
+        let hello: HelloRequest = serde_json::from_str(&line).unwrap();
+        assert_eq!(hello.token, "secret-token");
+        assert_eq!(hello.hello.client, "ytt-deck");
+
+        let ack = HelloAck {
+            ok: true,
+            version: PROTOCOL_VERSION,
+            session_id: 1,
+            capabilities: vec!["events-v8".to_owned()],
+            owner_mode: InstanceMode::Daemon,
+            reason: None,
+        };
+        let mut ack_bytes = serde_json::to_vec(&ack).unwrap();
+        ack_bytes.push(b'\n');
+        write_half.write_all(&ack_bytes).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // 2) Read Subscribe
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let sub: ClientFrame = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            sub.op,
+            ClientOp::Subscribe {
+                topics: vec![Topic::Player, Topic::Queue, Topic::Lyrics, Topic::System]
+            }
+        );
+
+        // 3) Push PlayerSnapshot
+        let push = ServerFrame::Event {
+            seq: 1,
+            topic: Topic::Player,
+            event: PushEvent::PlayerSnapshot {
+                model: Box::new(sample_player(
+                    Some(sample_track("v1", "Mitsu no Yoake", "Holo")),
+                    false,
+                )),
+            },
+        };
+        let mut push_bytes = serde_json::to_vec(&push).unwrap();
+        push_bytes.push(b'\n');
+        write_half.write_all(&push_bytes).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // 4) Receive forwarded RemoteCommand and reply with error to test toast propagation
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let cmd: ClientFrame = serde_json::from_str(&line).unwrap();
+        assert_eq!(cmd.op, ClientOp::Command(RemoteCommand::Next));
+
+        let reply = ServerFrame::Reply {
+            id: cmd.id,
+            resp: RemoteResponse::err("at end of queue"),
+        };
+        let mut reply_bytes = serde_json::to_vec(&reply).unwrap();
+        reply_bytes.push(b'\n');
+        write_half.write_all(&reply_bytes).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // 5) Send Goodbye so client cleanly exits session with reconnect=true
+        let bye = ServerFrame::Goodbye {
+            reason: "restarting".to_owned(),
+        };
+        let mut bye_bytes = serde_json::to_vec(&bye).unwrap();
+        bye_bytes.push(b'\n');
+        write_half.write_all(&bye_bytes).await.unwrap();
+        write_half.flush().await.unwrap();
+    });
+
+    let session_task = tokio::spawn(async move {
+        run_duplex_session(
+            client_stream,
+            "secret-token".to_owned(),
+            &mut control_rx,
+            &event_tx,
+        )
+        .await
+    });
+
+    let first = event_rx.recv().await.expect("online event");
+    assert!(matches!(
+        first,
+        DeckClientEvent::Online {
+            owner_mode: InstanceMode::Daemon
+        }
+    ));
+
+    let second = event_rx.recv().await.expect("player snapshot");
+    assert!(matches!(
+        second,
+        DeckClientEvent::Push(PushEvent::PlayerSnapshot { .. })
+    ));
+
+    // Send a command via control channel
+    super::client::test_send_command(&control_tx, RemoteCommand::Next).await;
+
+    let third = event_rx.recv().await.expect("command error");
+    assert!(matches!(third, DeckClientEvent::CommandError(ref msg) if msg == "at end of queue"));
+
+    let reconnect = session_task.await.unwrap();
+    assert!(reconnect, "Goodbye should allow outer reconnect loop");
+    server_task.await.unwrap();
+}

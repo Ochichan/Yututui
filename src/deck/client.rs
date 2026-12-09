@@ -1,0 +1,490 @@
+use std::io;
+use std::time::Duration;
+
+use interprocess::local_socket::GenericFilePath;
+use interprocess::local_socket::tokio::Stream;
+use interprocess::local_socket::tokio::prelude::*;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, interval_at, timeout};
+
+use crate::daemon::{DaemonError, StartOptions, start_daemon};
+use crate::remote::endpoint::{self, CurrentInstanceError};
+use crate::remote::proto::{
+    ClientFrame, ClientOp, HelloAck, HelloBody, HelloRequest, InstanceMode,
+    MAX_ONESHOT_REPLY_BYTES, PROTOCOL_VERSION, PushEvent, RemoteCommand, ServerFrame, Topic,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(2);
+const MAX_FRAME_BYTES: usize = MAX_ONESHOT_REPLY_BYTES;
+const EVENT_CHANNEL_CAPACITY: usize = 64;
+const CONTROL_CHANNEL_CAPACITY: usize = 16;
+
+#[derive(Debug, Clone)]
+pub enum DeckClientEvent {
+    Connecting,
+    StartingDaemon,
+    Online { owner_mode: InstanceMode },
+    Offline { reason: String },
+    Push(PushEvent),
+    CommandError(String),
+}
+
+#[derive(Debug)]
+pub(super) enum DeckControl {
+    Command(RemoteCommand),
+    StartDaemon { resume: bool },
+    Reconnect,
+    Shutdown,
+}
+
+#[cfg(test)]
+pub(super) async fn test_send_command(tx: &mpsc::Sender<DeckControl>, cmd: RemoteCommand) {
+    tx.send(DeckControl::Command(cmd)).await.unwrap();
+}
+
+#[derive(Clone)]
+pub struct DeckClientHandle {
+    control_tx: mpsc::Sender<DeckControl>,
+}
+
+impl DeckClientHandle {
+    pub fn send_command(&self, cmd: RemoteCommand) -> bool {
+        self.control_tx.try_send(DeckControl::Command(cmd)).is_ok()
+    }
+
+    pub fn start_daemon(&self, resume: bool) -> bool {
+        self.control_tx
+            .try_send(DeckControl::StartDaemon { resume })
+            .is_ok()
+    }
+
+    pub fn reconnect(&self) -> bool {
+        self.control_tx.try_send(DeckControl::Reconnect).is_ok()
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.control_tx.try_send(DeckControl::Shutdown);
+    }
+}
+
+pub fn spawn_client(
+    auto_start: bool,
+    resume: bool,
+) -> (
+    DeckClientHandle,
+    mpsc::Receiver<DeckClientEvent>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    let (control_tx, control_rx) = mpsc::channel(CONTROL_CHANNEL_CAPACITY);
+    let task = tokio::spawn(run_client_loop(auto_start, resume, control_rx, event_tx));
+    (DeckClientHandle { control_tx }, event_rx, task)
+}
+
+async fn run_client_loop(
+    auto_start_initial: bool,
+    resume_initial: bool,
+    mut control_rx: mpsc::Receiver<DeckControl>,
+    event_tx: mpsc::Sender<DeckClientEvent>,
+) {
+    let mut pending_auto_start = auto_start_initial;
+    let mut backoff = BACKOFF_MIN;
+
+    loop {
+        if event_tx.send(DeckClientEvent::Connecting).await.is_err() {
+            return;
+        }
+
+        match connect_current_instance().await {
+            Ok((stream, token)) => {
+                pending_auto_start = false;
+                backoff = BACKOFF_MIN;
+                let keep_going =
+                    run_duplex_session(stream, token, &mut control_rx, &event_tx).await;
+                if !keep_going {
+                    return;
+                }
+                if event_tx
+                    .send(DeckClientEvent::Offline {
+                        reason: "disconnected".to_owned(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(ConnectFailure::NotRunning(reason)) => {
+                if pending_auto_start {
+                    pending_auto_start = false;
+                    if !launch_daemon_and_report(resume_initial, &mut control_rx, &event_tx).await {
+                        return;
+                    }
+                    backoff = BACKOFF_MIN;
+                    continue;
+                }
+                if event_tx
+                    .send(DeckClientEvent::Offline { reason })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(ConnectFailure::Fatal(reason)) => {
+                pending_auto_start = false;
+                if event_tx
+                    .send(DeckClientEvent::Offline { reason })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+
+        let sleep = tokio::time::sleep(backoff);
+        tokio::pin!(sleep);
+        backoff = (backoff * 2).min(BACKOFF_MAX);
+
+        loop {
+            tokio::select! {
+                biased;
+                ctrl = control_rx.recv() => match ctrl {
+                    Some(DeckControl::Shutdown) | None => return,
+                    Some(DeckControl::Reconnect) => {
+                        backoff = BACKOFF_MIN;
+                        break;
+                    }
+                    Some(DeckControl::StartDaemon { resume }) => {
+                        backoff = BACKOFF_MIN;
+                        if !launch_daemon_and_report(resume, &mut control_rx, &event_tx).await {
+                            return;
+                        }
+                        break;
+                    }
+                    Some(DeckControl::Command(_)) => {
+                        if event_tx
+                            .send(DeckClientEvent::CommandError("player is offline".to_owned()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                },
+                _ = &mut sleep => break,
+            }
+        }
+    }
+}
+
+async fn launch_daemon_and_report(
+    resume: bool,
+    control_rx: &mut mpsc::Receiver<DeckControl>,
+    event_tx: &mpsc::Sender<DeckClientEvent>,
+) -> bool {
+    if event_tx
+        .send(DeckClientEvent::StartingDaemon)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let options = StartOptions {
+        resume,
+        from_tray: false,
+        executable: None,
+    };
+    let start_fut = start_daemon(options);
+    tokio::pin!(start_fut);
+    loop {
+        tokio::select! {
+            biased;
+            ctrl = control_rx.recv() => match ctrl {
+                Some(DeckControl::Shutdown) | None => return false,
+                Some(_) => {}
+            },
+            res = &mut start_fut => {
+                return match res {
+                    Ok(_) | Err(DaemonError::StandaloneOwner) => true,
+                    Err(error) => event_tx
+                        .send(DeckClientEvent::Offline {
+                            reason: error.to_string(),
+                        })
+                        .await
+                        .is_ok(),
+                };
+            }
+        }
+    }
+}
+
+enum ConnectFailure {
+    NotRunning(String),
+    Fatal(String),
+}
+
+async fn connect_current_instance() -> Result<(Stream, String), ConnectFailure> {
+    let instance = endpoint::read_current_instance().map_err(|err| match err {
+        CurrentInstanceError::NotFound => {
+            ConnectFailure::NotRunning("no running player".to_owned())
+        }
+        other => ConnectFailure::Fatal(other.to_string()),
+    })?;
+    if instance.protocol_version < PROTOCOL_VERSION {
+        return Err(ConnectFailure::Fatal(format!(
+            "owner protocol v{} is older than v{PROTOCOL_VERSION}",
+            instance.protocol_version
+        )));
+    }
+    if !instance.capabilities.iter().any(|cap| cap == "events-v8") {
+        return Err(ConnectFailure::Fatal(
+            "running owner does not advertise events-v8".to_owned(),
+        ));
+    }
+    let name = instance
+        .endpoint
+        .as_str()
+        .to_fs_name::<GenericFilePath>()
+        .map_err(|_| ConnectFailure::Fatal("malformed remote socket path".to_owned()))?;
+    let stream = timeout(CONNECT_TIMEOUT, Stream::connect(name))
+        .await
+        .map_err(|_| ConnectFailure::NotRunning("connect timed out".to_owned()))?
+        .map_err(|_| ConnectFailure::NotRunning("no running player".to_owned()))?;
+    Ok((stream, instance.token))
+}
+
+/// Returns `true` to allow outer reconnection, or `false` on explicit shutdown / receiver close.
+pub(crate) async fn run_duplex_session<S>(
+    stream: S,
+    token: String,
+    control_rx: &mut mpsc::Receiver<DeckControl>,
+    event_tx: &mpsc::Sender<DeckClientEvent>,
+) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read_half);
+
+    let hello = HelloRequest {
+        version: PROTOCOL_VERSION,
+        token,
+        hello: HelloBody {
+            client: "ytt-deck".to_owned(),
+            min_version: PROTOCOL_VERSION,
+        },
+    };
+    if write_json_line(&mut write_half, &hello, IO_TIMEOUT)
+        .await
+        .is_err()
+    {
+        return true;
+    }
+
+    let ack = match timeout(
+        IO_TIMEOUT,
+        read_json_line::<_, HelloAck>(&mut reader, MAX_FRAME_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(ack)) if ack.ok && ack.capabilities.iter().any(|c| c == "events-v8") => ack,
+        _ => return true,
+    };
+
+    if event_tx
+        .send(DeckClientEvent::Online {
+            owner_mode: ack.owner_mode,
+        })
+        .await
+        .is_err()
+    {
+        return false;
+    }
+
+    let subscribe = ClientFrame {
+        id: 1,
+        request_id: None,
+        page_id: None,
+        op: ClientOp::Subscribe {
+            topics: vec![Topic::Player, Topic::Queue, Topic::Lyrics, Topic::System],
+        },
+    };
+    if write_json_line(&mut write_half, &subscribe, IO_TIMEOUT)
+        .await
+        .is_err()
+    {
+        return true;
+    }
+
+    let mut next_id = 2_u64;
+    let mut ping_timer = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pending_ping: Option<u64> = None;
+    let mut pong_deadline: Option<Instant> = None;
+    let mut line_buf = Vec::with_capacity(2048);
+
+    loop {
+        let next_pong =
+            pong_deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
+        tokio::select! {
+            biased;
+            ctrl = control_rx.recv() => match ctrl {
+                Some(DeckControl::Shutdown) | None => return false,
+                Some(DeckControl::Reconnect) => return true,
+                Some(DeckControl::StartDaemon { .. }) => {}
+                Some(DeckControl::Command(cmd)) => {
+                    let id = next_id;
+                    next_id = next_id.wrapping_add(1).max(2);
+                    let frame = ClientFrame {
+                        id,
+                        request_id: None,
+                        page_id: None,
+                        op: ClientOp::Command(cmd),
+                    };
+                    if write_json_line(&mut write_half, &frame, IO_TIMEOUT).await.is_err() {
+                        return true;
+                    }
+                }
+            },
+            _ = tokio::time::sleep_until(next_pong), if pong_deadline.is_some() => {
+                return true;
+            }
+            _ = ping_timer.tick() => {
+                if pending_ping.is_some() {
+                    continue;
+                }
+                let id = next_id;
+                next_id = next_id.wrapping_add(1).max(2);
+                let frame = ClientFrame {
+                    id,
+                    request_id: None,
+                    page_id: None,
+                    op: ClientOp::Ping,
+                };
+                if write_json_line(&mut write_half, &frame, IO_TIMEOUT).await.is_err() {
+                    return true;
+                }
+                pending_ping = Some(id);
+                pong_deadline = Some(Instant::now() + IO_TIMEOUT);
+            }
+            read_res = read_bounded_line(&mut reader, &mut line_buf, MAX_FRAME_BYTES) => {
+                let Ok(len) = read_res else {
+                    return true;
+                };
+                if len == 0 {
+                    return true;
+                }
+                let Ok(frame) = serde_json::from_slice::<ServerFrame>(&line_buf) else {
+                    return true;
+                };
+                match frame {
+                    ServerFrame::Event { event, .. } => {
+                        let shutting_down = matches!(event, PushEvent::ShuttingDown);
+                        if event_tx.send(DeckClientEvent::Push(event)).await.is_err() {
+                            return false;
+                        }
+                        if shutting_down {
+                            return true;
+                        }
+                    }
+                    ServerFrame::Reply { resp, .. } => {
+                        if !resp.ok
+                            && let Some(err) = resp.message.or(resp.reason)
+                            && event_tx.send(DeckClientEvent::CommandError(err)).await.is_err()
+                        {
+                            return false;
+                        }
+                    }
+                    ServerFrame::Pong { id } => {
+                        if pending_ping == Some(id) {
+                            pending_ping = None;
+                            pong_deadline = None;
+                        }
+                    }
+                    ServerFrame::Goodbye { .. } => return true,
+                }
+            }
+        }
+    }
+}
+
+async fn write_json_line<W, T>(writer: &mut W, value: &T, limit: Duration) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+    T: serde::Serialize,
+{
+    let mut encoded =
+        serde_json::to_vec(value).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    encoded.push(b'\n');
+    timeout(limit, async {
+        writer.write_all(&encoded).await?;
+        writer.flush().await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "deck socket write timed out"))?
+}
+
+async fn read_json_line<R, T>(reader: &mut BufReader<R>, max_bytes: usize) -> io::Result<T>
+where
+    R: AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    let mut buf = Vec::with_capacity(512);
+    let len = read_bounded_line(reader, &mut buf, max_bytes).await?;
+    if len == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "deck socket closed before handshake reply",
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+async fn read_bounded_line<R>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<usize>
+where
+    R: AsyncRead + Unpin,
+{
+    buf.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(buf.len());
+        }
+        if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..=newline_idx];
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "deck socket frame exceeded limit",
+                ));
+            }
+            buf.extend_from_slice(&available[..newline_idx]);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            let consumed = newline_idx + 1;
+            reader.consume(consumed);
+            return Ok(buf.len().max(1));
+        }
+        if buf.len().saturating_add(available.len()) > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "deck socket frame exceeded limit",
+            ));
+        }
+        let n = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(n);
+    }
+}

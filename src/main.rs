@@ -1,7 +1,7 @@
 use yututui::{
     auth_cli,
     cli_capability::{OneShotCommand, collect_lossy_cli_args, interactive_persistence_capability},
-    daemon, doctor, i18n, media, persist, player, remote, second_launch,
+    daemon, deck, doctor, i18n, media, persist, player, remote, second_launch,
     terminal_runtime::{self, StartupTrace},
     tools, transfer, tui, update, zoom,
 };
@@ -139,6 +139,7 @@ fn run() -> Result<()> {
                 println!("Usage: {bin} [OPTIONS]");
                 println!("       {bin} -r <command>     Control a running instance");
                 println!("       {bin} daemon <command> Manage the headless music daemon");
+                println!("       {bin} deck [options]   Open the compact side-pane player deck");
                 println!("       {bin} auth <service>   Connect Last.fm / ListenBrainz / Spotify");
                 println!(
                     "       {bin} transfer <cmd>   Import/export playlists (Spotify ↔ YTM ↔ files)"
@@ -175,6 +176,10 @@ fn run() -> Result<()> {
             "daemon" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
                 std::process::exit(daemon::run_cli(&rest));
+            }
+            "deck" => {
+                let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
+                std::process::exit(deck::run_cli(&rest));
             }
             "auth" => {
                 let rest = collect_lossy_cli_args(std::env::args_os().skip(2));
