@@ -275,13 +275,16 @@ fn owner_context(term: Option<&str>) -> (Vec<&'static str>, &'static str, Vec<St
         }
     }
     if std::env::var_os("TMUX").is_some() || std::env::var_os("TMUX_PANE").is_some() {
-        layers.push("tmux");
+        let is_masil = std::env::var_os("TMUX").as_deref().is_some_and(|value| {
+            crate::terminal_policy::is_masil_tmux_env(&value.to_string_lossy())
+        });
+        let layer = if is_masil { "masil" } else { "tmux" };
+        layers.push(layer);
         if !env_nonempty("TMUX_PANE") {
             incomplete = true;
-            warnings.push(
-                "tmux was detected without TMUX_PANE; owner liveness cannot be established"
-                    .to_owned(),
-            );
+            warnings.push(format!(
+                "{layer} was detected without TMUX_PANE; owner liveness cannot be established"
+            ));
         }
     }
     if std::env::var_os("STY").is_some() {
@@ -536,5 +539,22 @@ mod tests {
             assert_eq!(mode, "owner_probe_unavailable");
             assert_eq!(warnings.len(), 1);
         });
+    }
+
+    #[test]
+    fn owner_context_identifies_masil_layer() {
+        with_terminal_env(
+            &[
+                ("TERM", Some("tmux-256color")),
+                ("TMUX", Some("/tmp/masil-501/default,123,0")),
+                ("TMUX_PANE", Some("%4")),
+            ],
+            || {
+                let (layers, mode, warnings) = owner_context(Some("tmux-256color"));
+                assert_eq!(layers, vec!["masil"]);
+                assert_eq!(mode, "cpr_and_owner_probe");
+                assert!(warnings.is_empty());
+            },
+        );
     }
 }

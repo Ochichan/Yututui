@@ -18,10 +18,16 @@ pub(crate) fn notification_body(instance: Option<&InstanceFile>, focused: bool) 
     let location_en;
     let location_ko;
     let location_ja;
-    if hint.is_some_and(|h| h.tmux.is_some()) {
-        location_en = " in tmux".to_string();
-        location_ko = " tmux에서".to_string();
-        location_ja = "tmuxで".to_string();
+    if let Some(tmux) = hint.and_then(|h| h.tmux.as_deref()) {
+        if crate::terminal_policy::is_masil_tmux_env(tmux) {
+            location_en = " in masil".to_string();
+            location_ko = " masil에서".to_string();
+            location_ja = "masilで".to_string();
+        } else {
+            location_en = " in tmux".to_string();
+            location_ko = " tmux에서".to_string();
+            location_ja = "tmuxで".to_string();
+        }
     } else if let Some(name) = hint.and_then(|h| pretty_terminal_name(h.term_program.as_deref())) {
         location_en = format!(" in {name}");
         location_ko = format!(" {name}에서");
@@ -134,6 +140,13 @@ mod tests {
             ..Default::default()
         });
         assert!(notification_body(Some(&tmuxed), false).contains("in tmux"));
+
+        let masil = instance_with(HostTerminalHint {
+            term_program: Some("tmux".into()),
+            tmux: Some("/tmp/masil-501/default,42,0".into()),
+            ..Default::default()
+        });
+        assert!(notification_body(Some(&masil), false).contains("in masil"));
 
         let unknown = instance_with(HostTerminalHint::default());
         assert!(notification_body(Some(&unknown), false).contains("in another terminal"));
