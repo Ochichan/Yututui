@@ -96,18 +96,17 @@ impl DeckArtwork {
             let Some(image) = load_artwork_image(&path) else {
                 return;
             };
-            // Latest-wins slot guarantees the active track's decoded image is never dropped.
-            if current_gen.load(Ordering::Acquire) == gen_id {
-                *latest
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(DecodedDeckArt {
+            store_if_current(
+                &latest,
+                &current_gen,
+                &notify,
+                DecodedDeckArt {
                     generation: gen_id,
                     key,
                     path,
                     image,
-                });
-                notify.notify_one();
-            }
+                },
+            );
         });
     }
 
@@ -139,6 +138,30 @@ impl DeckArtwork {
         self.protocol = Some(picker.new_resize_protocol(decoded.image));
         true
     }
+}
+
+pub(super) fn store_if_current(
+    latest: &Mutex<Option<DecodedDeckArt>>,
+    current_gen: &AtomicU64,
+    notify: &Notify,
+    decoded: DecodedDeckArt,
+) -> bool {
+    let mut slot = latest
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if current_gen.load(Ordering::Acquire) != decoded.generation {
+        return false;
+    }
+    if slot
+        .as_ref()
+        .is_some_and(|existing| existing.generation >= decoded.generation)
+    {
+        return false;
+    }
+    *slot = Some(decoded);
+    drop(slot);
+    notify.notify_one();
+    true
 }
 
 fn load_artwork_image(path: &Path) -> Option<DynamicImage> {

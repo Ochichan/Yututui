@@ -20,7 +20,12 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const BACKOFF_MIN: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
-const SEEK_REFRESH_DELAY: Duration = Duration::from_millis(350);
+const SEEK_REFRESH_DELAYS: [Duration; 3] = [
+    Duration::from_millis(350),
+    Duration::from_millis(1_000),
+    Duration::from_millis(2_000),
+];
+const SEEK_LANDING_DELTA_MS: u64 = 2_000;
 const MAX_HANDSHAKE_BYTES: usize = MAX_ONESHOT_REPLY_BYTES;
 // Matches the owner's 8 MiB session writer budget so large 999-track QueueSnapshots fit.
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -391,9 +396,12 @@ where
     let mut pending_ping: Option<u64> = None;
     let mut pong_deadline: Option<Instant> = None;
     let mut status_refresh_id: Option<u64> = None;
+    let mut seek_refresh_stage: Option<usize> = None;
     let mut seek_refresh_at: Option<Instant> = None;
+    let mut seek_baseline_ms: Option<u64> = None;
     let mut last_player_video: Option<String> = None;
     let mut last_player_epoch: Option<u64> = None;
+    let mut last_player_elapsed: Option<u64> = None;
     let mut line_buf = Vec::with_capacity(2048);
 
     loop {
@@ -425,7 +433,9 @@ where
                         return true;
                     }
                     if is_seek {
-                        seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAY);
+                        seek_baseline_ms = last_player_elapsed;
+                        seek_refresh_stage = Some(0);
+                        seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
                     }
                 }
             },
@@ -486,16 +496,22 @@ where
                         if let PushEvent::PlayerSnapshot { model } = &event {
                             let video = model.track.as_ref().map(|t| t.video_id.clone());
                             // Standalone relative seeks can bump `position_epoch` before mpv reports
-                            // the landed position; schedule one authoritative Status refresh.
-                            if model.owner_mode == InstanceMode::StandaloneTui
+                            // the landed position; schedule bounded authoritative Status retries.
+                            if video != last_player_video {
+                                seek_refresh_stage = None;
+                                seek_refresh_at = None;
+                                seek_baseline_ms = None;
+                            } else if model.owner_mode == InstanceMode::StandaloneTui
                                 && video.is_some()
-                                && video == last_player_video
                                 && last_player_epoch.is_some_and(|prev| prev != model.position_epoch)
                             {
-                                seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAY);
+                                seek_baseline_ms = model.elapsed_ms;
+                                seek_refresh_stage = Some(0);
+                                seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
                             }
                             last_player_video = video;
                             last_player_epoch = Some(model.position_epoch);
+                            last_player_elapsed = model.elapsed_ms;
                         }
                         if !subscribed {
                             if shutting_down {
@@ -537,7 +553,31 @@ where
                             status_refresh_id = None;
                             if resp.ok
                                 && let Some(status) = resp.status
-                                && event_tx
+                            {
+                                let landed = match (seek_baseline_ms, status.elapsed_ms) {
+                                    (Some(base), Some(cur)) => {
+                                        cur.abs_diff(base) >= SEEK_LANDING_DELTA_MS
+                                    }
+                                    (None, Some(_)) => true,
+                                    _ => false,
+                                };
+                                last_player_elapsed = status.elapsed_ms;
+                                if landed {
+                                    seek_refresh_stage = None;
+                                    seek_refresh_at = None;
+                                    seek_baseline_ms = None;
+                                } else if let Some(stage) = seek_refresh_stage {
+                                    let next_stage = stage + 1;
+                                    if let Some(delay) = SEEK_REFRESH_DELAYS.get(next_stage) {
+                                        seek_refresh_stage = Some(next_stage);
+                                        seek_refresh_at = Some(Instant::now() + *delay);
+                                    } else {
+                                        seek_refresh_stage = None;
+                                        seek_refresh_at = None;
+                                        seek_baseline_ms = None;
+                                    }
+                                }
+                                if event_tx
                                     .send(DeckClientEvent::PositionRefresh {
                                         track_id: status.track_id,
                                         elapsed_ms: status.elapsed_ms,
@@ -547,8 +587,9 @@ where
                                     })
                                     .await
                                     .is_err()
-                            {
-                                return false;
+                                {
+                                    return false;
+                                }
                             }
                             continue;
                         }

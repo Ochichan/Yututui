@@ -678,3 +678,212 @@ async fn artwork_latest_wins_slot_delivers_final_image_under_rapid_skips() {
     assert!(artwork.protocol_mut().is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stale_artwork_worker_cannot_overwrite_newer_generation_under_mutex() {
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Mutex, atomic::Ordering};
+
+    let latest = Mutex::new(None);
+    let current_gen = AtomicU64::new(2);
+    let notify = tokio::sync::Notify::new();
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        1,
+        1,
+        image::Rgba([10, 20, 30, 255]),
+    ));
+
+    // Newer worker (gen 2) stores its decoded cover first.
+    assert!(super::artwork::store_if_current(
+        &latest,
+        &current_gen,
+        &notify,
+        super::artwork::DecodedDeckArt {
+            generation: 2,
+            key: "new".to_owned(),
+            path: PathBuf::from("/tmp/new.png"),
+            image: img.clone(),
+        },
+    ));
+
+    // Delayed stale worker (gen 1) arrives later and must be rejected without clobbering gen 2.
+    assert!(!super::artwork::store_if_current(
+        &latest,
+        &current_gen,
+        &notify,
+        super::artwork::DecodedDeckArt {
+            generation: 1,
+            key: "stale".to_owned(),
+            path: PathBuf::from("/tmp/stale.png"),
+            image: img,
+        },
+    ));
+    assert_eq!(current_gen.load(Ordering::Acquire), 2);
+    let stored = latest.lock().unwrap();
+    assert_eq!(stored.as_ref().map(|d| d.key.as_str()), Some("new"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_standalone_seek_landing_retries_status_until_landed() {
+    let (client_stream, server_stream) = tokio::io::duplex(16 * 1024);
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let (control_tx, mut control_rx) = mpsc::channel(16);
+
+    let server_task = tokio::spawn(async move {
+        let (read_half, mut write_half) = tokio::io::split(server_stream);
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        // Handshake + Subscribe
+        reader.read_line(&mut line).await.unwrap();
+        let ack = HelloAck {
+            ok: true,
+            version: PROTOCOL_VERSION,
+            session_id: 3,
+            capabilities: vec!["events-v8".to_owned()],
+            owner_mode: InstanceMode::StandaloneTui,
+            reason: None,
+        };
+        let mut bytes = serde_json::to_vec(&ack).unwrap();
+        bytes.push(b'\n');
+        write_half.write_all(&bytes).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let sub: ClientFrame = serde_json::from_str(&line).unwrap();
+
+        let mut initial = sample_player(Some(sample_track("v1", "Song", "Art")), false);
+        initial.owner_mode = InstanceMode::StandaloneTui;
+        initial.elapsed_ms = Some(60_000);
+        initial.position_epoch = 1;
+        let push1 = ServerFrame::Event {
+            seq: 1,
+            topic: Topic::Player,
+            event: PushEvent::PlayerSnapshot {
+                model: Box::new(initial.clone()),
+            },
+        };
+        let mut b1 = serde_json::to_vec(&push1).unwrap();
+        b1.push(b'\n');
+        write_half.write_all(&b1).await.unwrap();
+
+        let sub_ok = ServerFrame::Reply {
+            id: sub.id,
+            resp: RemoteResponse::ok("subscribed".to_owned()),
+        };
+        let mut bs = serde_json::to_vec(&sub_ok).unwrap();
+        bs.push(b'\n');
+        write_half.write_all(&bs).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // Standalone bumps position_epoch on seek while elapsed_ms is still old (60_000).
+        initial.position_epoch = 2;
+        let push2 = ServerFrame::Event {
+            seq: 2,
+            topic: Topic::Player,
+            event: PushEvent::PlayerSnapshot {
+                model: Box::new(initial),
+            },
+        };
+        let mut b2 = serde_json::to_vec(&push2).unwrap();
+        b2.push(b'\n');
+        write_half.write_all(&b2).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // First Status probe at 350ms still returns pre-landing position (60_400).
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let st1: ClientFrame = serde_json::from_str(&line).unwrap();
+        assert_eq!(st1.op, ClientOp::Command(RemoteCommand::Status));
+        let mut snap1 = crate::remote::proto::StatusSnapshot {
+            title: Some("Song".to_owned()),
+            artist: Some("Art".to_owned()),
+            paused: false,
+            volume: 75,
+            position: 1,
+            total: 1,
+            streaming: false,
+            owner_mode: InstanceMode::StandaloneTui,
+            settings: Default::default(),
+            queue: Vec::new(),
+            shuffle: false,
+            repeat: Repeat::Off,
+            elapsed_ms: Some(60_400),
+            duration_ms: Some(240_000),
+            is_live: false,
+            queue_rev: Some(1),
+            track_id: Some("v1".to_owned()),
+            position_epoch: 2,
+            artwork: None,
+            personal_sync: None,
+            sleep_remaining_secs: None,
+            banned_tracks: 0,
+            banned_artists: 0,
+            seed_terms: 0,
+            ab_loop: None,
+        };
+        let r1 = ServerFrame::Reply {
+            id: st1.id,
+            resp: RemoteResponse::status(snap1.clone()),
+        };
+        let mut br1 = serde_json::to_vec(&r1).unwrap();
+        br1.push(b'\n');
+        write_half.write_all(&br1).await.unwrap();
+        write_half.flush().await.unwrap();
+
+        // Second Status retry at +1000ms returns the landed position (70_000).
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let st2: ClientFrame = serde_json::from_str(&line).unwrap();
+        assert_eq!(st2.op, ClientOp::Command(RemoteCommand::Status));
+        snap1.elapsed_ms = Some(70_000);
+        let r2 = ServerFrame::Reply {
+            id: st2.id,
+            resp: RemoteResponse::status(snap1),
+        };
+        let mut br2 = serde_json::to_vec(&r2).unwrap();
+        br2.push(b'\n');
+        write_half.write_all(&br2).await.unwrap();
+        write_half.flush().await.unwrap();
+    });
+
+    let session_task = tokio::spawn(async move {
+        run_duplex_session(
+            client_stream,
+            "secret-token".to_owned(),
+            &mut control_rx,
+            &event_tx,
+        )
+        .await
+    });
+
+    let _ = event_rx.recv().await; // Online
+    let _ = event_rx.recv().await; // Push 1
+    let _ = event_rx.recv().await; // Push 2 (epoch bump)
+
+    tokio::time::advance(Duration::from_millis(360)).await;
+    let ev1 = event_rx.recv().await.expect("first refresh");
+    assert!(matches!(
+        ev1,
+        DeckClientEvent::PositionRefresh {
+            elapsed_ms: Some(60_400),
+            ..
+        }
+    ));
+
+    tokio::time::advance(Duration::from_millis(1_050)).await;
+    let ev2 = event_rx.recv().await.expect("second retry refresh");
+    assert!(matches!(
+        ev2,
+        DeckClientEvent::PositionRefresh {
+            elapsed_ms: Some(70_000),
+            ..
+        }
+    ));
+
+    drop(control_tx);
+    let _ = session_task.await.unwrap();
+    server_task.await.unwrap();
+}
