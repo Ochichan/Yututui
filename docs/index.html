@@ -3,25 +3,23 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>YuTuTui! — YouTube Music in your terminal</title>
-<meta name="description" content="A fast, keyboard-driven YouTube Music client for your terminal. DJ Gem streaming, live internet radio, terminal-capability-aware album art, synced lyrics, scrobbling, Spotify import, and remote control. No browser, no ads. Rust + ratatui, MIT." />
+<title>YuTuTui! — Interactive Terminal Music Playground</title>
+<meta name="description" content="Try YuTuTui! right in your browser — real keyboard shortcuts, Web Audio 10-band EQ synth, 3D Braille radio Atlas globe, 14 themes, terminal animations, side-pane Deck, and shell remote control. Built in Rust + ratatui (MIT)." />
 
-<!-- Open Graph / social -->
 <meta property="og:type" content="website" />
-<meta property="og:title" content="YuTuTui! — YouTube Music in your terminal" />
-<meta property="og:description" content="Fast, keyboard-driven YouTube Music in your terminal. DJ Gem streaming, live radio, album art with terminal fallbacks, scrobbling, Spotify import, remote control." />
+<meta property="og:title" content="YuTuTui! — Interactive Terminal Music Playground" />
+<meta property="og:description" content="Test-drive the keyboard-driven YouTube Music terminal player right in your browser: 7 catalogs, 3D Braille radio globe, 14 themes, 10-band EQ, and live shell remote." />
 <meta property="og:url" content="https://ochichan.github.io/Yututui/" />
 <meta property="og:image" content="https://ochichan.github.io/Yututui/yututui.png" />
 <meta name="twitter:card" content="summary" />
-<meta name="twitter:title" content="YuTuTui! — YouTube Music in your terminal" />
-<meta name="twitter:description" content="Fast, keyboard-driven YouTube Music in your terminal, with terminal-aware album art fallbacks." />
+<meta name="twitter:title" content="YuTuTui! — Interactive Terminal Music Playground" />
+<meta name="twitter:description" content="Test-drive YuTuTui! in your browser before installing — 3D Braille Atlas globe, 14 themes, 10-band EQ, and live ytt -r remote." />
 <meta name="twitter:image" content="https://ochichan.github.io/Yututui/yututui.png" />
 
 <link rel="icon" type="image/png" href="yututui.png" />
 <link rel="apple-touch-icon" href="yututui.png" />
-
-<meta name="theme-color" content="#faf4ed" media="(prefers-color-scheme: light)" />
-<meta name="theme-color" content="#191724" media="(prefers-color-scheme: dark)" />
+<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)" />
 
 <script type="application/ld+json">
 {
@@ -34,11 +32,11 @@
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://ochichan.github.io/Yututui/",
   "downloadUrl": "https://github.com/Ochichan/Yututui/releases",
-  "description": "A fast, keyboard-driven YouTube Music client for the terminal: DJ Gem streaming, live internet radio, terminal-aware album art, synced lyrics, Last.fm/ListenBrainz scrobbling, Spotify playlist import/export, headless daemon and remote control."
+  "description": "Fast, keyboard-driven YouTube Music terminal client with 7 catalogs, synced lyrics, 3D Braille radio Atlas globe, side-pane deck, 14 themes, 10-band EQ, Spotify migration, and scrobbling."
 }
 </script>
 
-<!-- Set theme + lang before paint to avoid a flash -->
+<!-- Pre-paint theme + language sync (honors prefers-color-scheme when no saved override) -->
 <script>
 (function () {
   try {
@@ -49,783 +47,68 @@
     var l = localStorage.getItem("ytt-lang");
     if (!l) {
       var nav = (navigator.language || "en").toLowerCase();
-      l = nav.indexOf("ko") === 0 ? "ko" : nav.indexOf("ja") === 0 ? "ja" : "en";
+      l = nav.indexOf("ko") === 0 ? "ko" : (nav.indexOf("ja") === 0 ? "ja" : "en");
     }
     document.documentElement.setAttribute("data-lang", l);
     document.documentElement.setAttribute("lang", l);
   } catch (e) {}
-  // mark JS available so scroll-reveal only hides content when we can reveal it again
-  document.documentElement.classList.add("js");
 })();
 </script>
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet" />
-
-<style>
-/* ============================================================
-   YuTuTui! — promo page
-   Theme: Rosé Pine (Dawn = light, Main = dark) — one of the app's own 14 themes.
-   Type:  JetBrains Mono everywhere (terminal voice) + Bricolage Grotesque (headlines).
-   ============================================================ */
-
-/* ---- Rosé Pine: Main (dark) ---- */
-html[data-theme="dark"] {
-  --bg:        #191724;
-  --surface:   #1f1d2e;
-  --overlay:   #26233a;
-  --line:      #403d52;  /* highlight med */
-  --line-soft: #21202e;  /* highlight low */
-  --muted:     #6e6a86;
-  --subtle:    #908caa;
-  --text:      #e0def4;
-  --love:      #eb6f92;  /* primary accent (rose-red) */
-  --gold:      #f6c177;
-  --rose:      #ebbcba;
-  --pine:      #31748f;
-  --foam:      #9ccfd8;
-  --iris:      #c4a7e7;
-  --glow:      rgba(235,111,146,.22);
-  --shadow:    0 24px 60px -28px rgba(0,0,0,.65), 0 2px 0 rgba(255,255,255,.02) inset;
-  color-scheme: dark;
-}
-/* ---- Rosé Pine: Dawn (light) ---- */
-html[data-theme="light"] {
-  --bg:        #faf4ed;
-  --surface:   #fffaf3;
-  --overlay:   #f2e9e1;
-  --line:      #dfdad9;
-  --line-soft: #f4ede8;
-  --muted:     #9893a5;
-  --subtle:    #797593;
-  --text:      #575279;
-  --love:      #b4637a;
-  --gold:      #ea9d34;
-  --rose:      #d7827e;
-  --pine:      #286983;
-  --foam:      #56949f;
-  --iris:      #907aa9;
-  --glow:      rgba(180,99,122,.16);
-  --shadow:    0 24px 50px -30px rgba(87,82,121,.35);
-  color-scheme: light;
-}
-
-*, *::before, *::after { box-sizing: border-box; }
-* { margin: 0; }
-[hidden] { display: none !important; } /* the `hidden` attr must beat author display rules */
-
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-
-body {
-  background: var(--bg);
-  color: var(--text);
-  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: clamp(14px, 0.5vw + 13px, 16px);
-  line-height: 1.8;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-  overflow-x: hidden;
-  transition: background .35s ease, color .35s ease;
-}
-
-/* Ambient: faint grid + a single accent glow behind the hero. The one flourish. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image:
-    linear-gradient(var(--line-soft) 1px, transparent 1px),
-    linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
-  background-size: 46px 46px;
-  -webkit-mask-image: radial-gradient(120% 80% at 50% -8%, #000 0%, transparent 62%);
-          mask-image: radial-gradient(120% 80% at 50% -8%, #000 0%, transparent 62%);
-  opacity: .55;
-}
-
-::selection { background: var(--glow); color: var(--text); }
-
-a { color: var(--foam); text-decoration: none; }
-a:hover { text-decoration: underline; text-underline-offset: 3px; }
-
-:focus-visible {
-  outline: 2px solid var(--love);
-  outline-offset: 3px;
-  border-radius: 2px;
-}
-
-code, kbd, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
-
-.display {
-  font-family: "Bricolage Grotesque", "JetBrains Mono", system-ui, sans-serif;
-  letter-spacing: -0.02em;
-  line-height: 1.08;
-  word-break: keep-all; /* keep Korean words intact, break only at spaces */
-}
-
-/* ---- layout helpers ---- */
-.wrap { width: min(1180px, 100% - 2.4rem); margin-inline: auto; position: relative; z-index: 1; }
-.section { padding-block: clamp(4rem, 8.5vw, 7rem); position: relative; z-index: 1; }
-.eyebrow {
-  font-size: .8rem; letter-spacing: .06em; color: var(--muted);
-  display: inline-flex; align-items: center; gap: .55rem;
-}
-.eyebrow .dot { color: var(--love); }
-.section-head { max-width: 62ch; margin-bottom: clamp(2.3rem, 4.2vw, 3.3rem); }
-.section-head h2 { font-size: clamp(1.7rem, 3.6vw, 2.7rem); font-weight: 800; }
-.section-head p { color: var(--subtle); margin-top: 1.1rem; max-width: 58ch; }
-
-/* skip link */
-.skip {
-  position: absolute; left: -9999px; top: 0; z-index: 100;
-  background: var(--love); color: var(--bg); padding: .6rem 1rem; border-radius: 4px;
-}
-.skip:focus { left: 1rem; top: 1rem; }
-
-/* ============================================================
-   Top bar — styled like YuTuTui!'s own nav
-   ============================================================ */
-.topbar {
-  position: sticky; top: 0; z-index: 40;
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
-}
-.topbar__inner {
-  width: min(1180px, 100% - 2.4rem); margin-inline: auto;
-  display: flex; align-items: center; gap: 1rem;
-  height: 56px;
-}
-.brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; color: var(--text); }
-.brand .spark { color: var(--gold); }
-.brand .name { letter-spacing: -0.01em; }
-.topbar__nav { display: none; gap: 1rem; color: var(--muted); font-size: .83rem; margin-left: .4rem; }
-.topbar__nav a { color: var(--muted); white-space: nowrap; }
-.topbar__nav a:hover { color: var(--text); text-decoration: none; }
-.topbar__spacer { flex: 1; }
-.topbar__tools { display: flex; align-items: center; gap: .55rem; }
-
-@media (min-width: 960px) { .topbar__nav { display: flex; } }
-
-/* segmented + icon toggles */
-.seg {
-  display: inline-flex; border: 1px solid var(--line); border-radius: 999px;
-  overflow: hidden; background: var(--surface);
-}
-.seg button {
-  font: inherit; font-size: .8rem; cursor: pointer; border: 0; background: transparent;
-  color: var(--muted); padding: .34rem .7rem; line-height: 1; transition: color .2s, background .2s;
-}
-.seg button[aria-pressed="true"] { background: var(--love); color: var(--bg); }
-.icon-btn {
-  font: inherit; cursor: pointer; background: var(--surface); color: var(--text);
-  border: 1px solid var(--line); border-radius: 999px; width: 34px; height: 30px;
-  display: inline-grid; place-items: center; transition: border-color .2s, transform .2s, color .2s;
-}
-.icon-btn:hover { border-color: var(--love); color: var(--love); }
-.icon-btn:active { transform: scale(.94); }
-.gh-link {
-  display: inline-grid; place-items: center; width: 34px; height: 30px;
-  border: 1px solid var(--line); border-radius: 999px; color: var(--text); background: var(--surface);
-  transition: border-color .2s, color .2s;
-}
-.gh-link:hover { border-color: var(--foam); color: var(--foam); }
-.gh-link svg { width: 16px; height: 16px; }
-
-/* ============================================================
-   Hero
-   ============================================================ */
-.hero { padding-top: clamp(2.6rem, 6vw, 4.5rem); }
-.hero__copy { max-width: none; }
-.hero h1 {
-  font-size: clamp(2.5rem, 7vw, 4.6rem); font-weight: 800; margin-top: 1.1rem;
-}
-.hero h1 .accent { color: var(--love); }
-.hero__sub { color: var(--subtle); font-size: clamp(.98rem, 1vw + .8rem, 1.12rem); margin-top: 1.3rem; max-width: 56ch; }
-.hero__cta { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 1.8rem; align-items: center; }
-
-.btn {
-  font: inherit; cursor: pointer; border-radius: 6px; padding: .7rem 1.15rem;
-  display: inline-flex; align-items: center; gap: .55rem; border: 1px solid transparent;
-  transition: transform .15s ease, box-shadow .25s ease, background .2s, color .2s, border-color .2s;
-  white-space: nowrap;
-}
-.btn--primary { background: var(--love); color: var(--bg); font-weight: 700; box-shadow: 0 10px 24px -12px var(--glow); }
-.btn--primary:hover { transform: translateY(-2px); box-shadow: 0 16px 30px -12px var(--glow); text-decoration: none; }
-.btn--ghost { background: transparent; color: var(--text); border-color: var(--line); }
-.btn--ghost:hover { border-color: var(--foam); color: var(--foam); transform: translateY(-2px); text-decoration: none; }
-
-/* inline copy-one-liner under CTA */
-.oneliner {
-  margin-top: 1.3rem; display: inline-flex; align-items: stretch; gap: 0;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow: hidden;
-  max-width: 100%;
-}
-.oneliner code { padding: .55rem .8rem; color: var(--text); font-size: .85rem; white-space: nowrap; overflow-x: auto; }
-.oneliner .prompt { color: var(--pine); }
-.copy-btn {
-  font: inherit; cursor: pointer; border: 0; border-left: 1px solid var(--line);
-  background: var(--overlay); color: var(--subtle); padding: 0 .8rem; font-size: .78rem;
-  transition: color .2s, background .2s; white-space: nowrap;
-}
-.copy-btn:hover { color: var(--love); }
-.copy-btn.copied { color: var(--pine); }
-
-.trust {
-  margin-top: 2.4rem; display: flex; flex-wrap: wrap; gap: .5rem .4rem; color: var(--muted); font-size: .8rem;
-  align-items: center;
-}
-.trust span { display: inline-flex; align-items: center; gap: .45rem; }
-.trust .pipe { color: var(--line); }
-.trust__ram {
-  flex: 1 0 100%;
-  margin: .2rem 0 0;
-  max-width: 78ch;
-  line-height: 1.55;
-}
-
-/* ============================================================
-   Terminal demo (the signature element) — faithful YuTuTui! Player
-   Single centered column: title -> seek -> controls -> status -> art -> hint.
-   Queue is a popup (press c), exactly like the real app.
-   ============================================================ */
-.term {
-  margin-top: clamp(2.4rem, 5vw, 3.6rem);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
-  overflow: hidden;
-  position: relative;
-}
-.term::after { /* soft accent glow under the terminal */
-  content: ""; position: absolute; inset: auto 0 -40% 0; height: 60%; z-index: -1;
-  background: radial-gradient(60% 100% at 50% 0%, var(--glow), transparent 70%);
-  filter: blur(20px);
-}
-.term__bar {
-  display: flex; align-items: center; gap: .9rem;
-  padding: .55rem .9rem; border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--overlay) 60%, var(--surface));
-  font-size: .82rem;
-}
-.term__bar .tname { color: var(--text); font-weight: 700; }
-.term__bar .vbar { color: var(--line); }
-.term__tabs { display: flex; gap: .3rem; color: var(--muted); align-items: center; }
-.term__tabs .tab {
-  font: inherit; font-size: inherit; line-height: 1.2; cursor: pointer;
-  background: transparent; border: 0; color: var(--muted);
-  padding: .08rem .5rem; border-radius: 3px; white-space: nowrap;
-  transition: color .15s ease, background .15s ease;
-}
-.term__tabs .tab:hover { color: var(--text); background: color-mix(in srgb, var(--iris) 16%, transparent); }
-.term__tabs .tab.active { background: var(--iris); color: var(--bg); font-weight: 600; }
-.term__tabs .tab.active:hover { color: var(--bg); }
-.term__cue {
-  font-size: .72rem; color: var(--iris); white-space: nowrap; margin-left: .15rem;
-  display: inline-flex; align-items: center; gap: .3rem;
-  transition: opacity .4s ease;
-}
-.term__cue::before { content: "▸"; display: inline-block; animation: cue-nudge 1.4s ease-in-out infinite; }
-@keyframes cue-nudge { 0%, 100% { transform: translateX(0); opacity: .55; } 50% { transform: translateX(3px); opacity: 1; } }
-.term__bar .right { margin-left: auto; color: var(--muted); }
-@media (max-width: 700px) {
-  .term__bar .tname, .term__bar .vbar, .term__cue, .term__bar .right { display: none; }
-  .term__tabs { gap: .1rem; overflow-x: auto; -ms-overflow-style: none; scrollbar-width: none; }
-  .term__tabs::-webkit-scrollbar { display: none; }
-  .term__tabs .tab { padding: .08rem .42rem; }
-}
-
-.term__screen {
-  position: relative; overflow: hidden;
-  padding: clamp(1.3rem, 3vw, 2.1rem) 1.2rem clamp(1rem, 2vw, 1.3rem);
-  display: flex; flex-direction: column; gap: 1rem;
-  min-height: 400px;
-}
-.term__screen--player { align-items: center; text-align: center; }
-
-/* now playing (centered column) */
-.np2__title { font-weight: 700; color: var(--text); font-size: clamp(.95rem, 1.6vw, 1.12rem); max-width: 90%; }
-.np2__title .heart { color: var(--love); }
-.np2__title .np__empty { color: var(--muted); font-weight: 400; }
-
-.seek2 { position: relative; width: 100%; max-width: 760px; display: flex; align-items: center; justify-content: center; height: 1.5em; }
-.seek2__track { position: absolute; left: 0; right: 0; top: 50%; height: 4px; transform: translateY(-50%); background: var(--line); border-radius: 2px; }
-.seek2__fill { position: absolute; left: 0; top: 50%; height: 4px; transform: translateY(-50%); width: 2%; background: var(--foam); border-radius: 2px; }
-.seek2__time { position: relative; z-index: 1; color: var(--foam); font-size: .78rem; background: var(--surface); padding: 0 .7rem; }
-
-.controls2 { display: flex; align-items: center; justify-content: center; gap: 1.4rem; color: var(--subtle); font-size: 1rem; }
-.controls2 .play { color: var(--text); font-size: 1.15rem; }
-.controls2 .vol { color: var(--muted); font-size: .82rem; margin-left: 1.2rem; }
-.controls2 .vol b { color: var(--text); }
-
-.status2 { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .35rem 1.1rem; font-size: .78rem; color: var(--muted); }
-.status2 .chip { white-space: nowrap; }
-.status2 .state { color: var(--subtle); }
-.status2 .eq { color: var(--gold); }
-.status2 .streaming { color: var(--iris); }
-
-.art2 {
-  width: clamp(150px, 32vw, 208px); aspect-ratio: 1; border: 1px solid var(--line); border-radius: 6px;
-  overflow: hidden; background: var(--overlay); display: grid; place-items: center; margin-top: .1rem;
-}
-.art2 img { width: 100%; height: 100%; object-fit: cover; }
-.art2 .placeholder { color: var(--muted); font-size: 1.8rem; }
-
-/* one synced-lyrics line under the art, like the real Player */
-.lyric2 { font-size: .8rem; color: var(--subtle); min-height: 1.3em; }
-.lyric2 .now { color: var(--text); font-weight: 700; }
-
-.hintbar { color: var(--muted); font-size: .76rem; margin-top: auto; padding-top: .4rem; }
-.hintbar kbd { color: var(--text); }
-
-/* key flash (^R, c) */
-.keyflash { position: absolute; top: .9rem; left: 50%; transform: translateX(-50%); z-index: 6; }
-.keyflash kbd { font-size: .85rem; background: var(--iris); color: var(--bg); border-color: transparent; box-shadow: 0 6px 18px -6px var(--glow); }
-
-/* scrobble toast (bottom-left, like the app's status line) */
-.toast2 {
-  position: absolute; left: 1rem; bottom: 1rem; z-index: 6;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
-  color: var(--subtle); font-size: .76rem; padding: .4rem .7rem;
-  box-shadow: 0 14px 30px -14px rgba(0,0,0,.5);
-  animation: toast-in .35s ease;
-}
-.toast2 .ok { color: var(--pine); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-
-/* queue popup overlay (press c) */
-.qpop {
-  position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%);
-  width: min(440px, 90%); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
-  box-shadow: 0 24px 50px -20px rgba(0,0,0,.55); text-align: left; overflow: hidden; z-index: 5;
-  animation: qpop-in .35s ease;
-}
-@keyframes qpop-in { from { opacity: 0; transform: translate(-50%, 14px); } to { opacity: 1; transform: translate(-50%, 0); } }
-.qpop__bar { display: flex; align-items: center; justify-content: space-between; padding: .55rem .8rem; border-bottom: 1px solid var(--line); font-size: .8rem; color: var(--subtle); }
-.qpop__bar .k { color: var(--iris); }
-.qpop__list { padding: .4rem .5rem .6rem; display: flex; flex-direction: column; }
-.qrow2 { display: grid; grid-template-columns: 1.3ch 1.6ch 1fr; gap: .55rem; align-items: baseline; padding: .3rem .4rem; border-radius: 4px; opacity: 0; translate: 0 5px; transition: opacity .35s ease, translate .35s ease; font-size: .84rem; }
-.qrow2.show { opacity: 1; translate: 0 0; }
-.qrow2.playing { background: var(--overlay); }
-.qrow2 .mark { color: var(--love); }
-.qrow2 .num { color: var(--muted); }
-.qrow2 .ttl { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.spinner { color: var(--iris); }
-
-/* ============================================================
-   Interactive screens — faithful Search / Library / Settings / DJ Gem.
-   The nav tabs switch which one shows; only one is visible at a time.
-   Role → color mapping mirrors the app (accent=foam, selection=iris,
-   muted=muted, error/heart=love). Built from the real src/ui/views/*.
-   ============================================================ */
-.term__screen[hidden] { display: none !important; }
-.scr { width: 100%; flex: 1; display: flex; flex-direction: column; gap: .85rem; text-align: left; }
-.scr-help { color: var(--muted); font-size: .76rem; margin-top: auto; padding-top: .6rem; }
-.scr-help kbd { color: var(--text); }
-.cur { /* block cursor the app appends to a focused input */
-  display: inline-block; width: .5ch; height: 1.05em; background: var(--foam);
-  margin-left: .15ch; vertical-align: text-bottom; animation: blink 1.1s step-end infinite;
-}
-@keyframes blink { 50% { opacity: 0; } }
-
-/* shared list rows (Search results + Library tracks): {▶}{♥}title — artist (dur){✗} */
-.scr-list { display: flex; flex-direction: column; width: 100%; }
-.lrow { display: flex; align-items: baseline; gap: .5rem; padding: .26rem .5rem; border-radius: 4px; font-size: .86rem; color: var(--text); }
-.lrow .mk { flex: none; width: 1.1ch; color: var(--love); }
-.lrow .body { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lrow .src { color: var(--pine); }
-.lrow .heart { color: var(--love); }
-.lrow .dash { color: var(--muted); }
-.lrow .art { color: var(--subtle); }
-.lrow .dur { color: var(--muted); }
-.lrow .del { flex: none; color: var(--love); padding-left: .6rem; }
-.lrow.sel { background: var(--iris); color: var(--bg); }
-.lrow.sel .heart, .lrow.sel .dash, .lrow.sel .art, .lrow.sel .dur, .lrow.sel .src { color: var(--bg); }
-
-/* Search: three bordered boxes — [YT▾] [ query █ ] [Search] + source dropdown */
-.srch { display: flex; gap: .5rem; width: 100%; align-items: stretch; }
-.srch__icon, .srch__btn { flex: none; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); display: grid; place-items: center; }
-.srch__icon { min-width: 3.4rem; color: var(--pine); font-weight: 700; font-size: .85rem; padding: 0 .5rem; }
-.srch__btn { padding: 0 1.1rem; color: var(--foam); font-weight: 700; font-size: .85rem; }
-.srch__box { position: relative; flex: 1; min-width: 0; border: 1px solid var(--foam); border-radius: 6px; background: var(--bg); padding: .62rem .78rem; color: var(--text); display: flex; align-items: center; font-size: .88rem; }
-.srch__cap { position: absolute; top: -.58rem; left: .6rem; font-size: .68rem; background: var(--surface); padding: 0 .35rem; color: var(--foam); white-space: nowrap; }
-.srcpop__card {
-  width: fit-content; min-width: 15rem;
-  border: 1px solid var(--line); border-radius: 7px; background: var(--bg);
-  box-shadow: 0 18px 40px -18px rgba(0,0,0,.5); overflow: hidden; font-size: .82rem;
-}
-.srcpop__title { padding: .3rem .65rem; color: var(--subtle); border-bottom: 1px solid var(--line); font-size: .72rem; }
-.srcpop__row { display: flex; align-items: center; gap: .55rem; padding: .22rem .65rem; color: var(--text); }
-.srcpop__row .code { color: var(--pine); width: 3.5ch; }
-.srcpop__row.on { background: var(--iris); color: var(--bg); }
-.srcpop__row.on .code { color: var(--bg); }
-
-/* sub-tab strips (Library + Settings) — plain text, count in parens */
-.subtabs { display: flex; gap: .3rem; flex-wrap: wrap; width: 100%; font-size: .82rem; }
-.subtab { color: var(--muted); padding: .06rem .55rem; border-radius: 3px; white-space: nowrap; }
-.subtab .n { opacity: .75; }
-.subtab.on { background: var(--iris); color: var(--bg); font-weight: 700; }
-.subtab.on .n { opacity: .9; }
-
-/* Playlists rows: ▶ ♪ Name — N tracks */
-.plrow { display: flex; align-items: baseline; gap: .5rem; padding: .28rem .5rem; border-radius: 4px; font-size: .86rem; color: var(--text); }
-.plrow .mk { flex: none; width: 1.1ch; color: var(--love); }
-.plrow .note { color: var(--gold); }
-.plrow .cnt { color: var(--muted); }
-.plrow.sel { background: var(--iris); color: var(--bg); }
-.plrow.sel .note, .plrow.sel .cnt { color: var(--bg); }
-
-/* Settings field rows: {▶}{label}{value}; values show kind glyphs ([x], < v >, sliders) */
-.set-list { display: flex; flex-direction: column; width: 100%; }
-.srow { display: flex; align-items: baseline; gap: .5rem; padding: .3rem .5rem; border-radius: 4px; font-size: .86rem; }
-.srow .mk { flex: none; width: 1.1ch; color: var(--love); }
-.srow .lbl { flex: none; width: 26ch; color: var(--subtle); white-space: nowrap; }
-.srow .grp { color: var(--gold); font-size: .74rem; padding-top: .5rem; }
-.srow .val { color: var(--foam); white-space: nowrap; }
-.srow .val.tog { color: var(--text); font-weight: 700; }
-.srow .val .ok { color: var(--pine); }
-.srow.sel { background: var(--iris); color: var(--bg); }
-.srow.sel .lbl, .srow.sel .val, .srow.sel .val.tog { color: var(--bg); }
-@media (max-width: 560px) { .srow { font-size: .74rem; } .srow .lbl { width: 20ch; } .set-list { overflow-x: auto; } }
-
-/* DJ Gem: transcript + Gemini-tan mascot + Suggestions panel + Ask box */
-.ai { width: 100%; flex: 1; display: flex; flex-direction: column; gap: .75rem; }
-.ai-head { display: flex; align-items: center; justify-content: space-between; font-size: .76rem; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
-.ai-head .model { color: var(--iris); }
-.ai-body { position: relative; flex: 1; min-height: 156px; }
-.ai-empty { color: var(--muted); font-size: .86rem; max-width: 30ch; }
-.gemini-tan {
-  position: absolute; top: -.1rem; right: 0; margin: 0;
-  font-size: .64rem; line-height: 1.18; white-space: pre;
-  font-family: "JetBrains Mono", monospace; pointer-events: none; user-select: none;
-}
-.gemini-tan .c0 { color: #BFE4FF; } .gemini-tan .c1 { color: #5BC8FA; }
-.gemini-tan .c2 { color: #4285F4; } .gemini-tan .c3 { color: #6E6BF0; }
-.gemini-tan .c4 { color: #A78BFA; } .gemini-tan .c5 { color: #E69BF2; }
-@media (max-width: 700px) { .gemini-tan { display: none; } }
-.ai-sug { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
-.ai-sug__title { font-size: .72rem; color: var(--subtle); padding: .32rem .6rem; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--overlay) 50%, var(--surface)); }
-.ai-sug__list { display: flex; flex-direction: column; padding: .2rem; }
-.ai-ask { display: flex; gap: .5rem; }
-.ai-ask__box { position: relative; flex: 1; min-width: 0; border: 1px solid var(--foam); border-radius: 6px; background: var(--bg); padding: .6rem .78rem; color: var(--text); display: flex; align-items: center; font-size: .86rem; }
-.ai-ask__cap { position: absolute; top: -.58rem; left: .6rem; font-size: .68rem; background: var(--surface); padding: 0 .35rem; color: var(--foam); }
-.ai-ask__btn { flex: none; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--foam); font-weight: 700; padding: 0 1rem; display: grid; place-items: center; font-size: .85rem; }
-
-/* ============================================================
-   Features — ratatui-style panes with a title in the border
-   ============================================================ */
-.features-grid {
-  display: grid; gap: 1px; background: var(--line);
-  border: 1px solid var(--line); border-radius: 10px; overflow: visible;
-  grid-template-columns: repeat(3, 1fr);
-}
-@media (max-width: 900px) { .features-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 600px) { .features-grid { grid-template-columns: 1fr; } }
-
-.feature {
-  background: var(--surface); padding: 2rem 1.5rem 1.7rem; position: relative;
-  transition: background .25s ease;
-}
-.feature:hover { background: var(--overlay); }
-.feature__top { display: flex; align-items: center; gap: .6rem; margin-bottom: 1rem; }
-.feature h3 { font-size: 1.14rem; font-weight: 700; letter-spacing: -.01em; }
-.feature p { color: var(--subtle); font-size: .89rem; }
-.feature p code { color: var(--text); background: var(--bg); padding: .05rem .35rem; border-radius: 3px; border: 1px solid var(--line); }
-.feature.lov h3 { color: var(--love); } .feature.iri h3 { color: var(--iris); }
-.feature.gol h3 { color: var(--gold); } .feature.foa h3 { color: var(--foam); }
-.feature.pin h3 { color: var(--pine); } .feature.ros h3 { color: var(--rose); }
-
-/* the closing card spans the whole grid row and lays out as a strip */
-.feature--wide { grid-column: 1 / -1; }
-@media (min-width: 900px) {
-  .feature--wide { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem 2.2rem; padding-block: 1.5rem; }
-  .feature--wide .feature__top { margin-bottom: 0; }
-  .feature--wide h3 { flex: 0 0 auto; }
-  .feature--wide p { flex: 1 1 34ch; min-width: 28ch; }
-}
-
-/* The nine 3×3 cells show a title only; the detail floats in on hover or
-   keyboard focus. Touch / narrow layouts fall back to the detail shown inline. */
-.features-grid .feature:not(.feature--wide) { min-height: 8.6rem; }
-.features-grid .feature:not(.feature--wide) > p {
-  position: absolute; left: -1px; right: -1px; top: 100%;
-  z-index: 20; margin: 0; padding: 1.15rem 1.4rem 1.3rem;
-  background: var(--overlay); border: 1px solid var(--line); border-top: 0;
-  border-radius: 0 0 10px 10px; box-shadow: 0 26px 50px -18px rgba(0,0,0,.6);
-  opacity: 0; visibility: hidden; transform: translateY(-8px);
-  transition: opacity .18s ease, transform .18s ease, visibility 0s linear .18s;
-  pointer-events: none;
-}
-.features-grid .feature:not(.feature--wide):hover,
-.features-grid .feature:not(.feature--wide):focus-within { z-index: 30; background: var(--overlay); }
-.features-grid .feature:not(.feature--wide):hover > p,
-.features-grid .feature:not(.feature--wide):focus-within > p {
-  opacity: 1; visibility: visible; transform: translateY(0);
-  transition: opacity .18s ease, transform .18s ease; pointer-events: auto;
-}
-@media (hover: none), (max-width: 600px) {
-  .features-grid .feature:not(.feature--wide) { min-height: 0; }
-  .features-grid .feature:not(.feature--wide) > p {
-    position: static; opacity: 1; visibility: visible; transform: none;
-    pointer-events: auto; box-shadow: none; border: 0; border-radius: 0;
-    background: none; padding: 0; margin-top: .7rem;
-  }
-}
-
-/* by-the-numbers strip under the feature grid */
-.stats {
-  margin-top: 1.2rem; display: grid; grid-template-columns: repeat(6, 1fr);
-  gap: 1px; background: var(--line);
-  border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
-}
-@media (max-width: 900px) { .stats { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 600px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-.stat { background: var(--surface); padding: 1.15rem .9rem 1rem; text-align: center; transition: background .25s ease; }
-.stat:hover { background: var(--overlay); }
-.stat b { display: block; font-size: 1.75rem; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; margin-bottom: .25rem; }
-.stat span { color: var(--muted); font-size: .76rem; line-height: 1.4; display: inline-block; }
-.stat:nth-child(1) b { color: var(--pine); } .stat:nth-child(2) b { color: var(--love); }
-.stat:nth-child(3) b { color: var(--gold); } .stat:nth-child(4) b { color: var(--iris); }
-.stat:nth-child(5) b { color: var(--foam); } .stat:nth-child(6) b { color: var(--rose); }
-
-/* compact ✓-fact lists — used instead of second paragraphs */
-.facts { list-style: none; padding: 0; margin-top: 1.4rem; display: flex; flex-direction: column; gap: .75rem; }
-.facts li { display: flex; gap: .65rem; align-items: baseline; color: var(--subtle); font-size: .85rem; line-height: 1.72; }
-.facts .ic { color: var(--pine); flex: none; }
-.facts code { color: var(--text); }
-
-/* ============================================================
-   Radio + Retro band — second grid flips sides on desktop
-   ============================================================ */
-.why-grid--flip { margin-top: clamp(3.2rem, 7vw, 5rem); }
-@media (min-width: 821px) { .why-grid--flip > .section-head { order: 2; } }
-
-/* radio-mode mock: live seekbar + the what's-playing overlay */
-.rmock { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
-.rmock__bar { display: flex; align-items: center; gap: .8rem; padding: .55rem .9rem; border-bottom: 1px solid var(--line); font-size: .78rem; background: color-mix(in srgb, var(--overlay) 55%, var(--surface)); }
-.rmock__bar .mode { color: var(--iris); white-space: nowrap; }
-.rmock__bar .st { color: var(--text); font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rmock__bar .live { color: var(--pine); font-weight: 700; white-space: nowrap; }
-.rmock__body { padding: 1.5rem 1.2rem 1.3rem; display: flex; flex-direction: column; gap: 1.05rem; align-items: center; text-align: center; }
-.idcard { width: min(420px, 100%); border: 1px solid var(--line); border-radius: 8px; background: var(--bg); text-align: left; overflow: hidden; box-shadow: 0 18px 40px -18px rgba(0,0,0,.45); }
-.idcard__bar { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .5rem .75rem; border-bottom: 1px solid var(--line); font-size: .76rem; color: var(--subtle); }
-.idcard__bar .k { color: var(--iris); }
-.idcard__body { padding: .7rem .8rem .8rem; }
-.idcard__song { color: var(--text); font-weight: 700; }
-.idcard__sub { color: var(--subtle); font-size: .78rem; margin-top: .25rem; }
-.idcard__hint { color: var(--muted); font-size: .75rem; margin-top: .65rem; }
-
-/* retro TTY mock — deliberately dark in both themes; a console is a console */
-.tty { border: 1px solid var(--line); border-radius: 10px; background: #0a0f0b; box-shadow: var(--shadow); overflow: hidden; }
-.tty pre { margin: 0; padding: 1.1rem 1.2rem; overflow-x: auto; font-size: .72rem; line-height: 1.32; color: #58a869; text-shadow: 0 0 7px rgba(110,231,138,.28); }
-.tty .b { color: #b8f0c0; }
-.tty .d { color: #3c6b48; }
-
-kbd {
-  font-family: "JetBrains Mono", monospace; font-size: .74rem; line-height: 1;
-  color: var(--subtle); background: var(--bg); border: 1px solid var(--line);
-  border-bottom-width: 2px; border-radius: 4px; padding: .3rem .45rem; white-space: nowrap;
-}
-
-/* ============================================================
-   Accent bands (DJ Gem / Spotify / Scrobble spotlights)
-   ============================================================ */
-.why-band { background: var(--surface); border-block: 1px solid var(--line); }
-.why-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: clamp(2rem, 5vw, 4rem); align-items: center; }
-@media (max-width: 820px) { .why-grid { grid-template-columns: 1fr; } }
-.why-card {
-  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
-  box-shadow: var(--shadow); overflow: hidden;
-}
-.why-card__title {
-  padding: .7rem 1rem; border-bottom: 1px solid var(--line); color: var(--iris); font-size: .85rem;
-  display: flex; align-items: center; gap: .5rem; background: color-mix(in srgb, var(--iris) 8%, var(--bg));
-}
-.why-card__body { padding: .6rem 1rem 1rem; display: flex; flex-direction: column; }
-.why-pick { display: grid; grid-template-columns: 2ch 1fr; gap: .6rem; padding: .7rem 0; border-bottom: 1px dashed var(--line); }
-.why-pick:last-child { border-bottom: 0; }
-.why-pick .n { color: var(--muted); }
-.why-pick .ttl { color: var(--text); font-weight: 600; }
-.why-pick .role { color: var(--iris); font-size: .72rem; border: 1px solid color-mix(in srgb, var(--iris) 40%, transparent); border-radius: 4px; padding: 0 .35rem; margin-left: .5rem; }
-.why-pick .reason { color: var(--subtle); font-size: .82rem; margin-top: .25rem; }
-
-/* transfer terminal mock (Spotify band) */
-.xfer {
-  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
-  box-shadow: var(--shadow); overflow: hidden; font-size: .82rem;
-}
-.xfer__bar { display: flex; align-items: center; gap: .5rem; padding: .5rem .85rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .74rem; background: color-mix(in srgb, var(--overlay) 55%, var(--surface)); }
-.xfer__body { padding: .9rem 1rem 1rem; overflow-x: auto; }
-.xfer__body .ln { white-space: nowrap; padding: .12rem 0; color: var(--subtle); }
-.xfer__body .ln .prompt { color: var(--pine); }
-.xfer__body .ln code { color: var(--text); }
-.xfer__body .ln .hash { color: var(--muted); }
-.xfer__body .ln .ok { color: var(--pine); }
-.xfer__body .ln .warn { color: var(--gold); }
-.xfer__body .ln .err { color: var(--love); }
-.xfer__body .ln .dim { color: var(--muted); }
-.xfer__gauge { color: var(--foam); }
-
-/* scrobble ledger card */
-.ledger {
-  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
-  box-shadow: var(--shadow); overflow: hidden; font-size: .82rem;
-}
-.ledger__title { padding: .7rem 1rem; border-bottom: 1px solid var(--line); color: var(--love); font-size: .85rem; background: color-mix(in srgb, var(--love) 7%, var(--bg)); display: flex; gap: .5rem; align-items: center; }
-.ledger__body { padding: .6rem 1rem .9rem; display: flex; flex-direction: column; }
-.ledger .ev { display: grid; grid-template-columns: 5.5ch 1fr; gap: .8rem; padding: .55rem 0; border-bottom: 1px dashed var(--line); align-items: baseline; }
-.ledger .ev:last-child { border-bottom: 0; }
-.ledger .ev .t { color: var(--muted); font-size: .76rem; }
-.ledger .ev .what { color: var(--text); }
-.ledger .ev .sub { color: var(--subtle); font-size: .78rem; margin-top: .15rem; }
-.ledger .ok { color: var(--pine); }
-.ledger .plane { color: var(--gold); }
-
-/* ============================================================
-   Install
-   ============================================================ */
-.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1.1rem; }
-.tab-btn {
-  font: inherit; cursor: pointer; background: var(--surface); color: var(--subtle);
-  border: 1px solid var(--line); border-radius: 6px; padding: .45rem .85rem; font-size: .85rem;
-  display: inline-flex; align-items: center; gap: .45rem; transition: color .2s, border-color .2s, background .2s;
-}
-.tab-btn[aria-selected="true"] { color: var(--love); border-color: var(--love); background: color-mix(in srgb, var(--love) 8%, var(--surface)); }
-.tab-btn:hover { color: var(--text); }
-
-.terminal-box {
-  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
-  box-shadow: var(--shadow); overflow: hidden;
-}
-.terminal-box__bar { display: flex; align-items: center; gap: .5rem; padding: .5rem .85rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .76rem; background: color-mix(in srgb, var(--overlay) 55%, var(--surface)); }
-.terminal-box__bar .dotrow { display: inline-flex; gap: .35rem; }
-.terminal-box__bar .d { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
-.terminal-box__bar .d.l { background: var(--love); } .terminal-box__bar .d.g { background: var(--gold); } .terminal-box__bar .d.p { background: var(--pine); }
-.cmd-panel { display: none; padding: 1.1rem 1.2rem; }
-.cmd-panel.active { display: block; }
-.cmd-line { display: flex; align-items: flex-start; gap: .6rem; padding: .25rem 0; }
-.cmd-line .prompt { color: var(--pine); user-select: none; }
-.cmd-line code { color: var(--text); font-size: .88rem; word-break: break-all; flex: 1; }
-.cmd-line .hash { color: var(--muted); }
-.cmd-note { color: var(--muted); font-size: .8rem; margin-top: .7rem; padding-top: .7rem; border-top: 1px dashed var(--line); }
-.cmd-panel .copy-line { float: right; margin-top: -1.6rem; }
-
-.run-row { margin-top: 1.4rem; display: flex; flex-wrap: wrap; gap: .8rem 1.4rem; align-items: center; color: var(--subtle); font-size: .9rem; }
-.run-row .big { color: var(--text); font-size: 1rem; }
-.run-row .big .prompt { color: var(--pine); }
-.run-row kbd { margin: 0 .15rem; }
-
-/* ============================================================
-   Everywhere band (remote + daemon + OS integration)
-   ============================================================ */
-.remote-grid { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.4rem, 4vw, 3rem); }
-@media (max-width: 820px) { .remote-grid { grid-template-columns: 1fr; } }
-.remote-list { display: flex; flex-direction: column; gap: .55rem; }
-.remote-list .r {
-  display: grid; grid-template-columns: minmax(0,1.25fr) 1fr; gap: 1rem; align-items: baseline;
-  padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
-}
-.remote-list .r code { color: var(--foam); font-size: .85rem; }
-.remote-list .r .desc { color: var(--subtle); font-size: .83rem; }
-.remote-aside { display: flex; flex-direction: column; gap: 1rem; }
-.statusline {
-  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: .8rem 1rem; font-size: .82rem;
-  color: var(--subtle);
-}
-.statusline .st { color: var(--pine); }
-.statusline b { color: var(--text); font-weight: 600; }
-
-.os-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: clamp(1.6rem, 4vw, 2.6rem); }
-@media (max-width: 820px) { .os-grid { grid-template-columns: 1fr; } }
-.os-card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 1.2rem 1.2rem 1.1rem; }
-.os-card h3 { font-size: 1rem; display: flex; align-items: center; gap: .5rem; }
-.os-card h3 .os { color: var(--muted); font-size: .74rem; font-weight: 400; border: 1px solid var(--line); border-radius: 4px; padding: .05rem .4rem; }
-.os-card p { color: var(--subtle); font-size: .84rem; margin-top: .6rem; }
-.os-card p code { color: var(--text); }
-.os-card.mac h3 { color: var(--foam); } .os-card.win h3 { color: var(--iris); } .os-card.lin h3 { color: var(--gold); }
-
-/* reliability strip */
-.rely { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: clamp(1.8rem, 4vw, 2.8rem); }
-@media (max-width: 900px) { .rely { grid-template-columns: repeat(2, 1fr); } }
-@media (max-width: 520px) { .rely { grid-template-columns: 1fr; } }
-.rely .cell { background: var(--surface); padding: 1.1rem 1.2rem; }
-.rely .cell h4 { font-size: .88rem; color: var(--text); display: flex; gap: .5rem; align-items: center; }
-.rely .cell h4 .ic { color: var(--pine); }
-.rely .cell p { color: var(--muted); font-size: .78rem; margin-top: .4rem; }
-
-/* ============================================================
-   Footer
-   ============================================================ */
-.foot { border-top: 1px solid var(--line); background: var(--surface); }
-.foot__cta { text-align: center; padding-block: clamp(3rem, 7vw, 5rem); }
-.foot__cta h2 { font-size: clamp(1.8rem, 4vw, 3rem); font-weight: 800; }
-.foot__cta p { color: var(--subtle); margin-top: .8rem; max-width: 46ch; margin-inline: auto; }
-.foot__cta .btn { margin-top: 1.8rem; }
-
-.foot__grid {
-  display: grid; grid-template-columns: auto 1fr auto; gap: 1.5rem; align-items: center;
-  padding-block: 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .82rem;
-}
-@media (max-width: 720px) { .foot__grid { grid-template-columns: 1fr; text-align: center; justify-items: center; } }
-.foot__mascot { display: flex; align-items: center; gap: .9rem; }
-.foot__mascot img { width: 52px; height: 52px; border-radius: 10px; border: 1px solid var(--line); }
-.foot__mascot .thanks { max-width: 34ch; }
-.foot__mascot .thanks a { color: var(--love); }
-.foot__links { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: center; }
-.foot__meta { text-align: right; }
-@media (max-width: 720px) { .foot__meta { text-align: center; } }
-.foot__meta .lic { color: var(--subtle); }
-.disclaimer { padding-bottom: 2.5rem; color: var(--muted); font-size: .72rem; text-align: center; max-width: 62ch; margin-inline: auto; opacity: .8; }
-
-/* ============================================================
-   Scroll reveal (only hide when JS can reveal it again)
-   ============================================================ */
-.js .reveal { opacity: 0; transform: translateY(16px); transition: opacity .7s ease, transform .7s ease; }
-.js .reveal.in { opacity: 1; transform: none; }
-
-/* ============================================================
-   Reduced motion
-   ============================================================ */
-@media (prefers-reduced-motion: reduce) {
-  .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
-  .seek2__fill, .spinner, .qpop, .cur, .term__cue::before, .toast2 { animation: none !important; }
-  .btn:hover, .btn--ghost:hover, .btn--primary:hover { transform: none; }
-  *, *::before, *::after { transition-duration: .001ms !important; }
-}
-</style>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="assets/studio.css" />
 </head>
 <body>
-<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+<a class="skip" href="#playground" data-i18n="skip">Skip to playground</a>
 
 <!-- ===================== TOP BAR ===================== -->
 <header class="topbar">
-  <div class="topbar__inner">
-    <div class="brand">
-      <span class="spark" aria-hidden="true">✨</span>
-      <span class="name">YuTuTui!</span>
-    </div>
+  <div class="wrap topbar__inner">
+    <a class="brand" href="#playground">
+      <svg class="brand__mark" viewBox="0 -56 256 312" aria-hidden="true">
+        <polygon points="30,72 22,-48 112,14" fill="#26233a"/>
+        <polygon points="44,56 36,-22 96,22" fill="#ebbcba"/>
+        <polygon points="226,72 234,-48 144,14" fill="#26233a"/>
+        <polygon points="212,56 220,-22 160,22" fill="#ebbcba"/>
+        <rect width="256" height="256" rx="58" fill="#191724"/>
+        <path d="M62 78 L112 128 L62 178" fill="none" stroke="#f6c177" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="136" y="128" width="16" height="50" rx="8" fill="#eb6f92"/>
+        <rect x="160" y="96" width="16" height="82" rx="8" fill="#c4a7e7"/>
+        <rect x="184" y="116" width="16" height="62" rx="8" fill="#9ccfd8"/>
+      </svg>
+      <span>YuTuTui!</span>
+    </a>
+
     <nav class="topbar__nav" aria-label="Sections">
-      <a href="#features" data-i18n="nav.features">Features</a>
-      <a href="#streaming" data-i18n="nav.streaming">DJ Gem</a>
-      <a href="#radio" data-i18n="nav.radio">Radio</a>
-      <a href="#spotify" data-i18n="nav.spotify">Spotify</a>
-      <a href="#scrobble" data-i18n="nav.scrobble">Scrobbling</a>
-      <a href="#everywhere" data-i18n="nav.everywhere">Everywhere</a>
+      <a href="#playground" data-i18n="nav.playground">Playground</a>
+      <a href="#tour" data-i18n="nav.modes">Explore</a>
+      <a href="#deck" data-i18n="nav.deck">Deck &amp; Remote</a>
+      <a href="#sync" data-i18n="nav.sync">Transfer &amp; Scrobble</a>
       <a href="#install" data-i18n="nav.install">Install</a>
     </nav>
+
     <div class="topbar__spacer"></div>
+
     <div class="topbar__tools">
+      <button type="button" class="sound-pill" id="topbar-sound" aria-pressed="false" aria-label="Toggle live synth audio">
+        <svg class="sound-pill__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.4l3.3-2.9v9.4L4.9 9.8H2.5z"/><path class="sound-waves" d="M10.8 5.6a3.4 3.4 0 0 1 0 4.8M12.7 3.8a6 6 0 0 1 0 8.4"/></svg>
+        <span class="sound-pill__label" data-i18n="sound.off">Audio muted</span>
+      </button>
+
       <div class="seg" role="group" aria-label="Language">
-        <button type="button" id="lang-en" data-lang-btn="en" aria-pressed="true">EN</button>
-        <button type="button" id="lang-ko" data-lang-btn="ko" aria-pressed="false">한</button>
-        <button type="button" id="lang-ja" data-lang-btn="ja" aria-pressed="false">日</button>
+        <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang-btn="ko" aria-pressed="false">한</button>
+        <button type="button" data-lang-btn="ja" aria-pressed="false">日</button>
       </div>
-      <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle light / dark"><span id="theme-icon">☾</span></button>
-      <a class="gh-link" href="https://github.com/Ochichan/Yututui" aria-label="GitHub repository" target="_blank" rel="noopener">
+
+      <button type="button" class="icon-btn" id="shell-theme-toggle" aria-label="Toggle light or dark shell">
+        <svg id="icon-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>
+        <svg id="icon-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+      </button>
+
+      <a class="icon-btn" href="https://github.com/Ochichan/Yututui" target="_blank" rel="noopener" aria-label="GitHub repository">
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
       </a>
     </div>
@@ -834,611 +117,658 @@ kbd {
 
 <main id="main">
 
-<!-- ===================== HERO ===================== -->
-<section class="hero section wrap" aria-labelledby="hero-h1">
-  <p class="eyebrow"><span class="dot">●</span> <span data-i18n="hero.eyebrow">~/yututui — Rust · ratatui · MIT</span></p>
-  <div class="hero__copy">
-    <h1 class="display" id="hero-h1">
-      <span data-i18n="hero.h1a">Now playing —</span><br>
-      <span class="accent" data-i18n="hero.h1b">in your terminal.</span>
-    </h1>
-  </div>
-  <p class="hero__sub" data-i18n="hero.sub">
-    A keyboard-driven YouTube Music client for your terminal — with DJ Gem streaming, live radio,
-    terminal-aware album art fallbacks, synced lyrics, scrobbling, and one-command Spotify import.
-    No browser. No ads.
-  </p>
-  <div class="hero__cta">
-    <a class="btn btn--primary" href="#install"><span aria-hidden="true">▸</span> <span data-i18n="hero.cta1">Install YuTuTui!</span></a>
-    <a class="btn btn--ghost" href="https://github.com/Ochichan/Yututui" target="_blank" rel="noopener"><span aria-hidden="true">★</span> <span data-i18n="hero.cta2">Star it on GitHub</span></a>
-  </div>
-  <div class="oneliner">
-    <code><span class="prompt">$</span> <span id="brewcmd">brew install Ochichan/tap/yututui</span></code>
-    <button class="copy-btn" type="button" data-copy="brew install Ochichan/tap/yututui" data-i18n="copy">copy</button>
-  </div>
-
-  <div class="trust" aria-label="At a glance">
-    <span data-i18n="trust.ram">🪶 One tiny binary</span><span class="pipe">│</span>
-    <span data-i18n="trust.ads">🚫 Zero ads</span><span class="pipe">│</span>
-    <span data-i18n="trust.themes">🎨 14 themes, recolorable to the last hex</span><span class="pipe">│</span>
-    <span data-i18n="trust.keys">⌨ App actions rebindable</span><span class="pipe">│</span>
-    <span data-i18n="trust.mit">⚖ MIT</span>
-    <p class="trust__ram" data-i18n-html="hero.ram">~4.7–5.7 MiB dirty idle (0.10–0.15% CPU), ~24.8–39.3 MiB dirty with guardian + mpv during local playback (macOS &amp; NixOS; <a href="https://github.com/Ochichan/Yututui/blob/main/README.md#resource-use" target="_blank" rel="noopener">measured 2026-12-05, post-1.8.1</a>).</p>
-  </div>
-
-  <!-- ===== the living terminal (signature) — a faithful YuTuTui! Player ===== -->
-  <div class="term" id="demo" aria-label="A live preview of the YuTuTui! Player screen">
-    <div class="term__bar">
-      <span class="tname">YuTuTui!</span>
-      <span class="vbar" aria-hidden="true">│</span>
-      <span class="term__tabs" role="tablist" aria-label="YuTuTui! screens">
-        <button type="button" class="tab active" role="tab" aria-selected="true" aria-controls="screen-player" data-screen="player" id="tab-player" data-i18n="tab.player">Player</button>
-        <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="screen-search" data-screen="search" id="tab-search" tabindex="-1" data-i18n="tab.search">Search</button>
-        <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="screen-library" data-screen="library" id="tab-library" tabindex="-1" data-i18n="tab.library">Library</button>
-        <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="screen-settings" data-screen="settings" id="tab-settings" tabindex="-1" data-i18n="tab.settings">Settings</button>
-        <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="screen-ai" data-screen="ai" id="tab-ai" tabindex="-1" data-i18n="tab.ai">DJ Gem</button>
-      </span>
-      <span class="term__cue" id="d-cue" data-i18n="demo.clickcue">click to explore</span>
-      <span class="right"><span id="demo-clock">7:06</span></span>
+<!-- ===================== HERO + FULL INTERACTIVE WORKBENCH ===================== -->
+<section class="studio-hero wrap" id="playground" aria-labelledby="hero-h1">
+  <div class="hero-head">
+    <div>
+      <p class="eyebrow" data-i18n="hero.eyebrow">INTERACTIVE TERMINAL PLAYGROUND · RUST + RATATUI · MIT</p>
+      <h1 class="display" id="hero-h1">
+        <span data-i18n="hero.h1a">Test-drive YouTube Music</span><br />
+        <span class="accent" data-i18n="hero.h1b">inside your terminal.</span>
+      </h1>
+      <p class="hero-head__sub" data-i18n="hero.sub">
+        This page runs an interactive browser model of ytt — try real keybindings, Web Audio synth with 10-band EQ, the 3D Braille radio globe, 14 themes, and terminal animations before installing.
+      </p>
     </div>
 
-    <div class="term__screen term__screen--player" id="screen-player" role="tabpanel" aria-labelledby="tab-player" data-screen="player" tabindex="0">
-      <div class="keyflash" id="d-keyflash" hidden><kbd id="d-keycap">^R</kbd></div>
-
-      <div class="np2__title" id="d-title">
-        <span class="np__empty" data-i18n="demo.empty">Nothing playing — press s to search</span>
+    <div class="hero-actions">
+      <div class="btn-row">
+        <a class="btn btn--primary" href="#install" data-i18n="hero.cta.install">Install ytt</a>
+        <button type="button" class="btn btn--secondary" id="hero-sound-btn" aria-pressed="false">
+          <span aria-hidden="true">♫</span>
+          <span data-sound-lbl data-i18n="hero.cta.sound">Turn on live synth</span>
+        </button>
       </div>
 
-      <div class="seek2" aria-hidden="true">
-        <div class="seek2__track"></div>
-        <div class="seek2__fill" id="d-fill"></div>
-        <div class="seek2__time"><span id="d-elapsed">0:00</span> / <span id="d-total">0:00</span></div>
+      <div class="oneliner">
+        <code><span class="p">$</span>brew install Ochichan/tap/yututui</code>
+        <button type="button" class="copy-btn" data-copy="brew install Ochichan/tap/yututui" data-i18n="copy">Copy</button>
       </div>
 
-      <div class="controls2" aria-hidden="true">
-        <span>⇤</span>
-        <span class="play" id="d-playicon">‖</span>
-        <span>⇥</span>
-        <span class="vol">vol <span>−</span> <b>80%</b> <span>+</span></span>
+      <div class="spec-strip tnum" aria-label="Quick specs">
+        <span><b data-i18n="spec.ram">~4.5 MiB idle</b></span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span><b data-i18n="spec.launch">~22 ms launch</b></span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span><b data-i18n="spec.catalogs">7 catalogs</b></span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span><b data-i18n="spec.themes">14 themes</b></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== THE LIVING YUTUTUI! TERMINAL WORKBENCH ===== -->
+  <div class="workbench" id="workbench" aria-label="Interactive YuTuTui! terminal playground">
+    <div class="term-chrome">
+      <div class="term-chrome__brand">
+        <div class="term-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <span class="term-mobile-title">ytt</span>
       </div>
 
-      <div class="status2" aria-hidden="true">
-        <span class="chip state" id="d-state"></span>
-        <span class="chip" id="d-pos"></span>
-        <span class="chip">🤔</span>
-        <span class="chip">x:✗</span>
-        <span class="chip">r:✗</span>
-        <span class="chip eq">eq:Bass</span>
-        <span class="chip streaming" id="d-streaming">streaming:✗</span>
+      <div class="term-tabs" role="tablist" aria-label="YuTuTui! screens">
+        <button type="button" class="term-tab active" role="tab" aria-selected="true" data-screen="player">
+          <span data-i18n="term.tab.player">Player</span><span class="hk">[p]</span>
+        </button>
+        <button type="button" class="term-tab" role="tab" aria-selected="false" data-screen="search">
+          <span data-i18n="term.tab.search">Search</span><span class="hk">[s]</span>
+        </button>
+        <button type="button" class="term-tab" role="tab" aria-selected="false" data-screen="library">
+          <span data-i18n="term.tab.library">Library</span><span class="hk">[l]</span>
+        </button>
+        <button type="button" class="term-tab" role="tab" aria-selected="false" data-screen="atlas">
+          <span data-i18n="term.tab.atlas">Atlas</span><span class="hk">[a]</span>
+        </button>
+        <button type="button" class="term-tab" role="tab" aria-selected="false" data-screen="ai">
+          <span data-i18n="term.tab.ai">DJ Gem</span><span class="hk">[g]</span>
+        </button>
+        <button type="button" class="term-tab" role="tab" aria-selected="false" data-screen="settings">
+          <span data-i18n="term.tab.settings">Settings</span><span class="hk">[o]</span>
+        </button>
       </div>
 
-      <div class="art2" id="d-art"><span class="placeholder" aria-hidden="true">♪</span></div>
-      <div class="lyric2" id="d-lyric" aria-hidden="true"></div>
-
-      <div class="hintbar" aria-hidden="true"><kbd>?</kbd> <span data-i18n="hint.help">keybindings</span></div>
-
-      <!-- scrobble toast (status line moment) -->
-      <div class="toast2" id="d-toast" hidden><span class="ok">✓</span> <span data-i18n="demo.scrobbled">scrobbled — Last.fm · ListenBrainz</span></div>
-
-      <!-- queue popup (press c) -->
-      <div class="qpop" id="d-qpop" hidden>
-        <div class="qpop__bar">
-          <span class="lbl"><span class="k">[c]</span> <span data-i18n="demo.upnext">Up next</span></span>
-          <span id="d-qstate"></span>
-        </div>
-        <div class="qpop__list" id="d-queue"></div>
+      <div class="term-chrome__right">
+        <button type="button" class="term-chip-btn term-theme-badge" id="term-theme-btn" title="Switch across 14 YuTuTui! themes">
+          <span class="theme-dot" aria-hidden="true"></span>
+          <span id="term-theme-label">Theme: Rosé Pine</span>
+        </button>
+        <button type="button" class="term-chip-btn" id="term-sound-btn" title="Toggle Web Audio synth">♫ OFF</button>
+        <button type="button" class="term-chip-btn" id="term-palette-btn" aria-label="Open Command Palette (Ctrl+K)"><span class="pal-long" data-i18n="term.paletteBtn">Ctrl+K Palette</span><span class="pal-short" aria-hidden="true">⌘K</span></button>
       </div>
-    </div><!-- /#screen-player -->
+    </div>
 
-    <!-- ===== SEARCH screen (source dropdown open — seven catalogs) ===== -->
-    <div class="term__screen" id="screen-search" role="tabpanel" aria-labelledby="tab-search" data-screen="search" tabindex="0" hidden>
-      <div class="scr">
-        <div class="srch">
-          <div class="srch__icon" aria-hidden="true">YT▾</div>
-          <div class="srch__box">
-            <span class="srch__cap"><span data-i18n="search.cap">Search</span> · YT</span>
-            <span>back number</span><span class="cur" aria-hidden="true"></span>
+    <div class="term-stage" tabindex="0">
+      <!-- Live ASCII/Unicode Canvas FX Backdrop (Aquarium, Donut, Plasma, Fireworks, Life, Pipes) -->
+      <pre class="term-fx-backdrop" id="term-fx-backdrop" aria-hidden="true"></pre>
+
+      <!-- ===== SCREEN 1: PLAYER ===== -->
+      <div class="term-view" data-view="player">
+        <div class="player-grid">
+          <div class="art-panel">
+            <div class="art-frame">
+              <canvas id="player-art-canvas" width="240" height="240" aria-label="Album artwork"></canvas>
+            </div>
+            <div class="art-mode-bar" role="group" aria-label="Album art renderer">
+              <button type="button" class="active" data-art-mode="kitty" data-i18n="player.art.kitty">Kitty</button>
+              <button type="button" data-art-mode="half" data-i18n="player.art.half">Halfblock</button>
+              <button type="button" data-art-mode="ascii" data-i18n="player.art.ascii">CP437</button>
+            </div>
           </div>
-          <button class="srch__btn" type="button" tabindex="-1" data-i18n="search.btn">Search</button>
-        </div>
-        <div class="scr-list" role="list">
-          <div class="lrow sel" role="listitem"><span class="mk" aria-hidden="true">▶</span><span class="body"><span class="src">[YT]</span> <span class="heart" aria-hidden="true">♥ </span>クリスマスソング <span class="dash">—</span> <span class="art">back number</span><span class="dur">  (5:42)</span></span></div>
-          <div class="lrow" role="listitem"><span class="mk"></span><span class="body"><span class="src">[YT]</span> 高嶺の花子さん <span class="dash">—</span> <span class="art">back number</span><span class="dur">  (5:10)</span></span></div>
-          <div class="lrow" role="listitem"><span class="mk"></span><span class="body"><span class="src">[YT]</span> 花束 <span class="dash">—</span> <span class="art">back number</span><span class="dur">  (5:33)</span></span></div>
-          <div class="lrow" role="listitem"><span class="mk"></span><span class="body"><span class="src">[SC]</span> 大不正解 <span class="dash">—</span> <span class="art">back number</span><span class="dur">  (4:05)</span></span></div>
-          <div class="lrow" role="listitem"><span class="mk"></span><span class="body"><span class="src">[YT]</span> SISTER <span class="dash">—</span> <span class="art">back number</span><span class="dur">  (4:31)</span></span></div>
-        </div>
-        <div class="srcpop__card" aria-hidden="true">
-          <div class="srcpop__title"><kbd>Tab</kbd> <span data-i18n="search.srcmenu">search source</span></div>
-          <div class="srcpop__row on"><span class="code">YT</span> YouTube</div>
-          <div class="srcpop__row"><span class="code">SC</span> SoundCloud</div>
-          <div class="srcpop__row"><span class="code">AU</span> Audius</div>
-          <div class="srcpop__row"><span class="code">JA</span> Jamendo</div>
-          <div class="srcpop__row"><span class="code">IA</span> Internet Archive</div>
-          <div class="srcpop__row"><span class="code">RAD</span> Radio Browser</div>
-          <div class="srcpop__row"><span class="code">SUB</span> OpenSubsonic</div>
-          <div class="srcpop__row"><span class="code">ALL</span> <span data-i18n="search.all">All enabled</span></div>
-        </div>
-        <div class="scr-help"><kbd>?</kbd> <span data-i18n="hint.help">keybindings</span></div>
-      </div>
-    </div><!-- /#screen-search -->
 
-    <!-- ===== LIBRARY screen (Playlists tab) ===== -->
-    <div class="term__screen" id="screen-library" role="tabpanel" aria-labelledby="tab-library" data-screen="library" tabindex="0" hidden>
-      <div class="scr">
-        <div class="subtabs">
-          <span class="subtab"><span data-i18n="lib.all">All</span> <span class="n">(214)</span></span>
-          <span class="subtab"><span data-i18n="lib.fav">Favorites</span> <span class="n">(42)</span></span>
-          <span class="subtab"><span data-i18n="lib.hist">History</span> <span class="n">(128)</span></span>
-          <span class="subtab"><span data-i18n="lib.dl">Downloads</span> <span class="n">(15)</span></span>
-          <span class="subtab on"><span data-i18n="lib.pl">Playlists</span> <span class="n">(4)</span></span>
-        </div>
-        <div class="scr-list" role="list">
-          <div class="plrow sel" role="listitem"><span class="mk" aria-hidden="true">▶</span><span class="note" aria-hidden="true">♪</span> <span data-i18n="lib.pl1">City Pop Nights</span> <span class="cnt">— 34 <span data-i18n="lib.tracks">tracks</span></span></div>
-          <div class="plrow" role="listitem"><span class="mk"></span><span class="note" aria-hidden="true">♪</span> Liked Songs (Spotify) <span class="cnt">— 512 <span data-i18n="lib.tracks">tracks</span></span></div>
-          <div class="plrow" role="listitem"><span class="mk"></span><span class="note" aria-hidden="true">♪</span> <span data-i18n="lib.pl3">Study Lo-fi</span> <span class="cnt">— 58 <span data-i18n="lib.tracks">tracks</span></span></div>
-          <div class="plrow" role="listitem"><span class="mk"></span><span class="note" aria-hidden="true">♪</span> <span data-i18n="lib.pl4">Rainy Day Drive</span> <span class="cnt">— 21 <span data-i18n="lib.tracks">tracks</span></span></div>
-        </div>
-        <div class="scr-help"><kbd>n</kbd> <span data-i18n="lib.new">new playlist</span> · <kbd>Enter</kbd> <span data-i18n="lib.open">open</span> · <kbd>a</kbd> <span data-i18n="lib.playall">play all</span> · <kbd>?</kbd> <span data-i18n="hint.help">keybindings</span></div>
-      </div>
-    </div><!-- /#screen-library -->
+          <div class="player-main">
+            <div class="np-head">
+              <div class="np-title-wrap">
+                <div class="np-source" id="np-source">[YT] Shibuya After Hours</div>
+                <div class="np-title" id="np-title">Midnight Boulevard</div>
+                <div class="np-artist" id="np-artist">Natsumi &amp; The Bays</div>
+              </div>
+              <button type="button" class="np-like-btn liked" id="np-like" aria-label="Favorite track (f)">♥</button>
+            </div>
 
-    <!-- ===== SETTINGS screen (Accounts tab) ===== -->
-    <div class="term__screen" id="screen-settings" role="tabpanel" aria-labelledby="tab-settings" data-screen="settings" tabindex="0" hidden>
-      <div class="scr">
-        <div class="subtabs">
-          <span class="subtab" data-i18n="set.general">General</span>
-          <span class="subtab" data-i18n="set.playback">Playback</span>
-          <span class="subtab" data-i18n="set.hotkeys">Hotkeys</span>
-          <span class="subtab" data-i18n="set.graphics">Graphics</span>
-          <span class="subtab">DJ Gem</span>
-          <span class="subtab on" data-i18n="set.accounts">Accounts</span>
-        </div>
-        <div class="set-list">
-          <div class="srow"><span class="mk"></span><span class="grp">Last.fm</span></div>
-          <div class="srow sel"><span class="mk" aria-hidden="true">▶</span><span class="lbl" data-i18n="set.lastfm">Scrobble to Last.fm</span><span class="val tog">[x]</span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.lastfm.acct">Last.fm account</span><span class="val"><span class="ok">✓</span> ochi_dev</span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.loves">Sync likes as loves</span><span class="val tog">[x]</span></div>
-          <div class="srow"><span class="mk"></span><span class="grp">ListenBrainz</span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.lb">Scrobble to ListenBrainz</span><span class="val tog">[x]</span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.lb.token">User token</span><span class="val">••••••••</span></div>
-          <div class="srow"><span class="mk"></span><span class="grp">Spotify</span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.sp.acct">Spotify account</span><span class="val"><span class="ok">✓</span> <span data-i18n="set.connected">connected</span></span></div>
-          <div class="srow"><span class="mk"></span><span class="lbl" data-i18n="set.sp.import">Import from Spotify…</span><span class="val">↵ <span data-i18n="set.enter">press Enter</span></span></div>
-        </div>
-        <div class="scr-help"><kbd>?</kbd> <span data-i18n="hint.help">keybindings</span> · <kbd>Tab</kbd> <span data-i18n="set.switch">switch tab</span></div>
-      </div>
-    </div><!-- /#screen-settings -->
+            <div class="seek-wrap">
+              <div class="seek-bar" id="seek-bar" role="slider" aria-label="Seek timeline">
+                <div class="seek-rail">
+                  <div class="seek-ab" id="seek-ab" hidden></div>
+                  <div class="seek-fill" id="seek-fill" style="width:20%"></div>
+                </div>
+                <div class="seek-thumb" id="seek-thumb" style="left:20%"></div>
+              </div>
+              <div class="seek-meta tnum">
+                <span id="seek-elapsed">0:42</span>
+                <span id="seek-total">3:34</span>
+              </div>
+            </div>
 
-    <!-- ===== DJ Gem screen (Gemini-tan, empty state) ===== -->
-    <div class="term__screen" id="screen-ai" role="tabpanel" aria-labelledby="tab-ai" data-screen="ai" tabindex="0" hidden>
-      <div class="ai">
-        <div class="ai-head">
-          <span data-i18n="ai.eyebrow">✦ DJ Gem assistant</span>
-          <span class="model" title="Gemini model">Flash Lite</span>
-        </div>
-        <div class="ai-body">
-<pre class="gemini-tan" aria-hidden="true"><span class="c1">  ╱╲         ╱╲</span><span class="c0">  ✦</span>
-<span class="c2">  ╭───────────────╮</span>
-<span class="c2">  │</span><span class="c2">▔▔▔▔</span><span class="c3">▔▔▔▔</span><span class="c4">▔▔▔</span><span class="c1">▔▔▔▔</span><span class="c2">│</span>
-<span class="c2">  │</span><span class="c1">   ◕   ▿   ◕   </span><span class="c2">│</span>
-<span class="c2">  │</span><span class="c4">      ╰ω╯      </span><span class="c2">│</span>
-<span class="c2">  ╰───────┬───────╯</span>
-<span class="c2">  ╭───────┴───────╮</span>
-<span class="c2">  │</span><span class="c4">   ✦   </span><span class="c5">♪</span><span class="c4">   ✦   </span><span class="c2">│</span>
-<span class="c2">  │</span><span class="c4">   ✦       ✦   </span><span class="c2">│</span>
-<span class="c2">  ╰───────────────╯</span>
-<span class="c5">     ♪    </span><span class="c1">♫</span><span class="c4">    ♩</span>
-<span class="c2"> G</span><span class="c3">  E</span><span class="c4">  M</span><span class="c5">  I</span><span class="c1">  N</span><span class="c2">  I</span></pre>
-          <p class="ai-empty" data-i18n="ai.empty">Ask me to play, queue, or find music — I can build playlists too.</p>
-        </div>
-        <div class="ai-sug">
-          <div class="ai-sug__title" data-i18n="ai.sugtitle">Suggestions</div>
-          <div class="ai-sug__list">
-            <div class="lrow sel"><span class="mk" aria-hidden="true">▶</span><span class="body">Late Night Study <span class="dash">—</span> <span class="art">Mello</span></span></div>
-            <div class="lrow"><span class="mk"></span><span class="body"><span class="heart" aria-hidden="true">♥ </span>Amber <span class="dash">—</span> <span class="art">Sundial</span></span></div>
-            <div class="lrow"><span class="mk"></span><span class="body">Foxtrot <span class="dash">—</span> <span class="art">Holo Beats</span></span></div>
-          </div>
-        </div>
-        <div class="ai-ask">
-          <div class="ai-ask__box">
-            <span class="ai-ask__cap" data-i18n="ai.ask">Ask</span>
-            <span data-i18n="ai.prompt">play something like back number</span><span class="cur" aria-hidden="true"></span>
-          </div>
-          <button class="ai-ask__btn" type="button" tabindex="-1" data-i18n="ai.send">Send</button>
-        </div>
-        <div class="scr-help"><kbd>?</kbd> <span data-i18n="hint.help">keybindings</span></div>
-      </div>
-    </div><!-- /#screen-ai -->
-  </div>
-</section>
+            <div class="transport-row">
+              <div class="transport-btns">
+                <button type="button" class="t-btn" id="btn-prev" aria-label="Previous track (,)">
+                  <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="3" width="2" height="10" rx="0.7"/><path d="M13 3.4a.7.7 0 0 0-1.08-.58L5.3 7.42a.7.7 0 0 0 0 1.16l6.62 4.6A.7.7 0 0 0 13 12.6V3.4z"/></svg>
+                </button>
+                <button type="button" class="t-btn t-btn--play" id="btn-play" aria-label="Play or pause (Space)">
+                  <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.8" width="3.2" height="10.4" rx="0.9"/><rect x="9.3" y="2.8" width="3.2" height="10.4" rx="0.9"/></svg>
+                </button>
+                <button type="button" class="t-btn" id="btn-next" aria-label="Next track (.)">
+                  <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="11.5" y="3" width="2" height="10" rx="0.7"/><path d="M3 3.4a.7.7 0 0 1 1.08-.58l6.62 4.6a.7.7 0 0 1 0 1.16l-6.62 4.6A.7.7 0 0 1 3 12.6V3.4z"/></svg>
+                </button>
+              </div>
 
-<!-- ===================== FEATURES ===================== -->
-<section class="section wrap" id="features" aria-labelledby="feat-h2">
-  <div class="section-head reveal">
-    <p class="eyebrow"><span class="dot">●</span> <span data-i18n="feat.eyebrow">The good stuff</span></p>
-    <h2 class="display" id="feat-h2" data-i18n="feat.h2">Everything, one key away</h2>
-    <p data-i18n-html="feat.sub">It's all keyboard, all fast, and all yours to rebind. Here's what you get the moment you type <code>ytt</code>.</p>
-  </div>
+              <div class="vol-group tnum">
+                <span>vol</span>
+                <input type="range" class="vol-slider" id="vol-slider" min="0" max="100" value="78" aria-label="Volume" />
+                <span id="vol-val">78%</span>
+              </div>
+            </div>
 
-  <div class="features-grid reveal">
-    <article class="feature iri">
-      <div class="feature__top"><kbd>Ctrl R</kbd></div>
-      <h3 class="display" data-i18n="f.streaming.h">DJ Gem streaming that reads the room</h3>
-      <p data-i18n-html="f.streaming.p">Press <code>Ctrl+R</code> and a Gemini-powered <em>Queue Director</em> lines up songs that fit the mood — Focused, Balanced, or Discovery. Press <code>w</code> for its reasoning, in plain words.</p>
-    </article>
+            <div class="status-chips">
+              <button type="button" class="s-chip" id="chip-shuffle" title="Shuffle (x)">x:✗</button>
+              <button type="button" class="s-chip" id="chip-repeat" title="Repeat (r)">r:✗</button>
+              <button type="button" class="s-chip" id="chip-ab" title="A-B Loop (b)">A-B:off</button>
+              <button type="button" class="s-chip on" id="chip-eq" title="Open 10-band EQ">eq:Bass</button>
+              <button type="button" class="s-chip on" id="chip-stream" title="Cycle DJ Gem streaming (Ctrl+R)">stream:balanced</button>
+              <button type="button" class="s-chip" id="chip-queue" title="Open Up Next queue (c)">Queue 1/5</button>
+              <button type="button" class="s-chip" id="chip-why" data-i18n="player.whyBtn" title="Why DJ Gem picked these (w)">Why?</button>
+              <button type="button" class="s-chip on" id="chip-lyrics" data-i18n="player.lyricsBtn" title="Toggle synced lyrics (Shift+L)">Lyrics</button>
+            </div>
 
-    <article class="feature gol">
-      <div class="feature__top"><kbd>album art</kbd> <kbd>v</kbd></div>
-      <h3 class="display" data-i18n="f.art.h">Album art, lyrics — and the video</h3>
-      <p data-i18n-html="f.art.p">Cover art uses Kitty, Sixel or iTerm2 when your terminal supports it, with halfblock or retro fallback; time-synced lyrics scroll underneath — and <code>v</code> floats the music video in a little mpv window where your OS session supports it. When mpv has focus, <code>Space</code>/<code>.</code>/<code>,</code>/<code>q</code>/<code>f</code>/<code>m</code> handle playback, next/previous, close, fullscreen, and mute, and those keys are remappable too.</p>
-    </article>
-
-    <article class="feature pin">
-      <div class="feature__top"><kbd>Tab ▾</kbd></div>
-      <h3 class="display" data-i18n="f.sources.h">Seven catalogs, one search box</h3>
-      <p data-i18n-html="f.sources.p">YouTube Music is home base, but the same box searches SoundCloud, Audius, Jamendo, Internet Archive, Radio Browser and your OpenSubsonic music server. Flip sources with <code>Tab</code>, or hit them all at once — every result tagged <code>[SRC]</code>.</p>
-    </article>
-
-    <article class="feature lov">
-      <div class="feature__top"><kbd>Alt ⇧ R</kbd> <kbd>i</kbd></div>
-      <h3 class="display" data-i18n="f.radio.h">Live radio that knows the song</h3>
-      <p data-i18n-html="f.radio.p"><code>Alt+Shift+R</code> turns the whole app into an internet-radio tuner — true live streams that re-sync themselves to the live edge, with radio-only favorites, history, even its own theme. Press <code>i</code> to see the song metadata supplied by the station (no Gemini key needed); <code>f</code> favorites it. Press <code>a</code> for Atlas — a rotatable globe of live stations drawn in Braille dots, no image protocol needed.</p>
-    </article>
-
-    <article class="feature foa">
-      <div class="feature__top"><kbd>ytt transfer</kbd></div>
-      <h3 class="display" data-i18n="f.spotify.h">Move in from Spotify</h3>
-      <p data-i18n-html="f.spotify.p">Liked songs and playlists migrate to YouTube Music with one checkpointed, resumable command — CJK-safe matching, ambiguities reported instead of guessed. Works the other way too.</p>
-    </article>
-
-    <article class="feature ros">
-      <div class="feature__top"><kbd>n</kbd> <kbd>d</kbd></div>
-      <h3 class="display" data-i18n="f.playlists.h">Playlists and downloads, kept local</h3>
-      <p data-i18n-html="f.playlists.p">Build playlists in the Library (or let DJ Gem build them), and press <code>d</code> to save any track as a tagged m4a with cover art — <code>Shift+D</code> grabs the whole list, played offline from the Downloads tab or the immersive Local Deck (<code>Alt+Shift+L</code>).</p>
-    </article>
-
-    <article class="feature foa">
-      <div class="feature__top"><kbd>⏯ ⏭ ⏮</kbd></div>
-      <h3 class="display" data-i18n="f.remote.h">Control it from everywhere</h3>
-      <p data-i18n-html="f.remote.p">Media keys, macOS Control Center, a menu-bar / tray mini player, Linux MPRIS, <code>ytt -r</code> from any shell — or no terminal at all with the headless daemon.</p>
-    </article>
-
-    <article class="feature gol">
-      <div class="feature__top"><kbd>scrobble</kbd></div>
-      <h3 class="display" data-i18n="f.scrobble.h">Every listen, on the record</h3>
-      <p data-i18n-html="f.scrobble.p">Last.fm and ListenBrainz, done properly: Now Playing updates, the half-track rule, likes synced as loves — and offline listens queue on disk until you're back.</p>
-    </article>
-
-    <article class="feature ros">
-      <div class="feature__top"><kbd>o</kbd></div>
-      <h3 class="display" data-i18n="f.custom.h">Unmistakably yours</h3>
-      <p data-i18n-html="f.custom.p">14 themes, all 34 color roles hex-editable, a 10-band EQ with presets, and your pick of audio-output device — plus 40 animations, from a spinning ASCII donut to full-canvas showpieces (fireworks, Game of Life, pipes, plasma), and a retro mode for a bare Linux console.</p>
-    </article>
-
-    <article class="feature iri feature--wide">
-      <div class="feature__top"><kbd>?</kbd></div>
-      <h3 class="display" data-i18n="f.help.h">The app remembers the keys</h3>
-      <p data-i18n-html="f.help.p">Press <code>?</code> for the always-current cheat sheet — your language, your custom bindings — and a guided <em>Beginner Mode</em> walks first-timers through the app. Korean jamo work as-is (<code>ㅂ</code> = <code>q</code>), everything on screen is clickable, right-click opens a context menu, and <code>Ctrl+-</code> / <code>Ctrl+=</code> zooms the whole UI. Drag to select row ranges — in Search results just like the Library — and <code>Ctrl</code>+click (<code>⌘</code>+click on macOS) toggles single rows in and out of the selection.</p>
-    </article>
-  </div>
-
-  <div class="stats reveal" aria-label="YuTuTui! by the numbers">
-    <div class="stat"><b class="display">7</b><span data-i18n="st.catalogs">catalogs, one search box</span></div>
-    <div class="stat"><b class="display">14</b><span data-i18n="st.themes">themes, yours to recolor</span></div>
-    <div class="stat"><b class="display">34</b><span data-i18n="st.roles">hex-editable color roles</span></div>
-    <div class="stat"><b class="display">40</b><span data-i18n="st.anims">animations, donut included</span></div>
-    <div class="stat"><b class="display">10</b><span data-i18n="st.eq">EQ bands, with presets</span></div>
-    <div class="stat"><b class="display">3</b><span data-i18n="st.os">platforms — macOS · Windows · Linux</span></div>
-  </div>
-</section>
-
-<!-- ===================== WHY (DJ Gem streaming spotlight) ===================== -->
-<section class="why-band section" id="streaming" aria-labelledby="why-h2">
-  <div class="wrap why-grid">
-    <div class="section-head reveal" style="margin-bottom:0">
-      <p class="eyebrow"><span class="dot">●</span> <span data-i18n="why.eyebrow">Streaming with its reasons</span></p>
-      <h2 class="display" id="why-h2" data-i18n="why.h2">It doesn't just autoplay. It can tell you why.</h2>
-      <p data-i18n-html="why.sub">YuTuTui!'s streaming plans a <em>set</em> — a core, a bridge, a discovery — and keeps the music flowing as the queue runs dry. Press <code>w</code> and it shows its work, in plain language.</p>
-      <ul class="facts">
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="why.f1">Three moods: Focused, Balanced, Discovery.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="why.f2">DJ Gem keeps conversation context across turns, so follow-up requests work naturally.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="why.f3">Ask in plain words — “make me a rainy-day playlist” — and it builds it right in your Library.</span></li>
-      </ul>
-    </div>
-
-    <div class="why-card reveal" aria-label="Why these picks overlay">
-      <div class="why-card__title"><span aria-hidden="true">✦</span> <span data-i18n="why.card.title">Why these DJ Gem picks</span></div>
-      <div class="why-card__body">
-        <div class="why-pick">
-          <span class="n">1</span>
-          <div><span class="ttl">Late Night Study — Mello</span><span class="role" data-i18n="why.r1.role">core</span><div class="reason" data-i18n="why.r1.reason">Stays on the tempo you've been listening to.</div></div>
-        </div>
-        <div class="why-pick">
-          <span class="n">2</span>
-          <div><span class="ttl">Foxtrot — Holo Beats</span><span class="role" data-i18n="why.r2.role">bridge</span><div class="reason" data-i18n="why.r2.reason">Keeps the key, swaps the drums — often played after this one.</div></div>
-        </div>
-        <div class="why-pick">
-          <span class="n">3</span>
-          <div><span class="ttl">Amber — Sundial</span><span class="role" data-i18n="why.r3.role">discovery</span><div class="reason" data-i18n="why.r3.reason">New to you, adjacent to two artists you favorite.</div></div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ===================== RADIO MODE + RETRO MODE ===================== -->
-<section class="section wrap" id="radio" aria-labelledby="rad-h2">
-  <div class="why-grid">
-    <div class="section-head reveal" style="margin-bottom:0">
-      <p class="eyebrow"><span class="dot">●</span> <span data-i18n="rad.eyebrow">Internet radio · Alt+Shift+R</span></p>
-      <h2 class="display" id="rad-h2" data-i18n="rad.h2">Tune in. Then ask what's playing.</h2>
-      <p data-i18n-html="rad.sub"><code>Alt+Shift+R</code> flips the whole app into an internet-radio tuner — proper live broadcasts, pinned to LIVE. And when a song grabs you, one key tells you what it is.</p>
-      <ul class="facts">
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="rad.f1">True live streams — drift is detected and re-synced to the live edge on its own.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="rad.f2">Radio keeps its own favorites, history and theme, separate from the player's.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="rad.f3">Press <code>i</code> to inspect the song metadata supplied by the live stream — no Gemini key needed.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="rad.f4"><code>f</code> favorites the identified track; <code>g</code> hands it to DJ Gem for more like it.</span></li>
-      </ul>
-    </div>
-
-    <div class="rmock reveal" aria-label="Radio mode — a live stream with the what's-playing overlay">
-      <div class="rmock__bar">
-        <span class="mode">📻 radio</span>
-        <span class="st">Night Wave FM — City Pop 24/7</span>
-        <span class="live">LIVE:✓</span>
-      </div>
-      <div class="rmock__body">
-        <div class="seek2" aria-hidden="true" style="max-width:520px">
-          <div class="seek2__track"></div>
-          <div class="seek2__fill" style="width:100%"></div>
-          <div class="seek2__time">1:07:26 · LIVE</div>
-        </div>
-        <div class="controls2" aria-hidden="true">
-          <span>⇤</span>
-          <span class="play">‖</span>
-          <span>⇥</span>
-          <span class="vol">vol <span>−</span> <b>80%</b> <span>+</span></span>
-        </div>
-        <div class="idcard">
-          <div class="idcard__bar"><span><span class="k">[i]</span> <span data-i18n="rad.m.q">What's playing?</span></span><span data-i18n="rad.m.src">from the live stream</span></div>
-          <div class="idcard__body">
-            <div class="idcard__song">♪ プラスティック・ラブ — 竹内まりや</div>
-            <div class="idcard__sub">Plastic Love — Mariya Takeuchi</div>
-            <div class="idcard__hint"><kbd>f</kbd> <span data-i18n="rad.m.fav">favorite</span> · <kbd>g</kbd> <span data-i18n="rad.m.ask">more like this, via DJ Gem</span></div>
+            <div class="lyrics-box" id="lyrics-box">
+              <div class="lyrics-head">
+                <span data-i18n="player.lyricTip">Click any lyric line to seek · z / Z shifts timing ±0.1s</span>
+                <span class="lyrics-nudge tnum">
+                  <button type="button" id="lyric-minus" title="Shift -0.1s (z)">-0.1s</button>
+                  <span id="lyrics-offset">0.0s</span>
+                  <button type="button" id="lyric-plus" title="Shift +0.1s (Shift+Z)">+0.1s</button>
+                </span>
+              </div>
+              <div class="lyrics-lines" id="lyrics-lines"></div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-  </div>
 
-  <div class="why-grid why-grid--flip">
-    <div class="section-head reveal" style="margin-bottom:0">
-      <p class="eyebrow"><span class="dot">●</span> <span data-i18n="ret.eyebrow">Retro mode · CP437</span></p>
-      <h2 class="display" data-i18n="ret.h2">Runs where GUIs fear to boot.</h2>
-      <p data-i18n="ret.sub">One toggle (Settings → Graphics) makes every frame CP437-safe — exactly what a bare Linux console can draw. Great over a crusty SSH session, too.</p>
-      <ul class="facts">
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="ret.f1">Album art included — redrawn live as text-shade ASCII art.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="ret.f2">Icons, borders and gauges degrade to the classic VGA charset — nothing ever reflows.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="ret.f3">CJK titles get a romanized display name — the original metadata stays untouched.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="ret.f4">Best tried on a real TTY: <code>Ctrl+Alt+F3</code>, log in, <code>ytt</code>.</span></li>
-      </ul>
+      <!-- ===== SCREEN 2: SEARCH (7 CATALOGS) ===== -->
+      <div class="term-view" data-view="search" hidden>
+        <div class="search-bar">
+          <button type="button" class="src-btn" id="search-src-btn" title="Cycle source (Tab)">ALL▾</button>
+          <input type="text" class="term-input" id="search-input" data-i18n-ph="search.placeholder" placeholder="Search 7 catalogs (city pop, lofi, jazz, rain...)" />
+        </div>
+        <div class="src-pills" id="search-src-pills"></div>
+        <div class="track-list" id="search-results"></div>
+        <div style="font-size:11.5px;color:var(--t-muted)" data-i18n="search.actions">Enter play · + queue · f like · d download · Right-click menu</div>
+      </div>
+
+      <!-- ===== SCREEN 3: LIBRARY & LOCAL DECK ===== -->
+      <div class="term-view" data-view="library" hidden>
+        <div class="subtab-row">
+          <button type="button" class="subtab-btn active" data-lib-tab="all"><span data-i18n="lib.all">All</span> <span class="n tnum">(9)</span></button>
+          <button type="button" class="subtab-btn" data-lib-tab="fav"><span data-i18n="lib.fav">Favorites</span> <span class="n tnum">(5)</span></button>
+          <button type="button" class="subtab-btn" data-lib-tab="hist"><span data-i18n="lib.hist">History</span> <span class="n tnum">(1)</span></button>
+          <button type="button" class="subtab-btn" data-lib-tab="dl"><span data-i18n="lib.dl">Downloads</span> <span class="n tnum">(5)</span></button>
+          <button type="button" class="subtab-btn" data-lib-tab="pl"><span data-i18n="lib.pl">Playlists</span> <span class="n tnum">(4)</span></button>
+          <span class="subtab-spacer"></span>
+          <button type="button" class="subtab-btn" id="btn-local-deck" data-i18n="lib.localDeck" title="Alt+Shift+L">Local Deck</button>
+          <button type="button" class="subtab-btn" id="btn-new-pl" data-i18n="lib.newPl">+ New playlist</button>
+        </div>
+
+        <div class="local-deck-banner" id="local-deck-banner" hidden>
+          <strong style="color:var(--t-accent)">OFFLINE LOCAL DECK · Alt+Shift+L</strong>
+          <input type="text" class="term-input" id="local-filter-input" style="padding:0.32rem 0.6rem;font-size:12px" data-i18n-ph="lib.localFilter" placeholder="Ctrl+F filter offline downloads..." />
+        </div>
+
+        <div class="track-list" id="lib-list"></div>
+      </div>
+
+      <!-- ===== SCREEN 4: RADIO & ATLAS 3D BRAILLE GLOBE ===== -->
+      <div class="term-view" data-view="atlas" hidden>
+        <div class="atlas-layout">
+          <div class="atlas-canvas-wrap" id="atlas-canvas-wrap">
+            <div class="atlas-hud">
+              <span class="tnum" id="atlas-coords">32°N · 134°E · 1.0x</span>
+              <div class="atlas-hud__btns">
+                <button type="button" id="atlas-zoom-out" aria-label="Zoom out">−</button>
+                <button type="button" id="atlas-zoom-in" aria-label="Zoom in">+</button>
+                <button type="button" id="atlas-random" data-i18n="atlas.random">Random (r)</button>
+                <button type="button" id="atlas-id-btn" data-i18n="atlas.idBtn">What's playing? (i)</button>
+              </div>
+            </div>
+            <div class="atlas-globe-stage">
+              <pre class="atlas-pre" id="atlas-pre" aria-label="Interactive 3D Braille world globe"></pre>
+              <div class="atlas-pins" id="atlas-pins"></div>
+            </div>
+            <div class="atlas-drag-hint" data-i18n="atlas.drag">Drag globe to spin · Click any city blip to tune in</div>
+          </div>
+
+          <div class="atlas-side">
+            <div class="radio-id-card" id="radio-id-card">
+              <div class="radio-id-card__top">
+                <span>[i] <span data-i18n="atlas.idTitle">Live stream metadata</span></span>
+                <span id="radio-id-meta">Tokyo · 192 kbps</span>
+              </div>
+              <div class="radio-id-card__song" id="radio-id-song">♪ プラスチック・ラブ — 竹内まりや</div>
+              <div class="radio-id-card__sub" id="radio-id-sub">Plastic Love — Mariya Takeuchi</div>
+              <div class="radio-id-card__acts">
+                <button type="button" class="s-chip" id="radio-id-fav" data-i18n="atlas.idFav">Favorite (f)</button>
+                <button type="button" class="s-chip on" id="radio-id-gem" data-i18n="atlas.idGem">More like this via DJ Gem (g)</button>
+              </div>
+            </div>
+            <div class="station-list" id="station-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== SCREEN 5: DJ GEM & MOMORING ===== -->
+      <div class="term-view" data-view="ai" hidden>
+        <div class="ai-layout">
+          <div class="ai-chat-col">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--t-subtle)">
+              <strong style="color:var(--t-accent)" data-i18n="ai.title">DJ GEM &amp; MOMORING</strong>
+              <span data-i18n="ai.model">Queue Director · Flash Lite</span>
+            </div>
+            <div class="ai-transcript" id="ai-transcript"></div>
+            <div class="ai-chips" id="ai-chips"></div>
+            <form class="search-bar" id="ai-form">
+              <input type="text" class="term-input" id="ai-input" data-i18n-ph="ai.placeholder" placeholder="Try: rainy-day piano, city pop drive, build a coding playlist..." />
+              <button type="submit" class="src-btn" style="color:var(--t-accent)" data-i18n="ai.send">Send</button>
+            </form>
+          </div>
+
+          <div class="ai-mascot-col">
+<pre class="momoring-art" aria-hidden="true">   <span class="c-hi">╱╲         ╱╲</span>  <span class="c-sp">✦</span>
+  ╭───────────────╮
+  │<span class="c-hi">▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔</span>│
+  │   <span class="c-hi">◕</span>   ▿   <span class="c-hi">◕</span>   │
+  │      <span class="c-ht">╰ω╯</span>      │
+  ╰───────┬───────╯
+  ╭───────┴───────╮
+  │   <span class="c-sp">✦</span>   <span class="c-ht">♪</span>   <span class="c-sp">✦</span>   │
+  │  ╭─────────╮  │
+  ╰──┤ <span class="c-hi">≈≈≈≈≈≈≈</span> ├──╯
+     ╰─────────╯
+     <span id="momoring-spark" class="c-sp">✦ ♪ ♫ ✦</span></pre>
+            <button type="button" class="s-chip on" id="ai-stream-btn" style="width:100%">Toggle Endless Stream (Ctrl+R)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== SCREEN 6: SETTINGS (14 THEMES, 10-BAND EQ, FX, ACCOUNTS) ===== -->
+      <div class="term-view" data-view="settings" hidden>
+        <div class="subtab-row">
+          <button type="button" class="subtab-btn active" data-set-tab="themes" data-i18n="set.tab.themes">Themes (14)</button>
+          <button type="button" class="subtab-btn" data-set-tab="eq" data-i18n="set.tab.eq">10-Band EQ</button>
+          <button type="button" class="subtab-btn" data-set-tab="fx" data-i18n="set.tab.fx">Graphics &amp; FX</button>
+          <button type="button" class="subtab-btn" data-set-tab="about" data-i18n="set.tab.about">Accounts &amp; Mode</button>
+        </div>
+
+        <div data-set-pane="themes">
+          <p style="font-size:12px;color:var(--t-subtle);margin-bottom:0.65rem" data-i18n="set.themeDesc">Switch live across all 14 real YuTuTui! palettes — or preview from Ctrl+K.</p>
+          <div class="theme-grid" id="theme-grid"></div>
+        </div>
+
+        <div data-set-pane="eq" hidden>
+          <p style="font-size:12px;color:var(--t-subtle);margin-bottom:0.6rem" data-i18n="set.eqDesc">Live Web Audio filter bank at YuTuTui!'s exact frequencies (31 Hz – 16 kHz).</p>
+          <div class="eq-preset-row" id="eq-presets"></div>
+          <div class="eq-bank" id="eq-bank"></div>
+        </div>
+
+        <div data-set-pane="fx" hidden>
+          <div class="fx-grid">
+            <div class="fx-card">
+              <div class="fx-card__title" data-i18n="set.fxArt">Album Art Renderer</div>
+              <div class="fx-pills" id="fx-art-pills"></div>
+              <div class="fx-card__title" style="margin-top:0.5rem" data-i18n="set.fxAnim">Canvas Animation (40 in ytt · 7 live demos here)</div>
+              <div class="fx-pills" id="fx-anim-pills"></div>
+            </div>
+            <div class="fx-card">
+              <div class="fx-card__title" data-i18n="set.fxRetro">Retro CP437 Console Mode</div>
+              <p style="font-size:12px;color:var(--t-subtle)" data-i18n="set.fxRetroSub">VGA-safe borders, ASCII shade artwork, romanized CJK titles.</p>
+              <div class="toggle-row">
+                <span>CP437 TTY Fallback</span>
+                <button type="button" class="toggle-btn" id="toggle-retro" aria-pressed="false">[ ] OFF</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div data-set-pane="about" hidden>
+          <div style="display:flex;flex-direction:column;gap:0.5rem">
+            <div class="toggle-row"><span data-i18n="set.accScrobble">Scrobble to Last.fm &amp; ListenBrainz</span><button type="button" class="toggle-btn" id="toggle-scrobble" aria-pressed="true">[x]</button></div>
+            <div class="toggle-row"><span data-i18n="set.accSync">Sync likes as Last.fm loves</span><button type="button" class="toggle-btn" id="toggle-loves" aria-pressed="true">[x]</button></div>
+            <div class="toggle-row"><span data-i18n="set.accSponsor">Skip non-music segments (SponsorBlock)</span><button type="button" class="toggle-btn" id="toggle-sponsor" aria-pressed="true">[x]</button></div>
+            <div class="toggle-row"><span data-i18n="set.accGapless">Gapless pre-resolve next stream URL</span><button type="button" class="toggle-btn" id="toggle-gapless" aria-pressed="true">[x]</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast Notification -->
+      <div class="term-toast" id="term-toast" hidden></div>
+
+      <!-- Floating Overlays (Command Palette, Queue, Why, Help) -->
+      <div class="term-modal-backdrop" id="term-modal-backdrop" hidden>
+        <div class="term-modal" role="dialog" aria-modal="true" aria-labelledby="term-modal-title">
+          <div class="term-modal__head">
+            <span id="term-modal-title">Command Palette</span>
+            <button type="button" class="term-modal__close" id="term-modal-close">Esc</button>
+          </div>
+          <div class="term-modal__body" id="term-modal-body"></div>
+        </div>
+      </div>
+
+      <!-- Right-Click Track Context Menu -->
+      <div class="ctx-menu" id="term-ctx-menu" hidden></div>
     </div>
 
-    <div class="tty reveal" aria-label="Retro mode running in a bare Linux console">
-<pre><span class="d">debian login: ochi
-Password:
-$ ytt</span>
-╔══════════════[ YuTuTui! · Player ]══════════════╗
-║                                                ║
-║<span class="b">  ♪ Christmas Song - back number                </span>║
-║  [██████████████░░░░░░░░░░░]  3:12 / 5:42      ║
-║  &gt;playing   vol 80%   eq:Bass   x:x  r:x       ║
-║                                                ║
-║<span class="b">              ░░▒▒▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░              </span>║
-║<span class="b">              ▒▒▓▓████████████▓▓▒▒              </span>║
-║<span class="b">              ▓▓██▒▒░░♪  ♪░░▒▒██▓▓              </span>║
-║<span class="b">              ▓▓██░░  ♪♪♪♪  ░░██▓▓              </span>║
-║<span class="b">              ▒▒▓▓████████████▓▓▒▒              </span>║
-║<span class="b">              ░░▒▒▓▓▓▓▓▓▓▓▓▓▓▓▒▒░░              </span>║
-║                                                ║
-║<span class="d">  [?] keys  [s] search  [c] queue  [q] back     </span>║
-╚════════════════════════════════════════════════╝</pre>
+    <!-- Bottom Interactive Shortcut Dock -->
+    <div class="term-footer">
+      <div class="term-keybar">
+        <button type="button" class="k-trigger" data-k-trigger="pp"><b>Space</b> Play</button>
+        <button type="button" class="k-trigger" data-k-trigger="search"><b>s</b> Search</button>
+        <button type="button" class="k-trigger" data-k-trigger="atlas"><b>a</b> Atlas</button>
+        <button type="button" class="k-trigger" data-k-trigger="palette"><b>^K</b> Palette</button>
+        <button type="button" class="k-trigger" data-k-trigger="queue"><b>c</b> Queue</button>
+        <button type="button" class="k-trigger" data-k-trigger="why"><b>w</b> Why</button>
+        <button type="button" class="k-trigger" data-k-trigger="settings"><b>o</b> Themes/EQ</button>
+        <button type="button" class="k-trigger" data-k-trigger="help"><b>?</b> Keys</button>
+      </div>
+      <span data-i18n="term.focusHint">Click inside or press keys directly — Korean 2-beolsik keys work too</span>
     </div>
   </div>
 </section>
 
-<!-- ===================== SPOTIFY MIGRATION ===================== -->
-<section class="section wrap" id="spotify" aria-labelledby="sp-h2">
-  <div class="why-grid">
-    <div class="section-head reveal" style="margin-bottom:0">
-      <p class="eyebrow"><span class="dot">●</span> <span data-i18n="sp.eyebrow">Leaving Spotify?</span></p>
-      <h2 class="display" id="sp-h2" data-i18n="sp.h2">Your library moves in with one command.</h2>
-      <p data-i18n-html="sp.sub">Liked songs, playlists, the lot — matched track by track, written to YouTube Music or into local playlists, with likes kept in order.</p>
-      <ul class="facts">
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="sp.f1">Checkpointed &amp; resumable — rate limit, Ctrl-C or power cut, <code>resume</code> continues where it stopped.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="sp.f2">CJK-safe matching — K-pop and J-pop metadata survive intact.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="sp.f3">Nothing ambiguous is silently guessed — it lands in a report you review.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="sp.f4">In-app too: Settings → Accounts imports in the background — exports and CSV/JSON backups included.</span></li>
-      </ul>
-    </div>
-
-    <div class="xfer reveal" aria-label="Playlist transfer example">
-      <div class="xfer__bar"><span class="dotrow" aria-hidden="true"><span class="d l"></span><span class="d g"></span><span class="d p"></span></span> ytt transfer</div>
-      <div class="xfer__body">
-        <div class="ln"><span class="prompt">$</span> <code>ytt auth spotify --client-id &lt;your-app&gt;</code> <span class="hash"># one time, PKCE — no secret</span></div>
-        <div class="ln"><span class="prompt">$</span> <code>ytt transfer import liked --to likes</code></div>
-        <div class="ln dim">sp2yt-1751443200-a3f1 · <span data-i18n="sp.t.fetch">fetching liked songs…</span> 512</div>
-        <div class="ln"><span class="xfer__gauge">[███████████████░░░░░]</span> <span data-i18n="sp.t.match">matching</span> 389/512</div>
-        <div class="ln"><span class="ok">✓ 486 <span data-i18n="sp.t.matched">matched</span></span> · <span class="warn">19 <span data-i18n="sp.t.ambig">ambiguous</span></span> · <span class="err">7 <span data-i18n="sp.t.nf">not found</span></span> → <span data-i18n="sp.t.report">report saved</span></div>
-        <div class="ln dim"><span data-i18n="sp.t.resume">interrupted? —</span> <code>ytt transfer resume sp2yt-1751443200-a3f1</code></div>
-        <div class="ln" style="margin-top:.5rem"><span class="prompt">$</span> <code>ytt transfer backup --dir ~/music-backup --csv</code> <span class="hash"># every YTM playlist → JSON + CSV</span></div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ===================== SCROBBLING ===================== -->
-<section class="why-band section" id="scrobble" aria-labelledby="sc-h2">
-  <div class="wrap why-grid">
-    <div class="section-head reveal" style="margin-bottom:0">
-      <p class="eyebrow"><span class="dot">●</span> <span data-i18n="sc.eyebrow">Last.fm · ListenBrainz</span></p>
-      <h2 class="display" id="sc-h2" data-i18n="sc.h2">Your listening history, wherever you keep it.</h2>
-      <p data-i18n-html="sc.sub">Now Playing as the song starts, the scrobble at the classic half-track-or-4-minutes mark, likes synced to Last.fm as loves. Connect in Settings → Accounts, or with <code>ytt auth lastfm</code>.</p>
-      <ul class="facts">
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="sc.f1">Written to a crash-safe queue on disk <em>before</em> any network attempt.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="sc.f2">Flights, dead Wi-Fi, kill -9 — nothing is lost; it delivers itself when you're back.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n="sc.f3">The headless daemon scrobbles too.</span></li>
-        <li><span class="ic" aria-hidden="true">✓</span><span data-i18n-html="sc.f4">Self-hosted ListenBrainz? Point <code>api_url</code> at it.</span></li>
-      </ul>
-    </div>
-
-    <div class="ledger reveal" aria-label="Scrobble timeline example">
-      <div class="ledger__title"><span aria-hidden="true">♥</span> <span data-i18n="sc.card.title">scrobble log — one evening</span></div>
-      <div class="ledger__body">
-        <div class="ev"><span class="t">21:04</span><div><div class="what"><span data-i18n="sc.e1">Now playing →</span> クリスマスソング</div><div class="sub">Last.fm <span class="ok">✓</span> · ListenBrainz <span class="ok">✓</span></div></div></div>
-        <div class="ev"><span class="t">21:07</span><div><div class="what"><span class="ok">✓</span> <span data-i18n="sc.e2">scrobbled at 2:51</span></div><div class="sub" data-i18n="sc.e2s">half-track rule — no waiting for the outro</div></div></div>
-        <div class="ev"><span class="t">21:09</span><div><div class="what"><span style="color:var(--love)">♥</span> <span data-i18n="sc.e3">liked in-app → loved on Last.fm</span></div><div class="sub" data-i18n="sc.e3s">one keypress, both places</div></div></div>
-        <div class="ev"><span class="t">23:30</span><div><div class="what"><span class="plane">✈</span> <span data-i18n="sc.e4">offline — 14 listens queued</span></div><div class="sub">scrobble-queue.jsonl</div></div></div>
-        <div class="ev"><span class="t">07:12</span><div><div class="what"><span class="ok">✓</span> <span data-i18n="sc.e5">back online — 14/14 delivered</span></div><div class="sub" data-i18n="sc.e5s">automatically, oldest first</div></div></div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ===================== EVERYWHERE (remote + daemon + OS) ===================== -->
-<section class="section wrap" id="everywhere" aria-labelledby="rem-h2">
-  <div class="section-head reveal">
-    <p class="eyebrow"><span class="dot">●</span> <span data-i18n="rem.eyebrow">Remote control · daemon · OS integration</span></p>
-    <h2 class="display" id="rem-h2" data-i18n="rem.h2">The player is wherever you are</h2>
-    <p data-i18n-html="rem.sub">Once <code>ytt</code> is playing — or the headless daemon is — boss it around from any shell, your media keys, Control Center or the tray. One command, one tidy line back.</p>
-  </div>
-
-  <div class="remote-grid reveal">
-    <div class="remote-list">
-      <div class="r"><code>ytt -r pp</code><span class="desc" data-i18n="rem.pp">Play / pause</span></div>
-      <div class="r"><code>ytt -r next</code><span class="desc" data-i18n="rem.next">Skip to the next song</span></div>
-      <div class="r"><code>ytt -r volume 40</code><span class="desc" data-i18n="rem.vol">Set the volume outright</span></div>
-      <div class="r"><code>ytt -r seek-to 90</code><span class="desc" data-i18n="rem.seek">Jump to a timestamp</span></div>
-      <div class="r"><code>ytt -r streaming on</code><span class="desc" data-i18n="rem.streaming">Switch endless streaming on</span></div>
-      <div class="r"><code>ytt -r status --json</code><span class="desc" data-i18n="rem.status">Now-playing snapshot, script-ready</span></div>
-      <div class="r"><code>ytt -r info</code><span class="desc" data-i18n="rem.info">Owner mode, protocol and safe capabilities</span></div>
-      <div class="r"><code>ytt -r queue-list</code><span class="desc" data-i18n="rem.queue">Numbered queue (1-based)</span></div>
-      <div class="r"><code>ytt -r queue-play 2</code><span class="desc" data-i18n="rem.queueplay">Play the second queue row</span></div>
-      <div class="r"><code>ytt -r settings-show</code><span class="desc" data-i18n="rem.settings">Compact, non-secret settings summary</span></div>
-      <div class="r"><code>ytt -r watch --json</code><span class="desc" data-i18n="rem.watch">Player/queue/system events; all adds settings</span></div>
-      <div class="r"><code>ytt daemon start --resume</code><span class="desc" data-i18n="rem.daemon">Headless: restore the saved queue and play</span></div>
-      <div class="r"><code>ytt -r play "lofi"</code><span class="desc" data-i18n="rem.play">Daemon: search and play the first hit</span></div>
-      <div class="r"><code>ytt daemon stop</code><span class="desc" data-i18n="rem.stopdaemon">Stop the daemon and reap mpv</span></div>
-    </div>
-
-    <div class="remote-aside">
-      <div class="statusline">
-        <div style="color:var(--muted);margin-bottom:.4rem">ytt -r status →</div>
-        <div><span class="st">[playing]</span> <b>クリスマスソング — back number</b> • vol 80% • 1/4 • streaming on</div>
-      </div>
-      <div class="statusline">
-        <div style="color:var(--muted);margin-bottom:.4rem" data-i18n="rem.wire"># wire it to your media keys (i3 / sway)</div>
-        <div style="color:var(--foam)">bindsym XF86AudioPlay exec ytt -r pp</div>
-        <div style="color:var(--foam)">bindsym XF86AudioNext exec ytt -r next</div>
-      </div>
-      <p style="color:var(--subtle);font-size:.85rem" data-i18n-html="rem.single">Launching <code>ytt</code> twice never starts a second player — it just hands you the controls. The daemon restores queue, cursor, shuffle/repeat and streaming state, and keeps scrobbling.</p>
-      <p style="color:var(--subtle);font-size:.85rem" data-i18n-html="rem.local">Remote control is same-machine, same-OS-user IPC only — never expose its runtime directory as a LAN or HTTP remote.</p>
-    </div>
-  </div>
-
-  <div class="os-grid reveal">
-    <div class="os-card mac">
-      <h3><span aria-hidden="true"></span> Control Center <span class="os">macOS</span></h3>
-      <p data-i18n-html="os.mac">The real Now Playing card: artwork, a working scrubber, even a Like button — and the same mini player rides your menu bar via <code>yututray</code>, shipped with the macOS build.</p>
-    </div>
-    <div class="os-card win">
-      <h3><span aria-hidden="true">▦</span> SMTC + <span data-i18n="os.win.tray">tray mini player</span> <span class="os">Windows</span></h3>
-      <p data-i18n-html="os.win">Media overlay with artwork and seek, plus a tray companion: left-click for the mini player, right-click for the full menu. <code>yututray --install-startup</code> if you want it at login.</p>
-    </div>
-    <div class="os-card lin">
-      <h3><span aria-hidden="true">◆</span> MPRIS <span class="os">Linux</span></h3>
-      <p data-i18n-html="os.lin">Publishes <code>org.mpris.MediaPlayer2</code> over D-Bus, so playerctl, GNOME and KDE media widgets, and waybar control it directly.</p>
-    </div>
-  </div>
-
-  <div class="rely reveal" aria-label="Reliability details">
-    <div class="cell"><h4><span class="ic" aria-hidden="true">✓</span> <span data-i18n="rely.1h">mpv bound to its owner</span></h4><p data-i18n="rely.1p">ytt's mpv launches are protected by a heartbeat guardian. POSIX adds an inherited mpv fd lease, Linux also adds PDEATHSIG, and Windows instead uses Job Objects. Recognized Unix terminal/multiplexer loss and normal Windows console events fail closed. Retained ConPTY brokers and repeated Screen/Zellij nesting need the daemon or a host-side lifetime supervisor/lease.</p></div>
-    <div class="cell"><h4><span class="ic" aria-hidden="true">✓</span> <span data-i18n="rely.2h">Instant skips</span></h4><p data-i18n="rely.2p">The next track's stream URL is resolved while the current one plays, so "next" starts in a blink, not in three seconds. Gapless by default.</p></div>
-    <div class="cell"><h4><span class="ic" aria-hidden="true">✓</span> <span data-i18n="rely.3h">Crash-safe by paranoia</span></h4><p data-i18n="rely.3p">Scrobbles hit disk before the network. Transfers checkpoint every few tracks. Config saves are atomic. Your data assumes the worst so you don't have to.</p></div>
-    <div class="cell"><h4><span class="ic" aria-hidden="true">✓</span> <span data-i18n="rely.4h">Self-healing yt-dlp</span></h4><p data-i18n="rely.4p">YouTube changes weekly. ytt keeps its own current yt-dlp (SHA-256-verified), swaps it in when a track breaks, and retries — automatically. ytt doctor checks everything else.</p></div>
-  </div>
-</section>
-
-<!-- ===================== INSTALL ===================== -->
-<section class="why-band section" id="install" aria-labelledby="inst-h2">
+<!-- ===================== 01 / GUIDED EXPERIENCES ===================== -->
+<section class="section section--tinted" id="tour" aria-labelledby="tour-h2">
   <div class="wrap">
-  <div class="section-head reveal">
-    <p class="eyebrow"><span class="dot">●</span> <span data-i18n="inst.eyebrow">Two minutes to music</span></p>
-    <h2 class="display" id="inst-h2" data-i18n="inst.h2">Pick your platform. Paste one line.</h2>
-    <p data-i18n="inst.sub">The package managers pull in ytt's helpers (mpv, yt-dlp, ffmpeg) for you; the direct installer and source build check for them and tell you what's missing. Then type three letters and you're listening.</p>
+    <div class="section-head">
+      <div class="section-head__copy">
+        <p class="eyebrow" data-i18n="tour.eyebrow">01 / GUIDED EXPERIENCES</p>
+        <h2 class="display" id="tour-h2" data-i18n="tour.h2">Six things to try right now</h2>
+        <p data-i18n="tour.sub">Click any card to load that exact mode in the terminal above. Your progress ticks off as you explore.</p>
+      </div>
+      <div class="progress-pill tnum"><b id="tour-progress-count">0 / 6</b> <span data-i18n="tour.progress">explored</span></div>
+    </div>
+
+    <div class="tour-grid">
+      <button type="button" class="tour-card" data-tour="atlas">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c1.k">Alt+Shift+R · a</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c1.t">Spin the 3D Braille Atlas</h3>
+        <p data-i18n="tour.c1.d">Rotate a Unicode Braille globe of live internet radio stations and click any city to tune in.</p>
+      </button>
+
+      <button type="button" class="tour-card" data-tour="palette">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c2.k">Ctrl+K</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c2.t">Live-preview all 14 themes</h3>
+        <p data-i18n="tour.c2.d">Open the fuzzy Command Palette and arrow across Rosé Pine, Tokyo Night, Gruvbox, Nord, and Retro.</p>
+      </button>
+
+      <button type="button" class="tour-card" data-tour="eq">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c3.k">10-Band EQ</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c3.t">Sculpt live synth audio</h3>
+        <p data-i18n="tour.c3.d">Enable Web Audio and switch Flat, Bass, Vocal, Rock, or Jazz curves across 31 Hz to 16 kHz.</p>
+      </button>
+
+      <button type="button" class="tour-card" data-tour="fx">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c4.k">40 Terminal FX</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c4.t">Launch ASCII Donut &amp; Aquarium</h3>
+        <p data-i18n="tour.c4.d">Render live 3D ASCII torus, swimming fish, fireworks, plasma, or Game of Life right inside the player.</p>
+      </button>
+
+      <button type="button" class="tour-card" data-tour="retro">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c5.k">CP437 Retro</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c5.t">Strip down to bare TTY mode</h3>
+        <p data-i18n="tour.c5.d">Switch to VGA-safe borders, shaded ASCII cover art, and romanized CJK titles for raw Linux consoles.</p>
+      </button>
+
+      <button type="button" class="tour-card" data-tour="gem">
+        <div class="tour-card__top">
+          <span class="tour-kbd" data-i18n="tour.c6.k">Ctrl+R · w</span>
+          <span class="tour-check" aria-hidden="true">✓</span>
+        </div>
+        <h3 data-i18n="tour.c6.t">Ask DJ Gem &amp; inspect 'Why'</h3>
+        <p data-i18n="tour.c6.d">Request a mood or playlist in plain language and inspect core, bridge, and discovery set reasoning.</p>
+      </button>
+    </div>
   </div>
+</section>
 
-  <div class="reveal">
-    <div class="tabs" role="tablist" aria-label="Install method">
-      <button class="tab-btn" role="tab" aria-selected="true" data-tab="mac"> macOS</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="win"> Windows</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="lin"> Linux</button>
-      <button class="tab-btn" role="tab" aria-selected="false" data-tab="src"> From source</button>
-    </div>
-
-    <div class="terminal-box">
-      <div class="terminal-box__bar">
-        <span class="dotrow" aria-hidden="true"><span class="d l"></span><span class="d g"></span><span class="d p"></span></span>
-        <span id="inst-host">ytt@macos ~ </span>
-      </div>
-
-      <!-- macOS -->
-      <div class="cmd-panel active" data-panel="mac">
-        <button class="copy-btn copy-line" type="button" data-copy="brew install Ochichan/tap/yututui" data-i18n="copy">copy</button>
-        <div class="cmd-line"><span class="prompt">$</span> <code>brew install Ochichan/tap/yututui</code></div>
-        <p class="cmd-note" data-i18n="inst.mac.note">Homebrew pulls in mpv, yt-dlp and ffmpeg automatically — and installs yututray, the menu-bar companion, alongside. Don't have Homebrew? Grab it at brew.sh first.</p>
-      </div>
-
-      <!-- Windows -->
-      <div class="cmd-panel" data-panel="win">
-        <button class="copy-btn copy-line" type="button" data-copy="scoop bucket add extras
-scoop bucket add yututui https://github.com/Ochichan/scoop-bucket
-scoop install yututui" data-i18n="copy">copy</button>
-        <div class="cmd-line"><span class="prompt">&gt;</span> <code>scoop bucket add extras</code></div>
-        <div class="cmd-line"><span class="prompt">&gt;</span> <code>scoop bucket add yututui https://github.com/Ochichan/scoop-bucket</code></div>
-        <div class="cmd-line"><span class="prompt">&gt;</span> <code>scoop install yututui</code></div>
-        <p class="cmd-note" data-i18n="inst.win.note">Uses Scoop (scoop.sh). Installs ytt plus mpv, yt-dlp, ffmpeg — and the YuTuTray! mini player, which stays out of your way until you want it.</p>
-      </div>
-
-      <!-- Linux -->
-      <div class="cmd-panel" data-panel="lin">
-        <div class="cmd-line"><span class="hash"># Nix — the most reproducible option (helpers included)</span></div>
-        <div class="cmd-line"><span class="prompt">$</span> <code>nix run github:Ochichan/Yututui</code> <button class="copy-btn" type="button" data-copy="nix run github:Ochichan/Yututui" data-i18n="copy">copy</button></div>
-        <div class="cmd-line" style="margin-top:.6rem"><span class="hash"># Arch (AUR)</span></div>
-        <div class="cmd-line"><span class="prompt">$</span> <code>yay -S yututui-bin</code> <button class="copy-btn" type="button" data-copy="yay -S yututui-bin" data-i18n="copy">copy</button></div>
-        <div class="cmd-line" style="margin-top:.6rem"><span class="hash"># Any other distro — prebuilt binary</span></div>
-        <div class="cmd-line"><span class="prompt">$</span> <code>curl -fsSL https://raw.githubusercontent.com/Ochichan/Yututui/main/install.sh | bash</code></div>
-        <p class="cmd-note" data-i18n="inst.lin.note">The curl one-liner verifies the checksum and adds ytt to your PATH. It installs only ytt — run ytt doctor afterwards to check the helpers.</p>
-      </div>
-
-      <!-- From source -->
-      <div class="cmd-panel" data-panel="src">
-        <div class="cmd-line"><span class="hash"># macOS / Linux — needs Rust (rustup.rs)</span></div>
-        <div class="cmd-line"><span class="prompt">$</span> <code>./install.sh --build</code> <button class="copy-btn" type="button" data-copy="./install.sh --build" data-i18n="copy">copy</button></div>
-        <div class="cmd-line" style="margin-top:.6rem"><span class="hash"># Windows (PowerShell)</span></div>
-        <div class="cmd-line"><span class="prompt">&gt;</span> <code>powershell -ExecutionPolicy Bypass -File .\install.ps1 --build</code></div>
-        <p class="cmd-note" data-i18n="inst.src.note">Clone the repo first. Building takes a few minutes — a great excuse to make coffee.</p>
+<!-- ===================== 02 / LIVE SYNCED DECK & REMOTE SHELL ===================== -->
+<section class="section" id="deck" aria-labelledby="deck-h2">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="section-head__copy">
+        <p class="eyebrow" data-i18n="deck.eyebrow">02 / LIVE SYNCED COMPANIONS</p>
+        <h2 class="display" id="deck-h2" data-i18n="deck.h2">Side-pane Deck &amp; shell remote control</h2>
+        <p data-i18n="deck.sub">Both panes below are wired directly to the terminal player above. Run a command in the shell or toggle the compact tmux deck and watch everything stay in sync.</p>
       </div>
     </div>
 
-    <div class="run-row">
-      <span class="big" data-i18n="inst.then">Then run it:</span>
-      <span class="big mono"><span class="prompt">$</span> ytt</span>
-      <span data-i18n-html="inst.firstkey">…and press <kbd>?</kbd> at any time for every key. The app teaches you the rest.</span>
+    <div class="companion-grid">
+      <!-- Compact 34-col tmux ytt deck -->
+      <div class="panel-card panel-card--dark">
+        <div class="panel-card__bar">
+          <b data-i18n="deck.paneTitle">ytt deck · 34-col side pane</b>
+          <span class="tnum bar-meta" id="deck-time">0:42 / 3:34</span>
+        </div>
+        <div class="deck-body">
+          <div class="deck-top">
+            <div class="deck-art">
+              <canvas id="deck-art-canvas" width="96" height="96" aria-hidden="true"></canvas>
+            </div>
+            <div class="deck-info">
+              <div class="deck-title" id="deck-title">Midnight Boulevard</div>
+              <div class="deck-artist" id="deck-artist">Natsumi &amp; The Bays</div>
+              <div class="deck-viz" id="deck-viz" aria-hidden="true">▃▆▄█▅▂▇▄▅▃▆▂▄▅</div>
+            </div>
+          </div>
+
+          <div class="deck-controls">
+            <button type="button" id="deck-prev" aria-label="Deck previous">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="3" width="2" height="10" rx="0.7"/><path d="M13 3.4a.7.7 0 0 0-1.08-.58L5.3 7.42a.7.7 0 0 0 0 1.16l6.62 4.6A.7.7 0 0 0 13 12.6V3.4z"/></svg>
+            </button>
+            <button type="button" class="deck-play" id="deck-pp" aria-label="Deck play or pause">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.8" width="3.2" height="10.4" rx="0.9"/><rect x="9.3" y="2.8" width="3.2" height="10.4" rx="0.9"/></svg>
+            </button>
+            <button type="button" id="deck-next" aria-label="Deck next">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="11.5" y="3" width="2" height="10" rx="0.7"/><path d="M3 3.4a.7.7 0 0 1 1.08-.58l6.62 4.6a.7.7 0 0 1 0 1.16l-6.62 4.6A.7.7 0 0 1 3 12.6V3.4z"/></svg>
+            </button>
+            <span class="deck-daemon">daemon:ok</span>
+          </div>
+
+          <div class="deck-drawer">
+            <div class="deck-drawer__tabs">
+              <button type="button" class="active" data-deck-drawer="upnext" data-i18n="deck.drawerUpNext">Up Next</button>
+              <button type="button" data-deck-drawer="lyrics" data-i18n="deck.drawerLyrics">Lyrics</button>
+            </div>
+            <div class="deck-drawer__list" id="deck-drawer-list"></div>
+          </div>
+
+          <div class="deck-cmd">$ tmux split-window -h -l 34 "ytt deck"</div>
+        </div>
+      </div>
+
+      <!-- Interactive Remote Shell -->
+      <div class="panel-card">
+        <div class="panel-card__bar">
+          <b data-i18n="deck.shellTitle">Interactive Remote Shell · ytt -r</b>
+          <span>local IPC</span>
+        </div>
+        <div class="shell-body">
+          <div class="shell-presets">
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r pp">ytt -r pp</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r next">ytt -r next</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r volume 50">ytt -r volume 50</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r eq jazz">ytt -r eq jazz</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r theme tokyo_night">ytt -r theme tokyo_night</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r status --json">ytt -r status --json</button>
+            <button type="button" class="shell-preset" data-shell-cmd="ytt -r queue-list">ytt -r queue-list</button>
+          </div>
+          <div class="shell-log" id="shell-log" aria-live="polite"></div>
+          <form class="shell-form" id="shell-form">
+            <input type="text" id="shell-input" data-i18n-ph="deck.shellPh" placeholder="Type a command (e.g. ytt -r next, ytt -r volume 60, ytt -r eq jazz)..." />
+            <button type="submit" class="btn btn--primary btn--sm" data-i18n="deck.shellRun">Run</button>
+          </form>
+        </div>
+      </div>
     </div>
-    <p class="cmd-note" style="border:0;padding-top:.6rem" data-i18n-html="inst.doctor">Something off? Run <code>ytt doctor</code> — it checks mpv, yt-dlp and ffmpeg and tells you exactly what to fix. No YouTube account needed; public tracks play anonymously, and your own account is one cookies.txt away if you want it.</p>
+
+    <div class="os-row">
+      <article class="os-card">
+        <h3>Control Center + yututray <span class="os-tag">macOS</span></h3>
+        <p data-i18n="deck.os.mac">Native Now Playing card with artwork, live scrubber, and yututray menu-bar mini player.</p>
+      </article>
+      <article class="os-card">
+        <h3>SMTC + YuTuTray! <span class="os-tag">Windows</span></h3>
+        <p data-i18n="deck.os.win">SMTC media overlay plus YuTuTray! system tray companion with startup support.</p>
+      </article>
+      <article class="os-card">
+        <h3>MPRIS over D-Bus <span class="os-tag">Linux</span></h3>
+        <p data-i18n="deck.os.lin">Publishes org.mpris.MediaPlayer2 over D-Bus for playerctl, GNOME, KDE, and waybar.</p>
+      </article>
+    </div>
   </div>
+</section>
+
+<!-- ===================== 03 / SPOTIFY TRANSFER & SCROBBLE LAB ===================== -->
+<section class="section section--tinted" id="sync" aria-labelledby="sync-h2">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="section-head__copy">
+        <p class="eyebrow" data-i18n="sync.eyebrow">03 / MIGRATION &amp; SCROBBLING</p>
+        <h2 class="display" id="sync-h2" data-i18n="sync.h2">Move libraries safely. Record every listen.</h2>
+        <p data-i18n="sync.sub">Try both engines interactively: run a checkpointed, resumable Spotify transfer or flip offline mode to test crash-safe scrobble queueing.</p>
+      </div>
+    </div>
+
+    <div class="dual-grid">
+      <!-- Spotify Transfer Simulator -->
+      <div class="panel-card">
+        <div class="panel-card__bar">
+          <b data-i18n="sync.xfer.title">ytt transfer · Checkpointed Spotify Import</b>
+          <span class="tnum" id="xfer-meta">0/8 tracks</span>
+        </div>
+        <div class="sim-body">
+          <div class="sim-toolbar">
+            <button type="button" class="btn btn--primary btn--sm" id="xfer-start" data-i18n="sync.xfer.start">Run transfer</button>
+            <button type="button" class="btn btn--secondary btn--sm" id="xfer-pause" data-i18n="sync.xfer.pause" hidden>Simulate Ctrl-C</button>
+            <button type="button" class="btn btn--primary btn--sm" id="xfer-resume" data-i18n="sync.xfer.resume" hidden>ytt transfer resume</button>
+            <button type="button" class="btn btn--secondary btn--sm" id="xfer-reset" data-i18n="sync.xfer.reset">Reset</button>
+          </div>
+          <div class="xfer-progress"><div class="xfer-progress__fill" id="xfer-fill"></div></div>
+          <div class="xfer-list" id="xfer-list"></div>
+          <p class="sim-note" data-i18n="sync.xfer.note">CJK-safe track matching · ambiguous tracks are reported for review instead of silently guessed.</p>
+        </div>
+      </div>
+
+      <!-- Live Scrobble Ledger -->
+      <div class="panel-card">
+        <div class="panel-card__bar">
+          <b data-i18n="sync.scrob.title">Last.fm &amp; ListenBrainz · Live Scrobble Ledger</b>
+          <span>scrobble-queue.jsonl</span>
+        </div>
+        <div class="sim-body">
+          <div class="sim-toolbar">
+            <button type="button" class="btn btn--secondary btn--sm" id="scrob-mode-btn">● Online</button>
+            <button type="button" class="btn btn--secondary btn--sm" id="scrob-sim-btn" data-i18n="sync.scrob.sim">Log current track</button>
+          </div>
+          <div class="scrob-list" id="scrob-list"></div>
+          <p class="sim-note" data-i18n="sync.scrob.note">Writes to scrobble-queue.jsonl on disk before any network call. Queue tracks while offline, then reconnect to flush.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== 04 / BENCHMARKS & INSTALL ===================== -->
+<section class="section" id="install" aria-labelledby="inst-h2">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="section-head__copy">
+        <p class="eyebrow" data-i18n="inst.eyebrow">04 / INSTALL &amp; BENCHMARKS</p>
+        <h2 class="display" id="inst-h2" data-i18n="inst.h2">Fast to boot. Light on RAM. Ready in one command.</h2>
+        <p data-i18n="inst.sub">Package managers install ytt together with mpv, yt-dlp, and ffmpeg. The direct installer and source build install ytt and run doctor checks to guide any missing helper.</p>
+      </div>
+    </div>
+
+    <div class="bench-grid tnum" aria-label="Measured performance">
+      <div class="bench-card"><strong>4.45 MiB</strong><span data-i18n="inst.bench.idle">Idle dirty RAM (macOS M5 Pro)</span></div>
+      <div class="bench-card"><strong>22.1 ms</strong><span data-i18n="inst.bench.warm">Warm repeat launch median</span></div>
+      <div class="bench-card"><strong>1.55 ms</strong><span data-i18n="inst.bench.seek">Cold seek latency median</span></div>
+      <div class="bench-card"><strong>17 / 21</strong><span data-i18n="inst.bench.alloc">Render scenes with 0 B heap alloc</span></div>
+      <div class="bench-card"><strong>10.05 MiB</strong><span data-i18n="inst.bench.bin">Stripped arm64 release binary</span></div>
+    </div>
+
+    <div class="install-tabs" role="tablist" aria-label="Install platform">
+      <button type="button" class="install-tab" role="tab" aria-selected="true" data-inst-tab="mac" data-i18n="inst.tab.mac">macOS</button>
+      <button type="button" class="install-tab" role="tab" aria-selected="false" data-inst-tab="win" data-i18n="inst.tab.win">Windows</button>
+      <button type="button" class="install-tab" role="tab" aria-selected="false" data-inst-tab="lin" data-i18n="inst.tab.lin">Linux</button>
+      <button type="button" class="install-tab" role="tab" aria-selected="false" data-inst-tab="src" data-i18n="inst.tab.src">From source</button>
+    </div>
+
+    <div class="install-box">
+      <div class="install-panel active" data-inst-panel="mac">
+        <div class="cmd-block">
+          <code><span class="pr">$ </span>brew install Ochichan/tap/yututui</code>
+          <button type="button" class="cmd-copy" data-copy="brew install Ochichan/tap/yututui" data-i18n="copy">Copy</button>
+        </div>
+        <p class="install-note" data-i18n="inst.mac.note">Homebrew installs ytt alongside mpv, yt-dlp, ffmpeg, and the yututray menu-bar companion.</p>
+      </div>
+
+      <div class="install-panel" data-inst-panel="win">
+        <div class="cmd-block">
+          <code><span class="pr">&gt; </span>scoop bucket add extras
+<span class="pr">&gt; </span>scoop bucket add yututui https://github.com/Ochichan/scoop-bucket
+<span class="pr">&gt; </span>scoop install yututui</code>
+          <button type="button" class="cmd-copy" data-copy="scoop bucket add extras&#10;scoop bucket add yututui https://github.com/Ochichan/scoop-bucket&#10;scoop install yututui" data-i18n="copy">Copy</button>
+        </div>
+        <p class="install-note" data-i18n="inst.win.note">Scoop installs ytt, mpv, yt-dlp, ffmpeg, and the YuTuTray! mini player.</p>
+      </div>
+
+      <div class="install-panel" data-inst-panel="lin">
+        <div class="cmd-block">
+          <code><span class="cm"># Nix (helpers included)</span>
+<span class="pr">$ </span>nix run github:Ochichan/Yututui</code>
+          <button type="button" class="cmd-copy" data-copy="nix run github:Ochichan/Yututui" data-i18n="copy">Copy</button>
+        </div>
+        <div class="cmd-block">
+          <code><span class="cm"># Arch AUR (helpers included)</span>
+<span class="pr">$ </span>yay -S yututui-bin</code>
+          <button type="button" class="cmd-copy" data-copy="yay -S yututui-bin" data-i18n="copy">Copy</button>
+        </div>
+        <div class="cmd-block">
+          <code><span class="cm"># Any distro — prebuilt ytt binary (verify helpers with ytt doctor)</span>
+<span class="pr">$ </span>curl -fsSL https://raw.githubusercontent.com/Ochichan/Yututui/main/install.sh | bash</code>
+          <button type="button" class="cmd-copy" data-copy="curl -fsSL https://raw.githubusercontent.com/Ochichan/Yututui/main/install.sh | bash" data-i18n="copy">Copy</button>
+        </div>
+        <p class="install-note" data-i18n="inst.lin.note">Nix and AUR include helpers; the curl script verifies SHA-256 and installs ytt only — run ytt doctor afterwards.</p>
+      </div>
+
+      <div class="install-panel" data-inst-panel="src">
+        <div class="cmd-block">
+          <code><span class="cm"># macOS / Linux (needs Rust from rustup.rs)</span>
+<span class="pr">$ </span>./install.sh --build</code>
+          <button type="button" class="cmd-copy" data-copy="./install.sh --build" data-i18n="copy">Copy</button>
+        </div>
+        <div class="cmd-block">
+          <code><span class="cm"># Windows PowerShell</span>
+<span class="pr">&gt; </span>powershell -ExecutionPolicy Bypass -File .\install.ps1 --build</code>
+          <button type="button" class="cmd-copy" data-copy="powershell -ExecutionPolicy Bypass -File .\install.ps1 --build" data-i18n="copy">Copy</button>
+        </div>
+        <p class="install-note" data-i18n="inst.src.note">Clone the repository first (requires Rust from rustup.rs). Source build checks helper tools automatically.</p>
+      </div>
+    </div>
+
+    <p class="install-doctor" data-i18n="inst.doctor">Run ytt doctor anytime to verify mpv, yt-dlp, and ffmpeg. Public tracks play anonymously with no account required.</p>
   </div>
 </section>
 
@@ -1446,668 +776,44 @@ scoop install yututui" data-i18n="copy">copy</button>
 
 <!-- ===================== FOOTER ===================== -->
 <footer class="foot">
-  <div class="wrap foot__cta reveal">
-    <h2 class="display" data-i18n="foot.h2">Built by one person who probably should have been asleep.</h2>
-    <p data-i18n="foot.p">It works on their machine. Now, hopefully, on yours too. If it earns a spot in your terminal, a star means a lot.</p>
-    <a class="btn btn--primary" href="https://github.com/Ochichan/Yututui" target="_blank" rel="noopener"><span aria-hidden="true">★</span> <span data-i18n="foot.cta">Star it on GitHub</span></a>
-  </div>
+  <div class="wrap">
+    <div class="foot__cta">
+      <h2 class="display" data-i18n="foot.h2">Built for people who live in the terminal.</h2>
+      <p data-i18n="foot.p">Free, open-source under MIT, crafted in Rust with ratatui. If the playground felt right, give it a star or spin it up locally.</p>
+      <a class="btn btn--primary" href="https://github.com/Ochichan/Yututui" target="_blank" rel="noopener">★ <span data-i18n="foot.cta">Star on GitHub</span></a>
+    </div>
 
-  <div class="wrap foot__grid">
-    <div class="foot__mascot">
-      <img src="yututui.png" alt="YuTuTui! mascot — a fox-girl in headphones" width="52" height="52" loading="lazy" />
-      <p class="thanks" data-i18n-html="foot.thanks">QA hero: <a href="https://github.com/ZZNN75" target="_blank" rel="noopener">@ZZNN75</a> broke everything on purpose first, so you won't have to. 🫡</p>
-    </div>
-    <div class="foot__links">
-      <a href="https://github.com/Ochichan/Yututui/blob/main/README.md" target="_blank" rel="noopener">README · EN</a>
-      <a href="https://github.com/Ochichan/Yututui/blob/main/README.ko.md" target="_blank" rel="noopener">한국어</a>
-      <a href="https://github.com/Ochichan/Yututui/blob/main/README.ja.md" target="_blank" rel="noopener">日本語</a>
-      <a href="https://github.com/Ochichan/Yututui/releases" target="_blank" rel="noopener" data-i18n="foot.releases">Releases</a>
-      <a href="https://github.com/Ochichan/Yututui/blob/main/MANUAL.md" target="_blank" rel="noopener" data-i18n="foot.manual">Manual</a>
-      <a href="https://github.com/Ochichan/Yututui#troubleshooting" target="_blank" rel="noopener" data-i18n="foot.trouble">Troubleshooting</a>
-    </div>
-    <div class="foot__meta">
-      <div class="lic">MIT © Ochichan</div>
-      <div data-i18n="foot.made">Rust · ratatui</div>
-    </div>
-  </div>
+    <div class="foot__bar">
+      <div class="foot__mascot">
+        <img src="yututui.png" alt="YuTuTui! mascot" width="44" height="44" loading="lazy" />
+        <span data-i18n="foot.thanks">QA hero: @ZZNN75 broke everything on purpose first, so you won't have to.</span>
+      </div>
 
-  <p class="disclaimer" data-i18n="foot.disclaimer">
-    Not affiliated with YouTube, Google, Spotify, Last.fm or ListenBrainz. Plays public songs anonymously; bring your own accounts if and when you want them. Gemini-powered features (DJ Gem chat and AI queue reranking) are optional and need a Gemini API key — everything else works without them.
-  </p>
+      <div class="foot__links">
+        <a href="https://github.com/Ochichan/Yututui/blob/main/README.md" target="_blank" rel="noopener">README · EN</a>
+        <a href="https://github.com/Ochichan/Yututui/blob/main/README.ko.md" target="_blank" rel="noopener">한국어</a>
+        <a href="https://github.com/Ochichan/Yututui/blob/main/README.ja.md" target="_blank" rel="noopener">日本語</a>
+        <a href="https://github.com/Ochichan/Yututui/blob/main/MANUAL.md" target="_blank" rel="noopener" data-i18n="foot.manual">Manual</a>
+        <a href="https://github.com/Ochichan/Yututui/releases" target="_blank" rel="noopener" data-i18n="foot.releases">Releases</a>
+        <a href="https://github.com/Ochichan/Yututui#troubleshooting" target="_blank" rel="noopener" data-i18n="foot.trouble">Troubleshooting</a>
+      </div>
+
+      <div class="foot__meta">
+        <div>MIT © Ochichan</div>
+        <div>Rust · ratatui</div>
+      </div>
+    </div>
+
+    <p class="foot__disclaimer" data-i18n="foot.disclaimer">
+      Not affiliated with YouTube, Google, Spotify, Last.fm, or ListenBrainz. This page simulates ytt locally in your browser using synthesized audio; install the real binary for live YouTube Music and internet radio streams. Gemini-powered DJ Gem chat is optional and requires your own API key.
+    </p>
+  </div>
 </footer>
 
-<script>
-/* ============================================================
-   i18n — English lives in the HTML (also works with JS off).
-   Korean + Japanese live here; toggling back to EN restores the
-   captured baseline. The app itself ships an English/한국어/日本語 UI.
-   ============================================================ */
-var KO = {
-  "skip": "본문으로 건너뛰기",
-  "nav.features": "기능", "nav.streaming": "DJ Gem", "nav.radio": "라디오", "nav.spotify": "Spotify", "nav.scrobble": "스크로블",
-  "nav.everywhere": "어디서든", "nav.install": "설치",
-
-  "hero.eyebrow": "~/yututui — Rust · ratatui · MIT",
-  "hero.h1a": "지금 재생 중 —",
-  "hero.h1b": "터미널 안에서.",
-  "hero.sub": "키보드 중심의 터미널 YouTube Music 클라이언트입니다. DJ Gem 스트리밍, 라이브 라디오, 터미널 기능에 맞춘 앨범 아트 fallback, 싱크 가사, 스크로블, 명령 한 줄 Spotify 이사까지. 브라우저도, 광고도 없이.",
-  "hero.cta1": "YuTuTui! 설치하기",
-  "hero.cta2": "GitHub에서 별 주기",
-  "copy": "복사",
-  "trust.ram": "🪶 작은 바이너리 하나", "trust.ads": "🚫 광고 없음", "trust.themes": "🎨 테마 14종, 마지막 hex까지 내 마음대로",
-  "trust.keys": "⌨ 앱 동작 키 재설정 가능", "trust.mit": "⚖ MIT",
-  "hero.ram": "대기 시 dirty 메모리 약 4.7–5.7 MiB(CPU 0.10–0.15%), 로컬 재생 중 guardian + mpv 포함 약 24.8–39.3 MiB (macOS·NixOS, <a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ko.md#%EB%A6%AC%EC%86%8C%EC%8A%A4-%EC%82%AC%EC%9A%A9%EB%9F%89\" target=\"_blank\" rel=\"noopener\">2026-12-05 측정, 1.8.1 이후</a>).",
-
-  "demo.empty": "재생 중인 곡 없음 — s 를 눌러 검색하세요",
-  "demo.upnext": "다음 곡",
-  "demo.scrobbled": "스크로블 완료 — Last.fm · ListenBrainz",
-  "hint.help": "단축키",
-
-  "tab.player": "플레이어", "tab.search": "검색", "tab.library": "라이브러리", "tab.settings": "설정", "tab.ai": "DJ Gem",
-  "demo.clickcue": "눌러서 둘러보기",
-
-  "search.cap": "검색", "search.btn": "검색", "search.srcmenu": "검색 소스", "search.all": "전체 소스",
-
-  "lib.all": "전체", "lib.fav": "즐겨찾기", "lib.hist": "기록", "lib.dl": "다운로드", "lib.pl": "플레이리스트",
-  "lib.tracks": "곡", "lib.pl1": "시티팝의 밤", "lib.pl3": "공부용 Lo-fi", "lib.pl4": "빗길 드라이브",
-  "lib.new": "새 플레이리스트", "lib.open": "열기", "lib.playall": "전체 재생",
-
-  "set.general": "일반", "set.playback": "재생", "set.hotkeys": "핫키", "set.graphics": "그래픽", "set.accounts": "계정",
-  "set.lastfm": "Last.fm으로 스크로블", "set.lastfm.acct": "Last.fm 계정", "set.loves": "좋아요를 love로 동기화",
-  "set.lb": "ListenBrainz로 스크로블", "set.lb.token": "사용자 토큰",
-  "set.sp.acct": "Spotify 계정", "set.connected": "연결됨", "set.sp.import": "Spotify에서 가져오기…",
-  "set.enter": "Enter 누르기", "set.switch": "탭 전환",
-
-  "ai.eyebrow": "✦ DJ Gem 어시스턴트", "ai.empty": "재생·대기열·검색을 말로 시켜보세요 — 플레이리스트도 만들어 줍니다.",
-  "ai.sugtitle": "추천", "ai.ask": "질문", "ai.prompt": "back number 같은 곡 틀어줘", "ai.send": "전송",
-
-  "feat.eyebrow": "핵심만 쏙",
-  "feat.h2": "모든 기능이, 키 하나로",
-  "feat.sub": "전부 키보드로, 전부 빠르게, 전부 원하는 대로 재설정할 수 있어요. <code>ytt</code> 한 번이면 이 모든 게 시작됩니다.",
-  "f.streaming.h": "분위기를 읽는 DJ Gem 스트리밍",
-  "f.streaming.p": "<code>Ctrl+R</code> 하나면 Gemini 기반 <em>큐 디렉터</em>가 분위기에 맞는 곡을 이어줍니다 — Focused, Balanced, Discovery 중에서. <code>w</code> 를 누르면 고른 이유를 쉬운 말로.",
-  "f.art.h": "앨범 아트, 가사 — 그리고 뮤직비디오",
-  "f.art.p": "터미널이 지원하면 Kitty, Sixel, iTerm2로 커버 이미지를 그리고, 아니면 halfblock 또는 retro fallback으로 내려갑니다. 그 아래로 싱크 가사가 흐르고, OS 세션이 지원하면 <code>v</code> 로 작은 mpv 영상 창도 띄웁니다. mpv 창에 포커스가 있을 때는 <code>Space</code>/<code>.</code>/<code>,</code>/<code>q</code>/<code>f</code>/<code>m</code>으로 재생, 다음/이전, 닫기, 전체 화면, 음소거를 조작하고, 이 키도 바꿀 수 있어요.",
-  "f.sources.h": "카탈로그 일곱, 검색창 하나",
-  "f.sources.p": "본진은 YouTube Music이지만, 같은 검색창이 SoundCloud, Audius, Jamendo, Internet Archive, Radio Browser, 여러분의 OpenSubsonic 음악 서버까지 뒤집니다. <code>Tab</code> 으로 전환하거나 전부 한꺼번에 — 결과마다 <code>[SRC]</code> 태그.",
-  "f.radio.h": "지금 나오는 곡까지 아는 라이브 라디오",
-  "f.radio.p": "<code>Alt+Shift+R</code> 로 앱 전체가 인터넷 라디오 튜너로 — 라이브 엣지에 스스로 재동기화되는 진짜 생방송 스트림에, 라디오 전용 즐겨찾기·기록·테마까지. <code>i</code> 를 누르면 방송국이 보내는 곡 정보를 보여주고(Gemini 키 불필요), <code>f</code> 로 바로 즐겨찾기. <code>a</code> 를 누르면 아틀라스 — 점자 도트로 그린, 돌려 보는 라이브 방송국 지구본. 이미지 프로토콜 없이도 됩니다.",
-  "f.scrobble.h": "모든 감상을 기록으로",
-  "f.scrobble.p": "Last.fm과 ListenBrainz를 제대로: Now Playing 갱신, 하프트랙 규칙, 좋아요는 love로 — 오프라인 감상은 디스크에 줄 섰다가 돌아오면 배달됩니다.",
-  "f.spotify.h": "Spotify에서 이사 오기",
-  "f.spotify.p": "좋아요와 플레이리스트가 체크포인트·이어하기 되는 명령 한 줄로 YouTube Music에 — CJK 안전 매칭, 애매한 곡은 때려 맞추지 않고 리포트로. 반대 방향도 됩니다.",
-  "f.playlists.h": "플레이리스트와 다운로드는 내 손안에",
-  "f.playlists.p": "라이브러리에서 바로 플레이리스트를 만들고(DJ Gem에게 시켜도 됩니다), <code>d</code> 하나로 커버 아트·태그 박힌 m4a 저장 — <code>Shift+D</code> 는 목록 통째로, 다운로드 탭이나 몰입형 로컬 덱(<code>Alt+Shift+L</code>)에서 오프라인 재생.",
-  "f.remote.h": "어디서든 조종하기",
-  "f.remote.p": "미디어 키, macOS Control Center, 메뉴 바/트레이 미니 플레이어, Linux MPRIS, 아무 셸에서나 <code>ytt -r</code> — 아니면 터미널 없이 headless 데몬으로.",
-  "f.custom.h": "누가 봐도 내 취향",
-  "f.custom.p": "테마 14종, 색 역할 34개 전부 hex 편집, 프리셋 있는 10밴드 EQ, 오디오 출력 장치 선택까지 — 그리고 도는 ASCII 도넛부터 풀캔버스 쇼피스(불꽃놀이, 라이프 게임, 파이프, 플라즈마)까지 애니메이션 40가지에, 맨몸 리눅스 콘솔용 레트로 모드도.",
-  "f.help.h": "단축키는 앱이 기억합니다",
-  "f.help.p": "<code>?</code> 를 누르면 내 언어·내가 바꾼 키 그대로 최신 치트시트가 뜨고, 처음이라면 안내형 <em>비기너 모드</em>가 앱을 차근차근 알려줍니다. 한글 자모도 그대로 통하고(<code>ㅂ</code> = <code>q</code>), 화면의 모든 게 클릭되며, 우클릭으로 컨텍스트 메뉴가 열리고, <code>Ctrl+-</code> / <code>Ctrl+=</code> 로 화면 전체 확대까지. 드래그로 행 범위를 고르고(검색 결과에서도 라이브러리와 똑같이), <code>Ctrl</code>+클릭(macOS는 <code>⌘</code>+클릭)으로 떨어져 있는 행을 하나씩 선택/해제할 수 있어요.",
-
-  "st.catalogs": "카탈로그 — 검색창은 하나",
-  "st.themes": "테마 — 전부 내 색으로",
-  "st.roles": "hex로 고치는 색 역할",
-  "st.anims": "애니메이션 — 도넛 포함",
-  "st.eq": "EQ 밴드 — 프리셋과 함께",
-  "st.os": "플랫폼 — macOS · Windows · Linux",
-
-  "why.eyebrow": "이유까지 말하는 스트리밍",
-  "why.h2": "그냥 자동 재생이 아니에요. 왜 골랐는지도 말해주죠.",
-  "why.sub": "YuTuTui!의 스트리밍은 <em>한 세트</em>를 설계합니다 — 중심 곡, 연결 곡, 발견 곡 — 그리고 대기열이 비어갈 때마다 음악을 채워줘요. <code>w</code> 를 누르면 그 과정을 쉬운 말로 보여줍니다.",
-  "why.f1": "무드는 셋: Focused, Balanced, Discovery.",
-  "why.f2": "DJ Gem이 대화 맥락을 유지해 이어지는 요청도 자연스럽게 처리합니다.",
-  "why.f3": "말로 시켜보세요 — “비 오는 날 플레이리스트 만들어줘” — 라이브러리에 바로 만들어 줍니다.",
-
-  "rad.eyebrow": "인터넷 라디오 · Alt+Shift+R",
-  "rad.h2": "주파수를 맞추고, 지금 나오는 곡을 물어보세요.",
-  "rad.sub": "<code>Alt+Shift+R</code> 이면 앱 전체가 인터넷 라디오 튜너가 됩니다 — LIVE에 고정된 진짜 생방송으로. 그리고 좋은 곡이 걸리면, 키 하나로 무슨 곡인지 알 수 있어요.",
-  "rad.f1": "진짜 라이브 스트림 — 밀림이 감지되면 라이브 엣지로 알아서 재동기화.",
-  "rad.f2": "라디오만의 즐겨찾기·기록·테마 — 플레이어와는 따로 갑니다.",
-  "rad.f3": "<code>i</code> 를 누르면 방송국이 스트림으로 보내는 곡 정보를 플레이어 위에 바로 보여줍니다 (Gemini 키 불필요).",
-  "rad.f4": "<code>f</code> 는 식별된 곡을 즐겨찾기로, <code>g</code> 는 DJ Gem에게 비슷한 곡을 부탁합니다.",
-  "rad.m.q": "지금 듣는 노래?", "rad.m.src": "라이브 스트림에서", "rad.m.fav": "즐겨찾기", "rad.m.ask": "비슷한 곡은 DJ Gem에게",
-
-  "ret.eyebrow": "레트로 모드 · CP437",
-  "ret.h2": "GUI가 부팅을 망설이는 곳에서도 돌아갑니다.",
-  "ret.sub": "토글 하나(설정 → 그래픽)면 모든 프레임이 CP437 안전 문자로만 그려집니다 — 맨몸 리눅스 콘솔이 표시할 수 있는 딱 그만큼. 낡은 SSH 세션에도 딱이에요.",
-  "ret.f1": "앨범 아트도 포함 — 텍스트 음영의 ASCII 아트로 실시간 변환.",
-  "ret.f2": "아이콘·테두리·게이지가 클래식 VGA 문자셋으로 낮춰져도, 레이아웃은 한 칸도 안 밀립니다.",
-  "ret.f3": "CJK 곡 제목은 로마자 표기로 표시 — 원본 메타데이터는 그대로 둔 채.",
-  "ret.f4": "진짜 TTY에서 써보길 권합니다: <code>Ctrl+Alt+F3</code>, 로그인, <code>ytt</code>.",
-  "why.card.title": "이 DJ Gem 선곡의 이유",
-  "why.r1.role": "중심", "why.r1.reason": "지금까지 듣던 템포를 그대로 유지합니다.",
-  "why.r2.role": "연결", "why.r2.reason": "키는 유지, 드럼은 교체 — 이 곡 다음에 자주 재생돼요.",
-  "why.r3.role": "발견", "why.r3.reason": "처음 듣는 곡이지만, 즐겨찾는 두 아티스트와 맞닿아 있어요.",
-
-  "sp.eyebrow": "Spotify를 떠나시나요?",
-  "sp.h2": "라이브러리가 명령 한 줄로 이사 옵니다.",
-  "sp.sub": "좋아요, 플레이리스트, 전부 — 곡 단위로 매칭해서 YouTube Music이나 로컬 플레이리스트에 순서 그대로 씁니다.",
-  "sp.f1": "체크포인트 & 이어하기 — 레이트 리밋, Ctrl-C, 정전 뒤에도 <code>resume</code> 하면 끊긴 곳부터.",
-  "sp.f2": "CJK 안전 매칭 — K-pop·J-pop 메타데이터도 무사히.",
-  "sp.f3": "애매한 곡은 조용히 때려 맞추지 않고 리포트로.",
-  "sp.f4": "앱 안에서도: 설정 → 계정에서 백그라운드 가져오기 — 내보내기·CSV/JSON 백업 포함.",
-  "sp.t.fetch": "좋아요 목록 가져오는 중…", "sp.t.match": "매칭 중",
-  "sp.t.matched": "매칭 완료", "sp.t.ambig": "애매함", "sp.t.nf": "못 찾음", "sp.t.report": "리포트 저장됨",
-  "sp.t.resume": "끊겼나요? —",
-
-  "sc.eyebrow": "Last.fm · ListenBrainz",
-  "sc.h2": "당신의 감상 기록, 어디에 두든.",
-  "sc.sub": "곡이 시작되면 Now Playing, 하프트랙 또는 4분 시점에 스크로블, 앱의 좋아요는 Last.fm love로. 설정 → 계정에서, 또는 <code>ytt auth lastfm</code> 으로 연결하세요.",
-  "sc.f1": "네트워크를 시도하기 <em>전에</em> 디스크의 크래시 안전 큐에 먼저 기록.",
-  "sc.f2": "비행기, 끊긴 와이파이, kill -9 — 하나도 잃지 않고, 돌아오면 알아서 배달.",
-  "sc.f3": "headless 데몬도 똑같이 스크로블합니다.",
-  "sc.f4": "셀프 호스팅 ListenBrainz는 <code>api_url</code> 만 바꾸면 끝.",
-  "sc.card.title": "스크로블 로그 — 어느 저녁",
-  "sc.e1": "Now Playing →", "sc.e2": "2:51에 스크로블", "sc.e2s": "하프트랙 규칙 — 아웃트로까지 기다리지 않아요",
-  "sc.e3": "앱에서 좋아요 → Last.fm에서 love", "sc.e3s": "키 하나로 양쪽에",
-  "sc.e4": "오프라인 — 감상 14개 대기 중", "sc.e5": "온라인 복귀 — 14/14 배달 완료", "sc.e5s": "자동으로, 오래된 것부터",
-
-  "rem.eyebrow": "원격 제어 · 데몬 · OS 통합",
-  "rem.h2": "플레이어는 당신이 있는 곳에",
-  "rem.sub": "<code>ytt</code> 가 재생 중이면 — 터미널 없는 headless 데몬이어도 — 아무 셸, 미디어 키, Control Center, 트레이에서 부릴 수 있어요. 명령 하나, 깔끔한 한 줄 응답.",
-  "rem.pp": "재생 / 일시정지", "rem.next": "다음 곡으로", "rem.vol": "볼륨을 바로 지정",
-  "rem.seek": "원하는 시점으로 점프", "rem.streaming": "무한 스트리밍 켜기", "rem.status": "지금 재생 정보, 스크립트에 바로",
-  "rem.info": "owner 종류, 프로토콜, 안전한 capability", "rem.queue": "번호가 붙은 큐 (1부터)", "rem.queueplay": "큐의 두 번째 곡 재생", "rem.settings": "비밀값 없는 간단한 설정 요약", "rem.watch": "player/queue/system 이벤트; all은 settings도 포함",
-  "rem.daemon": "headless: 저장된 큐를 복원해 재생", "rem.play": "데몬: 검색해서 첫 곡 재생", "rem.stopdaemon": "데몬 중지 및 mpv 정리",
-  "rem.wire": "# 미디어 키에 연결 (i3 / sway)",
-  "rem.single": "<code>ytt</code> 를 두 번 실행해도 두 번째 플레이어는 생기지 않아요 — 조종간만 넘겨줄 뿐. 데몬은 큐·커서·셔플/반복·스트리밍 상태를 복원하고, 그동안 스크로블도 계속합니다.",
-  "rem.local": "원격 제어는 같은 컴퓨터·같은 OS 사용자의 IPC 전용입니다. runtime 디렉터리를 LAN 또는 HTTP remote로 노출하지 마세요.",
-
-  "os.mac": "진짜 Now Playing 카드: 앨범 아트, 실제로 움직이는 시크바, 좋아요 버튼까지 — 같은 미니 플레이어가 메뉴 바에도, macOS 빌드에 동봉된 <code>yututray</code> 로.",
-  "os.win.tray": "트레이 미니 플레이어",
-  "os.win": "앨범 아트·시크 지원 미디어 오버레이에, 트레이 동반자까지: 왼쪽 클릭은 미니 플레이어, 오른쪽 클릭은 전체 메뉴. 로그인 시 자동 실행은 <code>yututray --install-startup</code>.",
-  "os.lin": "D-Bus로 <code>org.mpris.MediaPlayer2</code>를 공개해 playerctl, GNOME·KDE 미디어 위젯, waybar에서 바로 제어할 수 있습니다.",
-
-  "rely.1h": "owner 수명에 묶인 mpv",
-  "rely.1p": "heartbeat guardian이 ytt의 mpv 실행을 보호합니다. POSIX는 상속 mpv fd lease를, Linux는 PDEATHSIG를 더하고, Windows는 대신 Job Object를 사용합니다. 인식 가능한 Unix 터미널/multiplexer 클라이언트 상실과 일반 Windows console event는 안전하게 종료됩니다. 유지된 ConPTY broker와 반복 중첩된 Screen/Zellij은 daemon이나 호스트 측 수명 supervisor/lease가 필요합니다.",
-  "rely.2h": "즉각적인 스킵",
-  "rely.2p": "다음 곡의 스트림 URL을 현재 곡이 재생되는 동안 미리 풀어둬서, \"다음\"이 3초가 아니라 눈 깜짝할 새에 시작됩니다. 갭리스는 기본값.",
-  "rely.3h": "편집증적 크래시 안전",
-  "rely.3p": "스크로블은 네트워크보다 디스크가 먼저. 전송은 몇 곡마다 체크포인트. 설정 저장은 원자적. 데이터가 최악을 가정하니, 당신은 안 그래도 됩니다.",
-  "rely.4h": "yt-dlp 자가 치유",
-  "rely.4p": "유튜브는 매주 바뀝니다. ytt는 최신 yt-dlp를 스스로 관리하고(SHA-256 검증), 트랙이 막히면 바꿔 끼운 뒤 재시도까지 — 전부 자동으로. 나머지는 ytt doctor가 점검합니다.",
-
-  "inst.eyebrow": "음악까지 2분",
-  "inst.h2": "플랫폼을 고르고, 한 줄 붙여넣기.",
-  "inst.sub": "패키지 매니저는 보조 프로그램(mpv, yt-dlp, ffmpeg)까지 알아서 설치해 줍니다. 직접 설치 스크립트와 소스 빌드는 점검해서 부족한 걸 알려줘요. 그다음 세 글자만 치면 음악이 나와요.",
-  "inst.mac.note": "Homebrew가 mpv, yt-dlp, ffmpeg를 자동으로 함께 설치하고 — 메뉴 바 동반 앱 yututray까지 같이 들어갑니다. Homebrew가 없다면 brew.sh에서 먼저 설치하세요.",
-  "inst.win.note": "Scoop(scoop.sh)을 사용합니다. ytt와 mpv, yt-dlp, ffmpeg — 그리고 필요할 때까지 조용히 있는 YuTuTray! 미니 플레이어까지 한 번에 설치해요.",
-  "inst.lin.note": "curl 한 줄이 체크섬을 검증하고 ytt를 PATH에 추가합니다. ytt만 설치하므로, 이후 ytt doctor로 보조 프로그램을 점검하세요.",
-  "inst.src.note": "먼저 저장소를 클론하세요. 빌드에 몇 분 걸립니다 — 커피 한 잔 하기 딱 좋죠.",
-  "inst.then": "그다음 실행:",
-  "inst.firstkey": "…그리고 언제든 <kbd>?</kbd> 를 누르면 모든 키가 나옵니다. 앱이 스스로 알려줘요.",
-  "inst.doctor": "뭔가 이상한가요? <code>ytt doctor</code> 를 실행하면 mpv, yt-dlp, ffmpeg를 점검하고 정확히 뭘 고쳐야 할지 알려줍니다. YouTube 계정은 없어도 돼요 — 공개 곡은 익명으로 재생되고, 원하면 cookies.txt 하나로 내 계정을 연결할 수 있습니다.",
-
-  "foot.h2": "분명 잠들었어야 할 사람이 만들었습니다.",
-  "foot.p": "그 사람 컴퓨터에선 잘 돌아갑니다. 이제 여러분 컴퓨터에서도 그러길 바라요. 터미널 한구석에 자리를 얻는다면, 별 하나가 큰 힘이 됩니다.",
-  "foot.cta": "GitHub에서 별 주기",
-  "foot.thanks": "QA 영웅: <a href=\"https://github.com/ZZNN75\" target=\"_blank\" rel=\"noopener\">@ZZNN75</a> 님이 일부러 다 부숴본 덕분에, 여러분은 부술 일이 없습니다. 🫡",
-  "foot.releases": "릴리스",
-  "foot.manual": "사용 설명서",
-  "foot.trouble": "문제 해결",
-  "foot.made": "Rust · ratatui",
-  "foot.disclaimer": "YouTube, Google, Spotify, Last.fm, ListenBrainz와 무관합니다. 공개된 곡을 익명으로 재생하며, 계정 연결은 전부 선택 사항입니다. Gemini 기반 기능(DJ Gem 채팅과 AI 큐 재정렬)은 Gemini API 키가 필요한 선택 기능이고, 나머지는 키 없이도 전부 동작합니다."
-};
-
-var JA = {
-  "skip": "本文へスキップ",
-  "nav.features": "機能", "nav.streaming": "DJ Gem", "nav.radio": "ラジオ", "nav.spotify": "Spotify", "nav.scrobble": "スクロブル",
-  "nav.everywhere": "どこからでも", "nav.install": "インストール",
-
-  "hero.eyebrow": "~/yututui — Rust · ratatui · MIT",
-  "hero.h1a": "再生中 —",
-  "hero.h1b": "ターミナルの中で。",
-  "hero.sub": "キーボード中心のターミナル向け YouTube Music クライアント。DJ Gem ストリーミング、ライブラジオ、ターミナル機能に合わせたアルバムアート fallback、同期歌詞、スクロブル、コマンド一行の Spotify 引っ越しまで。ブラウザも広告もなし。",
-  "hero.cta1": "YuTuTui! をインストール",
-  "hero.cta2": "GitHub でスターを付ける",
-  "copy": "コピー",
-  "trust.ram": "🪶 小さなバイナリ一つ", "trust.ads": "🚫 広告ゼロ", "trust.themes": "🎨 テーマ14種、最後の hex まで自分色",
-  "trust.keys": "⌨ アプリ操作を再設定可能", "trust.mit": "⚖ MIT",
-  "hero.ram": "待機時ダーティメモリ約 4.7–5.7 MiB（CPU 0.10–0.15%）、ローカル再生時は guardian と mpv を含め約 24.8–39.3 MiB（macOS・NixOS、<a href=\"https://github.com/Ochichan/Yututui/blob/main/README.ja.md#%E3%83%AA%E3%82%BD%E3%83%BC%E3%82%B9%E4%BD%BF%E7%94%A8%E9%87%8F\" target=\"_blank\" rel=\"noopener\">2026-12-05 測定、1.8.1 以降</a>）。",
-
-  "demo.empty": "再生中の曲なし — s を押して検索",
-  "demo.upnext": "次の曲",
-  "demo.scrobbled": "スクロブル完了 — Last.fm · ListenBrainz",
-  "hint.help": "ショートカット",
-
-  "tab.player": "プレイヤー", "tab.search": "検索", "tab.library": "ライブラリ", "tab.settings": "設定", "tab.ai": "DJ Gem",
-  "demo.clickcue": "クリックして見てみる",
-
-  "search.cap": "検索", "search.btn": "検索", "search.srcmenu": "検索ソース", "search.all": "すべてのソース",
-
-  "lib.all": "すべて", "lib.fav": "お気に入り", "lib.hist": "履歴", "lib.dl": "ダウンロード", "lib.pl": "プレイリスト",
-  "lib.tracks": "曲", "lib.pl1": "シティポップの夜", "lib.pl3": "勉強用 Lo-fi", "lib.pl4": "雨の日ドライブ",
-  "lib.new": "新規プレイリスト", "lib.open": "開く", "lib.playall": "すべて再生",
-
-  "set.general": "一般", "set.playback": "再生", "set.hotkeys": "ホットキー", "set.graphics": "グラフィック", "set.accounts": "アカウント",
-  "set.lastfm": "Last.fm へスクロブル", "set.lastfm.acct": "Last.fm アカウント", "set.loves": "いいねを love として同期",
-  "set.lb": "ListenBrainz へスクロブル", "set.lb.token": "ユーザートークン",
-  "set.sp.acct": "Spotify アカウント", "set.connected": "接続済み", "set.sp.import": "Spotify からインポート…",
-  "set.enter": "Enter を押す", "set.switch": "タブ切り替え",
-
-  "ai.eyebrow": "✦ DJ Gem アシスタント", "ai.empty": "再生・キュー・検索を言葉で頼んでみて。プレイリストだって作れます。",
-  "ai.sugtitle": "おすすめ", "ai.ask": "質問", "ai.prompt": "back number みたいな曲をかけて", "ai.send": "送信",
-
-  "feat.eyebrow": "おいしいところだけ",
-  "feat.h2": "すべての機能が、キー一つで",
-  "feat.sub": "全部キーボードで、全部速く、全部好きなように再設定できます。<code>ytt</code> と打てば、その瞬間からすべてが始まります。",
-  "f.streaming.h": "空気を読む DJ Gem ストリーミング",
-  "f.streaming.p": "<code>Ctrl+R</code> 一つで、Gemini 搭載の<em>キュー・ディレクター</em>が雰囲気に合う曲を並べます — Focused、Balanced、Discovery の中から。<code>w</code> でその理由をやさしい言葉で。",
-  "f.art.h": "アルバムアート、歌詞 — そして MV",
-  "f.art.p": "ターミナルが対応していれば Kitty、Sixel、iTerm2 でカバー画像を描き、そうでなければ halfblock または retro fallback に戻ります。その下を同期歌詞が流れ、OS セッションが対応していれば <code>v</code> で小さな mpv 動画ウィンドウも開けます。mpv にフォーカスがあるときは <code>Space</code>/<code>.</code>/<code>,</code>/<code>q</code>/<code>f</code>/<code>m</code> で再生、次/前、閉じる、全画面、ミュートを操作でき、このキーも再設定できます。",
-  "f.sources.h": "カタログは七つ、検索窓は一つ",
-  "f.sources.p": "ホームは YouTube Music。でも同じ検索窓で SoundCloud、Audius、Jamendo、Internet Archive、Radio Browser、あなたの OpenSubsonic 音楽サーバーも探せます。<code>Tab</code> で切り替え、まとめて全部でも — 結果には <code>[SRC]</code> タグ付き。",
-  "f.radio.h": "いま流れている曲まで分かるライブラジオ",
-  "f.radio.p": "<code>Alt+Shift+R</code> でアプリ全体がインターネットラジオのチューナーに — ライブエッジへ自動で再同期する本物の生放送ストリームに、ラジオ専用のお気に入り・履歴・テーマまで。<code>i</code> を押せば局が配信する曲情報を表示でき（Gemini キー不要）、<code>f</code> でそのままお気に入りに。<code>a</code> でアトラス — 点字ドットで描いた、回せるライブ局の地球儀。画像プロトコルは不要です。",
-  "f.scrobble.h": "すべての再生を、記録に",
-  "f.scrobble.p": "Last.fm と ListenBrainz をきちんと: Now Playing の更新、ハーフトラックルール、いいねは love として同期 — オフラインの再生はディスクに並び、戻れば配達されます。",
-  "f.spotify.h": "Spotify から引っ越す",
-  "f.spotify.p": "いいねもプレイリストも、チェックポイント付き・再開可能なコマンド一行で YouTube Music へ — CJK に安全なマッチング、あいまいな曲は当てずっぽうにせずレポートへ。逆方向も OK。",
-  "f.playlists.h": "プレイリストとダウンロードは手元に",
-  "f.playlists.p": "ライブラリでそのままプレイリストを作り（DJ Gem に頼んでも OK）、<code>d</code> 一つでカバーアートとタグ入りの m4a に保存 — <code>Shift+D</code> はリスト丸ごと、ダウンロードタブや没入型ローカルデッキ（<code>Alt+Shift+L</code>）からオフライン再生。",
-  "f.remote.h": "どこからでも操作",
-  "f.remote.p": "メディアキー、macOS のコントロールセンター、メニューバー/トレイのミニプレイヤー、Linux の MPRIS、どのシェルからでも <code>ytt -r</code> — あるいはターミナルなしの headless デーモンで。",
-  "f.custom.h": "誰が見ても自分好み",
-  "f.custom.p": "テーマ14種、34の色ロールすべて hex 編集、プリセット付き10バンド EQ、オーディオ出力デバイスの選択まで — さらに回る ASCII ドーナツからフルキャンバスのショーピース（花火、ライフゲーム、パイプ、プラズマ）まで40種のアニメーション、素の Linux コンソール用レトロモードも。",
-  "f.help.h": "ショートカットはアプリが覚えています",
-  "f.help.p": "<code>?</code> を押せば、あなたの言語で、あなたが変えたキーのまま最新のチートシートが出て、初めてなら案内付きの<em>ビギナーモード</em>がアプリを一つずつ手ほどきします。ハングルの字母もそのまま通り（<code>ㅂ</code> = <code>q</code>）、画面のすべてがクリックでき、右クリックでコンテキストメニューが開き、<code>Ctrl+-</code> / <code>Ctrl+=</code> で全体を拡大。ドラッグで行範囲を選択（検索結果でもライブラリと同じ）、<code>Ctrl</code>+クリック（macOS は <code>⌘</code>+クリック）で離れた行を個別に選択/解除できます。",
-
-  "st.catalogs": "カタログ — 検索窓は一つ",
-  "st.themes": "テーマ — 全部自分色に",
-  "st.roles": "hex で編集できる色ロール",
-  "st.anims": "アニメーション — ドーナツ込み",
-  "st.eq": "EQ バンド — プリセット付き",
-  "st.os": "プラットフォーム — macOS · Windows · Linux",
-
-  "why.eyebrow": "理由まで語るストリーミング",
-  "why.h2": "ただ自動再生するだけじゃない。なぜ選んだかも教えてくれる。",
-  "why.sub": "YuTuTui! のストリーミングは<em>ワンセット</em>を設計します — 軸、つなぎ、発見 — そしてキューが空きそうになるたびに音楽を満たし続けます。<code>w</code> を押せば、その過程をやさしい言葉で。",
-  "why.f1": "ムードは三つ: Focused、Balanced、Discovery。",
-  "why.f2": "DJ Gem は会話の文脈を保つので、続けて依頼してもそのまま通じます。",
-  "why.f3": "言葉で頼めます — 「雨の日のプレイリストを作って」 — ライブラリにそのまま作ってくれます。",
-
-  "rad.eyebrow": "インターネットラジオ · Alt+Shift+R",
-  "rad.h2": "チューニングして、いま流れている曲を聞いてみる。",
-  "rad.sub": "<code>Alt+Shift+R</code> でアプリ全体がインターネットラジオのチューナーに — LIVE に張り付いた本物の生放送です。いい曲に出会ったら、キー一つで曲名が分かります。",
-  "rad.f1": "本物のライブストリーム — 遅れを検知したらライブエッジへ自動で再同期。",
-  "rad.f2": "ラジオ専用のお気に入り・履歴・テーマ — プレイヤーとは別持ち。",
-  "rad.f3": "<code>i</code> を押せば局がストリームで送る曲情報をプレイヤーの上に表示します（Gemini キー不要）。",
-  "rad.f4": "<code>f</code> で識別した曲をお気に入りに、<code>g</code> で似た曲を DJ Gem に。",
-  "rad.m.q": "いま流れている曲は？", "rad.m.src": "ライブストリームから", "rad.m.fav": "お気に入り", "rad.m.ask": "似た曲を DJ Gem に",
-
-  "ret.eyebrow": "レトロモード · CP437",
-  "ret.h2": "GUI が起動をためらう場所でも動く。",
-  "ret.sub": "トグル一つ（設定 → グラフィック）で、すべてのフレームを CP437 セーフな文字だけで描きます — 素の Linux コンソールが表示できる、ちょうどその範囲で。古びた SSH セッションにもどうぞ。",
-  "ret.f1": "アルバムアートも込み — テキスト濃淡の ASCII アートにリアルタイム変換。",
-  "ret.f2": "アイコン・枠線・ゲージがクラシックな VGA 文字セットに落ちても、レイアウトは1セルもずれません。",
-  "ret.f3": "CJK の曲名はローマ字表記で表示 — 元のメタデータはそのまま。",
-  "ret.f4": "本物の TTY でお試しを: <code>Ctrl+Alt+F3</code>、ログイン、<code>ytt</code>。",
-  "why.card.title": "この DJ Gem 選曲の理由",
-  "why.r1.role": "軸", "why.r1.reason": "ここまで聴いてきたテンポをそのまま保ちます。",
-  "why.r2.role": "つなぎ", "why.r2.reason": "キーは保ったままドラムを交換 — この曲の後によく再生されています。",
-  "why.r3.role": "発見", "why.r3.reason": "初めての曲ですが、お気に入りの2組のアーティストと地続きです。",
-
-  "sp.eyebrow": "Spotify を離れる？",
-  "sp.h2": "ライブラリはコマンド一行で引っ越してきます。",
-  "sp.sub": "いいねも、プレイリストも、全部 — 曲単位でマッチングして、YouTube Music かローカルのプレイリストへ順番どおりに書き込みます。",
-  "sp.f1": "チェックポイント＆再開 — レート制限、Ctrl-C、停電のあとも <code>resume</code> 一つで続き。",
-  "sp.f2": "CJK に安全なマッチング — K-pop・J-pop のメタデータも無事。",
-  "sp.f3": "あいまいな曲は黙って推測せず、レポートへ。",
-  "sp.f4": "アプリ内でも: 設定 → アカウントからバックグラウンドで取り込み — エクスポートや CSV/JSON バックアップも。",
-  "sp.t.fetch": "いいねを取得中…", "sp.t.match": "マッチング中",
-  "sp.t.matched": "マッチ", "sp.t.ambig": "あいまい", "sp.t.nf": "見つからず", "sp.t.report": "レポート保存済み",
-  "sp.t.resume": "中断した？ —",
-
-  "sc.eyebrow": "Last.fm · ListenBrainz",
-  "sc.h2": "あなたのリスニング履歴を、どこに置いても。",
-  "sc.sub": "曲が始まれば Now Playing、ハーフトラックまたは4分の時点でスクロブル、アプリのいいねは Last.fm の love に。設定 → アカウントか <code>ytt auth lastfm</code> で接続。",
-  "sc.f1": "ネットワークを試す<em>前に</em>、ディスク上のクラッシュ安全なキューへ先に記録。",
-  "sc.f2": "フライトも、切れた Wi-Fi も、kill -9 も — 一つも失わず、戻れば自動で配達。",
-  "sc.f3": "headless デーモンも同じようにスクロブルします。",
-  "sc.f4": "セルフホストの ListenBrainz は <code>api_url</code> を向けるだけ。",
-  "sc.card.title": "スクロブルログ — ある晩",
-  "sc.e1": "Now Playing →", "sc.e2": "2:51 でスクロブル", "sc.e2s": "ハーフトラックルール — アウトロを待ちません",
-  "sc.e3": "アプリでいいね → Last.fm で love", "sc.e3s": "キー一つで、両方に",
-  "sc.e4": "オフライン — 14件の再生をキューに", "sc.e5": "オンライン復帰 — 14/14 配達完了", "sc.e5s": "自動で、古い順に",
-
-  "rem.eyebrow": "リモート操作 · デーモン · OS 統合",
-  "rem.h2": "プレイヤーはあなたのいる場所に",
-  "rem.sub": "<code>ytt</code> が再生中なら — ターミナルなしの headless デーモンでも — どのシェルからでも、メディアキーでも、コントロールセンターでも、トレイからでも。コマンド一つ、返事は一行。",
-  "rem.pp": "再生 / 一時停止", "rem.next": "次の曲へ", "rem.vol": "音量を直接指定",
-  "rem.seek": "好きな時点へジャンプ", "rem.streaming": "無限ストリーミングをオン", "rem.status": "再生情報をスクリプトへそのまま",
-  "rem.info": "owner 種別、プロトコル、安全な capability", "rem.queue": "番号付きキュー（1から）", "rem.queueplay": "キューの2番目を再生", "rem.settings": "秘密値を含まない簡潔な設定概要", "rem.watch": "player/queue/system イベント; all は settings も含む",
-  "rem.daemon": "headless: 保存したキューを復元して再生", "rem.play": "デーモン: 検索して最初の一曲を再生", "rem.stopdaemon": "デーモン停止と mpv の後始末",
-  "rem.wire": "# メディアキーに割り当て (i3 / sway)",
-  "rem.single": "<code>ytt</code> を二度起動しても二つ目のプレイヤーは生まれません — 操作を渡すだけ。デーモンはキュー・カーソル・シャッフル/リピート・ストリーミング状態を復元し、その間もスクロブルを続けます。",
-  "rem.local": "リモート操作は同じマシン・同じ OS ユーザーの IPC 専用です。runtime ディレクトリを LAN や HTTP remote として公開しないでください。",
-
-  "os.mac": "本物の Now Playing カード: アートワーク、ちゃんと動くシークバー、Like ボタンまで — 同じミニプレイヤーはメニューバーにも、macOS ビルド同梱の <code>yututray</code> で。",
-  "os.win.tray": "トレイ・ミニプレイヤー",
-  "os.win": "アートワークとシーク付きのメディアオーバーレイに、トレイの相棒も: 左クリックでミニプレイヤー、右クリックでフルメニュー。ログイン時起動は <code>yututray --install-startup</code>。",
-  "os.lin": "D-Bus で <code>org.mpris.MediaPlayer2</code> を公開し、playerctl や GNOME・KDE のメディアウィジェット、waybar からそのまま操作できます。",
-
-  "rely.1h": "owner の寿命に結び付く mpv",
-  "rely.1p": "heartbeat guardian が ytt の mpv 起動を保護します。POSIX は継承 mpv fd lease、Linux は PDEATHSIG を追加し、Windows は代わりに Job Object を使います。識別できる Unix ターミナル/multiplexer の喪失と通常の Windows console event は安全側に終了します。維持された ConPTY broker と繰り返しネストした Screen/Zellij には daemon またはホスト側の寿命 supervisor/lease が必要です。",
-  "rely.2h": "一瞬でスキップ",
-  "rely.2p": "次の曲のストリーム URL を再生中に先に解決しておくので、「次へ」は3秒ではなく瞬きの間に始まります。ギャップレスは初期設定でオン。",
-  "rely.3h": "心配性なクラッシュ安全",
-  "rely.3p": "スクロブルはネットワークよりディスクが先。転送は数曲ごとにチェックポイント。設定保存はアトミック。データが最悪を想定するので、あなたはしなくて大丈夫。",
-  "rely.4h": "yt-dlp は自己治癒",
-  "rely.4p": "YouTube は毎週変わります。ytt は最新の yt-dlp を自分で管理し（SHA-256 検証）、トラックが詰まれば差し替えて自動で再試行。残りは ytt doctor が点検します。",
-
-  "inst.eyebrow": "音楽まで2分",
-  "inst.h2": "プラットフォームを選んで、一行貼り付け。",
-  "inst.sub": "パッケージマネージャなら補助ツール（mpv、yt-dlp、ffmpeg）まで自動で入ります。直接インストーラとソースビルドは確認して足りないものを案内します。あとは3文字打つだけで音楽が流れます。",
-  "inst.mac.note": "Homebrew が mpv、yt-dlp、ffmpeg を自動で一緒に入れ — メニューバーの相棒 yututray も同梱します。Homebrew がない場合は brew.sh で先に入れてください。",
-  "inst.win.note": "Scoop（scoop.sh）を使います。ytt と mpv、yt-dlp、ffmpeg — そして必要になるまで静かにしている YuTuTray! ミニプレイヤーまで一度に入ります。",
-  "inst.lin.note": "curl 一行がチェックサムを検証して ytt を PATH に追加します。ytt だけを入れるので、あとで ytt doctor で補助ツールを確認してください。",
-  "inst.src.note": "先にリポジトリをクローンしてください。ビルドには数分かかります — コーヒーを淹れる口実にどうぞ。",
-  "inst.then": "あとは実行:",
-  "inst.firstkey": "…そしていつでも <kbd>?</kbd> を押せばすべてのキーが出ます。残りはアプリが教えてくれます。",
-  "inst.doctor": "何かおかしい？ <code>ytt doctor</code> を実行すれば mpv、yt-dlp、ffmpeg を点検して、直すべき箇所を正確に教えてくれます。YouTube アカウントは不要 — 公開曲は匿名で再生でき、望むなら cookies.txt 一つで自分のアカウントもつなげます。",
-
-  "foot.h2": "本当は寝ているべきだった一人が作りました。",
-  "foot.p": "その人のマシンでは動きます。これで、願わくばあなたのマシンでも。ターミナルの片隅に居場所をもらえたら、スター一つが大きな励みになります。",
-  "foot.cta": "GitHub でスターを付ける",
-  "foot.thanks": "QA ヒーロー：<a href=\"https://github.com/ZZNN75\" target=\"_blank\" rel=\"noopener\">@ZZNN75</a> さんがわざと全部壊してくれたおかげで、あなたが壊す必要はありません。🫡",
-  "foot.releases": "リリース",
-  "foot.manual": "マニュアル",
-  "foot.trouble": "トラブルシューティング",
-  "foot.made": "Rust · ratatui",
-  "foot.disclaimer": "YouTube、Google、Spotify、Last.fm、ListenBrainz とは無関係です。公開曲を匿名で再生し、アカウント接続はすべて任意です。Gemini を使う機能（DJ Gem チャットと AI キュー並べ替え）は Gemini API キーが必要なオプションで、それ以外はキーなしで全部動きます。"
-};
-
-var DICTS = { ko: KO, ja: JA };
-
-/* dynamic strings used by the live demo, all languages */
-var T = {
-  en: { playing: "▸ playing", thinking: "Queue Director is thinking…", done: "4 in queue", lyric: "and the city hums along —" },
-  ko: { playing: "▸ 재생 중", thinking: "큐 디렉터가 고르는 중…", done: "대기열 4곡", lyric: "도시가 따라 흥얼거리고 —" },
-  ja: { playing: "▸ 再生中", thinking: "キュー・ディレクターが選んでいます…", done: "キューに4曲", lyric: "街も一緒に口ずさむ —" }
-};
-
-var html = document.documentElement;
-var i18nNodes = [];
-document.querySelectorAll("[data-i18n]").forEach(function (el) {
-  i18nNodes.push({ el: el, key: el.getAttribute("data-i18n"), en: el.textContent, html: false });
-});
-document.querySelectorAll("[data-i18n-html]").forEach(function (el) {
-  i18nNodes.push({ el: el, key: el.getAttribute("data-i18n-html"), en: el.innerHTML, html: true });
-});
-
-function applyLang(lang) {
-  var dict = DICTS[lang];
-  i18nNodes.forEach(function (n) {
-    var val = dict ? dict[n.key] : n.en;
-    if (val == null) val = n.en;
-    if (n.html) n.el.innerHTML = val; else n.el.textContent = val;
-  });
-  html.setAttribute("data-lang", lang);
-  html.setAttribute("lang", lang);
-  document.querySelectorAll("[data-lang-btn]").forEach(function (b) {
-    b.setAttribute("aria-pressed", String(b.getAttribute("data-lang-btn") === lang));
-  });
-  try { localStorage.setItem("ytt-lang", lang); } catch (e) {}
-  if (demo) demo.restart();
-}
-
-document.querySelectorAll("[data-lang-btn]").forEach(function (b) {
-  b.addEventListener("click", function () { applyLang(b.getAttribute("data-lang-btn")); });
-});
-
-/* ---- Theme toggle ---- */
-var themeIcon = document.getElementById("theme-icon");
-function setThemeIcon() { themeIcon.textContent = html.getAttribute("data-theme") === "light" ? "☼" : "☾"; }
-setThemeIcon();
-document.getElementById("theme-toggle").addEventListener("click", function () {
-  var next = html.getAttribute("data-theme") === "light" ? "dark" : "light";
-  html.setAttribute("data-theme", next);
-  setThemeIcon();
-  try { localStorage.setItem("ytt-theme", next); } catch (e) {}
-});
-
-/* ---- Copy buttons ---- */
-document.querySelectorAll(".copy-btn").forEach(function (btn) {
-  btn.addEventListener("click", function () {
-    var text = btn.getAttribute("data-copy");
-    var lang = html.getAttribute("data-lang");
-    var label = { ko: "복사", ja: "コピー" }[lang] || "copy";
-    var ok = { ko: "복사됨 ✓", ja: "コピー済み ✓" }[lang] || "copied ✓";
-    function flash() { btn.textContent = ok; btn.classList.add("copied"); setTimeout(function () { btn.textContent = label; btn.classList.remove("copied"); }, 1600); }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(flash).catch(flash);
-    } else {
-      var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); } catch (e) {} document.body.removeChild(ta); flash();
-    }
-  });
-});
-
-/* ---- Install tabs ---- */
-var HOSTS = { mac: "ytt@macos ~ ", win: "PS C:\\Users\\ytt> ", lin: "ytt@linux ~ ", src: "ytt@src ~/yututui " };
-document.querySelectorAll(".tab-btn").forEach(function (tab) {
-  tab.addEventListener("click", function () {
-    var name = tab.getAttribute("data-tab");
-    document.querySelectorAll(".tab-btn").forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
-    document.querySelectorAll(".cmd-panel").forEach(function (p) { p.classList.toggle("active", p.getAttribute("data-panel") === name); });
-    var host = document.getElementById("inst-host"); if (host) host.textContent = HOSTS[name] || HOSTS.mac;
-  });
-});
-
-/* ---- Interactive demo screens — nav tabs switch the visible screen ---- */
-(function () {
-  var bar = document.querySelector(".term__tabs");
-  if (!bar) return;
-  var tabs = Array.prototype.slice.call(bar.querySelectorAll(".tab"));
-  var screens = Array.prototype.slice.call(document.querySelectorAll(".term__screen"));
-  var cue = document.getElementById("d-cue");
-  function dismissCue() {
-    if (!cue) return;
-    cue.style.opacity = "0";
-    setTimeout(function () { if (cue) cue.style.display = "none"; }, 420);
-    cue = null;
-  }
-  function show(name) {
-    tabs.forEach(function (t) {
-      var on = t.getAttribute("data-screen") === name;
-      t.classList.toggle("active", on);
-      t.setAttribute("aria-selected", String(on));
-      t.tabIndex = on ? 0 : -1;
-    });
-    screens.forEach(function (s) { s.hidden = s.getAttribute("data-screen") !== name; });
-    dismissCue();
-  }
-  tabs.forEach(function (t, i) {
-    t.addEventListener("click", function () { show(t.getAttribute("data-screen")); });
-    t.addEventListener("keydown", function (e) {
-      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!d) return;
-      e.preventDefault();
-      var n = (i + d + tabs.length) % tabs.length;
-      tabs[n].focus(); show(tabs[n].getAttribute("data-screen"));
-    });
-  });
-  setTimeout(dismissCue, 12000); /* retire the hint on its own if untouched */
-})();
-
-/* ---- Scroll reveal ---- */
-(function () {
-  var els = document.querySelectorAll(".reveal");
-  if (!("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    els.forEach(function (e) { e.classList.add("in"); }); return;
-  }
-  var io = new IntersectionObserver(function (entries) {
-    entries.forEach(function (en) { if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); } });
-  }, { threshold: 0.12 });
-  els.forEach(function (e) { io.observe(e); });
-})();
-
-/* ---- Feature grid: make the nine title-only cells keyboard-focusable so the
-   detail popover reveals on focus, not just hover. ---- */
-(function () {
-  document.querySelectorAll(".features-grid .feature:not(.feature--wide)").forEach(function (cell) {
-    cell.setAttribute("tabindex", "0");
-  });
-})();
-
-/* ============================================================
-   The living terminal — a faithful YuTuTui! Player session
-   boot → play (+lyric) → ^R streaming on → c opens Queue popup
-   → advance → scrobble toast → loop
-   ============================================================ */
-var demo = (function () {
-  var reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var TRACKS = [
-    { t: "クリスマスソング — Christmas Song", a: "back number", d: "5:42", fav: false },
-    { t: "Late Night Study", a: "Mello", d: "2:48", fav: true },
-    { t: "Amber", a: "Sundial", d: "4:11", fav: false }
-  ];
-  var QUEUE = [
-    "クリスマスソング — back number",
-    "Late Night Study — Mello",
-    "Foxtrot — Holo Beats",
-    "Amber — Sundial"
-  ];
-  var TRACK_MS = 9000;
-  var QTOTAL = 1;
-  var els = {
-    title: document.getElementById("d-title"),
-    fill: document.getElementById("d-fill"),
-    elapsed: document.getElementById("d-elapsed"),
-    total: document.getElementById("d-total"),
-    playicon: document.getElementById("d-playicon"),
-    state: document.getElementById("d-state"),
-    pos: document.getElementById("d-pos"),
-    streaming: document.getElementById("d-streaming"),
-    art: document.getElementById("d-art"),
-    lyric: document.getElementById("d-lyric"),
-    queue: document.getElementById("d-queue"),
-    qstate: document.getElementById("d-qstate"),
-    qpop: document.getElementById("d-qpop"),
-    keyflash: document.getElementById("d-keyflash"),
-    keycap: document.getElementById("d-keycap"),
-    toast: document.getElementById("d-toast"),
-    clock: document.getElementById("demo-clock")
-  };
-  if (!els.title) return null;
-
-  var timers = [], raf = null, spinTimer = null, playStart = 0, current = 0;
-  function L() { return T[html.getAttribute("data-lang")] || T.en; }
-  function emptyMsg() {
-    var dict = DICTS[html.getAttribute("data-lang")];
-    return (dict && dict["demo.empty"]) || "Nothing playing — press s to search";
-  }
-  function after(ms, fn) { timers.push(setTimeout(fn, ms)); }
-  function clearAll() {
-    timers.forEach(clearTimeout); timers = [];
-    if (raf) cancelAnimationFrame(raf), raf = null;
-    if (spinTimer) clearInterval(spinTimer), spinTimer = null;
-  }
-  function toSeconds(m) { var p = m.split(":"); return (+p[0]) * 60 + (+p[1]); }
-  function fmt(s) { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
-  function setTrack(i) {
-    current = i; var tr = TRACKS[i];
-    els.title.innerHTML = (tr.fav ? '<span class="heart" aria-hidden="true">♥</span> ' : "") +
-      '<span class="t">' + tr.t + " — " + tr.a + "</span>";
-    els.art.innerHTML = '<img src="yututui.png" alt="" />';
-    els.total.textContent = tr.d;
-    els.pos.textContent = (i + 1) + "/" + QTOTAL;
-    playStart = performance.now();
-  }
-  function tick(now) {
-    var tr = TRACKS[current];
-    var pct = Math.min(1, (now - playStart) / TRACK_MS);
-    els.fill.style.width = (pct * 100) + "%";
-    els.elapsed.textContent = fmt(pct * toSeconds(tr.d));
-    raf = requestAnimationFrame(tick);
-  }
-  var SPIN = ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"];
-  function flashKey(k) { els.keycap.textContent = k; els.keyflash.hidden = false; after(950, function () { els.keyflash.hidden = true; }); }
-  function showLyric() {
-    els.lyric.innerHTML = '♪ <span class="now">' + L().lyric + "</span>";
-  }
-  function addRow(i, playing) {
-    var row = document.createElement("div");
-    row.className = "qrow2" + (playing ? " playing" : "");
-    row.innerHTML = '<span class="mark">' + (playing ? "▸" : " ") + "</span>" +
-      '<span class="num">' + (i + 1) + "</span>" +
-      '<span class="ttl">' + QUEUE[i] + "</span>";
-    els.queue.appendChild(row);
-    requestAnimationFrame(function () { row.classList.add("show"); });
-  }
-  function renderFinal() {
-    QTOTAL = QUEUE.length;
-    setTrack(0);
-    els.state.textContent = L().playing; els.playicon.textContent = "‖";
-    els.fill.style.width = "38%"; els.elapsed.textContent = "2:10";
-    els.streaming.textContent = "streaming:balanced";
-    showLyric();
-    els.qpop.hidden = true; els.toast.hidden = true;
-  }
-  function run() {
-    clearAll();
-    QTOTAL = 1;
-    els.title.innerHTML = '<span class="np__empty">' + emptyMsg() + "</span>";
-    els.art.innerHTML = '<span class="placeholder" aria-hidden="true">♪</span>';
-    els.lyric.textContent = "";
-    els.fill.style.width = "0%"; els.elapsed.textContent = "0:00"; els.total.textContent = "0:00";
-    els.state.textContent = ""; els.playicon.textContent = "‖"; els.pos.textContent = "";
-    els.streaming.textContent = "streaming:✗"; els.qpop.hidden = true; els.toast.hidden = true;
-    els.queue.innerHTML = ""; els.qstate.textContent = "";
-
-    after(1100, play);
-    function play() {
-      setTrack(0);
-      els.state.textContent = L().playing;
-      raf = requestAnimationFrame(tick);
-      after(900, showLyric);
-      after(1700, streaming);
-    }
-    function streaming() {
-      flashKey("^R");
-      after(480, function () { els.streaming.textContent = "streaming:balanced"; });
-      after(1500, queue);
-    }
-    function queue() {
-      flashKey("c");
-      after(480, function () {
-        QTOTAL = QUEUE.length; els.pos.textContent = "1/" + QTOTAL;
-        els.qpop.hidden = false;
-        var si = 0;
-        els.qstate.innerHTML = '<span class="spinner">' + SPIN[0] + "</span> " + L().thinking;
-        spinTimer = setInterval(function () { si = (si + 1) % SPIN.length; var s = els.qstate.querySelector(".spinner"); if (s) s.textContent = SPIN[si]; }, 90);
-        var k = 0;
-        function pop() {
-          if (k < QUEUE.length) { addRow(k, k === 0); k++; after(640, pop); }
-          else { if (spinTimer) clearInterval(spinTimer), spinTimer = null; els.qstate.textContent = L().done; after(2900, closeAndAdvance); }
-        }
-        after(520, pop);
-      });
-    }
-    function closeAndAdvance() {
-      els.qpop.hidden = true;
-      after(650, function () {
-        setTrack(1);
-        showLyric();
-        after(900, function () { els.toast.hidden = false; });
-        after(3300, function () { els.toast.hidden = true; });
-        after(4600, run);
-      });
-    }
-  }
-  function clock() {
-    if (reduced) return;
-    var h = 7, m = 6;
-    setInterval(function () { m = (m + 1) % 60; if (m === 0) h = (h + 1) % 24; els.clock.textContent = h + ":" + String(m).padStart(2, "0"); }, 4000);
-  }
-
-  if (reduced) { renderFinal(); } else { run(); clock(); }
-  return { restart: function () { clearAll(); if (reduced) renderFinal(); else run(); } };
-})();
-
-/* finally, apply the language chosen before paint */
-applyLang(html.getAttribute("data-lang") || "en");
-</script>
+<script src="assets/data.js"></script>
+<script src="assets/i18n.js"></script>
+<script src="assets/audio.js"></script>
+<script src="assets/fx.js"></script>
+<script src="assets/app.js"></script>
 </body>
 </html>
