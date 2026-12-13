@@ -8,6 +8,7 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
         accepted: true,
     };
     let events = [accepted, PlaybackRestart, Seeking(true), Seeking(false)];
+    assert!(!SEEK_LIFECYCLE_DRAIN_GRACE.is_zero());
 
     // Exercise all four-event histories, including duplicate notifications and missing edges.
     for encoded in 0..4usize.pow(4) {
@@ -26,6 +27,7 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
             let purpose = SeekPurpose::for_command(&command).expect("seek must own a flight");
             assert_eq!(purpose, expected);
             let mut active = Some(SeekFlight::new(7, 42, 3, purpose, false));
+            let mut first_deadline = None;
             for (index, &event) in history.iter().enumerate() {
                 let prefix = &history[..=index];
                 for (noise, generation) in [
@@ -62,7 +64,9 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
                     .position(|e| *e == Seeking(true))
                     .zip(prefix.iter().rposition(|e| *e == Seeking(false)))
                     .is_some_and(|(start, end)| start < end);
+                let before = Instant::now();
                 let done = observe_seek_flight(&mut active, event, Some(3));
+                let after = Instant::now();
                 assert_eq!(done.is_some(), reply && restart, "{prefix:?}");
                 let flight = done.as_ref().or(active.as_ref()).unwrap();
                 assert_eq!(
@@ -80,6 +84,14 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
                     "{prefix:?}"
                 );
                 if let Some(at) = flight.settle_deadline {
+                    if let Some(first) = first_deadline {
+                        assert_eq!(at, first, "grace extended by {prefix:?}");
+                    } else {
+                        let bounds = before + SEEK_LIFECYCLE_DRAIN_GRACE
+                            ..=after + SEEK_LIFECYCLE_DRAIN_GRACE;
+                        assert!(bounds.contains(&at), "grace armed outside {prefix:?}");
+                        first_deadline = Some(at);
+                    }
                     assert!(!flight.settled(at - Duration::from_nanos(1)));
                     assert!(flight.settled(at));
                 }
@@ -97,8 +109,14 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
 
 #[test]
 fn rejected_and_unseekable_replies_release_without_proving_cache_success() {
+    use SeekObservation::{PlaybackRestart, Seeking};
+
     for (accepted, unseekable) in [(false, false), (false, true), (true, true)] {
-        for restart_first in [false, true] {
+        for prelude in [
+            &[][..],
+            &[PlaybackRestart],
+            &[Seeking(true), Seeking(false)],
+        ] {
             let mut flight = SeekFlight::new(
                 4,
                 304,
@@ -106,8 +124,8 @@ fn rejected_and_unseekable_replies_release_without_proving_cache_success() {
                 SeekPurpose::Interactive { target_secs: 900.0 },
                 unseekable,
             );
-            if restart_first {
-                assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(12)));
+            for &event in prelude {
+                assert!(!flight.observe(event, Some(12)));
             }
             assert!(flight.observe(
                 SeekObservation::CommandReply {
