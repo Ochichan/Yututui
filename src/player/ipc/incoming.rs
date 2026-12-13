@@ -39,8 +39,7 @@ fn reset_file_state(state: &mut DispatchState) {
 }
 
 fn reset_file_observations(state: &mut DispatchState) {
-    state.cache_stall.reset();
-    super::diagnostics::paused_for_cache(state.active_file_generation, false);
+    state.cache_stall.cache_pause(state.active_file_generation, false, false);
     state.last_sent_time_sec = None;
     state.last_sent_cache_sec = None;
     state.duration_known = false;
@@ -710,9 +709,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             }
             "paused-for-cache" => {
                 if let Some(paused) = value.as_bool() {
-                    super::diagnostics::paused_for_cache(state.active_file_generation, paused);
-                    state.cache_stall.waiting = paused;
-                    state.cache_stall.update(playing_generation(state).is_some());
+                    state.cache_stall.cache_pause(
+                        state.active_file_generation,
+                        paused,
+                        playing_generation(state).is_some(),
+                    );
                     emit_file_event(emit, state, PlayerEvent::Buffering(paused));
                 }
             }

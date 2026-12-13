@@ -186,12 +186,6 @@ impl ProductionDiagnostics {
         });
     }
 
-    fn paused_for_cache(&self, generation: Option<u64>, paused: bool) {
-        self.update(|state, now_ms| {
-            record_paused_for_cache(state, generation, paused, now_ms);
-        });
-    }
-
     fn cache_status(&self, status: CacheStatus) -> bool {
         let mut transition = false;
         self.update(|state, now_ms| {
@@ -277,10 +271,6 @@ pub(crate) fn interactive_dispatched() -> u64 {
 
 pub(crate) fn seek_restart(dispatch_started_ms: u64, stale: bool) {
     global().seek_restart(dispatch_started_ms, stale);
-}
-
-pub(crate) fn paused_for_cache(generation: Option<u64>, paused: bool) {
-    global().paused_for_cache(generation, paused);
 }
 
 pub(crate) fn cache_status(status: CacheStatus) -> bool {

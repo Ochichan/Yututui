@@ -1,4 +1,4 @@
-use super::{Snapshot, State, bump, global};
+use super::{Snapshot, State, bump, global, record_paused_for_cache};
 
 // This tracker follows one actor's file across late correlation and same-file recovery rebases.
 // New media boundaries clear it, independently of the other crossfade deck.
@@ -9,6 +9,26 @@ pub(crate) struct StallTracker {
 }
 
 impl StallTracker {
+    pub(crate) fn cache_pause(&mut self, generation: Option<u64>, paused: bool, playing: bool) {
+        global().update(|state, now| {
+            self.record_cache_pause(state, now, generation, paused, playing);
+        });
+    }
+
+    // The periodic summary may run immediately after this update. Publish both edges together.
+    fn record_cache_pause(
+        &mut self,
+        state: &mut State,
+        now: u64,
+        generation: Option<u64>,
+        paused: bool,
+        playing: bool,
+    ) {
+        self.waiting = paused;
+        record_paused_for_cache(state, generation, paused, now);
+        record(state, &mut self.interval, paused && playing, now);
+    }
+
     pub(crate) fn update(&mut self, playing: bool) {
         let blocked = self.waiting && playing;
         if self.interval.is_some() != blocked {
@@ -72,7 +92,25 @@ pub(super) fn project(state: &State, now_ms: u64) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::player::diagnostics::{record_paused_for_cache, take_summary};
+    use crate::player::diagnostics::take_summary;
+
+    #[test]
+    fn summary_at_a_cache_edge_includes_both_wait_and_stall_transitions() {
+        let mut state = State::default();
+        let mut actor = StallTracker::default();
+        actor.record_cache_pause(&mut state, 60_000, Some(7), true, true);
+        let start = take_summary(&mut state, 60_000, false).unwrap();
+        assert_eq!(start.paused_for_cache_count, 1);
+        assert_eq!(start.playback_stall_count, 1);
+        assert_eq!(start.playback_stall_open_ms, Some(0));
+
+        actor.record_cache_pause(&mut state, 120_000, Some(7), false, true);
+        let end = take_summary(&mut state, 120_000, false).unwrap();
+        assert_eq!(end.paused_for_cache_total_ms, 60_000);
+        assert_eq!(end.playback_stall_total_ms, 60_000);
+        assert_eq!(end.playback_stall_open_ms, None);
+        assert!(take_summary(&mut state, 180_000, false).is_none());
+    }
 
     #[test]
     fn excludes_startup_and_paused_time_from_a_continuous_cache_wait() {
