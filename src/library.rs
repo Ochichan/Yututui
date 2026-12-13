@@ -348,7 +348,6 @@ fn is_audio_file(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn song(id: &str) -> Song {
         Song::remote(id, format!("t-{id}"), "a", "1:00")
@@ -440,7 +439,7 @@ mod tests {
 
     #[test]
     fn scan_downloads_finds_supported_audio_files() {
-        let dir = temp_dir();
+        let dir = crate::paths::test_base().join("library-scan-formats");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("b.MP3"), b"").unwrap();
         fs::write(dir.join("a.m4a"), b"").unwrap();
@@ -473,7 +472,7 @@ mod tests {
 
     #[test]
     fn scan_downloads_reports_when_cap_hides_files() {
-        let dir = temp_dir();
+        let dir = crate::paths::test_base().join("library-scan-cap");
         fs::create_dir_all(&dir).unwrap();
         for i in 0..=DOWNLOADS_MAX {
             fs::write(dir.join(format!("track{i:04}.mp3")), b"").unwrap();
@@ -493,16 +492,5 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(dir);
-    }
-
-    fn temp_dir() -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "yututui-library-test-{}-{nanos}",
-            std::process::id()
-        ))
     }
 }
