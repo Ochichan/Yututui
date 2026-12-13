@@ -48,12 +48,12 @@ Each row records the part of the fix relevant to the audit. Rule IDs refer to th
 | fc96ef23 | Dependency | Sync cryptography dependency update. Run cargo-deny and sync compatibility tests. | - |
 | 3719222e | Desktop | Missing A-B fields broke desktop compilation. Run the desktop build and snapshot literal checker. A value test must also reject an incorrect empty field. | - |
 | 37f2d637 | Dependency | Cookie advisory. Run cargo-deny. | - |
-| 4401acf1 | UI | Command palette footer and A-B row layout. Manual layout check still needed. | - |
+| 4401acf1 | UI | Command palette footer and shortcut. The A-B row layout still needs a separate check. | `app::tests::command_palette::footer_shows_command_palette_hint_and_ctrl_k_opens_and_esc_closes` |
 | 4980a0a5 | UI | Commit palette edits with Settings open. Also exercise the radio animation switch. | `app::tests::command_palette::palette_commits_update_open_settings_draft`<br>`app::tests::command_palette::radio_palette_animation_writes_radio_master_not_music_master` |
 | 244b8607 | PB-06, PB-07 | Loop wrap advances the epoch. Recovery restores both bounds above chapter ticks. | - |
 | 131c1788 | PB-07 | Daemon transport recovery must retain the A-B range. | - |
-| 12a1ed78 | UI | SponsorBlock arrivals must invalidate the seekbar. A render invalidation test is still needed. | - |
-| 1d165d19 | UI | SponsorBlock ticks must leave the centered timestamp legible. Needs an overlap fixture. | - |
+| 12a1ed78 | UI | Segments for the current track invalidate the seekbar. A stale result must leave it untouched. | `app::tests::sponsorblock::segment_arrival_invalidates_the_seekbar_only_for_the_loaded_track` |
+| 1d165d19 | UI | SponsorBlock ticks must leave the centered timestamp legible during scrubbing. | `app::tests::tui_polish::seekbar_scrub_preview_shows_delta_chapter_and_sponsorblock_spans` |
 | c948b6f1 | PB-11 | Executable changes invalidate cached probes. Read-only and cross-process races need separate checks. | - |
 | 60a0b42f | PB-11 | Distinguish process exit from timeout before persisting a verdict. | - |
 | e2b84632 | Runtime | A clamped lyric deadline must not immediately rearm. Input flood coverage is separate. | `app::lyrics_control::tests::lyrics_deadline_never_rearms_immediately_on_float_rounding_or_duration_clamp` |
