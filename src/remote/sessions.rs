@@ -140,6 +140,7 @@ pub(crate) struct RemoteSessionHandle {
     line_tx: mpsc::Sender<SessionLine>,
     budget: Arc<OutboundBudget>,
     subscriptions: Mutex<std::collections::HashSet<Topic>>,
+    queue_base: Option<Mutex<Option<Arc<super::proto::QueueModel>>>>,
     current_page: Mutex<Option<String>>,
     subscribe_admission: Mutex<SubscribeAdmission>,
     seq: AtomicU64,
@@ -218,6 +219,22 @@ impl std::fmt::Debug for RemoteSessionRef {
 }
 
 impl RemoteSessionRef {
+    pub(crate) fn accepts_queue_deltas(&self) -> bool {
+        self.handle.queue_base.is_some()
+    }
+
+    pub(crate) fn replace_queue_base(
+        &self,
+        model: Arc<super::proto::QueueModel>,
+    ) -> Option<Arc<super::proto::QueueModel>> {
+        self.handle
+            .queue_base
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(model)
+    }
+
     /// Commit page transition only when owner ingress accepts so `server_busy` never advances generation.
     pub(crate) fn admit_subscribe<F>(&self, page_id: Option<&str>, emit: F) -> SubscribeIngress
     where
@@ -372,8 +389,16 @@ impl RemoteSessionHub {
         }
     }
 
+    #[cfg(test)]
     fn register(
         &self,
+    ) -> Result<(u64, Arc<RemoteSessionHandle>, mpsc::Receiver<SessionLine>), RegisterError> {
+        self.register_client(false)
+    }
+
+    fn register_client(
+        &self,
+        queue_deltas: bool,
     ) -> Result<(u64, Arc<RemoteSessionHandle>, mpsc::Receiver<SessionLine>), RegisterError> {
         let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         if registry.shutting_down || !registry.owner_admission_open {
@@ -390,6 +415,7 @@ impl RemoteSessionHub {
                 self.tuning.max_queued_bytes,
             )),
             subscriptions: Mutex::new(std::collections::HashSet::new()),
+            queue_base: queue_deltas.then(|| Mutex::new(None)),
             current_page: Mutex::new(None),
             subscribe_admission: Mutex::new(SubscribeAdmission::default()),
             seq: AtomicU64::new(0),
@@ -517,20 +543,22 @@ impl RemoteSessionHub {
 
     /// Non-blocking fan-out; overflowing sessions are evicted with `slow_consumer`.
     pub(crate) fn broadcast(&self, topic: Topic, payload: &Arc<Vec<u8>>) {
-        let subscribed: Vec<(u64, Arc<RemoteSessionHandle>)> = {
-            let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            registry
-                .sessions
-                .iter()
-                .filter(|(_, handle)| handle.subscribed(topic))
-                .map(|(id, handle)| (*id, Arc::clone(handle)))
-                .collect()
-        };
-        for (id, handle) in subscribed {
-            if !handle.push_event(topic, payload) {
-                self.evict(id, &handle);
-            }
+        for session in self.subscribers(topic) {
+            self.send_event_to(&session, topic, payload);
         }
+    }
+
+    pub(crate) fn subscribers(&self, topic: Topic) -> Vec<RemoteSessionRef> {
+        let registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        registry
+            .sessions
+            .iter()
+            .filter(|(_, handle)| handle.subscribed(topic))
+            .map(|(&session_id, handle)| RemoteSessionRef {
+                session_id,
+                handle: Arc::clone(handle),
+            })
+            .collect()
     }
 
     pub(crate) fn send_event_to(
@@ -602,6 +630,12 @@ impl RemoteSessionHub {
 }
 
 impl RemoteSessionHandle {
+    fn clear_queue_base(&self) {
+        if let Some(base) = &self.queue_base {
+            *base.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     fn try_send_line(&self, line: SessionLine) -> bool {
         self.budget.try_send(&self.line_tx, &self.close, line)
     }
@@ -686,6 +720,7 @@ impl RemoteSessionHandle {
         match page_id {
             Some(page_id) if current_page.as_deref() != Some(page_id) => {
                 subscriptions.clear();
+                self.clear_queue_base();
                 *current_page = Some(page_id.to_owned());
             }
             None if current_page.is_some() => return None,
@@ -710,7 +745,9 @@ impl RemoteSessionHandle {
             return false;
         }
         for topic in topics {
-            subscriptions.remove(topic);
+            if subscriptions.remove(topic) && *topic == Topic::Queue {
+                self.clear_queue_base();
+            }
         }
         true
     }
@@ -756,7 +793,7 @@ pub(crate) async fn run_session(
         write_ack(&mut write_half, &ack, tuning.write_timeout).await?;
         return Ok(());
     }
-    let (session_id, handle, line_rx) = match hub.register() {
+    let (session_id, handle, line_rx) = match hub.register_client(hello.hello.queue_deltas) {
         Ok(registered) => registered,
         Err(RegisterError::SessionsFull) => {
             write_ack(

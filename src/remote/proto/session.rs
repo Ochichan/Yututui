@@ -17,6 +17,8 @@ pub struct HelloRequest {
 pub struct HelloBody {
     pub client: String,
     pub min_version: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_deltas: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,9 @@ pub enum PushEvent {
     QueueSnapshot {
         model: QueueModel,
     },
+    QueueDelta {
+        delta: super::QueueDelta,
+    },
     OwnerChanged {
         mode: InstanceMode,
     },
@@ -151,6 +156,7 @@ mod tests {
             version: 8,
             token: "tok".to_string(),
             hello: HelloBody {
+                queue_deltas: false,
                 client: "test".to_string(),
                 min_version: 8,
             },
@@ -159,6 +165,12 @@ mod tests {
         assert_eq!(
             line,
             r#"{"version":8,"token":"tok","hello":{"client":"test","min_version":8}}"#
+        );
+        assert!(
+            !serde_json::from_str::<HelloRequest>(&line)
+                .unwrap()
+                .hello
+                .queue_deltas
         );
         assert!(serde_json::from_str::<super::super::RemoteRequest>(&line).is_err());
         let one_shot = r#"{"version":7,"token":"tok","command":{"cmd":"status"}}"#;

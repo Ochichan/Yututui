@@ -138,6 +138,35 @@ fn cli_args_default_to_auto_start_and_parse_flags() {
 }
 
 #[test]
+fn queue_delta_preserves_rows_and_invalidates_an_outdated_deck() {
+    let mut state = DeckState::new(ThemeConfig::default(), false, false);
+    let now = Instant::now();
+    let a = sample_track("a", "A", "Artist");
+    let b = sample_track("b", "B", "Artist");
+    let origin = QueueModel {
+        rev: 4,
+        items: vec![a.clone(), b, a.clone()],
+    };
+    let target = QueueModel {
+        rev: 6,
+        items: vec![a.clone(), a],
+    };
+    let delta = crate::remote::proto::QueueDelta::between(&origin, &target).unwrap();
+    state.apply_push_event(PushEvent::QueueSnapshot { model: origin }, now);
+    state.move_up_next(2);
+    assert!(state.apply_push_event(
+        PushEvent::QueueDelta {
+            delta: delta.clone()
+        },
+        now
+    ));
+    assert_eq!(state.queue, Some(target));
+    assert!(state.up_next_cursor < 2);
+    assert!(!state.apply_push_event(PushEvent::QueueDelta { delta }, now));
+    assert!(state.queue.is_none());
+}
+
+#[test]
 fn playhead_interpolates_while_playing_and_freezes_when_paused() {
     let t0 = Instant::now();
     let mut state = DeckState::new(ThemeConfig::default(), true, true);
@@ -362,6 +391,7 @@ async fn duplex_session_subscribes_receives_snapshots_and_forwards_commands() {
         let hello: HelloRequest = serde_json::from_str(&line).unwrap();
         assert_eq!(hello.token, "secret-token");
         assert_eq!(hello.hello.client, "ytt-deck");
+        assert!(hello.hello.queue_deltas);
 
         let ack = HelloAck {
             ok: true,

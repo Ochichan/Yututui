@@ -350,6 +350,7 @@ where
         version: PROTOCOL_VERSION,
         token,
         hello: HelloBody {
+            queue_deltas: true,
             client: "ytt-deck".to_owned(),
             min_version: PROTOCOL_VERSION,
         },

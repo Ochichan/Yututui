@@ -215,7 +215,11 @@ pub async fn run(options: DeckOptions, persistence_access: PersistenceAccess) ->
                         DeckClientEvent::StartingDaemon => state.set_starting_daemon(),
                         DeckClientEvent::Online { owner_mode } => state.set_online(owner_mode),
                         DeckClientEvent::Offline { reason } => state.set_offline(reason),
-                        DeckClientEvent::Push(push) => state.apply_push_event(push, now),
+                        DeckClientEvent::Push(push) => {
+                            if !state.apply_push_event(push, now) && client_handle.reconnect() {
+                                state.set_connecting();
+                            }
+                        }
                         DeckClientEvent::PositionRefresh {
                             track_id,
                             elapsed_ms,
