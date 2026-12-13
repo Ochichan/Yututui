@@ -8108,12 +8108,35 @@ def command_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def http_fixture_coverage(
+    starts: dict[int, dict[str, Any]], delivered: dict[int, int]
+) -> dict[str, int]:
+    # Each fixture GET streams a contiguous prefix of its planned range. The
+    # validated chunk totals also cover handlers cut off before a terminal row.
+    spans = sorted(
+        (request["planned_start"], delivered[key])
+        for key, request in starts.items()
+        if request["method"] == "GET" and delivered[key]
+    )
+    accepted = unique = covered_end = 0
+    for start, length in spans:
+        end = start + length
+        accepted += length
+        unique += max(0, end - max(start, covered_end))
+        covered_end = max(covered_end, end)
+    return {
+        "get_socket_bytes_accepted": accepted,
+        "unique_fixture_bytes": unique,
+        "repeated_fixture_bytes": accepted - unique,
+    }
+
+
 def validate_http_request_log(
     path: Path,
     http: dict[str, Any],
     profile: dict[str, Any],
     run_contract: dict[str, Any] | None = None,
-) -> None:
+) -> dict[str, int]:
     records = read_ndjson(path)
     if not records:
         raise ValueError(f"{path}: HTTP request log is empty")
@@ -8574,6 +8597,7 @@ def validate_http_request_log(
             f"(GETs={get_count}, bytes={total_get_server_socket_bytes_accepted}); "
             "this is transport evidence, not client decode or playback proof"
         )
+    return http_fixture_coverage(starts, request_delivered)
 
 
 def http_pacing_self_test() -> None:
@@ -8837,7 +8861,39 @@ def http_pacing_self_test() -> None:
                 for request_id in (1, 2)
             ],
         )
-        validate_http_request_log(write_log("valid-shared-global-budget", valid), http, profile)
+        coverage = validate_http_request_log(
+            write_log("valid-shared-global-budget", valid), http, profile
+        )
+        assert coverage == {
+            "get_socket_bytes_accepted": fixture_bytes,
+            "unique_fixture_bytes": fixture_bytes,
+            "repeated_fixture_bytes": 0,
+        }
+
+        # Each of four interleaved requests ends early after four chunks.
+        # Two start at zero, one overlaps them, and the last leaves a gap.
+        chunk = HTTP_THROTTLE_CHUNK_BYTES
+        overlapping = build_records(
+            [
+                {
+                    "request_id": i,
+                    "range_header": f"bytes={offset}-",
+                    "status": 206,
+                    "planned_start": offset,
+                    "planned_end": fixture_bytes - 1,
+                }
+                for i, offset in enumerate((9 * chunk, 0, 2 * chunk, 0), start=1)
+            ],
+            [(i, chunk) for _ in range(4) for i in (1, 2, 3, 4)],
+        )
+        coverage = validate_http_request_log(
+            write_log("overlapping-unfinished-ranges", overlapping), http, profile
+        )
+        assert coverage == {
+            "get_socket_bytes_accepted": 16 * chunk,
+            "unique_fixture_bytes": 10 * chunk,
+            "repeated_fixture_bytes": 6 * chunk,
+        }
 
         instant = json.loads(json.dumps(valid))
         first_delivery = next(
@@ -13109,6 +13165,7 @@ def validate_process_directory(
     seed_context: tuple[dict[str, Any], Path] | None,
     run_contract: dict[str, Any],
     additional_metric_files: list[Path],
+    http_transfers: list[dict[str, Any]],
 ) -> list[Path]:
     samples_path = path / "samples.ndjson"
     if not samples_path.is_file():
@@ -13704,7 +13761,8 @@ def validate_process_directory(
         )
         if not isinstance(http.get("run_id"), str) or not http["run_id"]:
             raise ValueError(f"{http_path}: run_id is missing")
-        validate_http_request_log(http_requests_path, http, profile, run_contract)
+        coverage = validate_http_request_log(http_requests_path, http, profile, run_contract)
+        http_transfers.append({"role": role, "run_id": run_contract["run_id"], **coverage})
         changed = materialize.get("changed")
         if not isinstance(changed, list) or not changed or not all(
             isinstance(relative, str) and relative for relative in changed
@@ -14076,6 +14134,7 @@ def validate_run_artifacts(
     manifest: dict[str, Any],
     seed_context: tuple[dict[str, Any], Path] | None,
     run_contracts: dict[Path, dict[str, Any]],
+    http_transfers: list[dict[str, Any]],
 ) -> list[Path]:
     if scenario["id"] == "render_and_interaction":
         run_contract = run_contracts[path.resolve()]
@@ -14127,6 +14186,7 @@ def validate_run_artifacts(
                 seed_context,
                 run_contract,
                 [directory / "run-contract.json"],
+                http_transfers,
             )
         )
     return artifacts
@@ -16543,6 +16603,7 @@ def command_compare(args: argparse.Namespace) -> int:
         raise ValueError("run directories must be unique across baseline, candidate, and repeats")
     mpv_run_provenance: list[dict[str, Any]] = []
     rate_factor_runs: list[dict[str, Any]] = []
+    http_transfers: list[dict[str, Any]] = []
     for role, paths in (
         ("baseline", args.baseline_run),
         ("candidate", args.candidate_run),
@@ -16566,6 +16627,7 @@ def command_compare(args: argparse.Namespace) -> int:
                 host_manifest,
                 seed_context,
                 run_contracts,
+                http_transfers,
             )
             inventory_paths.extend((artifact, role) for artifact in validated_artifacts)
             if scenario["requires_mpv"]:
@@ -16750,6 +16812,7 @@ def command_compare(args: argparse.Namespace) -> int:
             "mpv_selection": host_manifest.get("mpv_selection"),
             "source_rate_bound": host_manifest.get("source_rate_bound"),
             "rate_factor_gate": rate_factor_gate,
+            "http_fixture_transfers": http_transfers,
             "operation_cluster_boundary": document["statistical_contract"][
                 "cluster_boundary"
             ],
@@ -16818,6 +16881,25 @@ def markdown_report(report: dict[str, Any]) -> str:
         "Measurement limitations:",
     ]
     lines.extend(f"- {item}" for item in report["limitations"])
+    transfers = report["evidence"].get("http_fixture_transfers", [])
+    if transfers:
+        lines.extend([
+            "",
+            "## HTTP fixture transfers",
+            "",
+            "GET body bytes accepted by the server socket across each entire run. "
+            "Repeated bytes count all transfers of a fixture offset after its first delivery. "
+            "This diagnostic includes startup and retries and cannot establish playback.",
+            "",
+            "| Role | Run | Accepted bytes | Unique bytes | Repeated bytes |",
+            "| --- | --- | ---: | ---: | ---: |",
+        ])
+        for transfer in transfers:
+            lines.append(
+                f"| {transfer['role']} | {transfer['run_id']} | "
+                f"{transfer['get_socket_bytes_accepted']} | {transfer['unique_fixture_bytes']} | "
+                f"{transfer['repeated_fixture_bytes']} |"
+            )
     lines.extend([
         "",
         "Visual runtime checklist: **NOT RUN by this performance harness**",
