@@ -253,3 +253,69 @@ async fn ab_loop_auto_wrap_bumps_position_epoch_in_both_owners() {
     );
     assert_parity("after automatic wrap", &app, &engine);
 }
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn both_owners_preserve_ab_loop_values_through_desktop_projection_and_replay() {
+    use crate::desktop::app::{DesktopApp, DesktopEvent, WindowKind};
+    use crate::remote::proto::{PushEvent, Topic};
+    use crate::remote::publish::player_model;
+
+    let (mut app, mut engine) = hermetic_pair();
+    app.install_seek_parity_state("b", 30.0, 240.0);
+    let mut player = engine.install_seek_parity_player("b", 30.0, 240.0);
+    let mut clients = [DesktopApp::default(), DesktopApp::default()];
+    let point = AbLoopModel {
+        a_ms: 12_500,
+        b_ms: None,
+    };
+    let active = AbLoopModel {
+        b_ms: Some(45_250),
+        ..point
+    };
+    for (sequence, action, expected) in [
+        (
+            1,
+            AbLoopAction::SetA {
+                seconds: Some(12.5),
+            },
+            Some(point),
+        ),
+        (
+            2,
+            AbLoopAction::SetB {
+                seconds: Some(45.25),
+            },
+            Some(active),
+        ),
+        (3, AbLoopAction::Clear, None),
+    ] {
+        let outcome = send_ab(&mut app, &mut engine, &mut player, action).await;
+        assert!(outcome.app_reply.ok && outcome.engine_reply.ok);
+        for (client, model) in clients.iter_mut().zip([
+            player_model(&app.core_view()),
+            player_model(&engine.core_view()),
+        ]) {
+            let owner = model.owner_mode;
+            let event = PushEvent::PlayerSnapshot {
+                model: Box::new(model),
+            };
+            let wire = serde_json::to_vec(&event).unwrap();
+            let decoded = serde_json::from_slice(&wire).unwrap();
+            assert!(client.apply_push(sequence, Topic::Player, decoded));
+            let status = client
+                .status_projection()
+                .expect("status after player push");
+            assert_eq!(status.ab_loop, expected, "{owner:?} status at {sequence}");
+            let ready = client.handle_event(DesktopEvent::FrontendReady(WindowKind::Mini));
+            let (_, replay) = ready.replay.expect("mini player replay");
+            assert_eq!(replay.snapshot.sequence, sequence);
+            assert_eq!(
+                replay.snapshot.player.unwrap().ab_loop,
+                expected,
+                "{owner:?} replay at {sequence}"
+            );
+            let _ = client.handle_event(DesktopEvent::FrontendTornDown(WindowKind::Mini));
+        }
+    }
+}
