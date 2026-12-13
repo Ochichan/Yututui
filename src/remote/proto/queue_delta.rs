@@ -36,18 +36,21 @@ impl QueueDelta {
         })
     }
 
+    pub(crate) fn advance(&self, (rev, len): (u64, usize)) -> Option<(u64, usize)> {
+        if rev != self.base_rev || self.start.checked_add(self.remove)? > len {
+            return None;
+        }
+        let next_len = (len - self.remove).checked_add(self.insert.len())?;
+        (next_len <= crate::queue::Queue::max_len()).then_some((self.rev, next_len))
+    }
+
     pub(crate) fn apply(self, queue: &mut QueueModel) -> bool {
-        let Some(end) = self.start.checked_add(self.remove) else {
-            return false;
-        };
-        if queue.rev != self.base_rev
-            || end > queue.items.len()
-            || (queue.items.len() - self.remove).saturating_add(self.insert.len())
-                > crate::queue::Queue::max_len()
-        {
+        if self.advance((queue.rev, queue.items.len())).is_none() {
             return false;
         }
-        queue.items.splice(self.start..end, self.insert);
+        queue
+            .items
+            .splice(self.start..self.start + self.remove, self.insert);
         queue.rev = self.rev;
         true
     }

@@ -223,16 +223,19 @@ impl RemoteSessionRef {
         self.handle.queue_base.is_some()
     }
 
-    pub(crate) fn replace_queue_base(
-        &self,
-        model: Arc<super::proto::QueueModel>,
-    ) -> Option<Arc<super::proto::QueueModel>> {
+    pub(crate) fn queue_base(&self) -> Option<Arc<super::proto::QueueModel>> {
         self.handle
             .queue_base
             .as_ref()?
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .replace(model)
+            .clone()
+    }
+
+    pub(crate) fn set_queue_base(&self, model: Arc<super::proto::QueueModel>) {
+        if let Some(base) = &self.handle.queue_base {
+            *base.lock().unwrap_or_else(|e| e.into_inner()) = Some(model);
+        }
     }
 
     /// Commit page transition only when owner ingress accepts so `server_busy` never advances generation.
@@ -559,6 +562,34 @@ impl RemoteSessionHub {
                 handle: Arc::clone(handle),
             })
             .collect()
+    }
+
+    pub(crate) fn send_queue_update(
+        &self,
+        session: &RemoteSessionRef,
+        payload: &Arc<Vec<u8>>,
+        model: Option<&Arc<super::proto::QueueModel>>,
+    ) {
+        // Fan-out can race Unsubscribe. Keep admission and baseline advancement in the
+        // same critical section, then release subscriptions before taking the registry.
+        let sent = {
+            let subscriptions = session
+                .handle
+                .subscriptions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !subscriptions.contains(&Topic::Queue) {
+                return;
+            }
+            let sent = session.handle.push_event(Topic::Queue, payload);
+            if sent && let Some(model) = model {
+                session.set_queue_base(Arc::clone(model));
+            }
+            sent
+        };
+        if !sent {
+            self.evict(session.session_id, &session.handle);
+        }
     }
 
     pub(crate) fn send_event_to(

@@ -154,15 +154,15 @@ fn queue_delta_preserves_rows_and_invalidates_an_outdated_deck() {
     let delta = crate::remote::proto::QueueDelta::between(&origin, &target).unwrap();
     state.apply_push_event(PushEvent::QueueSnapshot { model: origin }, now);
     state.move_up_next(2);
-    assert!(state.apply_push_event(
+    state.apply_push_event(
         PushEvent::QueueDelta {
-            delta: delta.clone()
+            delta: delta.clone(),
         },
-        now
-    ));
+        now,
+    );
     assert_eq!(state.queue, Some(target));
     assert!(state.up_next_cursor < 2);
-    assert!(!state.apply_push_event(PushEvent::QueueDelta { delta }, now));
+    state.apply_push_event(PushEvent::QueueDelta { delta }, now);
     assert!(state.queue.is_none());
 }
 
@@ -372,6 +372,69 @@ fn card_strip_and_offline_sizes_render_without_panicking() {
         lyric_lines.join("\n").contains("Active lyric line"),
         "lyrics drawer should render active synced line"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_queue_delta_reconnects_even_with_no_command_capacity() {
+    let (client, mut server) = tokio::io::duplex(16 * 1024);
+    let (event_tx, mut events) = mpsc::channel(8);
+    let (commands, mut control_rx) = mpsc::channel(1);
+    let _reserved = commands.try_reserve().unwrap();
+    assert_eq!(commands.capacity(), 0);
+    let origin = QueueModel {
+        rev: 3,
+        items: vec![sample_track("a", "A", "Artist")],
+    };
+    let mut next = origin.clone();
+    next.rev = 4;
+    next.items.push(sample_track("b", "B", "Artist"));
+    let delta = crate::remote::proto::QueueDelta::between(&origin, &next).unwrap();
+    let ack = HelloAck {
+        ok: true,
+        version: PROTOCOL_VERSION,
+        session_id: 1,
+        capabilities: vec!["events-v8".to_owned()],
+        owner_mode: InstanceMode::Daemon,
+        reason: None,
+    };
+    let mut wire = serde_json::to_vec(&ack).unwrap();
+    for frame in [
+        ServerFrame::Event {
+            seq: 1,
+            topic: Topic::Queue,
+            event: PushEvent::QueueSnapshot { model: next },
+        },
+        ServerFrame::Reply {
+            id: 1,
+            resp: RemoteResponse::ok("subscribed".to_owned()),
+        },
+        ServerFrame::Event {
+            seq: 2,
+            topic: Topic::Queue,
+            event: PushEvent::QueueDelta { delta },
+        },
+    ] {
+        wire.push(b'\n');
+        serde_json::to_writer(&mut wire, &frame).unwrap();
+    }
+    wire.push(b'\n');
+    server.write_all(&wire).await.unwrap();
+    let reconnect = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_duplex_session(client, "test".into(), &mut control_rx, &event_tx),
+    )
+    .await
+    .expect("a gap cannot wait for a user command or another event");
+    assert!(reconnect);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(DeckClientEvent::Online { .. })
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(DeckClientEvent::Push(PushEvent::QueueSnapshot { .. }))
+    ));
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -161,8 +161,7 @@ impl DeckState {
         }
     }
 
-    /// Returns false when a queue patch needs a fresh subscription snapshot.
-    pub fn apply_push_event(&mut self, event: PushEvent, now: Instant) -> bool {
+    pub fn apply_push_event(&mut self, event: PushEvent, now: Instant) {
         match event {
             PushEvent::PlayerSnapshot { model } => {
                 let prev_video = self
@@ -190,8 +189,6 @@ impl DeckState {
             PushEvent::QueueDelta { delta } => {
                 if !self.queue.as_mut().is_some_and(|queue| delta.apply(queue)) {
                     self.queue = None;
-                    self.clamp_up_next_cursor();
-                    return false;
                 }
                 self.clamp_up_next_cursor();
             }
@@ -207,7 +204,6 @@ impl DeckState {
             }
             PushEvent::SettingsSnapshot { .. } => {}
         }
-        true
     }
 
     pub fn apply_position_refresh(
