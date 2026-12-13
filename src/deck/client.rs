@@ -433,6 +433,7 @@ where
                         return true;
                     }
                     if is_seek {
+                        status_refresh_id = None;
                         seek_baseline_ms = last_player_elapsed;
                         seek_refresh_stage = Some(0);
                         seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
@@ -498,6 +499,7 @@ where
                             // Standalone relative seeks can bump `position_epoch` before mpv reports
                             // the landed position; schedule bounded authoritative Status retries.
                             if video != last_player_video {
+                                status_refresh_id = None;
                                 seek_refresh_stage = None;
                                 seek_refresh_at = None;
                                 seek_baseline_ms = None;
@@ -505,6 +507,7 @@ where
                                 && video.is_some()
                                 && last_player_epoch.is_some_and(|prev| prev != model.position_epoch)
                             {
+                                status_refresh_id = None;
                                 seek_baseline_ms = model.elapsed_ms;
                                 seek_refresh_stage = Some(0);
                                 seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
@@ -554,6 +557,16 @@ where
                             if resp.ok
                                 && let Some(status) = resp.status
                             {
+                                if !last_player_epoch.is_some_and(|epoch| {
+                                    super::state::refresh_is_current(
+                                        status.track_id.as_deref(),
+                                        status.position_epoch,
+                                        last_player_video.as_deref(),
+                                        epoch,
+                                    )
+                                }) {
+                                    continue;
+                                }
                                 let landed = match (seek_baseline_ms, status.elapsed_ms) {
                                     (Some(base), Some(cur)) => {
                                         cur.abs_diff(base) >= SEEK_LANDING_DELTA_MS
