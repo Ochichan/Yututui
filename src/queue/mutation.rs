@@ -160,10 +160,14 @@ impl QueueMutationPlan {
 impl Queue {
     /// Clones live fields directly (not via `Default`) so the global revision counter is untouched.
     fn mutation_scratch(&self) -> Self {
+        self.scratch_with(self.songs.clone(), self.order.clone(), self.cursor)
+    }
+
+    fn scratch_with(&self, songs: Vec<Song>, order: Vec<usize>, cursor: usize) -> Self {
         Self {
-            songs: self.songs.clone(),
-            order: self.order.clone(),
-            cursor: self.cursor,
+            songs,
+            order,
+            cursor,
             shuffle: self.shuffle,
             repeat: self.repeat,
             rev: self.rev,
@@ -252,85 +256,58 @@ impl Queue {
         }
         let lo = lo.min(len - 1);
         let hi = hi.min(len - 1);
-        let removed = hi - lo + 1;
-        let removes_current = lo <= self.cursor && self.cursor <= hi;
-        let (playback, selected_cursor) = if !removes_current {
-            (QueueRemovalPlayback::Unchanged, None)
-        } else if hi + 1 < len {
-            (QueueRemovalPlayback::LoadSelected, Some(lo))
-        } else if removed < len && self.repeat == Repeat::All {
-            (QueueRemovalPlayback::LoadSelected, Some(0))
-        } else {
-            (QueueRemovalPlayback::Stop, None)
-        };
-
-        let mut scratch = self.mutation_scratch();
-        scratch.remove_range_without_revision(lo, hi);
-        if let Some(cursor) = selected_cursor {
-            scratch.cursor = cursor;
-        }
-        let popup_cursor = lo.min(scratch.order.len().saturating_sub(1));
-        Some((
-            self.mutation_plan(scratch),
-            QueueRemovalOutcome {
-                removed,
-                popup_cursor,
-                playback,
-            },
-        ))
+        self.prepare_removals(lo..=hi)
     }
 
     pub(crate) fn prepare_purge(
         &self,
         reject: impl Fn(&Song) -> bool,
     ) -> Option<(QueueMutationPlan, QueueRemovalOutcome)> {
-        let len = self.order.len();
-        if len == 0 {
-            return None;
-        }
-        let matches: Vec<usize> = (0..len)
-            .filter(|&pos| {
-                self.order
-                    .get(pos)
-                    .and_then(|&idx| self.songs.get(idx))
-                    .is_some_and(&reject)
-            })
-            .collect();
-        if matches.is_empty() {
-            return None;
-        }
-        let removes_current = matches.binary_search(&self.cursor).is_ok();
-        let first_match = matches[0];
-        let (playback, selected_cursor) = if !removes_current {
-            (QueueRemovalPlayback::Unchanged, None)
-        } else if let Some(orig) =
-            (self.cursor + 1..len).find(|pos| matches.binary_search(pos).is_err())
-        {
-            let shift = matches.iter().take_while(|&&m| m < orig).count();
-            (QueueRemovalPlayback::LoadSelected, Some(orig - shift))
-        } else if matches.len() < len && self.repeat == Repeat::All {
-            (QueueRemovalPlayback::LoadSelected, Some(0))
-        } else {
-            (QueueRemovalPlayback::Stop, None)
-        };
+        self.prepare_removals(
+            self.order
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, &index)| reject(&self.songs[index]).then_some(pos)),
+        )
+    }
 
-        let mut scratch = self.mutation_scratch();
-        for &pos in matches.iter().rev() {
-            let removed = scratch.remove_at_without_revision(pos);
-            debug_assert!(
-                removed.is_some(),
-                "prepared queue purge positions must stay in bounds"
-            );
+    fn prepare_removals(
+        &self,
+        mut positions: impl Iterator<Item = usize>,
+    ) -> Option<(QueueMutationPlan, QueueRemovalOutcome)> {
+        let first = positions.next()?;
+        let remap = self.removal_map(std::iter::once(first).chain(positions));
+        let order: Vec<_> = self
+            .order
+            .iter()
+            .filter_map(|&index| remap[index])
+            .collect();
+        let remaining = order.len();
+        let before = self.order[..self.cursor]
+            .iter()
+            .filter(|&&index| remap[index].is_some())
+            .count();
+        let (playback, cursor) = if remap[self.order[self.cursor]].is_some() {
+            (QueueRemovalPlayback::Unchanged, before)
+        } else if before < remaining {
+            (QueueRemovalPlayback::LoadSelected, before)
+        } else if remaining > 0 && self.repeat == Repeat::All {
+            (QueueRemovalPlayback::LoadSelected, 0)
+        } else {
+            (QueueRemovalPlayback::Stop, remaining.saturating_sub(1))
+        };
+        let mut songs = Vec::with_capacity(remaining);
+        for (song, slot) in self.songs.iter().zip(remap) {
+            if slot.is_some() {
+                songs.push(song.clone());
+            }
         }
-        if let Some(cursor) = selected_cursor {
-            scratch.cursor = cursor;
-        }
-        let popup_cursor = first_match.min(scratch.order.len().saturating_sub(1));
+        let plan = self.mutation_plan(self.scratch_with(songs, order, cursor));
         Some((
-            self.mutation_plan(scratch),
+            plan,
             QueueRemovalOutcome {
-                removed: matches.len(),
-                popup_cursor,
+                removed: self.len() - remaining,
+                popup_cursor: first.min(remaining.saturating_sub(1)),
                 playback,
             },
         ))
@@ -435,5 +412,129 @@ mod tests {
         assert_eq!(full.playback(), QueueRemovalPlayback::Stop);
         assert!(empty.is_empty());
         assert_eq!(full.popup_cursor(), 0);
+    }
+
+    fn assert_same_queue(actual: &Queue, expected: &Queue) {
+        assert_eq!(actual.order, expected.order);
+        assert_eq!(actual.cursor, expected.cursor);
+        assert_eq!(actual.shuffle, expected.shuffle);
+        assert_eq!(actual.repeat, expected.repeat);
+        assert!(actual.video_ids().eq(expected.video_ids()));
+    }
+
+    #[test]
+    fn bulk_removal_matches_reverse_deletion_in_storage_and_play_order() {
+        for (order, shuffle) in [
+            (vec![0, 1, 2, 3, 4], false),
+            (vec![2, 3, 0, 4, 1], true),
+            (vec![4, 3, 2, 1, 0], false),
+        ] {
+            for cursor in 0..5 {
+                for repeat in [Repeat::Off, Repeat::One, Repeat::All] {
+                    let mut original = Queue::default();
+                    original.set(songs(5), cursor);
+                    original.order.clone_from(&order);
+                    original.repeat = repeat;
+                    original.shuffle = shuffle;
+                    let mut cleared = original.mutation_scratch();
+                    let mut expected = original.mutation_scratch();
+                    for pos in (cursor + 1..5).rev() {
+                        expected.remove_at_without_revision(pos).unwrap();
+                    }
+                    let bumps = cleared.revision_bumps;
+                    assert_eq!(cleared.clear_upcoming(), 4 - cursor);
+                    assert_eq!(cleared.revision_bumps - bumps, usize::from(cursor != 4));
+                    assert_same_queue(&cleared, &expected);
+                    for mask in 1..32 {
+                        let matches = |pos: usize| mask & (1 << pos) != 0;
+                        let mut expected = original.mutation_scratch();
+                        for pos in (0..5).rev().filter(|&pos| matches(pos)) {
+                            expected.remove_at_without_revision(pos).unwrap();
+                        }
+                        let playback = if !matches(cursor) {
+                            QueueRemovalPlayback::Unchanged
+                        } else if (cursor + 1..5).any(|pos| !matches(pos)) {
+                            QueueRemovalPlayback::LoadSelected
+                        } else if !expected.is_empty() && repeat == Repeat::All {
+                            expected.cursor = 0;
+                            QueueRemovalPlayback::LoadSelected
+                        } else {
+                            QueueRemovalPlayback::Stop
+                        };
+                        let mut actual = original.mutation_scratch();
+                        let (plan, outcome) = actual
+                            .prepare_purge(|song| {
+                                let id = song.video_id.parse::<usize>().unwrap();
+                                matches(order.iter().position(|&i| i == id).unwrap())
+                            })
+                            .unwrap();
+                        let first = (0..5).find(|&i| matches(i)).unwrap();
+                        let last = (0..5).rfind(|&i| matches(i)).unwrap();
+                        assert_eq!(outcome.playback(), playback);
+                        assert_eq!(outcome.removed(), 5 - expected.len());
+                        assert_eq!(
+                            outcome.popup_cursor(),
+                            first.min(expected.len().saturating_sub(1))
+                        );
+                        let bumps = actual.revision_bumps;
+                        actual.commit_mutation(plan);
+                        assert_eq!(actual.revision_bumps, bumps + 1);
+                        assert_same_queue(&actual, &expected);
+                        if last - first + 1 == outcome.removed() {
+                            let mut range = original.mutation_scratch();
+                            let (plan, range_outcome) =
+                                range.prepare_remove_range(first, last).unwrap();
+                            assert_eq!(range_outcome, outcome);
+                            range.commit_mutation(plan);
+                            assert_same_queue(&range, &expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual queue bulk-edit timing comparison"]
+    fn measure_bulk_queue_removal() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        for shuffled in [false, true] {
+            let mut queue = Queue::default();
+            queue.seed_rng(42);
+            queue.set(songs(Queue::max_len()), 0);
+            queue.set_shuffle(shuffled);
+            for removed in [1, 100, 500, 998] {
+                let lo = queue.len() - removed;
+                let mut before = Vec::new();
+                let mut after = Vec::new();
+                for _ in 0..31 {
+                    let start = Instant::now();
+                    let mut old = queue.mutation_scratch();
+                    for pos in (lo..queue.len()).rev() {
+                        old.remove_at_without_revision(pos).unwrap();
+                    }
+                    let old = black_box(queue.mutation_plan(old));
+                    before.push(start.elapsed());
+                    let start = Instant::now();
+                    let (new, _) =
+                        black_box(queue.prepare_remove_range(lo, queue.len() - 1)).unwrap();
+                    after.push(start.elapsed());
+                    assert_eq!(old.order, new.order);
+                    assert_eq!(old.cursor, new.cursor);
+                    assert!(
+                        old.ordered_iter()
+                            .map(|s| &s.video_id)
+                            .eq(new.ordered_iter().map(|s| &s.video_id))
+                    );
+                }
+                before.sort_unstable();
+                after.sort_unstable();
+                eprintln!(
+                    "shuffle={shuffled} removed={removed} median old={:?} new={:?}",
+                    before[15], after[15]
+                );
+            }
+        }
     }
 }

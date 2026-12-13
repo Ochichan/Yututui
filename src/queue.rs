@@ -467,16 +467,16 @@ impl Queue {
         Some(was_current)
     }
 
-    fn remove_range_without_revision(&mut self, lo: usize, hi: usize) {
-        debug_assert!(lo <= hi);
-        debug_assert!(hi < self.order.len());
-        for pos in (lo..=hi).rev() {
-            let removed = self.remove_at_without_revision(pos);
-            debug_assert!(
-                removed.is_some(),
-                "prepared queue range must stay in bounds"
-            );
+    // Order is a permutation of storage indices, including after a manual move with shuffle off.
+    fn removal_map(&self, positions: impl IntoIterator<Item = usize>) -> Vec<Option<usize>> {
+        let mut remap = vec![Some(0); self.songs.len()];
+        for position in positions {
+            remap[self.order[position]] = None;
         }
+        for (new_index, slot) in remap.iter_mut().flatten().enumerate() {
+            *slot = new_index;
+        }
+        remap
     }
 
     pub fn move_item(&mut self, from: usize, to: usize) -> Option<()> {
@@ -505,7 +505,18 @@ impl Queue {
             return 0;
         }
         let removed = len - self.cursor - 1;
-        self.remove_range_without_revision(self.cursor + 1, len - 1);
+        if removed == 1 {
+            self.remove_at(len - 1).expect("the last row is upcoming");
+            return 1;
+        }
+        let remap = self.removal_map(self.cursor + 1..len);
+        let mut keep = remap.iter();
+        self.songs
+            .retain(|_| keep.next().expect("one slot per song").is_some());
+        self.order.truncate(self.cursor + 1);
+        for index in &mut self.order {
+            *index = remap[*index].expect("the played prefix is retained");
+        }
         self.bump_rev();
         removed
     }
