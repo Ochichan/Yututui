@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::error::Error;
-use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -12,6 +11,12 @@ use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use super::native_menu::{
+    NativeMenu, toggle_startup_entry, tooltip_for_state, user_event_from_menu_id,
+};
+use super::tray_log::{
+    init_file_logging, install_tray_panic_hook, report_command_error, report_error,
+};
 use crate::desktop::app::{
     DesktopApp, DesktopEffect, DesktopEvent, DesktopTransition, DesktopWindowEvent, FrontendReplay,
     WindowKind,
@@ -30,11 +35,8 @@ use crate::remote::proto::{InstanceMode, RemoteCommand, Topic};
 
 #[path = "macos_geometry.rs"]
 mod geometry;
-#[path = "macos_menu.rs"]
-mod native_menu;
 
 pub(crate) use geometry::work_area_for_point;
-use native_menu::{MacMenu, toggle_startup_entry, tooltip_for_state, user_event_from_menu_id};
 
 const POLL_THREAD_NAME: &str = "yututray-status";
 const COMMAND_THREAD_NAME: &str = "yututray-command";
@@ -43,7 +45,7 @@ const MINI_WEBVIEW_GRACE: Duration = Duration::from_secs(15);
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
-enum UserEvent {
+pub(super) enum UserEvent {
     Status {
         generation: u64,
         update: PollUpdate,
@@ -236,7 +238,7 @@ pub fn run(
 struct MacTrayApp {
     proxy: EventLoopProxy<UserEvent>,
     tray: Option<TrayIcon>,
-    menu: Option<MacMenu>,
+    menu: Option<NativeMenu>,
     panel: Option<MiniPlayerPanel>,
     gateway: Option<gateway::GatewayHandle>,
     desktop_app: DesktopApp,
@@ -299,7 +301,7 @@ impl MacTrayApp {
     }
 
     fn init(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<(), Box<dyn Error>> {
-        let menu = MacMenu::new(&self.last_update.state)?;
+        let menu = NativeMenu::new(&self.last_update.state)?;
         let icon = template_icon()?;
         let tray = TrayIconBuilder::new()
             .with_id("io.github.ochi.yututui.tray")

@@ -5,15 +5,20 @@ use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
 
-use super::{UserEvent, report_error};
+#[cfg(target_os = "macos")]
+use super::macos::UserEvent;
+use super::tray_log::report_error;
+#[cfg(target_os = "windows")]
+use super::windows::UserEvent;
 use crate::desktop::menu_model::{
     self, MenuAction, MenuEntry, MenuItem as ModelItem, MenuSubmenuId, TrayState,
 };
 use crate::desktop::startup::{self, StartupStatus};
 use crate::remote::proto::InstanceMode;
 
-pub(super) struct MacMenu {
-    // Keep `Menu` root for parity with Windows (where a `Submenu` root crashes muda).
+pub(super) struct NativeMenu {
+    // On Windows, muda casts the root payload to Menu during WM_NCACTIVATE and
+    // WM_NCPAINT. A Submenu root crashes that handler (tray-icon#115).
     pub(super) root: Menu,
     track: MenuItem,
     state: MenuItem,
@@ -24,7 +29,7 @@ pub(super) struct MacMenu {
     submenus: HashMap<MenuSubmenuId, Submenu>,
 }
 
-impl MacMenu {
+impl NativeMenu {
     pub(super) fn new(state: &TrayState) -> Result<Self, Box<dyn Error>> {
         let model = menu_model::build_menu(state);
         let root = Menu::new();
@@ -53,7 +58,7 @@ impl MacMenu {
         let mut disabled_index = 0usize;
         model.visit_items(|item| match item.action {
             Some(MenuAction::ToggleStartup) => {
-                // Label only; checked/enabled refresh on StartupChanged to avoid LaunchAgent plist IO on polls.
+                // Refresh checked/enabled on StartupChanged to avoid OS startup queries on polls.
                 self.startup.set_text(&item.label);
             }
             Some(action) if is_daemon_primary(Some(action)) => {
@@ -224,7 +229,10 @@ pub(super) fn user_event_from_menu_id(id: &MenuId) -> Option<UserEvent> {
     }
     let action = action_from_menu_id(id)?;
     Some(match action {
+        #[cfg(target_os = "macos")]
         MenuAction::ShowMiniPlayer => UserEvent::ShowMiniPlayer,
+        #[cfg(target_os = "windows")]
+        MenuAction::ShowMiniPlayer => UserEvent::ShowMiniPlayer(None),
         MenuAction::Refresh => UserEvent::Refresh,
         MenuAction::QuitTray => UserEvent::Quit,
         other => UserEvent::Menu(other),
@@ -302,6 +310,34 @@ fn startup_menu_state() -> (bool, bool) {
 }
 
 pub(super) fn tooltip_for_state(state: &TrayState) -> String {
+    let text = tooltip_text(state);
+    #[cfg(target_os = "windows")]
+    let text = truncate_tooltip(text);
+    text
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn truncate_tooltip(text: String) -> String {
+    // Win32 szTip holds 128 UTF-16 code units including NUL; budget in UTF-16 units, not chars.
+    const MAX_UTF16: usize = 124;
+    if text.encode_utf16().count() <= MAX_UTF16 {
+        return text;
+    }
+    let mut used = 0usize;
+    let mut short = String::new();
+    for ch in text.chars() {
+        let units = ch.len_utf16();
+        if used + units > MAX_UTF16 - 3 {
+            break;
+        }
+        used += units;
+        short.push(ch);
+    }
+    short.push_str("...");
+    short
+}
+
+fn tooltip_text(state: &TrayState) -> String {
     match state {
         TrayState::Disconnected { .. } => "YuTuTui! is not running".to_string(),
         TrayState::Connected(status) => {
@@ -383,6 +419,20 @@ mod tests {
             ab_loop: None,
         });
         assert_eq!(tooltip_for_state(&state), "Paused: Artist - Song");
+        let TrayState::Connected(mut track) = state else {
+            unreachable!()
+        };
+        track.title = Some("T".repeat(200));
+        track.paused = false;
+        let long = tooltip_for_state(&TrayState::Connected(track));
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(long.encode_utf16().count(), 124);
+            assert!(long.ends_with("..."));
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(long, format!("Playing: Artist - {}", "T".repeat(200)));
+
         let idle_daemon = TrayState::Connected(StatusSnapshot {
             title: None,
             artist: None,
@@ -415,6 +465,22 @@ mod tests {
             tooltip_for_state(&TrayState::disconnected(false)),
             "YuTuTui! is not running"
         );
+    }
+
+    #[test]
+    fn menu_click_opens_the_mini_player_without_a_pointer_anchor() {
+        let event = user_event_from_menu_id(&action_menu_id(MenuAction::ShowMiniPlayer));
+        #[cfg(target_os = "macos")]
+        assert!(matches!(event, Some(UserEvent::ShowMiniPlayer)));
+        #[cfg(target_os = "windows")]
+        assert!(matches!(event, Some(UserEvent::ShowMiniPlayer(None))));
+    }
+
+    #[test]
+    fn tooltip_truncates_by_utf16_units() {
+        let long = truncate_tooltip("\u{1F3B5}".repeat(100));
+        assert!(long.encode_utf16().count() <= 124);
+        assert!(long.ends_with("..."));
     }
 
     #[test]

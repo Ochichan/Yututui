@@ -1,4 +1,9 @@
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+mod native_menu;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod tray_log;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod panel_window;
 
 #[cfg(target_os = "macos")]

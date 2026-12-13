@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::error::Error;
-use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -8,9 +7,15 @@ use std::time::{Duration, Instant};
 
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::MenuEvent;
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use super::native_menu::{
+    NativeMenu, toggle_startup_entry, tooltip_for_state, user_event_from_menu_id,
+};
+use super::tray_log::{
+    init_file_logging, install_tray_panic_hook, report_command_error, report_error,
+};
 use crate::desktop::app::{
     DesktopApp, DesktopEffect, DesktopEvent, DesktopTransition, DesktopWindowEvent, FrontendReplay,
     WindowKind,
@@ -18,11 +23,11 @@ use crate::desktop::app::{
 use crate::desktop::control;
 use crate::desktop::executor::{DesktopCommandExecutor, SubmitError};
 use crate::desktop::launch;
-use crate::desktop::menu_model::{self, MenuAction, MenuEntry, MenuItem as ModelItem, TrayState};
+use crate::desktop::menu_model::{self, MenuAction};
 use crate::desktop::panel::{self, DesktopCommandError, PanelCommand, PanelRequest, PanelTheme};
 use crate::desktop::platform::panel_window::MiniPlayerPanel;
 use crate::desktop::single_instance::{self, Acquire, ActivationIntent};
-use crate::desktop::startup::{self, StartupStatus};
+use crate::desktop::startup;
 use crate::desktop::status::{self, PollConfig, PollUpdate};
 use crate::desktop::window_state::DesktopState;
 use crate::desktop::{bridge, gateway};
@@ -335,7 +340,7 @@ pub fn run(
 struct WindowsTrayApp {
     proxy: EventLoopProxy<UserEvent>,
     tray: Option<TrayIcon>,
-    menu: Option<WindowsMenu>,
+    menu: Option<NativeMenu>,
     panel: Option<MiniPlayerPanel>,
     gateway: Option<gateway::GatewayHandle>,
     desktop_app: DesktopApp,
@@ -402,7 +407,7 @@ impl WindowsTrayApp {
     }
 
     fn init(&mut self, target: &EventLoopWindowTarget<UserEvent>) -> Result<(), Box<dyn Error>> {
-        let menu = WindowsMenu::new(&self.last_update.state)?;
+        let menu = NativeMenu::new(&self.last_update.state)?;
         let icon = app_icon()?;
         let tray = TrayIconBuilder::new()
             .with_id(APP_ID)
@@ -798,8 +803,8 @@ impl WindowsTrayApp {
             }
             self.last_tray_panel_click = Some(now);
         }
-        let visible = !(self.desktop_app.is_window_visible(WindowKind::Mini)
-            && !self.desktop_app.mini_pinned());
+        let visible =
+            !self.desktop_app.is_window_visible(WindowKind::Mini) || self.desktop_app.mini_pinned();
         let _ = self.dispatch_desktop_event(
             DesktopEvent::WindowVisibility {
                 kind: WindowKind::Mini,
