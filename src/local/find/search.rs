@@ -201,14 +201,14 @@ impl LocalFindCorpus {
         }
         for predicate in &query.predicates {
             if !self.any_track(&document.members, should_cancel, |track, _| {
-                track.predicates.contains(predicate)
+                track.matches_predicate(*predicate)
             })? {
                 return Some(false);
             }
         }
         for missing in &query.missing {
             if !self.any_track(&document.members, should_cancel, |track, _| {
-                track.missing.contains(missing)
+                track.is_missing(*missing)
             })? {
                 return Some(false);
             }
@@ -346,10 +346,7 @@ impl LocalFindCorpus {
                 value.contains(term)
             }
         };
-        if matches(&document.label_sort)
-            || matches(&document.secondary_sort)
-            || document.fields.major_values().any(matches)
-        {
+        if matches(&document.label_sort) || matches(&document.secondary_sort) {
             return Some(true);
         }
         self.any_track(&document.members, should_cancel, |track, slot| {
@@ -430,23 +427,20 @@ fn track_term_matches(track: &TrackSearchData, term: &LocalFindTerm) -> bool {
 }
 
 fn document_term_matches(document: &SearchDocument, term: &LocalFindTerm) -> bool {
-    match term.field {
-        LocalFindField::Any => {
+    use LocalFindField as Field;
+    use LocalFindHitId as Hit;
+    match (&document.id, term.field) {
+        (_, Field::Any) => {
             document.label_sort.contains(&term.value)
                 || document.secondary_sort.contains(&term.value)
-                || document
-                    .fields
-                    .all_values()
-                    .any(|value| value.contains(&term.value))
         }
-        LocalFindField::Format => document
-            .fields
-            .values(LocalFindField::Format)
-            .any(|value| value == term.value),
-        field => document
-            .fields
-            .values(field)
-            .any(|value| value.contains(&term.value)),
+        (Hit::Album(_), Field::Album)
+        | (Hit::Artist(_), Field::TrackArtist | Field::AlbumArtist)
+        | (Hit::Genre(_), Field::Genre) => document.label_sort.contains(&term.value),
+        (Hit::Album(_), Field::AlbumArtist) | (Hit::Folder(_), Field::Path) => {
+            document.secondary_sort.contains(&term.value)
+        }
+        _ => false,
     }
 }
 
@@ -462,11 +456,11 @@ fn track_matches_query(track: &TrackSearchData, query: &LocalFindQuery) -> bool 
         && query
             .predicates
             .iter()
-            .all(|predicate| track.predicates.contains(predicate))
+            .all(|predicate| track.matches_predicate(*predicate))
         && query
             .missing
             .iter()
-            .all(|missing| track.missing.contains(missing))
+            .all(|missing| track.is_missing(*missing))
 }
 
 fn word_prefix_match(value: &str, term: &str) -> bool {

@@ -280,7 +280,7 @@ fn local_deck_r_key_requests_incremental_rescan() {
     let track = crate::local::LocalTrack::untagged(PathBuf::from("/tmp/Indexed.flac"), 7, 8);
     let mut index = crate::local::LocalIndex::default();
     index.set_tracks(vec![track]);
-    app.local_mode.index.index = index;
+    app.local_mode.index.index = index.into();
 
     let cmds = app.update(Msg::Key(key(KeyCode::Char('r'))));
 
@@ -385,7 +385,7 @@ fn local_deck_escape_clears_committed_filter_before_exit() {
     track.title = "Alpha".to_owned();
     let mut index = crate::local::LocalIndex::default();
     index.set_tracks(vec![track]);
-    app.local_mode.index.index = index;
+    app.local_mode.index.index = index.into();
     app.local_mode.index.loaded = true;
 
     app.update(Msg::Key(key(KeyCode::Char('/'))));

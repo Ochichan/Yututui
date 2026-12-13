@@ -644,24 +644,19 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
 
     let commands = app.update(Msg::Key(ctrl(KeyCode::Char('f'))));
     assert_no_remote_search(&commands);
-    let (generation, tracks, playlists, revision, options) = match commands.as_slice() {
+    let (generation, index, revision, options) = match commands.as_slice() {
         [
             Cmd::Local(LocalCmd::BuildFindCorpus {
                 generation,
-                tracks,
-                playlists,
+                index,
+                playlists: _,
                 revision,
                 options,
             }),
-        ] => (
-            *generation,
-            tracks.clone(),
-            playlists.clone(),
-            *revision,
-            options.clone(),
-        ),
+        ] => (*generation, Arc::clone(index), *revision, options.clone()),
         _ => panic!("empty-index Find should build from the downloaded snapshot"),
     };
+    let tracks = index.tracks();
     assert_eq!(revision.downloads, 7);
     assert_eq!(tracks.len(), 1, "pathless and duplicate rows are excluded");
     let track = &tracks[0];
@@ -675,8 +670,11 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
     assert_eq!(track.linked_video_id.as_deref(), Some("dQw4w9WgXcQ"));
     assert_eq!(track.import_source_order, Some(3));
 
-    let corpus = Arc::new(LocalFindCorpus::build(
-        &tracks, &playlists, revision, &options,
+    let corpus = Arc::new(LocalFindCorpus::build_from_index(
+        index,
+        &[],
+        revision,
+        &options,
     ));
     app.update(Msg::Local(LocalMsg::FindCorpusReady { generation, corpus }));
     app.local_mode.find.scope = LocalFindScope::Albums;
@@ -723,6 +721,38 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
             ..
         })] if *generation == next_generation
     ));
+}
+
+#[test]
+fn find_build_shares_one_revision_and_keeps_the_original_tracks_alive() {
+    let mut app = local_app_before_find();
+    let commands = app.update(Msg::Key(ctrl(KeyCode::Char('f'))));
+    let [
+        Cmd::Local(LocalCmd::BuildFindCorpus {
+            index,
+            playlists,
+            options,
+            revision,
+            ..
+        }),
+    ] = commands.as_slice()
+    else {
+        panic!("opening Local Find must request a corpus");
+    };
+    assert!(Arc::ptr_eq(index, &app.local_mode.index.index));
+    assert!(Arc::ptr_eq(playlists, &app.playlists));
+    let original = &index.tracks[0];
+    let corpus = LocalFindCorpus::build_from_index(Arc::clone(index), &[], *revision, options);
+    assert!(std::ptr::eq(
+        corpus.local_track(&original.id).unwrap(),
+        original
+    ));
+    Arc::make_mut(&mut app.local_mode.index.index).tracks[0].title = "New title".into();
+    assert_ne!(app.local_mode.index.index.tracks[0].title, original.title);
+    assert_eq!(
+        corpus.local_track(&original.id).unwrap().title,
+        original.title
+    );
 }
 
 #[test]

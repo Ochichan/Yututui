@@ -1,3 +1,5 @@
+use crate::local::find::{LocalFindPlaylistEntryInput, LocalFindPlaylistInput};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::{Msg, RuntimeEvent, RuntimeHandles};
@@ -10,8 +12,8 @@ impl RuntimeHandles {
     pub(super) fn dispatch_local_find_build(
         &mut self,
         generation: u64,
-        tracks: Vec<crate::local::LocalTrack>,
-        playlists: Vec<crate::local::find::LocalFindPlaylistInput>,
+        index: Arc<crate::local::LocalIndex>,
+        playlists: Arc<crate::playlists::Playlists>,
         revision: crate::local::find::LocalFindCorpusRevision,
         options: crate::local::find::LocalFindCorpusOptions,
     ) {
@@ -19,8 +21,9 @@ impl RuntimeHandles {
         let emitter = self.background_tasks.emitter(self.worker_tx.clone());
         self.background_tasks
             .spawn_blocking("local_find_build", move || {
-                let corpus = crate::local::find::LocalFindCorpus::build(
-                    &tracks, &playlists, revision, &options,
+                let inputs = local_find_playlist_inputs(&playlists, index.tracks());
+                let corpus = crate::local::find::LocalFindCorpus::build_from_index(
+                    index, &inputs, revision, &options,
                 );
                 emitter.emit_terminal_blocking(RuntimeEvent::App(Msg::Local(
                     crate::app::LocalMsg::FindCorpusReady {
@@ -65,4 +68,71 @@ impl RuntimeHandles {
                 )));
             });
     }
+}
+
+fn local_find_playlist_inputs(
+    playlists: &crate::playlists::Playlists,
+    tracks: &[crate::local::LocalTrack],
+) -> Vec<LocalFindPlaylistInput> {
+    if playlists.list().is_empty() {
+        return Vec::new();
+    }
+    let by_path: std::collections::BTreeMap<_, _> = tracks
+        .iter()
+        .map(|track| (track.path.as_path(), &track.id))
+        .collect();
+    playlists
+        .list()
+        .iter()
+        .map(|playlist| LocalFindPlaylistInput {
+            id: playlist.id.clone(),
+            name: playlist.name.clone(),
+            entries: playlist
+                .songs
+                .iter()
+                .map(|song| {
+                    let local_track_id = song
+                        .local_path
+                        .as_ref()
+                        .and_then(|path| by_path.get(path.as_path()).copied())
+                        .cloned();
+                    let readable_local_path = song
+                        .local_path
+                        .as_ref()
+                        .filter(|path| by_path.contains_key(path.as_path()))
+                        .cloned();
+                    let stable_keys = [
+                        Some(song.video_id.as_str()),
+                        song.yt_video_id.as_deref(),
+                        song.origin_key.as_deref(),
+                        song.origin_url.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|key| !key.trim().is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                    let artists = if song.artists.is_empty() {
+                        if song.artist.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![song.artist.clone()]
+                        }
+                    } else {
+                        song.artists.clone()
+                    };
+                    LocalFindPlaylistEntryInput {
+                        local_track_id,
+                        readable_local_path,
+                        stable_keys,
+                        isrc: song.isrc.clone(),
+                        title: song.title.clone(),
+                        artists,
+                        album: song.album.clone(),
+                        duration_ms: song.duration_secs.map(u64::from).map(|secs| secs * 1_000),
+                    }
+                })
+                .collect(),
+        })
+        .collect()
 }

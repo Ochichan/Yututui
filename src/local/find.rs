@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::LocalIndex;
 use super::model::{AudioFormat, LocalAlbumId, LocalArtistId, LocalTrack, LocalTrackId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -287,13 +288,34 @@ struct TrackSearchData {
     fields: SearchFields,
     year: Option<i32>,
     modified_at: i64,
-    predicates: BTreeSet<LocalFindIs>,
-    missing: BTreeSet<LocalFindMissing>,
+    lossless: bool,
+    downloaded: bool,
+    missing_artist: bool,
+    missing_album: bool,
+    missing_cover: bool,
     album_sort: Arc<str>,
     artist_sort: Arc<str>,
     disc_no: Option<u32>,
     track_no: Option<u32>,
     title_sort: Arc<str>,
+}
+
+impl TrackSearchData {
+    fn matches_predicate(&self, predicate: LocalFindIs) -> bool {
+        match predicate {
+            LocalFindIs::Lossless => self.lossless,
+            LocalFindIs::Downloaded => self.downloaded,
+            LocalFindIs::LocalOnly => !self.downloaded,
+        }
+    }
+
+    fn is_missing(&self, field: LocalFindMissing) -> bool {
+        match field {
+            LocalFindMissing::Artist => self.missing_artist,
+            LocalFindMissing::Album => self.missing_album,
+            LocalFindMissing::Cover => self.missing_cover,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -303,7 +325,6 @@ struct SearchDocument {
     label_sort: Arc<str>,
     secondary: String,
     secondary_sort: Arc<str>,
-    fields: SearchFields,
     members: Vec<usize>,
     mask: TermMask,
     year: Option<i32>,
@@ -331,7 +352,8 @@ impl SearchDocument {
 #[derive(Debug, Clone)]
 pub struct LocalFindCorpus {
     revision: LocalFindCorpusRevision,
-    local_tracks: Vec<LocalTrack>,
+    index: Arc<LocalIndex>,
+    source_rows: Vec<usize>,
     order: BTreeMap<LocalTrackId, usize>,
     tracks: Vec<SearchDocument>,
     albums: Vec<SearchDocument>,
@@ -359,28 +381,50 @@ impl LocalFindCorpus {
         revision: LocalFindCorpusRevision,
         options: &LocalFindCorpusOptions,
     ) -> Self {
-        let unique: BTreeMap<_, _> = tracks.iter().map(|track| (&track.id, track)).collect();
+        Self::build_from_index(
+            Arc::new(LocalIndex {
+                tracks: tracks.to_vec(),
+                ..Default::default()
+            }),
+            playlists,
+            revision,
+            options,
+        )
+    }
+
+    pub(crate) fn build_from_index(
+        index: Arc<LocalIndex>,
+        playlists: &[LocalFindPlaylistInput],
+        revision: LocalFindCorpusRevision,
+        options: &LocalFindCorpusOptions,
+    ) -> Self {
+        let tracks = index.tracks();
+        let unique: BTreeMap<_, _> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, track)| (&track.id, i))
+            .collect();
         let mut rows: Vec<_> = unique
             .into_values()
-            .map(|track| (track, track_search_data(track, options)))
+            .map(|i| (i, track_search_data(&tracks[i], options)))
             .collect();
         rows.sort_unstable_by(|(left, a), (right, b)| {
-            compare_canonical_tracks(a, b).then_with(|| left.id.cmp(&right.id))
+            compare_canonical_tracks(a, b).then_with(|| tracks[*left].id.cmp(&tracks[*right].id))
         });
         let order: BTreeMap<_, _> = rows
             .iter()
             .enumerate()
-            .map(|(slot, (track, _))| (track.id.clone(), slot))
+            .map(|(slot, (i, _))| (tracks[*i].id.clone(), slot))
             .collect();
         let mut track_docs = Vec::with_capacity(rows.len());
-        for (slot, (track, data)) in rows.iter().enumerate() {
+        for (slot, (i, data)) in rows.iter().enumerate() {
+            let track = &tracks[*i];
             track_docs.push(SearchDocument {
                 id: LocalFindHitId::Track(track.id.clone()),
                 label: track.display_title(),
                 label_sort: data.title_sort.clone(),
                 secondary: track.display_artist(),
                 secondary_sort: data.artist_sort.clone(),
-                fields: SearchFields::default(),
                 members: vec![slot],
                 mask: TermMask::from_values(
                     data.fields
@@ -396,10 +440,7 @@ impl LocalFindCorpus {
             });
         }
 
-        let (local_tracks, track_data): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .map(|(track, data)| (track.clone(), data))
-            .unzip();
+        let (source_rows, track_data): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let mut albums = build_albums(tracks, &track_data, &order);
         let mut artists = build_artists(tracks, &track_data, &order);
         let mut genres = build_genres(tracks, &track_data, &order);
@@ -423,10 +464,13 @@ impl LocalFindCorpus {
             (LocalFindScope::Playlists, &mut playlist_docs),
         ] {
             for (index, document) in documents.iter_mut().enumerate() {
-                document.mask = TermMask::from_values(document.fields.all_values().chain([
-                    document.label_sort.as_ref(),
-                    document.secondary_sort.as_ref(),
-                ]));
+                document.mask = TermMask::from_values(
+                    [
+                        document.label_sort.as_ref(),
+                        document.secondary_sort.as_ref(),
+                    ]
+                    .into_iter(),
+                );
                 for &slot in &document.members {
                     document.mask.include(&track_docs[slot].mask);
                 }
@@ -436,7 +480,8 @@ impl LocalFindCorpus {
 
         Self {
             revision,
-            local_tracks,
+            index,
+            source_rows,
             order,
             tracks: track_docs,
             albums,
@@ -462,7 +507,9 @@ impl LocalFindCorpus {
     }
 
     pub fn local_track(&self, id: &LocalTrackId) -> Option<&LocalTrack> {
-        self.order.get(id).map(|&slot| &self.local_tracks[slot])
+        self.order
+            .get(id)
+            .map(|&slot| &self.index.tracks[self.source_rows[slot]])
     }
 
     fn members(&self, hit: &LocalFindHitId) -> Option<&[usize]> {
@@ -478,7 +525,7 @@ impl LocalFindCorpus {
         members
             .into_iter()
             .filter(|slot| seen.insert(*slot))
-            .map(|slot| self.local_tracks[slot].id.clone())
+            .map(|slot| self.index.tracks[self.source_rows[slot]].id.clone())
             .collect()
     }
 
@@ -538,35 +585,6 @@ fn track_search_data(track: &LocalTrack, options: &LocalFindCorpusOptions) -> Tr
             .downloaded_roots
             .iter()
             .any(|root| track.path.starts_with(root));
-    let mut predicates = BTreeSet::new();
-    if matches!(track.format, Some(AudioFormat::Flac | AudioFormat::Wav)) {
-        predicates.insert(LocalFindIs::Lossless);
-    }
-    predicates.insert(if downloaded {
-        LocalFindIs::Downloaded
-    } else {
-        LocalFindIs::LocalOnly
-    });
-
-    let mut missing = BTreeSet::new();
-    if track.artist.iter().all(|artist| artist.trim().is_empty()) {
-        missing.insert(LocalFindMissing::Artist);
-    }
-    if track
-        .album
-        .as_deref()
-        .is_none_or(|album| album.trim().is_empty())
-    {
-        missing.insert(LocalFindMissing::Album);
-    }
-    if track
-        .embedded_art_key
-        .as_deref()
-        .is_none_or(|cover| cover.trim().is_empty())
-    {
-        missing.insert(LocalFindMissing::Cover);
-    }
-
     TrackSearchData {
         fields: SearchFields {
             titles: vec![title.clone()],
@@ -579,8 +597,17 @@ fn track_search_data(track: &LocalTrack, options: &LocalFindCorpusOptions) -> Tr
         },
         year: track.year,
         modified_at: track.modified_at,
-        predicates,
-        missing,
+        downloaded,
+        lossless: matches!(track.format, Some(AudioFormat::Flac | AudioFormat::Wav)),
+        missing_artist: track.artist.iter().all(|artist| artist.trim().is_empty()),
+        missing_album: track
+            .album
+            .as_deref()
+            .is_none_or(|album| album.trim().is_empty()),
+        missing_cover: track
+            .embedded_art_key
+            .as_deref()
+            .is_none_or(|cover| cover.trim().is_empty()),
         album_sort: sort_key_from(album.as_deref().unwrap_or_default()),
         artist_sort: sort_key_from(
             album_artist
@@ -729,11 +756,6 @@ fn build_albums(
                 label_sort: Arc::clone(&album_sort),
                 secondary: group.secondary,
                 secondary_sort: Arc::clone(&artist_sort),
-                fields: SearchFields {
-                    albums: vec![album_key],
-                    album_artists: vec![artist_key],
-                    ..SearchFields::default()
-                },
                 members: ids,
                 mask: TermMask::default(),
                 year,
@@ -789,11 +811,6 @@ fn build_artists(
                 label_sort: Arc::clone(&artist_sort),
                 secondary: String::new(),
                 secondary_sort: sort_key_from(""),
-                fields: SearchFields {
-                    artists: vec![artist_key.clone()],
-                    album_artists: vec![artist_key],
-                    ..SearchFields::default()
-                },
                 members: ids,
                 mask: TermMask::default(),
                 year,
@@ -837,10 +854,6 @@ fn build_genres(
                 label_sort: sort_key_from(&genre_key),
                 secondary: String::new(),
                 secondary_sort: sort_key_from(""),
-                fields: SearchFields {
-                    genres: vec![genre_key],
-                    ..SearchFields::default()
-                },
                 members: ids,
                 mask: TermMask::default(),
                 year,
@@ -888,10 +901,6 @@ fn build_folders(
                 label,
                 secondary: path_display,
                 secondary_sort: sort_key_from(&path_key),
-                fields: SearchFields {
-                    paths: vec![path_key],
-                    ..SearchFields::default()
-                },
                 members: ids,
                 mask: TermMask::default(),
                 year,
@@ -919,7 +928,6 @@ fn playlist_document(
         label: projection.name,
         secondary: String::new(),
         secondary_sort: sort_key_from(""),
-        fields: SearchFields::default(),
         members,
         mask: TermMask::default(),
         year,

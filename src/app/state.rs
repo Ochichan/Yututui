@@ -589,7 +589,7 @@ pub struct LocalUi {
 
 #[derive(Default)]
 pub struct LocalIndexRuntime {
-    pub index: crate::local::LocalIndex,
+    pub index: Arc<crate::local::LocalIndex>,
     pub revision: u64,
     pub index_path: Option<PathBuf>,
     pub loaded: bool,

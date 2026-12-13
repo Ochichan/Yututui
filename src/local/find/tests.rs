@@ -581,15 +581,18 @@ fn measure_local_find_corpus_build_and_per_keystroke_queries() {
     );
     for track_count in [10_000, 50_000] {
         let fixture_started = Instant::now();
-        let tracks = performance_tracks(track_count);
+        let index = Arc::new(LocalIndex {
+            tracks: performance_tracks(track_count),
+            ..Default::default()
+        });
         eprintln!(
             "[local-find-perf] tracks={track_count} phase=fixture elapsed={:?}",
             fixture_started.elapsed()
         );
 
         let build_started = Instant::now();
-        let corpus = LocalFindCorpus::build(
-            std::hint::black_box(tracks.as_slice()),
+        let corpus = LocalFindCorpus::build_from_index(
+            std::hint::black_box(Arc::clone(&index)),
             &[],
             LocalFindCorpusRevision {
                 index: track_count as u64,
