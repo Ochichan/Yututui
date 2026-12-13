@@ -1,43 +1,125 @@
 use super::*;
 
 #[test]
-fn interactive_flight_requires_reply_and_one_same_generation_completion_boundary() {
-    let mut flight = SeekFlight::new(
-        7,
-        42,
-        3,
-        SeekPurpose::Interactive { target_secs: 900.0 },
-        false,
-    );
-    assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(2)));
-    assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(3)));
-    assert!(flight.observe(
-        SeekObservation::CommandReply {
-            request_id: 42,
-            accepted: true,
-        },
-        Some(3),
-    ));
+fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
+    use SeekObservation::{CommandReply, PlaybackRestart, Seeking};
+    let accepted = CommandReply {
+        request_id: 42,
+        accepted: true,
+    };
+    let events = [accepted, PlaybackRestart, Seeking(true), Seeking(false)];
+
+    // Exercise all four-event histories, including duplicate notifications and missing edges.
+    for encoded in 0..4usize.pow(4) {
+        let history: [_; 4] = std::array::from_fn(|i| events[(encoded >> (2 * i)) & 3]);
+        for (command, expected) in [
+            (
+                PlayerCmd::interactive_seek(900.0),
+                SeekPurpose::Interactive { target_secs: 900.0 },
+            ),
+            (PlayerCmd::exact_seek(900.0), SeekPurpose::CompletionBarrier),
+            (
+                PlayerCmd::SeekRelative(10.0),
+                SeekPurpose::CompletionBarrier,
+            ),
+        ] {
+            let purpose = SeekPurpose::for_command(&command).expect("seek must own a flight");
+            assert_eq!(purpose, expected);
+            let mut active = Some(SeekFlight::new(7, 42, 3, purpose, false));
+            for (index, &event) in history.iter().enumerate() {
+                let prefix = &history[..=index];
+                for (noise, generation) in [
+                    (
+                        CommandReply {
+                            request_id: 41,
+                            accepted: true,
+                        },
+                        Some(3),
+                    ),
+                    (
+                        CommandReply {
+                            request_id: 41,
+                            accepted: false,
+                        },
+                        Some(3),
+                    ),
+                    (PlaybackRestart, None),
+                    (PlaybackRestart, Some(2)),
+                    (Seeking(true), None),
+                    (Seeking(false), None),
+                    (Seeking(true), Some(2)),
+                    (Seeking(false), Some(2)),
+                ] {
+                    assert!(
+                        observe_seek_flight(&mut active, noise, generation).is_none(),
+                        "{prefix:?} noise {noise:?}"
+                    );
+                }
+                let reply = prefix.contains(&accepted);
+                let restart = prefix.contains(&PlaybackRestart);
+                let pair = prefix
+                    .iter()
+                    .position(|e| *e == Seeking(true))
+                    .zip(prefix.iter().rposition(|e| *e == Seeking(false)))
+                    .is_some_and(|(start, end)| start < end);
+                let done = observe_seek_flight(&mut active, event, Some(3));
+                assert_eq!(done.is_some(), reply && restart, "{prefix:?}");
+                let flight = done.as_ref().or(active.as_ref()).unwrap();
+                assert_eq!(
+                    flight.cache_success_proven(),
+                    reply && (restart || pair),
+                    "{prefix:?}"
+                );
+                if done.is_some() {
+                    assert!(active.is_none());
+                    break;
+                }
+                assert_eq!(
+                    flight.settle_deadline.is_some(),
+                    reply && pair,
+                    "{prefix:?}"
+                );
+                if let Some(at) = flight.settle_deadline {
+                    assert!(!flight.settled(at - Duration::from_nanos(1)));
+                    assert!(flight.settled(at));
+                }
+            }
+            if let Some(at) = active.as_ref().and_then(|f| f.settle_deadline) {
+                assert!(
+                    take_settled_seek_flight(&mut active, at - Duration::from_nanos(1)).is_none()
+                );
+                assert!(take_settled_seek_flight(&mut active, at).is_some());
+                assert!(take_settled_seek_flight(&mut active, at).is_none());
+            }
+        }
+    }
 }
 
 #[test]
-fn known_unseekable_ack_cannot_prove_an_interactive_off_cache_seek() {
-    let mut flight = SeekFlight::new(
-        4,
-        304,
-        12,
-        SeekPurpose::Interactive { target_secs: 900.0 },
-        true,
-    );
-    assert!(flight.observe(
-        SeekObservation::CommandReply {
-            request_id: 304,
-            accepted: true,
-        },
-        Some(12),
-    ));
-    assert_eq!(flight.interactive_target(), Some(900.0));
-    assert!(!flight.cache_success_proven());
+fn rejected_and_unseekable_replies_release_without_proving_cache_success() {
+    for (accepted, unseekable) in [(false, false), (false, true), (true, true)] {
+        for restart_first in [false, true] {
+            let mut flight = SeekFlight::new(
+                4,
+                304,
+                12,
+                SeekPurpose::Interactive { target_secs: 900.0 },
+                unseekable,
+            );
+            if restart_first {
+                assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(12)));
+            }
+            assert!(flight.observe(
+                SeekObservation::CommandReply {
+                    request_id: 304,
+                    accepted
+                },
+                Some(12)
+            ));
+            assert_eq!(flight.interactive_target(), Some(900.0));
+            assert!(!flight.cache_success_proven());
+        }
+    }
 }
 
 #[test]
@@ -191,35 +273,6 @@ fn exact_seek_resets_the_interactive_trailing_gate() {
     gate.observe_command(&next, started + Duration::from_millis(20));
 
     assert!(gate.command_ready(&next, started + Duration::from_millis(20)));
-}
-
-#[test]
-fn seeking_completion_holds_the_flight_during_the_late_restart_drain_grace() {
-    let mut flight = Some(SeekFlight::new(
-        4,
-        404,
-        12,
-        SeekPurpose::Interactive { target_secs: 90.0 },
-        false,
-    ));
-    assert!(
-        observe_seek_flight(
-            &mut flight,
-            SeekObservation::CommandReply {
-                request_id: 404,
-                accepted: true,
-            },
-            Some(12),
-        )
-        .is_none()
-    );
-    assert!(observe_seek_flight(&mut flight, SeekObservation::Seeking(true), Some(12)).is_none());
-    assert!(observe_seek_flight(&mut flight, SeekObservation::Seeking(false), Some(12)).is_none());
-    let settle_deadline = flight
-        .as_ref()
-        .and_then(|flight| flight.settle_deadline)
-        .expect("seeking completion arms drain grace");
-    assert!(take_settled_seek_flight(&mut flight, settle_deadline).is_some());
 }
 
 #[test]
