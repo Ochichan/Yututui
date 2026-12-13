@@ -276,7 +276,39 @@ impl Queue {
         mut positions: impl Iterator<Item = usize>,
     ) -> Option<(QueueMutationPlan, QueueRemovalOutcome)> {
         let first = positions.next()?;
-        let remap = self.removal_map(std::iter::once(first).chain(positions));
+        let mut rest = positions.peekable();
+        let (mut scratch, removed_current, has_successor) = if rest.peek().is_none() {
+            let mut scratch = self.mutation_scratch();
+            let removed_current = scratch.remove_at_without_revision(first)?;
+            let has_successor = first < scratch.len();
+            (scratch, removed_current, has_successor)
+        } else {
+            self.compact_removals(std::iter::once(first).chain(rest))
+        };
+        let remaining = scratch.len();
+        let playback = if !removed_current {
+            QueueRemovalPlayback::Unchanged
+        } else if has_successor {
+            QueueRemovalPlayback::LoadSelected
+        } else if remaining > 0 && self.repeat == Repeat::All {
+            scratch.cursor = 0;
+            QueueRemovalPlayback::LoadSelected
+        } else {
+            QueueRemovalPlayback::Stop
+        };
+        Some((
+            self.mutation_plan(scratch),
+            QueueRemovalOutcome {
+                removed: self.len() - remaining,
+                popup_cursor: first.min(remaining.saturating_sub(1)),
+                playback,
+            },
+        ))
+    }
+
+    fn compact_removals(&self, positions: impl Iterator<Item = usize>) -> (Self, bool, bool) {
+        let remap = self.removal_map(positions);
+        let removed_current = remap[self.order[self.cursor]].is_none();
         let order: Vec<_> = self
             .order
             .iter()
@@ -287,30 +319,18 @@ impl Queue {
             .iter()
             .filter(|&&index| remap[index].is_some())
             .count();
-        let (playback, cursor) = if remap[self.order[self.cursor]].is_some() {
-            (QueueRemovalPlayback::Unchanged, before)
-        } else if before < remaining {
-            (QueueRemovalPlayback::LoadSelected, before)
-        } else if remaining > 0 && self.repeat == Repeat::All {
-            (QueueRemovalPlayback::LoadSelected, 0)
-        } else {
-            (QueueRemovalPlayback::Stop, remaining.saturating_sub(1))
-        };
         let mut songs = Vec::with_capacity(remaining);
         for (song, slot) in self.songs.iter().zip(remap) {
             if slot.is_some() {
                 songs.push(song.clone());
             }
         }
-        let plan = self.mutation_plan(self.scratch_with(songs, order, cursor));
-        Some((
-            plan,
-            QueueRemovalOutcome {
-                removed: self.len() - remaining,
-                popup_cursor: first.min(remaining.saturating_sub(1)),
-                playback,
-            },
-        ))
+        let cursor = before.min(remaining.saturating_sub(1));
+        (
+            self.scratch_with(songs, order, cursor),
+            removed_current,
+            before < remaining,
+        )
     }
 
     pub(crate) fn prepare_snapshot_restore(&self, snapshot: QueueSnapshot) -> QueueMutationPlan {
