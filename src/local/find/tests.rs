@@ -414,6 +414,77 @@ fn remote_only_playlist_is_hidden_from_all_but_visible_in_playlist_scope() {
 }
 
 #[test]
+fn substring_filter_preserves_every_group_and_match_reason() {
+    let mut tracks = fixture();
+    tracks.push(track(
+        "/東京/夜明け.mp3",
+        "Ｎｅｏｎ 🌃",
+        &["아티스트", "東京"],
+    ));
+    let playlist = LocalFindPlaylistInput {
+        id: "p".into(),
+        name: "Blue Moon".into(),
+        entries: tracks
+            .iter()
+            .map(|track| LocalFindPlaylistEntryInput {
+                local_track_id: Some(track.id.clone()),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let corpus = LocalFindCorpus::build(
+        &tracks,
+        &[playlist],
+        Default::default(),
+        &Default::default(),
+    );
+    let mut unfiltered = corpus.clone();
+    for doc in unfiltered
+        .tracks
+        .iter_mut()
+        .chain(&mut unfiltered.albums)
+        .chain(&mut unfiltered.artists)
+        .chain(&mut unfiltered.genres)
+        .chain(&mut unfiltered.folders)
+        .chain(&mut unfiltered.playlists)
+    {
+        doc.mask = TermMask::SATURATED;
+    }
+    for raw in [
+        "p",
+        "al",
+        "ett",
+        "ＰＡＬＥＴＴＥ",
+        "nEon 🌃",
+        "東京",
+        "아티",
+        "ar:아이유",
+        "t:jam year:2017",
+        "t:jam ar:iu",
+        "blue moon",
+        "blue jam",
+        "hidden",
+        "path:夜明け",
+        "fmt:flac",
+        "is:lossless",
+        "missing:cover",
+        "k-pop",
+        "sort:year",
+    ] {
+        let query = LocalFindQuery::parse(raw).unwrap();
+        for scope in std::iter::once(LocalFindScope::All).chain(LocalFindScope::RESULT_GROUPS) {
+            for sort in [LocalFindSort::Relevance, LocalFindSort::Title] {
+                assert_eq!(
+                    corpus.search(&query, scope, sort, 1),
+                    unfiltered.search(&query, scope, sort, 1),
+                    "{raw} {scope:?} {sort:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cancellable_search_polls_inside_one_large_collection() {
     let tracks: Vec<_> = (0..130)
         .map(|index| {
@@ -427,7 +498,8 @@ fn cancellable_search_polls_inside_one_large_collection() {
         })
         .collect();
     let corpus = LocalFindCorpus::from_tracks(&tracks);
-    let query = LocalFindQuery::parse("never-matches").unwrap();
+    // The artist satisfies the byte filter, so cancellation must interrupt the title scan.
+    let query = LocalFindQuery::parse("t:artist").unwrap();
     let polls = std::cell::Cell::new(0_u8);
 
     let snapshot = corpus.search_cancellable(

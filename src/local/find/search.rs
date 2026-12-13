@@ -79,7 +79,17 @@ impl LocalFindCorpus {
         } else {
             std::slice::from_ref(&scope)
         };
-        let ranking = Ranking::new(query, sort);
+        let mut required = TermMask::default();
+        let masks: Vec<_> = query
+            .terms
+            .iter()
+            .map(|term| {
+                let mask = TermMask::from_values(std::iter::once(term.value.as_str()));
+                required.include(&mask);
+                mask
+            })
+            .collect();
+        let ranking = Ranking::new(query, sort, &masks);
         let mut groups = Vec::new();
         for result_scope in scopes {
             if should_cancel() {
@@ -90,18 +100,26 @@ impl LocalFindCorpus {
                 if index.is_multiple_of(64) && should_cancel() {
                     return None;
                 }
+                if !query.terms.is_empty() && !document.mask.contains(&required) {
+                    continue;
+                }
                 if *result_scope == LocalFindScope::Playlists
                     && scope != LocalFindScope::Playlists
                     && document.locally_playable_count == 0
                 {
                     continue;
                 }
-                let match_reason =
-                    match self.document_match(document, query, *result_scope, should_cancel) {
-                        DocumentMatch::Cancelled => return None,
-                        DocumentMatch::No => continue,
-                        DocumentMatch::Yes(reason) => reason,
-                    };
+                let match_reason = match self.document_match(
+                    document,
+                    query,
+                    &masks,
+                    *result_scope,
+                    should_cancel,
+                ) {
+                    DocumentMatch::Cancelled => return None,
+                    DocumentMatch::No => continue,
+                    DocumentMatch::Yes(reason) => reason,
+                };
                 let relevance = self.relevance(document, &ranking, should_cancel)?;
                 matches.push(MatchedDocument {
                     document,
@@ -142,13 +160,14 @@ impl LocalFindCorpus {
         &self,
         document: &SearchDocument,
         query: &LocalFindQuery,
+        masks: &[TermMask],
         scope: LocalFindScope,
         should_cancel: &impl Fn() -> bool,
     ) -> DocumentMatch {
         if scope == LocalFindScope::Playlists {
             return self.playlist_match(document, query, should_cancel);
         }
-        match self.document_matches(document, query, should_cancel) {
+        match self.document_matches(document, query, masks, should_cancel) {
             Some(true) => DocumentMatch::Yes(None),
             Some(false) => DocumentMatch::No,
             None => DocumentMatch::Cancelled,
@@ -159,12 +178,13 @@ impl LocalFindCorpus {
         &self,
         document: &SearchDocument,
         query: &LocalFindQuery,
+        masks: &[TermMask],
         should_cancel: &impl Fn() -> bool,
     ) -> Option<bool> {
-        for term in &query.terms {
+        for (term, mask) in query.terms.iter().zip(masks) {
             if !document_term_matches(document, term)
-                && !self.any_track(&document.members, should_cancel, |track| {
-                    track_term_matches(track, term)
+                && !self.any_track(&document.members, should_cancel, |track, slot| {
+                    self.tracks[slot].mask.contains(mask) && track_term_matches(track, term)
                 })?
             {
                 return Some(false);
@@ -172,7 +192,7 @@ impl LocalFindCorpus {
         }
         for range in &query.years {
             if !document.year.is_some_and(|year| range.contains(year))
-                && !self.any_track(&document.members, should_cancel, |track| {
+                && !self.any_track(&document.members, should_cancel, |track, _| {
                     track.year.is_some_and(|year| range.contains(year))
                 })?
             {
@@ -180,14 +200,14 @@ impl LocalFindCorpus {
             }
         }
         for predicate in &query.predicates {
-            if !self.any_track(&document.members, should_cancel, |track| {
+            if !self.any_track(&document.members, should_cancel, |track, _| {
                 track.predicates.contains(predicate)
             })? {
                 return Some(false);
             }
         }
         for missing in &query.missing {
-            if !self.any_track(&document.members, should_cancel, |track| {
+            if !self.any_track(&document.members, should_cancel, |track, _| {
                 track.missing.contains(missing)
             })? {
                 return Some(false);
@@ -220,7 +240,7 @@ impl LocalFindCorpus {
         if name_matches {
             return DocumentMatch::Yes(Some(LocalFindMatchReason::PlaylistName));
         }
-        match self.any_track(&document.members, should_cancel, |track| {
+        match self.any_track(&document.members, should_cancel, |track, _| {
             track_matches_query(track, query)
         }) {
             Some(true) => DocumentMatch::Yes(Some(LocalFindMatchReason::ResolvedLocalTrack)),
@@ -233,13 +253,13 @@ impl LocalFindCorpus {
         &self,
         members: &[usize],
         should_cancel: &impl Fn() -> bool,
-        mut predicate: impl FnMut(&TrackSearchData) -> bool,
+        mut predicate: impl FnMut(&TrackSearchData, usize) -> bool,
     ) -> Option<bool> {
         for (index, &slot) in members.iter().enumerate() {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
-            if predicate(&self.track_data[slot]) {
+            if predicate(&self.track_data[slot], slot) {
                 return Some(true);
             }
         }
@@ -253,6 +273,7 @@ impl LocalFindCorpus {
         should_cancel: &impl Fn() -> bool,
     ) -> Option<u8> {
         let Ranking {
+            masks,
             terms,
             phrase,
             field,
@@ -270,8 +291,8 @@ impl LocalFindCorpus {
             return Some(1);
         }
         let mut all_prefix = true;
-        for term in terms {
-            if !self.major_term_matches(document, term, true, should_cancel)? {
+        for (term, mask) in terms.iter().zip(masks) {
+            if !self.major_term_matches(document, term, mask, true, should_cancel)? {
                 all_prefix = false;
                 break;
             }
@@ -279,8 +300,8 @@ impl LocalFindCorpus {
         if all_prefix {
             return Some(2);
         }
-        for term in terms {
-            if !self.major_term_matches(document, term, false, should_cancel)? {
+        for (term, mask) in terms.iter().zip(masks) {
+            if !self.major_term_matches(document, term, mask, false, should_cancel)? {
                 return Some(4);
             }
         }
@@ -314,6 +335,7 @@ impl LocalFindCorpus {
         &self,
         document: &SearchDocument,
         term: &str,
+        mask: &TermMask,
         prefix: bool,
         should_cancel: &impl Fn() -> bool,
     ) -> Option<bool> {
@@ -330,20 +352,21 @@ impl LocalFindCorpus {
         {
             return Some(true);
         }
-        self.any_track(&document.members, should_cancel, |track| {
-            track.fields.major_values().any(matches)
+        self.any_track(&document.members, should_cancel, |track, slot| {
+            self.tracks[slot].mask.contains(mask) && track.fields.major_values().any(matches)
         })
     }
 }
 
 struct Ranking<'a> {
+    masks: Vec<&'a TermMask>,
     terms: Vec<&'a str>,
     phrase: String,
     field: LocalFindField,
 }
 
 impl<'a> Ranking<'a> {
-    fn new(query: &'a LocalFindQuery, sort: LocalFindSort) -> Self {
+    fn new(query: &'a LocalFindQuery, sort: LocalFindSort, masks: &'a [TermMask]) -> Self {
         let field = if query
             .terms
             .iter()
@@ -353,17 +376,15 @@ impl<'a> Ranking<'a> {
         } else {
             LocalFindField::Any
         };
-        let terms = if sort == LocalFindSort::Relevance {
-            query
-                .terms
-                .iter()
-                .filter(|term| term.field == field)
-                .map(|term| term.value.as_str())
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let (terms, masks): (Vec<_>, Vec<_>) = query
+            .terms
+            .iter()
+            .zip(masks)
+            .filter(|(term, _)| sort == LocalFindSort::Relevance && term.field == field)
+            .map(|(term, mask)| (term.value.as_str(), mask))
+            .unzip();
         Self {
+            masks,
             phrase: terms.join(" "),
             terms,
             field,
@@ -501,5 +522,45 @@ fn option_desc<T: Ord>(left: Option<T>, right: Option<T>) -> Ordering {
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
+    }
+}
+
+// Byte n-grams are necessary for a normalized substring match. Collisions only
+// admit extra candidates: the field and collection matchers remain authoritative.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TermMask([u64; 8]);
+
+impl TermMask {
+    #[cfg(test)]
+    pub(super) const SATURATED: Self = Self([u64::MAX; 8]);
+
+    pub(super) fn from_values<'a>(values: impl Iterator<Item = &'a str>) -> Self {
+        let mut mask = Self::default();
+        for value in values {
+            // Reserve 128 bits each for bytes and pairs, and 256 for triples.
+            let bytes = value.as_bytes();
+            for &b in bytes {
+                mask.0[usize::from((b >> 6) & 1)] |= 1 << (b & 63);
+            }
+            for pair in bytes.windows(2) {
+                let h = pair[0].wrapping_mul(31) ^ pair[1];
+                mask.0[2 + usize::from((h >> 6) & 1)] |= 1 << (h & 63);
+            }
+            for triple in bytes.windows(3) {
+                let h = triple[0].wrapping_mul(17) ^ triple[1].wrapping_mul(31) ^ triple[2];
+                mask.0[4 + usize::from(h >> 6)] |= 1 << (h & 63);
+            }
+        }
+        mask
+    }
+
+    pub(super) fn include(&mut self, other: &Self) {
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            *a |= b;
+        }
+    }
+
+    fn contains(&self, query: &Self) -> bool {
+        self.0.iter().zip(query.0).all(|(a, b)| a & b == b)
     }
 }

@@ -74,6 +74,7 @@ pub use query::{
     LocalFindParseError, LocalFindParseErrorKind, LocalFindQuery, LocalFindTerm,
     LocalFindYearRange,
 };
+use search::TermMask;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LocalFindCorpusRevision {
@@ -304,6 +305,7 @@ struct SearchDocument {
     secondary_sort: Arc<str>,
     fields: SearchFields,
     members: Vec<usize>,
+    mask: TermMask,
     year: Option<i32>,
     recent: i64,
     artist_sort: Arc<str>,
@@ -380,6 +382,11 @@ impl LocalFindCorpus {
                 secondary_sort: data.artist_sort.clone(),
                 fields: SearchFields::default(),
                 members: vec![slot],
+                mask: TermMask::from_values(
+                    data.fields
+                        .all_values()
+                        .chain([data.title_sort.as_ref(), data.artist_sort.as_ref()]),
+                ),
                 year: track.year,
                 recent: track.modified_at,
                 artist_sort: data.artist_sort.clone(),
@@ -393,11 +400,11 @@ impl LocalFindCorpus {
             .into_iter()
             .map(|(track, data)| (track.clone(), data))
             .unzip();
-        let albums = build_albums(tracks, &track_data, &order);
-        let artists = build_artists(tracks, &track_data, &order);
-        let genres = build_genres(tracks, &track_data, &order);
-        let folders = build_folders(tracks, &track_data, &order);
-        let playlist_docs = if playlists.is_empty() {
+        let mut albums = build_albums(tracks, &track_data, &order);
+        let mut artists = build_artists(tracks, &track_data, &order);
+        let mut genres = build_genres(tracks, &track_data, &order);
+        let mut folders = build_folders(tracks, &track_data, &order);
+        let mut playlist_docs = if playlists.is_empty() {
             Vec::new()
         } else {
             let resolver = PlaylistResolver::new(tracks);
@@ -409,13 +416,20 @@ impl LocalFindCorpus {
 
         let mut collections = BTreeMap::new();
         for (scope, documents) in [
-            (LocalFindScope::Albums, &albums),
-            (LocalFindScope::Artists, &artists),
-            (LocalFindScope::Genres, &genres),
-            (LocalFindScope::Folders, &folders),
-            (LocalFindScope::Playlists, &playlist_docs),
+            (LocalFindScope::Albums, &mut albums),
+            (LocalFindScope::Artists, &mut artists),
+            (LocalFindScope::Genres, &mut genres),
+            (LocalFindScope::Folders, &mut folders),
+            (LocalFindScope::Playlists, &mut playlist_docs),
         ] {
-            for (index, document) in documents.iter().enumerate() {
+            for (index, document) in documents.iter_mut().enumerate() {
+                document.mask = TermMask::from_values(document.fields.all_values().chain([
+                    document.label_sort.as_ref(),
+                    document.secondary_sort.as_ref(),
+                ]));
+                for &slot in &document.members {
+                    document.mask.include(&track_docs[slot].mask);
+                }
                 collections.insert(document.id.clone(), (scope, index));
             }
         }
@@ -721,6 +735,7 @@ fn build_albums(
                     ..SearchFields::default()
                 },
                 members: ids,
+                mask: TermMask::default(),
                 year,
                 recent,
                 artist_sort,
@@ -780,6 +795,7 @@ fn build_artists(
                     ..SearchFields::default()
                 },
                 members: ids,
+                mask: TermMask::default(),
                 year,
                 recent,
                 artist_sort,
@@ -826,6 +842,7 @@ fn build_genres(
                     ..SearchFields::default()
                 },
                 members: ids,
+                mask: TermMask::default(),
                 year,
                 recent,
                 artist_sort: sort_key_from(""),
@@ -876,6 +893,7 @@ fn build_folders(
                     ..SearchFields::default()
                 },
                 members: ids,
+                mask: TermMask::default(),
                 year,
                 recent,
                 artist_sort: sort_key_from(""),
@@ -903,6 +921,7 @@ fn playlist_document(
         secondary_sort: sort_key_from(""),
         fields: SearchFields::default(),
         members,
+        mask: TermMask::default(),
         year,
         recent,
         artist_sort: sort_key_from(""),
