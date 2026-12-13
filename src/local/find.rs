@@ -303,7 +303,7 @@ struct SearchDocument {
     secondary: String,
     secondary_sort: Arc<str>,
     fields: SearchFields,
-    track_ids: Vec<LocalTrackId>,
+    members: Vec<usize>,
     year: Option<i32>,
     recent: i64,
     artist_sort: Arc<str>,
@@ -329,15 +329,16 @@ impl SearchDocument {
 #[derive(Debug, Clone)]
 pub struct LocalFindCorpus {
     revision: LocalFindCorpusRevision,
-    local_tracks: BTreeMap<LocalTrackId, LocalTrack>,
+    local_tracks: Vec<LocalTrack>,
+    order: BTreeMap<LocalTrackId, usize>,
     tracks: Vec<SearchDocument>,
     albums: Vec<SearchDocument>,
     artists: Vec<SearchDocument>,
     genres: Vec<SearchDocument>,
     folders: Vec<SearchDocument>,
     playlists: Vec<SearchDocument>,
-    track_data: BTreeMap<LocalTrackId, TrackSearchData>,
-    entity_tracks: BTreeMap<LocalFindHitId, Vec<LocalTrackId>>,
+    track_data: Vec<TrackSearchData>,
+    collections: BTreeMap<LocalFindHitId, (LocalFindScope, usize)>,
 }
 
 impl LocalFindCorpus {
@@ -356,37 +357,29 @@ impl LocalFindCorpus {
         revision: LocalFindCorpusRevision,
         options: &LocalFindCorpusOptions,
     ) -> Self {
-        let track_data: BTreeMap<_, _> = tracks
-            .iter()
-            .map(|track| (track.id.clone(), track_search_data(track, options)))
+        let unique: BTreeMap<_, _> = tracks.iter().map(|track| (&track.id, track)).collect();
+        let mut rows: Vec<_> = unique
+            .into_values()
+            .map(|track| (track, track_search_data(track, options)))
             .collect();
-        let mut ordered_track_ids: Vec<_> = track_data.keys().cloned().collect();
-        ordered_track_ids.sort_by(|left, right| compare_canonical_tracks(left, right, &track_data));
-        let order: BTreeMap<_, _> = ordered_track_ids
+        rows.sort_unstable_by(|(left, a), (right, b)| {
+            compare_canonical_tracks(a, b).then_with(|| left.id.cmp(&right.id))
+        });
+        let order: BTreeMap<_, _> = rows
             .iter()
-            .cloned()
             .enumerate()
-            .map(|(rank, id)| (id, rank))
+            .map(|(slot, (track, _))| (track.id.clone(), slot))
             .collect();
-
-        let tracks_by_id: BTreeMap<_, _> = tracks
-            .iter()
-            .map(|track| (track.id.clone(), track))
-            .collect();
-        let mut track_docs = Vec::with_capacity(ordered_track_ids.len());
-        for id in &ordered_track_ids {
-            let Some(track) = tracks_by_id.get(id) else {
-                continue;
-            };
-            let data = &track_data[id];
+        let mut track_docs = Vec::with_capacity(rows.len());
+        for (slot, (track, data)) in rows.iter().enumerate() {
             track_docs.push(SearchDocument {
-                id: LocalFindHitId::Track(id.clone()),
+                id: LocalFindHitId::Track(track.id.clone()),
                 label: track.display_title(),
                 label_sort: data.title_sort.clone(),
                 secondary: track.display_artist(),
                 secondary_sort: data.artist_sort.clone(),
                 fields: SearchFields::default(),
-                track_ids: vec![id.clone()],
+                members: vec![slot],
                 year: track.year,
                 recent: track.modified_at,
                 artist_sort: data.artist_sort.clone(),
@@ -396,34 +389,41 @@ impl LocalFindCorpus {
             });
         }
 
+        let (local_tracks, track_data): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .map(|(track, data)| (track.clone(), data))
+            .unzip();
         let albums = build_albums(tracks, &track_data, &order);
         let artists = build_artists(tracks, &track_data, &order);
         let genres = build_genres(tracks, &track_data, &order);
         let folders = build_folders(tracks, &track_data, &order);
-        let resolver = PlaylistResolver::new(tracks);
-        let playlist_docs: Vec<SearchDocument> = playlists
-            .iter()
-            .map(|playlist| playlist_document(resolver.resolve(playlist), &track_data))
-            .collect();
+        let playlist_docs = if playlists.is_empty() {
+            Vec::new()
+        } else {
+            let resolver = PlaylistResolver::new(tracks);
+            playlists
+                .iter()
+                .map(|playlist| playlist_document(resolver.resolve(playlist), &track_data, &order))
+                .collect()
+        };
 
-        let mut entity_tracks = BTreeMap::new();
-        for document in track_docs
-            .iter()
-            .chain(albums.iter())
-            .chain(artists.iter())
-            .chain(genres.iter())
-            .chain(folders.iter())
-            .chain(playlist_docs.iter())
-        {
-            entity_tracks.insert(document.id.clone(), document.track_ids.clone());
+        let mut collections = BTreeMap::new();
+        for (scope, documents) in [
+            (LocalFindScope::Albums, &albums),
+            (LocalFindScope::Artists, &artists),
+            (LocalFindScope::Genres, &genres),
+            (LocalFindScope::Folders, &folders),
+            (LocalFindScope::Playlists, &playlist_docs),
+        ] {
+            for (index, document) in documents.iter().enumerate() {
+                collections.insert(document.id.clone(), (scope, index));
+            }
         }
 
         Self {
             revision,
-            local_tracks: tracks
-                .iter()
-                .map(|track| (track.id.clone(), track.clone()))
-                .collect(),
+            local_tracks,
+            order,
             tracks: track_docs,
             albums,
             artists,
@@ -431,7 +431,7 @@ impl LocalFindCorpus {
             folders,
             playlists: playlist_docs,
             track_data,
-            entity_tracks,
+            collections,
         }
     }
 
@@ -448,12 +448,28 @@ impl LocalFindCorpus {
     }
 
     pub fn local_track(&self, id: &LocalTrackId) -> Option<&LocalTrack> {
-        self.local_tracks.get(id)
+        self.order.get(id).map(|&slot| &self.local_tracks[slot])
+    }
+
+    fn members(&self, hit: &LocalFindHitId) -> Option<&[usize]> {
+        if let LocalFindHitId::Track(id) = hit {
+            return self.order.get(id).map(std::slice::from_ref);
+        }
+        let &(scope, index) = self.collections.get(hit)?;
+        Some(&self.documents(scope)[index].members)
+    }
+
+    fn expand_members(&self, members: impl IntoIterator<Item = usize>) -> Vec<LocalTrackId> {
+        let mut seen = BTreeSet::new();
+        members
+            .into_iter()
+            .filter(|slot| seen.insert(*slot))
+            .map(|slot| self.local_tracks[slot].id.clone())
+            .collect()
     }
 
     pub fn mix_for_hit(&self, hit: &LocalFindHitId) -> Option<Vec<LocalTrackId>> {
-        let ids = self.entity_tracks.get(hit)?;
-        Some(dedupe_track_ids(ids.iter().cloned()))
+        Some(self.expand_members(self.members(hit)?.iter().copied()))
     }
 
     /// Returns `None` on revision mismatch; All/Tracks expands direct track hits only.
@@ -470,11 +486,10 @@ impl LocalFindCorpus {
             .filter(|group| !direct_tracks_only || group.scope == LocalFindScope::Tracks)
         {
             for hit in &group.hits {
-                let ids = self.entity_tracks.get(&hit.id)?;
-                expanded.extend(ids.iter().cloned());
+                expanded.extend_from_slice(self.members(&hit.id)?);
             }
         }
-        Some(dedupe_track_ids(expanded))
+        Some(self.expand_members(expanded))
     }
 }
 
@@ -599,12 +614,9 @@ fn normalized_nonempty<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<Str
 }
 
 fn compare_canonical_tracks(
-    left: &LocalTrackId,
-    right: &LocalTrackId,
-    tracks: &BTreeMap<LocalTrackId, TrackSearchData>,
+    left_track: &TrackSearchData,
+    right_track: &TrackSearchData,
 ) -> Ordering {
-    let left_track = &tracks[left];
-    let right_track = &tracks[right];
     left_track
         .artist_sort
         .cmp(&right_track.artist_sort)
@@ -612,7 +624,6 @@ fn compare_canonical_tracks(
         .then_with(|| option_asc(left_track.disc_no, right_track.disc_no))
         .then_with(|| option_asc(left_track.track_no, right_track.track_no))
         .then_with(|| left_track.title_sort.cmp(&right_track.title_sort))
-        .then_with(|| left.cmp(right))
 }
 
 fn option_asc<T: Ord>(left: Option<T>, right: Option<T>) -> Ordering {
@@ -624,20 +635,17 @@ fn option_asc<T: Ord>(left: Option<T>, right: Option<T>) -> Ordering {
     }
 }
 
-fn ordered_ids(
-    ids: impl IntoIterator<Item = LocalTrackId>,
-    order: &BTreeMap<LocalTrackId, usize>,
-) -> Vec<LocalTrackId> {
-    let mut ids = dedupe_track_ids(ids);
-    ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
-    ids
+fn ordered_members(mut slots: Vec<usize>) -> Vec<usize> {
+    slots.sort_unstable();
+    slots.dedup();
+    slots
 }
 
 #[derive(Default)]
 struct CollectionBuilder {
     display: String,
     secondary: String,
-    track_ids: Vec<LocalTrackId>,
+    members: Vec<usize>,
 }
 
 fn choose_display(current: &mut String, candidate: &str) {
@@ -655,17 +663,14 @@ fn choose_display(current: &mut String, candidate: &str) {
     }
 }
 
-fn document_stats(
-    track_ids: &[LocalTrackId],
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
-) -> (Option<i32>, i64) {
-    let year = track_ids
+fn document_stats(members: &[usize], track_data: &[TrackSearchData]) -> (Option<i32>, i64) {
+    let year = members
         .iter()
-        .filter_map(|id| track_data.get(id).and_then(|track| track.year))
+        .filter_map(|&slot| track_data[slot].year)
         .min();
-    let recent = track_ids
+    let recent = members
         .iter()
-        .filter_map(|id| track_data.get(id).map(|track| track.modified_at))
+        .map(|&slot| track_data[slot].modified_at)
         .max()
         .unwrap_or_default();
     (year, recent)
@@ -673,7 +678,7 @@ fn document_stats(
 
 fn build_albums(
     tracks: &[LocalTrack],
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
+    track_data: &[TrackSearchData],
     order: &BTreeMap<LocalTrackId, usize>,
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<(String, String), CollectionBuilder>::new();
@@ -691,12 +696,12 @@ fn build_albums(
         let group = groups.entry(key).or_default();
         choose_display(&mut group.display, album);
         choose_display(&mut group.secondary, &album_artist);
-        group.track_ids.push(track.id.clone());
+        group.members.push(order[&track.id]);
     }
     groups
         .into_iter()
         .map(|((album_key, artist_key), group)| {
-            let ids = ordered_ids(group.track_ids, order);
+            let ids = ordered_members(group.members);
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();
             let album_sort = sort_key_from(&album_key);
@@ -715,7 +720,7 @@ fn build_albums(
                     album_artists: vec![artist_key],
                     ..SearchFields::default()
                 },
-                track_ids: ids,
+                members: ids,
                 year,
                 recent,
                 artist_sort,
@@ -729,7 +734,7 @@ fn build_albums(
 
 fn build_artists(
     tracks: &[LocalTrack],
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
+    track_data: &[TrackSearchData],
     order: &BTreeMap<LocalTrackId, usize>,
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<String, CollectionBuilder>::new();
@@ -753,13 +758,13 @@ fn build_artists(
             }
             let group = groups.entry(key).or_default();
             choose_display(&mut group.display, name);
-            group.track_ids.push(track.id.clone());
+            group.members.push(order[&track.id]);
         }
     }
     groups
         .into_iter()
         .map(|(artist_key, group)| {
-            let ids = ordered_ids(group.track_ids, order);
+            let ids = ordered_members(group.members);
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();
             let artist_sort = sort_key_from(&artist_key);
@@ -774,7 +779,7 @@ fn build_artists(
                     album_artists: vec![artist_key],
                     ..SearchFields::default()
                 },
-                track_ids: ids,
+                members: ids,
                 year,
                 recent,
                 artist_sort,
@@ -788,7 +793,7 @@ fn build_artists(
 
 fn build_genres(
     tracks: &[LocalTrack],
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
+    track_data: &[TrackSearchData],
     order: &BTreeMap<LocalTrackId, usize>,
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<String, CollectionBuilder>::new();
@@ -801,13 +806,13 @@ fn build_genres(
             let key = normalize_text(genre);
             let group = groups.entry(key).or_default();
             choose_display(&mut group.display, genre);
-            group.track_ids.push(track.id.clone());
+            group.members.push(order[&track.id]);
         }
     }
     groups
         .into_iter()
         .map(|(genre_key, group)| {
-            let ids = ordered_ids(group.track_ids, order);
+            let ids = ordered_members(group.members);
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();
             SearchDocument {
@@ -820,7 +825,7 @@ fn build_genres(
                     genres: vec![genre_key],
                     ..SearchFields::default()
                 },
-                track_ids: ids,
+                members: ids,
                 year,
                 recent,
                 artist_sort: sort_key_from(""),
@@ -834,22 +839,22 @@ fn build_genres(
 
 fn build_folders(
     tracks: &[LocalTrack],
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
+    track_data: &[TrackSearchData],
     order: &BTreeMap<LocalTrackId, usize>,
 ) -> Vec<SearchDocument> {
-    let mut groups = BTreeMap::<PathBuf, Vec<LocalTrackId>>::new();
+    let mut groups = BTreeMap::<PathBuf, Vec<usize>>::new();
     for track in tracks {
         if let Some(parent) = track.path.parent() {
             groups
                 .entry(parent.to_path_buf())
                 .or_default()
-                .push(track.id.clone());
+                .push(order[&track.id]);
         }
     }
     groups
         .into_iter()
         .map(|(path, ids)| {
-            let ids = ordered_ids(ids, order);
+            let ids = ordered_members(ids);
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();
             let label = path
@@ -870,7 +875,7 @@ fn build_folders(
                     paths: vec![path_key],
                     ..SearchFields::default()
                 },
-                track_ids: ids,
+                members: ids,
                 year,
                 recent,
                 artist_sort: sort_key_from(""),
@@ -884,9 +889,11 @@ fn build_folders(
 
 fn playlist_document(
     projection: LocalFindPlaylistProjection,
-    track_data: &BTreeMap<LocalTrackId, TrackSearchData>,
+    track_data: &[TrackSearchData],
+    order: &BTreeMap<LocalTrackId, usize>,
 ) -> SearchDocument {
-    let (year, recent) = document_stats(&projection.track_ids, track_data);
+    let members: Vec<_> = projection.track_ids.iter().map(|id| order[id]).collect();
+    let (year, recent) = document_stats(&members, track_data);
     let local_count = projection.locally_playable_count();
     SearchDocument {
         id: LocalFindHitId::Playlist(projection.id),
@@ -895,7 +902,7 @@ fn playlist_document(
         secondary: String::new(),
         secondary_sort: sort_key_from(""),
         fields: SearchFields::default(),
-        track_ids: projection.track_ids,
+        members,
         year,
         recent,
         artist_sort: sort_key_from(""),

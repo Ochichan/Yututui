@@ -154,6 +154,90 @@ fn explicit_sorts_are_deterministic_and_put_missing_year_last() {
 }
 
 #[test]
+fn collection_filters_can_span_tracks_but_playlist_filters_cannot() {
+    let mut tracks = fixture();
+    tracks.reverse();
+    let playlist = LocalFindPlaylistInput {
+        id: "mix".into(),
+        name: "Night".into(),
+        entries: tracks
+            .iter()
+            .map(|track| LocalFindPlaylistEntryInput {
+                local_track_id: Some(track.id.clone()),
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let corpus = LocalFindCorpus::build(
+        &tracks,
+        &[playlist],
+        Default::default(),
+        &Default::default(),
+    );
+    let query = LocalFindQuery::parse("t:jam year:2017").unwrap();
+    for sort in LocalFindSort::ALL {
+        let snapshot = corpus.search(&query, LocalFindScope::All, sort, 1);
+        assert!(snapshot.groups.iter().all(|group| !matches!(
+            group.scope,
+            LocalFindScope::Tracks | LocalFindScope::Playlists
+        )));
+        let album = snapshot
+            .groups
+            .iter()
+            .find(|group| group.scope == LocalFindScope::Albums)
+            .unwrap();
+        assert_eq!(album.hits.len(), 1);
+        assert_eq!(
+            corpus.mix_for_hit(&album.hits[0].id).unwrap(),
+            [tracks[2].id.clone(), tracks[1].id.clone()]
+        );
+        assert_eq!(corpus.mix_for_snapshot(&snapshot), Some(vec![]));
+        let playlist = corpus.search(
+            &LocalFindQuery::parse("night").unwrap(),
+            LocalFindScope::Playlists,
+            sort,
+            2,
+        );
+        assert_eq!(
+            corpus.mix_for_snapshot(&playlist).unwrap(),
+            tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn multiword_relevance_respects_title_priority_and_sort_override() {
+    let tracks = [
+        track("/a", "Blue Moon", &["Sky"]),
+        track("/b", "A Blue Moon", &["Sky"]),
+        track("/c", "Sky", &["Blue Moon"]),
+        track("/blue-moon/d", "Anchor", &["Sky"]),
+    ];
+    let corpus = LocalFindCorpus::from_tracks(&tracks);
+    for (text, expected) in [
+        (
+            "blue moon",
+            vec!["Blue Moon", "A Blue Moon", "Sky", "Anchor"],
+        ),
+        ("sky t:blue t:moon", vec!["Blue Moon", "A Blue Moon"]),
+        (
+            "blue moon sort:title",
+            vec!["A Blue Moon", "Anchor", "Blue Moon", "Sky"],
+        ),
+    ] {
+        let result = search_tracks(&corpus, text);
+        assert_eq!(
+            result
+                .hits()
+                .map(|hit| hit.label.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn snapshot_hit_at_indexes_across_groups_without_flattening() {
     let mut tracks = fixture();
     tracks[2].genre = vec!["K-Pop".to_owned()];

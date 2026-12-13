@@ -79,6 +79,7 @@ impl LocalFindCorpus {
         } else {
             std::slice::from_ref(&scope)
         };
+        let ranking = Ranking::new(query, sort);
         let mut groups = Vec::new();
         for result_scope in scopes {
             if should_cancel() {
@@ -101,7 +102,7 @@ impl LocalFindCorpus {
                         DocumentMatch::No => continue,
                         DocumentMatch::Yes(reason) => reason,
                     };
-                let relevance = self.relevance(document, query, should_cancel)?;
+                let relevance = self.relevance(document, &ranking, should_cancel)?;
                 matches.push(MatchedDocument {
                     document,
                     relevance,
@@ -126,7 +127,7 @@ impl LocalFindCorpus {
         Some(groups)
     }
 
-    fn documents(&self, scope: LocalFindScope) -> &[SearchDocument] {
+    pub(super) fn documents(&self, scope: LocalFindScope) -> &[SearchDocument] {
         match scope {
             LocalFindScope::All | LocalFindScope::Tracks => &self.tracks,
             LocalFindScope::Albums => &self.albums,
@@ -162,7 +163,7 @@ impl LocalFindCorpus {
     ) -> Option<bool> {
         for term in &query.terms {
             if !document_term_matches(document, term)
-                && !self.any_track(&document.track_ids, should_cancel, |track| {
+                && !self.any_track(&document.members, should_cancel, |track| {
                     track_term_matches(track, term)
                 })?
             {
@@ -171,7 +172,7 @@ impl LocalFindCorpus {
         }
         for range in &query.years {
             if !document.year.is_some_and(|year| range.contains(year))
-                && !self.any_track(&document.track_ids, should_cancel, |track| {
+                && !self.any_track(&document.members, should_cancel, |track| {
                     track.year.is_some_and(|year| range.contains(year))
                 })?
             {
@@ -179,14 +180,14 @@ impl LocalFindCorpus {
             }
         }
         for predicate in &query.predicates {
-            if !self.any_track(&document.track_ids, should_cancel, |track| {
+            if !self.any_track(&document.members, should_cancel, |track| {
                 track.predicates.contains(predicate)
             })? {
                 return Some(false);
             }
         }
         for missing in &query.missing {
-            if !self.any_track(&document.track_ids, should_cancel, |track| {
+            if !self.any_track(&document.members, should_cancel, |track| {
                 track.missing.contains(missing)
             })? {
                 return Some(false);
@@ -219,7 +220,7 @@ impl LocalFindCorpus {
         if name_matches {
             return DocumentMatch::Yes(Some(LocalFindMatchReason::PlaylistName));
         }
-        match self.any_track(&document.track_ids, should_cancel, |track| {
+        match self.any_track(&document.members, should_cancel, |track| {
             track_matches_query(track, query)
         }) {
             Some(true) => DocumentMatch::Yes(Some(LocalFindMatchReason::ResolvedLocalTrack)),
@@ -230,17 +231,15 @@ impl LocalFindCorpus {
 
     fn any_track(
         &self,
-        ids: &[LocalTrackId],
+        members: &[usize],
         should_cancel: &impl Fn() -> bool,
         mut predicate: impl FnMut(&TrackSearchData) -> bool,
     ) -> Option<bool> {
-        for (index, id) in ids.iter().enumerate() {
+        for (index, &slot) in members.iter().enumerate() {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
-            if let Some(track) = self.track_data.get(id)
-                && predicate(track)
-            {
+            if predicate(&self.track_data[slot]) {
                 return Some(true);
             }
         }
@@ -250,37 +249,28 @@ impl LocalFindCorpus {
     fn relevance(
         &self,
         document: &SearchDocument,
-        query: &LocalFindQuery,
+        ranking: &Ranking<'_>,
         should_cancel: &impl Fn() -> bool,
     ) -> Option<u8> {
-        let title_terms = query
-            .terms
-            .iter()
-            .filter(|term| term.field == LocalFindField::Title)
-            .map(|term| term.value.as_str())
-            .collect::<Vec<_>>();
-        if !title_terms.is_empty() {
-            return self.title_relevance(document, &title_terms, should_cancel);
-        }
-
-        let terms = query
-            .terms
-            .iter()
-            .filter(|term| term.field == LocalFindField::Any)
-            .map(|term| term.value.as_str())
-            .collect::<Vec<_>>();
+        let Ranking {
+            terms,
+            phrase,
+            field,
+        } = ranking;
         if terms.is_empty() {
             return Some(3);
         }
-        let phrase = terms.join(" ");
+        if *field == LocalFindField::Title {
+            return self.title_relevance(document, terms, phrase, should_cancel);
+        }
         if document.label_sort.as_ref() == phrase.as_str() {
             return Some(0);
         }
-        if document.label_sort.starts_with(&phrase) {
+        if document.label_sort.starts_with(phrase) {
             return Some(1);
         }
         let mut all_prefix = true;
-        for term in &terms {
+        for term in terms {
             if !self.major_term_matches(document, term, true, should_cancel)? {
                 all_prefix = false;
                 break;
@@ -289,7 +279,7 @@ impl LocalFindCorpus {
         if all_prefix {
             return Some(2);
         }
-        for term in &terms {
+        for term in terms {
             if !self.major_term_matches(document, term, false, should_cancel)? {
                 return Some(4);
             }
@@ -301,19 +291,17 @@ impl LocalFindCorpus {
         &self,
         document: &SearchDocument,
         terms: &[&str],
+        phrase: &str,
         should_cancel: &impl Fn() -> bool,
     ) -> Option<u8> {
-        let phrase = terms.join(" ");
         let mut best = None;
-        for (index, id) in document.track_ids.iter().enumerate() {
+        for (index, &slot) in document.members.iter().enumerate() {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
-            let Some(track) = self.track_data.get(id) else {
-                continue;
-            };
+            let track = &self.track_data[slot];
             for title in track.fields.values(LocalFindField::Title) {
-                best = min_rank(best, terms_relevance(title, terms, &phrase));
+                best = min_rank(best, terms_relevance(title, terms, phrase));
             }
             if best == Some(0) {
                 break;
@@ -342,9 +330,44 @@ impl LocalFindCorpus {
         {
             return Some(true);
         }
-        self.any_track(&document.track_ids, should_cancel, |track| {
+        self.any_track(&document.members, should_cancel, |track| {
             track.fields.major_values().any(matches)
         })
+    }
+}
+
+struct Ranking<'a> {
+    terms: Vec<&'a str>,
+    phrase: String,
+    field: LocalFindField,
+}
+
+impl<'a> Ranking<'a> {
+    fn new(query: &'a LocalFindQuery, sort: LocalFindSort) -> Self {
+        let field = if query
+            .terms
+            .iter()
+            .any(|term| term.field == LocalFindField::Title)
+        {
+            LocalFindField::Title
+        } else {
+            LocalFindField::Any
+        };
+        let terms = if sort == LocalFindSort::Relevance {
+            query
+                .terms
+                .iter()
+                .filter(|term| term.field == field)
+                .map(|term| term.value.as_str())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        Self {
+            phrase: terms.join(" "),
+            terms,
+            field,
+        }
     }
 }
 
