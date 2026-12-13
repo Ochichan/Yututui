@@ -872,12 +872,14 @@ fn local_deck_recovers_corrupt_import_session_from_checkpoint() {
 
 #[test]
 fn local_deck_import_review_keys_accept_and_reject_rows() {
-    let accept_id = "sp2yt-local-review-accept";
+    // Session filters match substrings, including IDs saved by concurrent tests.
+    let accept_id = "sp2yt-local-review-accept-one";
     save_ambiguous_import_job(accept_id);
 
     let mut app = app_with_local_deck_index(Vec::new());
     app.update(Msg::Key(key(KeyCode::Char('9'))));
     app.local_mode.ui.filter_query = accept_id.to_owned();
+    assert_eq!(app.local_rows_len(), 1);
     let open = double_click_target(&mut app, MouseTarget::LocalRow(0));
     assert!(open.is_empty());
     app.local_mode.ui.filter_query.clear();
@@ -1001,6 +1003,7 @@ fn local_deck_shift_a_marks_all_safe_session_candidates_ready_without_writing() 
     let mut app = app_with_local_deck_index(Vec::new());
     app.update(Msg::Key(key(KeyCode::Char('9'))));
     app.local_mode.ui.filter_query = session_id.to_owned();
+    assert_eq!(app.local_rows_len(), 1);
     let open = double_click_target(&mut app, MouseTarget::LocalRow(0));
     assert!(open.is_empty());
     app.local_mode.ui.filter_query.clear();
