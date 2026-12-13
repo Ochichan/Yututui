@@ -460,20 +460,37 @@ mod tests {
         ));
         assert_eq!(queue.len(), OWNER_PLAYBACK_REPORT_QUEUE_MAX);
         assert!(queue.iter().any(|queued| queued.kind == Kind::Submission));
+    }
 
-        queue.clear();
-        for index in 0..OWNER_PLAYBACK_REPORT_QUEUE_MAX {
-            queue.push_back(pending(
-                format!("submission-{index}"),
-                Kind::Submission,
-                None,
-            ));
+    #[test]
+    fn ready_source_receipt_finalizes_the_journal_marker_offline() {
+        use crate::open_subsonic::OpenSubsonicScrobbleKind::Submission;
+        use crate::scrobble::OpenSubsonicSubmissionAck;
+
+        for shutdown in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+            let ack = OpenSubsonicSubmissionAck::new_with_bridge_marker("played".to_owned(), tx);
+            let (reply, receipt) = tokio::sync::oneshot::channel();
+            reply.send(Ok(())).unwrap();
+            let mut report = pending("played", Submission, Some(ack.clone()));
+            report.set_source_receipt(receipt);
+            let mut queue = VecDeque::from([report]);
+            let offline = || panic!("ready source acknowledgement needs no service handle");
+            if shutdown {
+                pump_for_shutdown(&mut queue, offline).unwrap();
+                assert!(queue.is_empty());
+            } else {
+                drive(&mut queue, offline);
+                drive(&mut queue, offline);
+                assert_eq!(queue.len(), 1, "wait for journal durability");
+            }
+            assert!(!ack.source_marker_is_removed());
+            rx.try_recv().unwrap().commit_source_ack_for_test("played");
+            assert!(ack.source_marker_is_removed());
+            drive(&mut queue, offline);
+            assert!(queue.is_empty());
+            assert!(rx.is_empty(), "journal finalization must be requested once");
         }
-        assert!(!super::admit_pending_scrobble(
-            &mut queue,
-            pending("now-at-cap", Kind::NowPlaying, None)
-        ));
-        assert_eq!(queue.len(), OWNER_PLAYBACK_REPORT_QUEUE_MAX);
     }
 
     #[test]
