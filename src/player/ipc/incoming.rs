@@ -39,7 +39,7 @@ fn reset_file_state(state: &mut DispatchState) {
 }
 
 fn reset_file_observations(state: &mut DispatchState) {
-    super::diagnostics::paused_for_cache(state.active_file_generation, false);
+    super::diagnostics::paused_for_cache(state.active_file_generation, false, None);
     state.last_sent_time_sec = None;
     state.last_sent_cache_sec = None;
     state.duration_known = false;
@@ -433,11 +433,21 @@ fn remember_pending_redirect(
     }
 }
 
+// A stall requires an unpaused, correlated file that reached playback readiness.
+fn playing_generation(state: &DispatchState) -> Option<u64> {
+    let active = state.active_file_generation?;
+    (!state.paused
+        && active == state.issued_file_generation
+        && state.playback_ready_generation == Some(active))
+    .then_some(active)
+}
+
 fn mark_file_loaded(state: &mut DispatchState, generation: u64) {
     state.file_loaded_generation = Some(generation);
     if state.pending_load_restart_generation == Some(generation) {
         state.pending_load_restart_generation = None;
         state.playback_ready_generation = Some(generation);
+        super::diagnostics::playback_demand(playing_generation(state));
     }
 }
 
@@ -447,6 +457,7 @@ fn observe_playback_restart(state: &mut DispatchState) {
             state.seek_observation = Some(SeekObservation::PlaybackRestart);
         } else if state.file_loaded_generation == Some(generation) {
             state.playback_ready_generation = Some(generation);
+            super::diagnostics::playback_demand(playing_generation(state));
         } else {
             state.pending_load_restart_generation = Some(generation);
         }
@@ -682,6 +693,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             "pause" => {
                 if let Some(p) = value.as_bool() {
                     state.paused = p;
+                    super::diagnostics::playback_demand(playing_generation(state));
                     if let Some(cache) = state.cache.as_mut() {
                         cache.observe_transport(state.last_confirmed_time, p);
                     }
@@ -695,7 +707,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             }
             "paused-for-cache" => {
                 if let Some(paused) = value.as_bool() {
-                    super::diagnostics::paused_for_cache(state.active_file_generation, paused);
+                    super::diagnostics::paused_for_cache(
+                        state.active_file_generation,
+                        paused,
+                        playing_generation(state),
+                    );
                     emit_file_event(emit, state, PlayerEvent::Buffering(paused));
                 }
             }

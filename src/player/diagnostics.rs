@@ -5,6 +5,8 @@ use std::time::Instant;
 use super::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
 use crate::config::LongFormSeekOptimization;
 
+mod stalls;
+
 const SUMMARY_INTERVAL_MS: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +48,10 @@ struct Snapshot {
     stale_restarts: u64,
     paused_for_cache_count: u64,
     paused_for_cache_total_ms: u64,
+    playback_stall_count: u64,
+    playback_stall_total_ms: u64,
+    playback_stall_max_ms: u64,
+    playback_stall_open_ms: Option<u64>,
     auto_candidates: u64,
     auto_rejections: BTreeMap<&'static str, u64>,
     disk_activation_attempts: u64,
@@ -68,6 +74,7 @@ struct State {
     dirty: bool,
     last_summary_ms: u64,
     paused_for_cache: Option<(Option<u64>, u64)>,
+    stall_started_ms: Option<u64>,
     last_cache_status: Option<CacheStatus>,
     auto_generation: Option<u64>,
     auto_candidate_generation: Option<u64>,
@@ -178,12 +185,6 @@ impl ProductionDiagnostics {
         });
     }
 
-    fn paused_for_cache(&self, generation: Option<u64>, paused: bool) {
-        self.update(|state, now_ms| {
-            record_paused_for_cache(state, generation, paused, now_ms);
-        });
-    }
-
     fn cache_status(&self, status: CacheStatus) -> bool {
         let mut transition = false;
         self.update(|state, now_ms| {
@@ -271,8 +272,15 @@ pub(crate) fn seek_restart(dispatch_started_ms: u64, stale: bool) {
     global().seek_restart(dispatch_started_ms, stale);
 }
 
-pub(crate) fn paused_for_cache(generation: Option<u64>, paused: bool) {
-    global().paused_for_cache(generation, paused);
+pub(crate) fn paused_for_cache(generation: Option<u64>, paused: bool, playing: Option<u64>) {
+    global().update(|state, now| {
+        record_paused_for_cache(state, generation, paused, now);
+        stalls::observe(state, playing, now);
+    });
+}
+
+pub(crate) fn playback_demand(playing: Option<u64>) {
+    global().update(|state, now| stalls::observe(state, playing, now));
 }
 
 pub(crate) fn cache_status(status: CacheStatus) -> bool {
@@ -310,6 +318,7 @@ fn record_paused_for_cache(state: &mut State, generation: Option<u64>, paused: b
 
 fn close_paused_for_cache(state: &mut State, now_ms: u64) {
     if let Some((_, started_ms)) = state.paused_for_cache.take() {
+        stalls::observe(state, None, now_ms);
         bump(
             &mut state.snapshot.paused_for_cache_total_ms,
             now_ms.saturating_sub(started_ms),
@@ -456,14 +465,14 @@ fn latch_reason(reason: CacheReason) -> bool {
 }
 
 fn take_summary(state: &mut State, now_ms: u64, force: bool) -> Option<Snapshot> {
-    if !state.dirty
+    if (!state.dirty && state.stall_started_ms.is_none())
         || (!force && now_ms.saturating_sub(state.last_summary_ms) < SUMMARY_INTERVAL_MS)
     {
         return None;
     }
     state.last_summary_ms = now_ms;
     state.dirty = false;
-    Some(state.snapshot.clone())
+    Some(stalls::project(state, now_ms))
 }
 
 fn log_summary(snapshot: &Snapshot) {
@@ -480,6 +489,10 @@ fn log_summary(snapshot: &Snapshot) {
         stale_restarts = snapshot.stale_restarts,
         paused_for_cache_count = snapshot.paused_for_cache_count,
         paused_for_cache_total_ms = snapshot.paused_for_cache_total_ms,
+        playback_stall_count = snapshot.playback_stall_count,
+        playback_stall_total_ms = snapshot.playback_stall_total_ms,
+        playback_stall_max_ms = snapshot.playback_stall_max_ms,
+        playback_stall_open_ms = ?snapshot.playback_stall_open_ms,
         auto_candidates = snapshot.auto_candidates,
         auto_rejections = ?snapshot.auto_rejections,
         disk_activation_attempts = snapshot.disk_activation_attempts,

@@ -918,6 +918,7 @@ async fn dispatch_command(
             unreachable!("audio-output commands are routed above")
         }
         PlayerCmd::Stop => {
+            super::diagnostics::paused_for_cache(state.active_file_generation, false, None);
             revoke_all_playback_routes(state);
             state.resolved_watch_urls.clear();
             state.legacy_loads.clear();
