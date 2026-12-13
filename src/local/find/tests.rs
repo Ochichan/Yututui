@@ -500,6 +500,7 @@ fn cancellable_search_polls_inside_one_large_collection() {
     let corpus = LocalFindCorpus::from_tracks(&tracks);
     // The artist satisfies the byte filter, so cancellation must interrupt the title scan.
     let query = LocalFindQuery::parse("t:artist").unwrap();
+    // Five polls can occur even if only the first member and the final result are checked.
     let polls = std::cell::Cell::new(0_u8);
 
     let snapshot = corpus.search_cancellable(
@@ -509,12 +510,12 @@ fn cancellable_search_polls_inside_one_large_collection() {
         8,
         || {
             polls.set(polls.get().saturating_add(1));
-            polls.get() >= 5
+            polls.get() >= 6
         },
     );
 
     assert!(snapshot.is_none());
-    assert!(polls.get() >= 5);
+    assert!(polls.get() >= 6);
 }
 
 fn performance_tracks(count: usize) -> Vec<LocalTrack> {
