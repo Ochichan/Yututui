@@ -32,6 +32,8 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const CONTROL_CHANNEL_CAPACITY: usize = 16;
 const SUBSCRIBE_ID: u64 = 1;
+// After subscription, odd IDs identify internal probes even after a newer seek retires them.
+const PROBE_BIT: u64 = 1;
 
 #[derive(Debug, Clone)]
 pub enum DeckClientEvent {
@@ -387,6 +389,11 @@ where
     }
 
     let mut next_id = SUBSCRIBE_ID + 1;
+    let mut allocate_id = || {
+        let id = next_id;
+        next_id = next_id.wrapping_add(2).max(SUBSCRIBE_ID + 1);
+        id
+    };
     let mut subscribed = false;
     let subscribe_deadline = tokio::time::sleep(IO_TIMEOUT);
     tokio::pin!(subscribe_deadline);
@@ -421,8 +428,7 @@ where
                             | RemoteCommand::SeekForward
                             | RemoteCommand::SeekTo { .. }
                     );
-                    let id = next_id;
-                    next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                    let id = allocate_id();
                     let frame = ClientFrame {
                         id,
                         request_id: None,
@@ -448,8 +454,7 @@ where
             }
             _ = tokio::time::sleep_until(next_seek_refresh), if subscribed && seek_refresh_at.is_some() => {
                 seek_refresh_at = None;
-                let id = next_id;
-                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                let id = allocate_id() | PROBE_BIT;
                 let frame = ClientFrame {
                     id,
                     request_id: None,
@@ -465,8 +470,7 @@ where
                 if pending_ping.is_some() {
                     continue;
                 }
-                let id = next_id;
-                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                let id = allocate_id();
                 let frame = ClientFrame {
                     id,
                     request_id: None,
@@ -604,6 +608,9 @@ where
                                     return false;
                                 }
                             }
+                            continue;
+                        }
+                        if id & PROBE_BIT != 0 {
                             continue;
                         }
                         if !resp.ok

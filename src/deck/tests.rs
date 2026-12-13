@@ -726,19 +726,34 @@ fn stale_artwork_worker_cannot_overwrite_newer_generation_under_mutex() {
 
 #[tokio::test(start_paused = true)]
 async fn delayed_standalone_seek_landing_retries_status_until_landed() {
-    exercise_seek_refresh(false).await;
+    exercise_seek_refresh(ProbeCase::Retry).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn superseded_probe_cannot_cancel_a_newer_seek_refresh() {
-    exercise_seek_refresh(true).await;
+    exercise_seek_refresh(ProbeCase::EpochChange).await;
 }
 
-async fn exercise_seek_refresh(superseded_probe: bool) {
+#[tokio::test(start_paused = true)]
+async fn newer_deck_seek_discards_late_status_and_error_before_the_next_snapshot() {
+    exercise_seek_refresh(ProbeCase::NewSeekError).await;
+    exercise_seek_refresh(ProbeCase::NewSeek).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ProbeCase {
+    Retry,
+    EpochChange,
+    NewSeek,
+    NewSeekError,
+}
+
+async fn exercise_seek_refresh(case: ProbeCase) {
     let (client_stream, server_stream) = tokio::io::duplex(16 * 1024);
     let (event_tx, mut event_rx) = mpsc::channel(16);
     let (control_tx, mut control_rx) = mpsc::channel(16);
 
+    let commands = control_tx.clone();
     let server_task = tokio::spawn(async move {
         let (read_half, mut write_half) = tokio::io::split(server_stream);
         let mut reader = BufReader::new(read_half);
@@ -833,7 +848,7 @@ async fn exercise_seek_refresh(superseded_probe: bool) {
             seed_terms: 0,
             ab_loop: None,
         };
-        if superseded_probe {
+        if case == ProbeCase::EpochChange {
             initial.position_epoch = 3;
             let push = ServerFrame::Event {
                 seq: 3,
@@ -847,21 +862,32 @@ async fn exercise_seek_refresh(superseded_probe: bool) {
             write_half.write_all(&bytes).await.unwrap();
             snap1.elapsed_ms = Some(120_000);
         }
+        if matches!(case, ProbeCase::NewSeek | ProbeCase::NewSeekError) {
+            super::client::test_send_command(&commands, RemoteCommand::SeekForward).await;
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let command: ClientFrame = serde_json::from_str(&line).unwrap();
+            assert_eq!(command.op, ClientOp::Command(RemoteCommand::SeekForward));
+            snap1.elapsed_ms = Some(120_000);
+        }
         let r1 = ServerFrame::Reply {
             id: st1.id,
-            resp: RemoteResponse::status(snap1.clone()),
+            resp: if case == ProbeCase::NewSeekError {
+                RemoteResponse::err("stale probe failed")
+            } else {
+                RemoteResponse::status(snap1.clone())
+            },
         };
         let mut br1 = serde_json::to_vec(&r1).unwrap();
         br1.push(b'\n');
         write_half.write_all(&br1).await.unwrap();
         write_half.flush().await.unwrap();
 
-        // Second Status retry at +1000ms returns the landed position (70_000).
         line.clear();
         reader.read_line(&mut line).await.unwrap();
         let st2: ClientFrame = serde_json::from_str(&line).unwrap();
         assert_eq!(st2.op, ClientOp::Command(RemoteCommand::Status));
-        if superseded_probe {
+        if case == ProbeCase::EpochChange {
             snap1.position_epoch = 3;
         }
         snap1.elapsed_ms = Some(70_000);
@@ -890,26 +916,22 @@ async fn exercise_seek_refresh(superseded_probe: bool) {
     let _ = event_rx.recv().await; // Push 2 (epoch bump)
 
     tokio::time::advance(Duration::from_millis(360)).await;
-    let ev1 = event_rx
-        .recv()
-        .await
-        .expect("first probe or newer snapshot");
-    if superseded_probe {
-        assert!(
-            matches!(ev1, DeckClientEvent::Push(PushEvent::PlayerSnapshot { model }) if model.position_epoch == 3)
-        );
-    } else {
-        assert!(matches!(
-            ev1,
-            DeckClientEvent::PositionRefresh {
+    match case {
+        ProbeCase::EpochChange => assert!(matches!(
+            event_rx.recv().await,
+            Some(DeckClientEvent::Push(PushEvent::PlayerSnapshot { model })) if model.position_epoch == 3
+        )),
+        ProbeCase::Retry => assert!(matches!(
+            event_rx.recv().await,
+            Some(DeckClientEvent::PositionRefresh {
                 elapsed_ms: Some(60_400),
                 ..
-            }
-        ));
+            })
+        )),
+        ProbeCase::NewSeek | ProbeCase::NewSeekError => {}
     }
-
     tokio::time::advance(Duration::from_millis(1_050)).await;
-    let ev2 = event_rx.recv().await.expect("second retry refresh");
+    let ev2 = event_rx.recv().await.expect("latest seek refresh");
     assert!(matches!(
         ev2,
         DeckClientEvent::PositionRefresh {
