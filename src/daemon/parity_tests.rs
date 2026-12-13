@@ -10,6 +10,7 @@ mod sleep_timer;
 mod sponsorblock;
 mod taste;
 mod taste_remote;
+mod track_boundaries;
 
 use std::sync::Arc;
 
