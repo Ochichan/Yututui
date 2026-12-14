@@ -11482,8 +11482,8 @@ def validate_control_operations(
             generation = detail.get("file_generation")
             if not isinstance(generation, str) or not generation:
                 raise ValueError(f"{path}: recovery has no new file-generation tag")
-            lifecycle = [
-                event_record["event"].get("event")
+            boundaries = [
+                event_record["event"]
                 for event_record in records[:stream_index]
                 if event_record.get("kind") == "mpv_event"
                 and isinstance(event_record.get("event"), dict)
@@ -11495,8 +11495,34 @@ def validate_control_operations(
                 )
                 <= completed_ns
                 and event_record["event"].get("event")
-                in {"start-file", "file-loaded"}
+                in {"start-file", "end-file", "file-loaded"}
             ]
+            if (boundaries and boundaries[0].get("event") == "end-file"
+                    and boundaries[0].get("reason") == "stop"):
+                boundaries.pop(0)
+            lifecycle = [boundary["event"] for boundary in boundaries]
+            # A one-entry M3U redirects the playlist entry to the media entry.
+            if lifecycle == ["start-file", "end-file", "start-file", "file-loaded"]:
+                playlist, redirect, media, _loaded = boundaries
+                source_id = non_negative_integer(
+                    playlist.get("playlist_entry_id"), "playlist entry ID", path
+                )
+                media_id = non_negative_integer(
+                    media.get("playlist_entry_id"), "media entry ID", path
+                )
+                redirect_source = non_negative_integer(
+                    redirect.get("playlist_entry_id"), "redirect source", path
+                )
+                destination = non_negative_integer(
+                    redirect.get("playlist_insert_id"), "redirect destination", path
+                )
+                count = non_negative_integer(
+                    redirect.get("playlist_insert_num_entries"), "redirect length", path
+                )
+                if (source_id == media_id or redirect.get("reason") != "redirect"
+                        or redirect_source != source_id or destination != media_id or count != 1):
+                    raise ValueError(f"{path}: invalid single-entry recovery redirect")
+                lifecycle = lifecycle[2:]
             require_artifact_value(
                 path,
                 f"operation {index} recovery lifecycle",
@@ -11844,7 +11870,11 @@ def validate_control_operations(
 
     expected_seek_targets_ms: list[int] = []
     if isinstance(typed_actions, list) and typed_actions:
-        for action in typed_actions:
+        for index, action in enumerate(typed_actions, start=1):
+            require_artifact_value(
+                path, f"operation {index} file generation",
+                operation_windows[index][3].get("file_generation"), action["file_generation"],
+            )
             if action["kind"] in {"cold_seek", "warm_seek", "range_probe"}:
                 expected_seek_targets_ms.append(
                     normalized_seek_target_ms(
@@ -12127,6 +12157,7 @@ def control_operations_self_test() -> None:
     for invalid in (
         {**unconfirmed, "operation": "cold_seek"},
         {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": 123}},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": "media-02"}},
         {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
         {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
     ):
@@ -12173,6 +12204,30 @@ def control_operations_self_test() -> None:
     validate_control_operations(
         path, recovery_records, 1_000_000_000, recovery_scenario
     )
+    redirected = [
+        *recovery_records[:2],
+        event(505_000_000, "end-file"),
+        event(510_000_000, "start-file"),
+        event(511_000_000, "end-file"),
+        event(512_000_000, "start-file"),
+        *recovery_records[3:],
+    ]
+    redirected[2]["event"].update(reason="stop", playlist_entry_id=2)
+    redirected[3]["event"].update(playlist_entry_id=3)
+    redirected[4]["event"].update(reason="redirect", playlist_entry_id=3,
+                                   playlist_insert_id=4, playlist_insert_num_entries=1)
+    redirected[5]["event"].update(playlist_entry_id=4)
+    validate_control_operations(path, redirected, 1_000_000_000, recovery_scenario)
+    for change in ({"reason": "error"}, {"playlist_entry_id": 2},
+                   {"playlist_insert_id": 5}, {"playlist_insert_num_entries": 2}):
+        tampered = json.loads(json.dumps(redirected))
+        tampered[4]["event"].update(change)
+        try:
+            validate_control_operations(path, tampered, 1_000_000_000, recovery_scenario)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted a mismatched recovery redirect {change}")
     missing_file_loaded = json.loads(json.dumps(recovery_records))
     missing_file_loaded.pop(3)
     try:
