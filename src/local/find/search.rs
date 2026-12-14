@@ -128,17 +128,22 @@ impl LocalFindCorpus {
                 });
             }
             if !matches.is_empty() {
+                if should_cancel() {
+                    return None;
+                }
                 matches.sort_by(|left, right| compare_matches(left, right, sort));
+                let mut hits = Vec::with_capacity(matches.len());
+                for (index, matched) in matches.into_iter().enumerate() {
+                    if index.is_multiple_of(64) && should_cancel() {
+                        return None;
+                    }
+                    let mut hit = matched.document.hit();
+                    hit.match_reason = matched.match_reason;
+                    hits.push(hit);
+                }
                 groups.push(LocalFindGroup {
                     scope: *result_scope,
-                    hits: matches
-                        .into_iter()
-                        .map(|matched| {
-                            let mut hit = matched.document.hit();
-                            hit.match_reason = matched.match_reason;
-                            hit
-                        })
-                        .collect(),
+                    hits,
                 });
             }
         }

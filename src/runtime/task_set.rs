@@ -73,8 +73,19 @@ impl RuntimeTaskEmitter {
     }
 
     /// Block until the owner admits a `MustDeliver` terminal event or shutdown closes admission.
-    pub(super) fn emit_terminal_blocking(&self, mut event: RuntimeEvent) -> bool {
+    pub(super) fn emit_terminal_blocking(&self, event: RuntimeEvent) -> bool {
+        self.emit_terminal_blocking_until(event, || false)
+    }
+
+    pub(super) fn emit_terminal_blocking_until(
+        &self,
+        mut event: RuntimeEvent,
+        superseded: impl Fn() -> bool,
+    ) -> bool {
         loop {
+            if superseded() {
+                return false;
+            }
             match self.try_emit_terminal(event) {
                 TerminalAttempt::Admitted => return true,
                 TerminalAttempt::Retry(returned) => {

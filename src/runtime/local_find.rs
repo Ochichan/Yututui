@@ -104,13 +104,14 @@ impl FindQueries {
                 ) else {
                     continue;
                 };
-                emitter.emit_terminal_blocking(RuntimeEvent::App(Msg::Local(
-                    crate::app::LocalMsg::FindResultsReady {
+                emitter.emit_terminal_blocking_until(
+                    RuntimeEvent::App(Msg::Local(crate::app::LocalMsg::FindResultsReady {
                         request_id: job.request_id,
                         generation: job.generation,
                         snapshot,
-                    },
-                )));
+                    })),
+                    cancelled,
+                );
             }
         });
         if !state.running {
