@@ -46,6 +46,7 @@ SCENARIO_SCHEMA = "ytt.tui-perf.scenarios.v2"
 RESOURCE_TELEMETRY_SCHEMA = "ytt.tui-perf.resources.v2"
 FIXTURE_SCHEMA = "ytt.tui-perf.fixture.v2"
 AAC_SWEEP_GENERATION = "controlled-ffmpeg-seeded-noise-v1"
+RANGE_FAULTS = {"ignore": "range_ignored", "force_416": "range_416"}
 DEFAULT_SCENARIOS = Path(__file__).with_name("tui-perf-scenarios.json")
 RATIO_INFINITY = 1e300
 CPU_ACCOUNTING_METHOD = "time_weighted_counter_deltas_clamped_to_measure_window"
@@ -2200,6 +2201,12 @@ def scenario_finite_number(value: Any) -> bool:
         return False
 
 
+def validate_range_fault(behavior: str, fault: str) -> None:
+    if behavior in RANGE_FAULTS or fault in RANGE_FAULTS.values():
+        if RANGE_FAULTS.get(behavior) != fault:
+            raise ValueError(f"Range behavior {behavior!r} conflicts with fault {fault!r}")
+
+
 def validate_scenarios(document: dict[str, Any]) -> None:
     if document.get("schema") != SCENARIO_SCHEMA:
         raise ValueError(f"scenario schema must be {SCENARIO_SCHEMA}")
@@ -2346,6 +2353,7 @@ def validate_scenarios(document: dict[str, Any]) -> None:
             raise ValueError(
                 f"traffic_profiles.{profile_name}.range_behavior is invalid"
             )
+        validate_range_fault(profile["range_behavior"], profile.get("fault_profile", "none"))
     fixture = document.get("fixture")
     if not isinstance(fixture, dict):
         raise ValueError("fixture must be an object")
@@ -2726,6 +2734,7 @@ def validate_scenarios(document: dict[str, Any]) -> None:
                 )
             if scenario.get("fault_profile") not in fault_profiles:
                 raise ValueError(f"{name}.fault_profile is invalid")
+            validate_range_fault(traffic_profiles[profile]["range_behavior"], scenario["fault_profile"])
             limits = scenario.get("cache_limits")
             if not isinstance(limits, dict) or not limits:
                 raise ValueError(f"{name}.cache_limits must be an object")
@@ -2856,8 +2865,8 @@ def long_form_diagnostics() -> dict[str, Any]:
     # Materialize a complete scenario file so both launchers hash the exact same inputs.
     document, _ = load_scenarios(DEFAULT_SCENARIOS)
     families = document["performance_matrix"]["families"]
-    if any(families[key]["status"] != "diagnostic_only_fail_closed" for key in ("A", "B")):
-        raise ValueError("the sweep requires diagnostic-only A and B families")
+    if any(families[key]["status"] != "diagnostic_only_fail_closed" for key in ("A", "B", "F")):
+        raise ValueError("the sweep requires diagnostic-only A, B and F families")
     profiles = document["traffic_profiles"]
     # AAC encodes an hour of silence in about 1 MiB, smaller than the back cache.
     document["fixture_profiles"]["aac-1h"]["generation"] = AAC_SWEEP_GENERATION
@@ -2892,6 +2901,25 @@ def long_form_diagnostics() -> dict[str, Any]:
     ]
     families["A"]["fail_closed_reason"] = (
         "The bounded fixture sweep is diagnostic until all A gates have evidence."
+    )
+    for behavior, fault in RANGE_FAULTS.items():
+        name = f"long_form_{fault}"
+        if name in profiles:
+            raise ValueError(f"duplicate diagnostic traffic profile {name}")
+        profiles[name] = {**bounded, "range_behavior": behavior, "fault_profile": fault}
+        document["scenarios"].append({
+            **find_scenario(document, "long_form_cold_warm_burst_off"),
+            "id": name,
+            "description": f"Apply {fault} to nonzero GET ranges after initial access",
+            "traffic_profile": name,
+            "fault_profile": fault,
+        })
+        families["F"]["diagnostic_scenarios"].append(name)
+    families["F"]["missing_capabilities"] = [
+        "paired recovery, cancellation and post-close transfer bounds remain unverified"
+    ]
+    families["F"]["fail_closed_reason"] = (
+        "A recorded Range fault alone does not prove player recovery or cancellation."
     )
     validate_scenarios(document)
     return document
@@ -2929,6 +2957,13 @@ def scenario_validation_self_test() -> None:
     else:
         raise AssertionError("the WAV sweep accepted an incorrect sample width")
     families = expanded["performance_matrix"]["families"]
+    assert not families["F"]["ship_evidence_eligible"]
+    for behavior, fault in (("ignore", "range_ignored"), ("force_416", "range_416")):
+        case = find_scenario(expanded, f"long_form_{fault}")
+        assert case["id"] in families["F"]["diagnostic_scenarios"]
+        profile = expanded["traffic_profiles"][case["traffic_profile"]]
+        assert profile["range_behavior"] == behavior
+        assert profile["fault_profile"] == case["fault_profile"] == fault
     for family in ("A", "B"):
         assert not families[family]["ship_evidence_eligible"]
         names = families[family]["diagnostic_scenarios"]
@@ -7704,14 +7739,33 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        length = end - start + 1
-        status = 206 if partial else 200
+        # Preserve the initial bytes=0- probe so playback can start before a seek fails.
+        seek_range = send_body and partial and start > 0
         response_delay_ms = server.header_delay_ms + (
             server.range_response_delay_ms if partial else 0
         )
         if response_delay_ms:
             time.sleep(response_delay_ms / 1_000.0)
         headers_sent_ns = time.monotonic_ns()
+        if seek_range and server.range_behavior == "force_416":
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            server.log_request({
+                "kind": "request_terminal", "request_id": request_id, "method": method,
+                "path": path, "range_header": self.headers.get("Range"), "status": 416,
+                "planned_start": None, "planned_end": None, "bytes_planned": 0,
+                "server_socket_bytes_accepted": 0, "started_monotonic_ns": started_ns,
+                "response_delay_ms": response_delay_ms, "headers_sent_monotonic_ns": headers_sent_ns,
+                "finished_monotonic_ns": time.monotonic_ns(), "terminal_reason": "forced_416",
+                "outage_or_disconnect_action": None,
+            })
+            return
+        if seek_range and server.range_behavior == "ignore":
+            start, end, partial = 0, size - 1, False
+        length = end - start + 1
+        status = 206 if partial else 200
         server.log_request({
             "kind": "request_started", "request_id": request_id, "method": method,
             "path": path, "range_header": self.headers.get("Range"), "status": status,
@@ -8098,6 +8152,7 @@ def command_stop_server(args: argparse.Namespace) -> int:
 
 
 def command_serve(args: argparse.Namespace) -> int:
+    validate_range_fault(args.range_behavior, args.fault_profile)
     if not args.file.is_file():
         raise ValueError(f"fixture does not exist: {args.file}")
     if not args.run_id:
@@ -8285,6 +8340,9 @@ def validate_http_request_log(
     )
     range_behavior = profile.get("range_behavior", "normal")
     fault_profile = profile.get("fault_profile", "none")
+    injected_ranges: set[int] = set()
+    validate_range_fault(range_behavior, fault_profile)
+    required_fault = RANGE_FAULTS.get(range_behavior)
     require_artifact_value(path, "HTTP throttle", http.get("throttle_bps"), throttle_bps)
     require_artifact_value(
         path,
@@ -8417,33 +8475,32 @@ def validate_http_request_log(
                 and finished_ns > run_contract["finished_monotonic_ns"]
             ):
                 raise ValueError(f"{path}: HTTP request interval escapes its run contract")
-        if kind == "request_started":
-            if request_id in starts:
-                raise ValueError(f"{path}: duplicate HTTP request start {request_id}")
-            if finished_ns is not None:
-                raise ValueError(f"{path}: HTTP request start {request_id} is already finished")
+        forced = kind == "request_terminal" and record.get("status") == 416
+        if kind == "request_started" or forced:
+            if request_id in starts or request_id in terminal_ids:
+                raise ValueError(f"{path}: duplicate HTTP request {request_id}")
             status = record.get("status")
-            if status not in {200, 206}:
-                raise ValueError(f"{path}: started request has invalid status {status!r}")
-            planned_start = non_negative_integer(record.get("planned_start"), "planned_start", path)
-            planned_end = non_negative_integer(record.get("planned_end"), "planned_end", path)
-            planned_bytes = non_negative_integer(record.get("bytes_planned"), "bytes_planned", path)
-            if planned_start > planned_end or planned_end >= fixture_bytes or planned_bytes != planned_end - planned_start + 1:
-                raise ValueError(f"{path}: request {request_id} has invalid planned byte range")
-            if status == 200 and (planned_start != 0 or planned_end != fixture_bytes - 1):
-                raise ValueError(f"{path}: full response does not cover the fixture")
-            if status == 206 and not isinstance(record.get("range_header"), str):
-                raise ValueError(f"{path}: partial response has no Range header")
-            require_artifact_value(
-                path,
-                f"request {request_id} initial server socket bytes accepted",
-                record.get("server_socket_bytes_accepted"),
-                0,
-            )
+            if forced and range_behavior != "force_416":
+                raise ValueError(f"{path}: unexpected HTTP 416")
+            if required_fault:
+                header = record.get("range_header")
+                if header is not None and not isinstance(header, str):
+                    raise ValueError(f"{path}: malformed Range header")
+                offset, end, partial = parse_range(header, fixture_bytes)
+                inject = method == "GET" and partial and offset > 0
+                expected_status = 206 if partial else 200
+                if inject:
+                    injected_ranges.add(request_id)
+                    expected_status = 416 if range_behavior == "force_416" else 200
+                    offset, end = 0, fixture_bytes - 1
+                require_artifact_value(path, "Range response", status, expected_status)
+                if not forced:
+                    require_artifact_value(path, "Range start", record.get("planned_start"), offset)
+                    require_artifact_value(path, "Range end", record.get("planned_end"), end)
             expected_response_delay_ms = header_delay_ms + (
-                range_response_delay_ms if status == 206 else 0
+                range_response_delay_ms if status == 206 or request_id in injected_ranges else 0
             )
-            if expected_response_delay_ms or "response_delay_ms" in record:
+            if forced or expected_response_delay_ms or "response_delay_ms" in record:
                 require_artifact_value(
                     path,
                     f"request {request_id} response delay",
@@ -8465,6 +8522,36 @@ def validate_http_request_log(
                     raise ValueError(
                         f"{path}: request {request_id} headers precede its configured delay"
                     )
+            if forced:
+                if finished_ns is None or headers_sent_ns > finished_ns:
+                    raise ValueError(f"{path}: missing or inconsistent 416 response timing")
+                for field, value in (
+                    ("terminal_reason", "forced_416"), ("bytes_planned", 0),
+                    ("planned_start", None), ("planned_end", None),
+                    ("server_socket_bytes_accepted", 0), ("outage_or_disconnect_action", None),
+                ):
+                    require_artifact_value(path, f"forced 416 {field}", record.get(field), value)
+                terminal_ids.add(request_id)
+                continue
+            if finished_ns is not None:
+                raise ValueError(f"{path}: HTTP request start {request_id} is already finished")
+            if status not in {200, 206}:
+                raise ValueError(f"{path}: started request has invalid status {status!r}")
+            planned_start = non_negative_integer(record.get("planned_start"), "planned_start", path)
+            planned_end = non_negative_integer(record.get("planned_end"), "planned_end", path)
+            planned_bytes = non_negative_integer(record.get("bytes_planned"), "bytes_planned", path)
+            if planned_start > planned_end or planned_end >= fixture_bytes or planned_bytes != planned_end - planned_start + 1:
+                raise ValueError(f"{path}: request {request_id} has invalid planned byte range")
+            if status == 200 and (planned_start != 0 or planned_end != fixture_bytes - 1):
+                raise ValueError(f"{path}: full response does not cover the fixture")
+            if status == 206 and not isinstance(record.get("range_header"), str):
+                raise ValueError(f"{path}: partial response has no Range header")
+            require_artifact_value(
+                path,
+                f"request {request_id} initial server socket bytes accepted",
+                record.get("server_socket_bytes_accepted"),
+                0,
+            )
             starts[request_id] = record
             request_delivered[request_id] = 0
             get_count += int(method == "GET")
@@ -8685,6 +8772,10 @@ def validate_http_request_log(
                 start["method"] != "HEAD" or request_delivered[request_id] != 0
             ):
                 raise ValueError(f"{path}: HEAD completion contains body bytes")
+    if required_fault and not injected_ranges:
+        raise ValueError(f"{path}: no nonzero GET exercised {required_fault}")
+    if range_behavior == "ignore" and not any(request_delivered[key] for key in injected_ranges):
+        raise ValueError(f"{path}: ignored Range did not deliver any bytes")
     for action, first_threshold in (
         ("outage", outage_every_bytes),
         ("disconnect", disconnect_every_bytes),
@@ -9133,6 +9224,56 @@ def http_pacing_self_test() -> None:
             server.server_close()
 
         import http.client as http_client
+
+        for behavior, fault in (("ignore", "range_ignored"), ("force_416", "range_416")):
+            fault_log = root / f"{fault}.ndjson"
+            settings = {
+                "range_behavior": behavior, "fault_profile": fault,
+                "range_response_delay_ms": 5,
+            }
+            server = FixtureServer(
+                ("127.0.0.1", 0), RangeFixtureHandler, fixture, throttle_bps,
+                0, 0, 0, fault_log, fault, **settings,
+            )
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            conn = http_client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                for method, offset in (("HEAD", 1024), ("GET", 0), ("GET", 1024)):
+                    conn.request(method, "/fixture.wav", headers={"Range": f"bytes={offset}-"})
+                    reply = conn.getresponse()
+                    body = reply.read()
+                    if method == "HEAD" or not offset:
+                        assert reply.status == 206
+                        assert len(body) == (0 if method == "HEAD" else fixture_bytes)
+                    elif behavior == "ignore":
+                        assert reply.status == 200 and reply.getheader("Content-Range") is None
+                        assert body == fixture.read_bytes()
+                    else:
+                        assert reply.status == 416 and not body
+                        assert reply.getheader("Content-Range") == f"bytes */{fixture_bytes}"
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join(timeout=5)
+                server.server_close()
+            manifest = {
+                **http, **settings, "pid": os.getpid(), "run_id": fault,
+                "fixture_sha256": sha256_file(fixture),
+                "started_monotonic_ns": server.pacing_origin_monotonic_ns - 1,
+                "pacing_origin_monotonic_ns": server.pacing_origin_monotonic_ns,
+            }
+            traffic = {**profile, **settings}
+            totals = validate_http_request_log(fault_log, manifest, traffic)
+            assert totals["repeated_fixture_bytes"] == (fixture_bytes if behavior == "ignore" else 0)
+            records = read_ndjson(fault_log)
+            control = [row for row in records if row["request_id"] != 3]
+            expect_rejected(f"{fault}-absent", control, manifest, traffic)
+            forged = [
+                {**row, "range_header": "bytes=0-"} if row["request_id"] == 3 else row
+                for row in records
+            ]
+            expect_rejected(f"{fault}-initial", forged, manifest, traffic)
 
         live_log = root / "live-handler.ndjson"
         live_server = FixtureServer(
@@ -17290,7 +17431,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--disconnect-every-bytes", type=int, default=0)
     serve.add_argument("--header-delay-ms", type=int, default=0)
     serve.add_argument("--range-response-delay-ms", type=int, default=0)
-    serve.add_argument("--range-behavior", choices=("normal",), default="normal")
+    serve.add_argument("--range-behavior", choices=("normal", "ignore", "force_416"),
+                       default="normal", help="fault nonzero GET ranges only")
     serve.add_argument("--fault-profile", default="none")
     serve.add_argument("--verbose", action="store_true")
     serve.set_defaults(handler=command_serve)
