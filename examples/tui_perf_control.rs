@@ -500,6 +500,17 @@ async fn run(args: Args) -> Result<(), String> {
     );
     let producer_binary_hash = producer_binary_sha256()?;
     let instance = wait_for_instance(args.wait).await?;
+    // With autoplay disabled, a dormant owner has no mpv endpoint until the first load.
+    let range_probe = matches!(
+        args.actions.as_slice(),
+        [ControllerAction::RangeProbe { .. }]
+    );
+    if range_probe {
+        if !matches!(args.load, LoadAction::ResumeSession) {
+            return Err("a Range probe requires --load resume-session".to_owned());
+        }
+        send_remote(RemoteCommand::ResumeSession).await?;
+    }
     let (owner, mpv) = discover_mpv(instance.app_pid, args.wait).await?;
     let stream = connect_mpv(&mpv.endpoint, args.wait).await?;
     let reader = subscribe_and_confirm(stream, args.wait).await?;
@@ -547,6 +558,26 @@ async fn run(args: Args) -> Result<(), String> {
                 "status",
                 None,
                 json!({"title": status.title, "status_field": "title", "status_present": true}),
+            )?;
+        }
+        LoadAction::ResumeSession if range_probe => {
+            let ready = wait_for_mpv(
+                args.wait,
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                |event| time_pos_seconds(event).is_some_and(|position| position > 0.0),
+            )
+            .await?;
+            operation(
+                &mut out,
+                origin,
+                "probe_ready",
+                origin..ready.observed_at,
+                "mpv_event",
+                Some(&ready),
+                json!({}),
             )?;
         }
         LoadAction::ResumeSession => {

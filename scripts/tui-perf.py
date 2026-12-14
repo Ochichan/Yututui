@@ -2611,6 +2611,7 @@ def validate_scenarios(document: dict[str, Any]) -> None:
                         fault = traffic_profiles[profile].get("fault_profile")
                         if (len(actions) != 1 or fault not in RANGE_FAULTS.values()
                                 or scenario.get("fault_profile") != fault
+                                or scenario["controller_load"] != "resume-session"
                                 or scenario.get("requested_cache_mode") is not None
                                 or matrix_families["F"]["ship_evidence_eligible"]
                                 or name not in matrix_families["F"]["diagnostic_scenarios"]):
@@ -11457,6 +11458,14 @@ def validate_control_operations(
                 record.get("completion_event_type"),
                 "playback-restart",
             )
+        elif operation_name == "probe_ready":
+            if (completion_event_payload is None
+                    or completion_event_payload.get("event") != "property-change"
+                    or completion_event_payload.get("name") != "time-pos"
+                    or finite_non_negative_number(
+                        completion_event_payload.get("data"), "probe playback position", path
+                    ) <= 0):
+                raise ValueError(f"{path}: missing initial playback position for Range probe")
         elif operation_name == "recovery":
             require_artifact_value(
                 path,
@@ -11803,6 +11812,10 @@ def validate_control_operations(
         raise ValueError(f"{path}: controller load policy is invalid")
     expected_operations = [expected_load_operation]
     typed_actions = scenario.get("actions")
+    if (isinstance(typed_actions, list) and len(typed_actions) == 1
+            and typed_actions[0]["kind"] == "range_probe"):
+        expected_load_operation = "probe_ready"
+        expected_operations = [expected_load_operation]
     if isinstance(typed_actions, list) and typed_actions:
         expected_operations.extend(str(action["kind"]) for action in typed_actions)
     else:
@@ -12052,7 +12065,11 @@ def control_operations_self_test() -> None:
         {"action_kind": "range_probe", "file_generation": "media-01",
          "target_s": 3000, "outcome": "unconfirmed"},
     )
-    validate_control_operations(path, [*records[:2], unconfirmed], 12_000_000_000, probe_scenario)
+    probe_start = [
+        event(20_000_000, "property-change", "time-pos", 0.25),
+        operation("probe_ready", 0, 20_000_000, "mpv_event", "property-change", "time-pos", {}),
+    ]
+    validate_control_operations(path, [*probe_start, unconfirmed], 12_000_000_000, probe_scenario)
     with tempfile.TemporaryDirectory() as temporary:
         probe_file = Path(temporary) / "probe.ndjson"
         probe_file.write_text(json.dumps(unconfirmed) + "\n", encoding="utf-8")
@@ -12063,7 +12080,7 @@ def control_operations_self_test() -> None:
         {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
     ):
         try:
-            validate_control_operations(path, [*records[:2], invalid], 12_000_000_000, probe_scenario)
+            validate_control_operations(path, [*probe_start, invalid], 12_000_000_000, probe_scenario)
         except ValueError:
             pass
         else:
