@@ -894,6 +894,41 @@ impl LongFormCacheController {
         self.enable_failure(now_ms, reason)
     }
 
+    pub(super) fn check_writer_limits(
+        &mut self,
+        now_ms: u64,
+        storage: Result<ActiveStorageGuard, CacheReason>,
+        session_written_bytes: u64,
+        rolling_written_bytes: u64,
+    ) -> Option<CacheAction> {
+        if matches!(
+            self.effective,
+            CacheEffectiveState::EnablePending | CacheEffectiveState::DiskActive
+        ) {
+            let guard = match storage {
+                Ok(guard) => guard,
+                Err(reason) => return self.enable_failure(now_ms, reason),
+            };
+            if self.file_cache_bytes >= CACHE_SOFT_TARGET_BYTES {
+                return self.start_disable(now_ms, DisableCause::SoftCap);
+            }
+            if session_written_bytes >= SESSION_WRITE_BUDGET_BYTES
+                || rolling_written_bytes >= ROLLING_WRITE_BUDGET_BYTES
+            {
+                return self.start_disable(now_ms, DisableCause::WriteBudget);
+            }
+            if guard.available_bytes
+                <= guard
+                    .admission
+                    .reserve_bytes
+                    .saturating_add(guard.admission.overshoot_bytes)
+            {
+                return self.start_disable(now_ms, DisableCause::FreeSpace);
+            }
+        }
+        None
+    }
+
     pub fn file_cache_sample(
         &mut self,
         bytes: u64,
@@ -919,30 +954,13 @@ impl LongFormCacheController {
                 return self.enable_failure(now_ms, reason);
             }
         }
-        if matches!(
-            self.effective,
-            CacheEffectiveState::EnablePending | CacheEffectiveState::DiskActive
+        if let Some(action) = self.check_writer_limits(
+            now_ms,
+            storage,
+            session_written_bytes,
+            rolling_written_bytes,
         ) {
-            let guard = match storage {
-                Ok(guard) => guard,
-                Err(reason) => return self.enable_failure(now_ms, reason),
-            };
-            if bytes >= CACHE_SOFT_TARGET_BYTES {
-                return self.start_disable(now_ms, DisableCause::SoftCap);
-            }
-            if session_written_bytes >= SESSION_WRITE_BUDGET_BYTES
-                || rolling_written_bytes >= ROLLING_WRITE_BUDGET_BYTES
-            {
-                return self.start_disable(now_ms, DisableCause::WriteBudget);
-            }
-            if guard.available_bytes
-                <= guard
-                    .admission
-                    .reserve_bytes
-                    .saturating_add(guard.admission.overshoot_bytes)
-            {
-                return self.start_disable(now_ms, DisableCause::FreeSpace);
-            }
+            return Some(action);
         }
         if self.effective == CacheEffectiveState::DisablePending {
             match storage {

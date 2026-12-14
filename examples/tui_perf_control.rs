@@ -26,6 +26,7 @@ const IPC_LINE_CAP: usize = 1024 * 1024;
 const MIN_RESUME_PROGRESS_S: f64 = 0.01;
 const MPV_EVENT_CHANNEL_CAPACITY: usize = 512;
 const CACHE_QUERY_INTERVAL: Duration = Duration::from_secs(1);
+const FIRST_WRITE_RETRY: Duration = Duration::from_millis(250);
 const MPV_SUBSCRIPTIONS: &[(u64, &str, bool)] = &[
     (9_001, "paused-for-cache", true),
     (9_002, "time-pos", true),
@@ -259,6 +260,10 @@ fn scheduled_offset(window: Duration, ordinal: usize, total_actions: usize) -> D
 
 fn scheduled_action_count(actions: usize, pause_hold: Option<Duration>) -> usize {
     actions + usize::from(pause_hold.is_some())
+}
+
+fn pre_seek_offset(dispatch: Duration) -> Duration {
+    dispatch.saturating_sub(FIRST_WRITE_RETRY + Duration::from_millis(100))
 }
 
 fn burst_target_offset(window: Duration, index: usize, target_count: usize) -> Duration {
@@ -619,13 +624,32 @@ async fn run(args: Args) -> Result<(), String> {
     };
     let scheduled_actions = scheduled_action_count(seek_action_count, args.pause_hold);
     for index in 0..seek_action_count {
-        if scheduled_actions > 0 && !args.observe.is_zero() {
-            let offset = scheduled_offset(args.observe, index + 1, scheduled_actions);
-            drain_to_action(origin + offset, &mut rx, &mut telemetry, &mut out).await?;
+        let offset = scheduled_offset(args.observe, index + 1, scheduled_actions);
+        let action = args.actions.get(index);
+        if !matches!(
+            action,
+            Some(ControllerAction::Recovery { .. } | ControllerAction::RangeProbe { .. })
+        ) {
+            // Budget the first-write retry before the slot, without shifting the dispatch deadline.
+            drain_to_action(
+                origin + pre_seek_offset(offset),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+            )
+            .await?;
+            capture_pre_seek_cache_snapshot(
+                &mpv.endpoint,
+                args.wait,
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+            )
+            .await?;
         }
+        drain_to_action(origin + offset, &mut rx, &mut telemetry, &mut out).await?;
         if args.actions.is_empty() {
             perform_seek_action(
-                &mpv.endpoint,
                 "seek",
                 "legacy-media-00",
                 args.seeks[index],
@@ -642,7 +666,6 @@ async fn run(args: Args) -> Result<(), String> {
                     target_s,
                 } => {
                     perform_seek_action(
-                        &mpv.endpoint,
                         "range_probe",
                         &file_generation,
                         target_s,
@@ -658,7 +681,6 @@ async fn run(args: Args) -> Result<(), String> {
                     target_s,
                 } => {
                     perform_seek_action(
-                        &mpv.endpoint,
                         "cold_seek",
                         &file_generation,
                         target_s,
@@ -674,7 +696,6 @@ async fn run(args: Args) -> Result<(), String> {
                     target_s,
                 } => {
                     perform_seek_action(
-                        &mpv.endpoint,
                         "warm_seek",
                         &file_generation,
                         target_s,
@@ -693,7 +714,6 @@ async fn run(args: Args) -> Result<(), String> {
                     perform_seek_burst(
                         SeekBurstArgs {
                             instance: &instance,
-                            mpv_endpoint: &mpv.endpoint,
                             file_generation: &file_generation,
                             targets_s: &targets_s,
                             window_ms,
@@ -1410,7 +1430,7 @@ async fn active_file_sample<R: AsyncRead + AsyncWrite + Unpin>(
         return narrow_demuxer_cache_state(first);
     }
     // mpv may expose cache-on-disk before the first packet reaches its file.
-    let delay = Duration::from_millis(250);
+    let delay = FIRST_WRITE_RETRY;
     if deadline.saturating_duration_since(Instant::now()) <= delay {
         return Err("no time left for an initial file-cache sample".to_string());
     }
@@ -1684,9 +1704,7 @@ async fn perform_load(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn perform_seek_action(
-    mpv_endpoint: &str,
     operation_name: &str,
     file_generation: &str,
     target_s: f64,
@@ -1695,12 +1713,7 @@ async fn perform_seek_action(
     telemetry: &mut Telemetry,
     out: &mut BufWriter<File>,
 ) -> Result<(), String> {
-    if operation_name == "range_probe" {
-        // The network fault control runs with disk cache off. mpv may omit file-cache-bytes.
-        drain_pending_mpv(rx, telemetry, out)?;
-    } else {
-        capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
-    }
+    drain_pending_mpv(rx, telemetry, out)?;
     let started = Instant::now();
     send_remote(RemoteCommand::SeekTo {
         ms: (target_s * 1_000.0).round() as u64,
@@ -1750,7 +1763,6 @@ async fn perform_seek_action(
 
 struct SeekBurstArgs<'a> {
     instance: &'a yututui::remote::proto::InstanceFile,
-    mpv_endpoint: &'a str,
     file_generation: &'a str,
     targets_s: &'a [f64],
     window_ms: u64,
@@ -1769,7 +1781,6 @@ async fn perform_seek_burst(
 ) -> Result<(), String> {
     let SeekBurstArgs {
         instance,
-        mpv_endpoint,
         file_generation,
         targets_s,
         window_ms,
@@ -1779,7 +1790,7 @@ async fn perform_seek_burst(
     let final_target = *targets_s
         .last()
         .ok_or_else(|| "seek burst has no final target".to_string())?;
-    capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
+    drain_pending_mpv(rx, telemetry, out)?;
 
     if instance.protocol_version < yututui::remote::proto::PROTOCOL_VERSION {
         return Err("ordered seek bursts require the remote session protocol".to_string());
@@ -2703,6 +2714,9 @@ mod tests {
     #[test]
     fn scheduled_actions_are_spread_across_the_observation_window() {
         let window = Duration::from_secs(70);
+        let slot = scheduled_offset(window, 1, 6);
+        assert!(pre_seek_offset(slot) + FIRST_WRITE_RETRY < slot);
+        assert_eq!(pre_seek_offset(Duration::from_millis(50)), Duration::ZERO);
         assert_eq!(scheduled_offset(window, 1, 6), Duration::from_secs(10));
         assert_eq!(scheduled_offset(window, 3, 6), Duration::from_secs(30));
         assert_eq!(scheduled_offset(window, 6, 6), Duration::from_secs(60));

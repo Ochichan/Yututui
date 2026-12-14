@@ -650,6 +650,25 @@ impl CacheRuntime {
                     self.observe_cache_state_rate(state);
                     match node_u64(state, "file-cache-bytes") {
                         Some(bytes) => self.observe_file_cache_bytes(bytes),
+                        // mpv exposes the enabled flag before the first packet is written.
+                        // Keep the existing deadline and never count an absent sample as zero.
+                        None if state.get("file-cache-bytes").is_none()
+                            && node_u64(state, "total-bytes").is_some()
+                            && self.last_file_sample.is_none()
+                            && self.controller.status().effective
+                                == CacheEffectiveState::EnablePending
+                            && !self.controller.awaiting_enable_readback() =>
+                        {
+                            let storage = self.active_storage_guard();
+                            self.controller.tick(now).or_else(|| {
+                                self.controller.check_writer_limits(
+                                    now,
+                                    storage,
+                                    self.session.written(),
+                                    self.rolling_written_bytes,
+                                )
+                            })
+                        }
                         None => self
                             .controller
                             .active_watchdog_failure(now, CacheReason::PropertyVerificationFailed),
@@ -1228,12 +1247,61 @@ mod tests {
                 .is_none()
         );
         assert!(runtime.register_file_bytes_query(7));
+        let first = serde_json::json!({"total-bytes": 4096});
+        assert!(runtime.handle_reply(7, true, Some(&first)).is_none());
+        assert!(runtime.last_file_sample.is_none());
+        assert_eq!(
+            runtime.status().effective,
+            CacheEffectiveState::EnablePending
+        );
+        assert!(runtime.register_file_bytes_query(8));
+        let written = serde_json::json!({"file-cache-bytes": 1234});
+        assert!(runtime.handle_reply(8, true, Some(&written)).is_none());
+        assert_eq!(runtime.status().effective, CacheEffectiveState::DiskActive);
+        assert!(runtime.register_file_bytes_query(9));
         assert!(matches!(
-            runtime.handle_reply(7, true, Some(&serde_json::json!({}))),
+            runtime.handle_reply(9, true, Some(&first)),
             Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
         ));
-        assert!(runtime.register_file_bytes_query(8));
+        assert!(runtime.register_file_bytes_query(10));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn first_write_grace_rejects_bad_counters_and_keeps_storage_limits() {
+        for (label, reply, expected) in [
+            (
+                "bad-counter",
+                serde_json::json!({"total-bytes": 80, "file-cache-bytes": -1}),
+                CacheReason::PropertyVerificationFailed,
+            ),
+            (
+                "low-space",
+                serde_json::json!({"total-bytes": 80}),
+                CacheReason::FreeSpaceFloor,
+            ),
+        ] {
+            let (mut runtime, root, enable) = eligible_runtime_with_root(label);
+            runtime.register(1, enable);
+            let readback = runtime.handle_reply(1, true, None).unwrap();
+            runtime.register(2, readback);
+            runtime.handle_reply(2, true, Some(&Value::Bool(true)));
+            if expected == CacheReason::FreeSpaceFloor {
+                runtime
+                    .volume_space_override
+                    .as_mut()
+                    .unwrap()
+                    .available_bytes = 1;
+                runtime.invalidate_volume_space();
+            }
+            assert!(runtime.register_file_bytes_query(3));
+            assert!(matches!(
+                runtime.handle_reply(3, true, Some(&reply)),
+                Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
+            ));
+            assert_eq!(runtime.status().reason, expected);
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 
     #[test]
