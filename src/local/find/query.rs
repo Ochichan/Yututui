@@ -420,6 +420,9 @@ fn tokenize_query(input: &str) -> Result<Vec<String>, LocalFindParseError> {
 }
 
 pub(super) fn normalize_text(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.nfkc().flat_map(char::to_lowercase).collect()
 }
 

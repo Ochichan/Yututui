@@ -441,10 +441,24 @@ impl LocalFindCorpus {
         }
 
         let (source_rows, track_data): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        let mut albums = build_albums(tracks, &track_data, &order);
-        let mut artists = build_artists(tracks, &track_data, &order);
-        let mut genres = build_genres(tracks, &track_data, &order);
-        let mut folders = build_folders(tracks, &track_data, &order);
+        let mut slots = vec![usize::MAX; tracks.len()];
+        for (slot, &row) in source_rows.iter().enumerate() {
+            slots[row] = slot;
+        }
+        // Earlier occurrences of a duplicate ID contribute their own groups but
+        // refer to the canonical (last) track in every collection.
+        if source_rows.len() != tracks.len() {
+            for (track, slot) in tracks.iter().zip(&mut slots) {
+                if *slot == usize::MAX {
+                    *slot = order[&track.id];
+                }
+            }
+        }
+        let mut albums = build_albums(tracks, &track_data, &slots);
+        let mut artists = build_artists(tracks, &track_data, &slots);
+        let mut genres = build_genres(tracks, &track_data, &slots);
+        let mut folders = build_folders(tracks, &track_data, &slots);
+        drop(slots);
         let mut playlist_docs = if playlists.is_empty() {
             Vec::new()
         } else {
@@ -586,11 +600,19 @@ fn track_search_data(track: &LocalTrack, options: &LocalFindCorpusOptions) -> Tr
             .iter()
             .any(|root| track.path.starts_with(root));
     TrackSearchData {
+        title_sort: sort_key_from(&title),
+        album_sort: sort_key_from(album.as_deref().unwrap_or_default()),
+        artist_sort: sort_key_from(
+            album_artist
+                .as_deref()
+                .or_else(|| artists.first().map(String::as_str))
+                .unwrap_or_default(),
+        ),
         fields: SearchFields {
-            titles: vec![title.clone()],
-            artists: artists.clone(),
-            albums: album.iter().cloned().collect(),
-            album_artists: album_artist.iter().cloned().collect(),
+            titles: vec![title],
+            artists,
+            albums: album.into_iter().collect(),
+            album_artists: album_artist.into_iter().collect(),
             genres,
             paths: vec![filename, path],
             formats: format.into_iter().collect(),
@@ -608,16 +630,8 @@ fn track_search_data(track: &LocalTrack, options: &LocalFindCorpusOptions) -> Tr
             .embedded_art_key
             .as_deref()
             .is_none_or(|cover| cover.trim().is_empty()),
-        album_sort: sort_key_from(album.as_deref().unwrap_or_default()),
-        artist_sort: sort_key_from(
-            album_artist
-                .as_deref()
-                .or_else(|| artists.first().map(String::as_str))
-                .unwrap_or_default(),
-        ),
         disc_no: track.disc_no,
         track_no: track.track_no,
-        title_sort: sort_key_from(&title),
     }
 }
 
@@ -691,7 +705,7 @@ struct CollectionBuilder {
 
 fn choose_display(current: &mut String, candidate: &str) {
     let candidate = candidate.trim();
-    if candidate.is_empty() {
+    if candidate.is_empty() || current == candidate {
         return;
     }
     if current.is_empty()
@@ -720,10 +734,10 @@ fn document_stats(members: &[usize], track_data: &[TrackSearchData]) -> (Option<
 fn build_albums(
     tracks: &[LocalTrack],
     track_data: &[TrackSearchData],
-    order: &BTreeMap<LocalTrackId, usize>,
+    slots: &[usize],
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<(String, String), CollectionBuilder>::new();
-    for track in tracks {
+    for (track, &slot) in tracks.iter().zip(slots) {
         let Some(album) = track
             .album
             .as_deref()
@@ -737,7 +751,7 @@ fn build_albums(
         let group = groups.entry(key).or_default();
         choose_display(&mut group.display, album);
         choose_display(&mut group.secondary, &album_artist);
-        group.members.push(order[&track.id]);
+        group.members.push(slot);
     }
     groups
         .into_iter()
@@ -772,10 +786,10 @@ fn build_albums(
 fn build_artists(
     tracks: &[LocalTrack],
     track_data: &[TrackSearchData],
-    order: &BTreeMap<LocalTrackId, usize>,
+    slots: &[usize],
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<String, CollectionBuilder>::new();
-    for track in tracks {
+    for (track, &slot) in tracks.iter().zip(slots) {
         let mut names = track
             .artist
             .iter()
@@ -795,7 +809,7 @@ fn build_artists(
             }
             let group = groups.entry(key).or_default();
             choose_display(&mut group.display, name);
-            group.members.push(order[&track.id]);
+            group.members.push(slot);
         }
     }
     groups
@@ -827,10 +841,10 @@ fn build_artists(
 fn build_genres(
     tracks: &[LocalTrack],
     track_data: &[TrackSearchData],
-    order: &BTreeMap<LocalTrackId, usize>,
+    slots: &[usize],
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<String, CollectionBuilder>::new();
-    for track in tracks {
+    for (track, &slot) in tracks.iter().zip(slots) {
         for genre in &track.genre {
             let genre = genre.trim();
             if genre.is_empty() {
@@ -839,7 +853,7 @@ fn build_genres(
             let key = normalize_text(genre);
             let group = groups.entry(key).or_default();
             choose_display(&mut group.display, genre);
-            group.members.push(order[&track.id]);
+            group.members.push(slot);
         }
     }
     groups
@@ -870,15 +884,12 @@ fn build_genres(
 fn build_folders(
     tracks: &[LocalTrack],
     track_data: &[TrackSearchData],
-    order: &BTreeMap<LocalTrackId, usize>,
+    slots: &[usize],
 ) -> Vec<SearchDocument> {
     let mut groups = BTreeMap::<PathBuf, Vec<usize>>::new();
-    for track in tracks {
+    for (track, &slot) in tracks.iter().zip(slots) {
         if let Some(parent) = track.path.parent() {
-            groups
-                .entry(parent.to_path_buf())
-                .or_default()
-                .push(order[&track.id]);
+            groups.entry(parent.to_path_buf()).or_default().push(slot);
         }
     }
     groups

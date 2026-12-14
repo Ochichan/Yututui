@@ -59,6 +59,48 @@ fn search_tracks(corpus: &LocalFindCorpus, text: &str) -> LocalFindSnapshot {
 }
 
 #[test]
+fn normalization_preserves_ascii_and_unicode_search_keys() {
+    use unicode_normalization::UnicodeNormalization;
+
+    let ascii: String = (0..=127u8).map(char::from).collect();
+    for input in ["", &ascii, "K-Pop 2026", "Ｋ-Ｐｏｐ", "한글 İﬃ"] {
+        let expected: String = input.nfkc().flat_map(char::to_lowercase).collect();
+        assert_eq!(normalize_text(input), expected);
+    }
+}
+
+#[test]
+fn duplicate_ids_keep_all_collection_memberships_on_the_last_track() {
+    let mut first = track("/old/a.wav", "Old", &["Older"]);
+    first.album = Some("Before".into());
+    first.genre = vec!["Jazz".into()];
+    let mut last = track("/new/b.wav", "New", &["Newest"]);
+    last.id = first.id.clone();
+    last.album = Some("After".into());
+    last.genre = vec!["Rock".into()];
+    let id = first.id.clone();
+    let other = track("/other/c.wav", "Other", &["A"]);
+    let corpus = LocalFindCorpus::from_tracks(&[first, other, last]);
+    assert_eq!(corpus.track_count(), 2);
+    assert_eq!(corpus.local_track(&id).unwrap().title, "New");
+    for (docs, labels) in [
+        (&corpus.albums, ["Before", "After"]),
+        (&corpus.artists, ["Older", "Newest"]),
+        (&corpus.genres, ["Jazz", "Rock"]),
+        (&corpus.folders, ["old", "new"]),
+    ] {
+        for label in labels {
+            let doc = docs.iter().find(|doc| doc.label == label).unwrap();
+            assert_eq!(
+                corpus.mix_for_hit(&doc.id).unwrap(),
+                [id.clone()],
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn recognized_prefix_errors_do_not_turn_into_literal_terms() {
     for (query, kind) in [
         ("t:", LocalFindParseErrorKind::EmptyValue),
