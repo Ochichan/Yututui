@@ -11465,7 +11465,7 @@ def validate_control_operations(
                     or finite_non_negative_number(
                         completion_event_payload.get("data"), "probe playback position", path
                     ) <= 0):
-                raise ValueError(f"{path}: missing initial playback position for Range probe")
+                raise ValueError(f"{path}: missing initial playback position for long-form probe")
         elif operation_name == "recovery":
             require_artifact_value(
                 path,
@@ -11826,12 +11826,11 @@ def validate_control_operations(
     }.get(expected_load)
     if expected_load_operation is None:
         raise ValueError(f"{path}: controller load policy is invalid")
-    expected_operations = [expected_load_operation]
     typed_actions = scenario.get("actions")
-    if (isinstance(typed_actions, list) and len(typed_actions) == 1
-            and typed_actions[0]["kind"] == "range_probe"):
+    if (expected_load == "resume-session" and isinstance(typed_actions, list) and typed_actions
+            and typed_actions[0]["kind"] in {"range_probe", "cold_seek"}):
         expected_load_operation = "probe_ready"
-        expected_operations = [expected_load_operation]
+    expected_operations = [expected_load_operation]
     if isinstance(typed_actions, list) and typed_actions:
         expected_operations.extend(str(action["kind"]) for action in typed_actions)
     else:
@@ -12086,6 +12085,23 @@ def control_operations_self_test() -> None:
         operation("probe_ready", 0, 20_000_000, "mpv_event", "property-change", "time-pos", {}),
     ]
     validate_control_operations(path, [*probe_start, unconfirmed], 12_000_000_000, probe_scenario)
+    cold = {"kind": "cold_seek", "file_generation": "media-01", "target_s": 15}
+    cold_case = {**probe_scenario, "actions": [cold], "seeks_s": [15],
+                 "fault_profile": "none", "sample_s": 0.06}
+    cold_op = {**records[4], "operation": "cold_seek",
+               "detail": {**records[4]["detail"], "action_kind": "cold_seek",
+                          "file_generation": "media-01"}}
+    validate_control_operations(
+        path, [*probe_start, *records[2:4], cold_op], 60_000_000, cold_case
+    )
+    try:
+        validate_control_operations(
+            path, [*records[:4], cold_op], 60_000_000, cold_case
+        )
+    except ValueError as error:
+        assert "operation order" in str(error)
+    else:
+        raise AssertionError("accepted a load without initial probe playback evidence")
     restart = event(7_000_000_000, "playback-restart")
     landing = event(8_000_000_000, "property-change", "time-pos", 2998.0)
     for incomplete in (

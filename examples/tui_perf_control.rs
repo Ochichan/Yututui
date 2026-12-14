@@ -501,13 +501,17 @@ async fn run(args: Args) -> Result<(), String> {
     let producer_binary_hash = producer_binary_sha256()?;
     let instance = wait_for_instance(args.wait).await?;
     // With autoplay disabled, a dormant owner has no mpv endpoint until the first load.
-    let range_probe = matches!(
+    let long_form_probe = matches!(
         args.actions.as_slice(),
         [ControllerAction::RangeProbe { .. }]
-    );
-    if range_probe {
+    ) || (matches!(args.load, LoadAction::ResumeSession)
+        && matches!(
+            args.actions.first(),
+            Some(ControllerAction::ColdSeek { .. })
+        ));
+    if long_form_probe {
         if !matches!(args.load, LoadAction::ResumeSession) {
-            return Err("a Range probe requires --load resume-session".to_owned());
+            return Err("a long-form probe requires --load resume-session".to_owned());
         }
         send_remote(RemoteCommand::ResumeSession).await?;
     }
@@ -560,7 +564,7 @@ async fn run(args: Args) -> Result<(), String> {
                 json!({"title": status.title, "status_field": "title", "status_present": true}),
             )?;
         }
-        LoadAction::ResumeSession if range_probe => {
+        LoadAction::ResumeSession if long_form_probe => {
             let ready = wait_for_mpv(
                 args.wait,
                 &mut rx,
@@ -1504,13 +1508,24 @@ async fn capture_pre_seek_cache_snapshot(
     let state = query_mpv_property(&mut reader, 92_000, "demuxer-cache-state", true, wait)
         .await?
         .ok_or_else(|| "pre-seek demuxer-cache-state query returned no data".to_string())?;
+    // mpv can omit the byte counter while disk caching is disabled. Never synthesize a zero.
+    let disk_enabled = if state.get("file-cache-bytes").is_none() {
+        query_mpv_property(&mut reader, 92_002, "cache-on-disk", true, wait)
+            .await?
+            .and_then(|value| value.as_bool())
+    } else {
+        None
+    };
+    let mut events = Vec::new();
+    if let Some(snapshot) = pre_seek_disk_snapshot(state, disk_enabled)? {
+        events.push(queried_property_event(
+            "demuxer-cache-state",
+            snapshot,
+            "pre_seek_snapshot",
+            1,
+        ));
+    }
     let cache_speed = query_mpv_property(&mut reader, 92_001, "cache-speed", false, wait).await?;
-    let mut events = vec![queried_property_event(
-        "demuxer-cache-state",
-        narrow_demuxer_cache_state(state)?,
-        "pre_seek_snapshot",
-        1,
-    )];
     if let Some(value) = cache_speed {
         events.push(queried_property_event(
             "cache-speed",
@@ -1530,6 +1545,16 @@ async fn capture_pre_seek_cache_snapshot(
         telemetry.record(&event, out)?;
     }
     Ok(())
+}
+
+fn pre_seek_disk_snapshot(
+    state: Value,
+    disk_enabled: Option<bool>,
+) -> Result<Option<Value>, String> {
+    if state.is_object() && state.get("file-cache-bytes").is_none() && disk_enabled == Some(false) {
+        return Ok(None);
+    }
+    narrow_demuxer_cache_state(state).map(Some)
 }
 
 async fn read_mpv<R>(mut reader: BufReader<R>, tx: mpsc::Sender<IpcMessage>)
@@ -2586,6 +2611,24 @@ mod tests {
         assert_eq!(
             summary["long_form_seek_status"]["reason"],
             "auto_uncached_seek"
+        );
+    }
+
+    #[test]
+    fn missing_pre_seek_bytes_require_explicitly_disabled_disk_cache() {
+        let state = json!({"raw-input-rate": 4096});
+        assert_eq!(
+            pre_seek_disk_snapshot(state.clone(), Some(false)).unwrap(),
+            None
+        );
+        assert!(pre_seek_disk_snapshot(state.clone(), Some(true)).is_err());
+        assert!(pre_seek_disk_snapshot(state, None).is_err());
+        assert!(pre_seek_disk_snapshot(Value::Null, Some(false)).is_err());
+        assert!(pre_seek_disk_snapshot(json!({"file-cache-bytes": -1}), Some(false)).is_err());
+        let measured = json!({"file-cache-bytes": 0});
+        assert_eq!(
+            pre_seek_disk_snapshot(measured.clone(), None).unwrap(),
+            Some(measured)
         );
     }
 
