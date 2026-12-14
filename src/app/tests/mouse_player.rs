@@ -84,6 +84,7 @@ fn drag_on_seekbar_updates_preview_and_commits_only_the_final_cell() {
             Some(PlayerCmd::SeekAbsolute {
                 seconds,
                 precision: crate::player::SeekPrecision::InteractiveFast,
+                ..
             }) => assert!((*seconds - 198.0).abs() < 1.0),
             _ => panic!("expected a clamped SeekAbsolute"),
         },

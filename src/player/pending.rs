@@ -17,40 +17,31 @@ pub(crate) fn push_pending_command(
     capacity_error: DeliveryError,
 ) -> Result<bool, DeliveryError> {
     match cmd {
-        PlayerCmd::SeekRelative(secs) => match cmds.back_mut() {
-            Some(PlayerCmd::SeekRelative(existing)) => {
+        PlayerCmd::SeekRelative(secs, epoch) => match cmds.back_mut() {
+            Some(PlayerCmd::SeekRelative(existing, prior_epoch)) => {
                 *existing += secs;
+                *prior_epoch = epoch;
                 Ok(true)
             }
             _ => push_new(
                 cmds,
-                PlayerCmd::SeekRelative(secs),
+                PlayerCmd::SeekRelative(secs, epoch),
                 capacity,
                 capacity_error,
             ),
         },
-        PlayerCmd::SeekAbsolute {
-            seconds,
+        cmd @ PlayerCmd::SeekAbsolute {
             precision: SeekPrecision::InteractiveFast,
+            ..
         } => match cmds.back_mut() {
-            Some(PlayerCmd::SeekAbsolute {
-                seconds: existing,
-                precision: SeekPrecision::InteractiveFast,
-            }) => {
-                *existing = seconds;
+            Some(existing)
+                if existing.is_interactive_seek()
+                    || matches!(existing, PlayerCmd::SeekRelative(..)) =>
+            {
+                *existing = cmd;
                 Ok(true)
             }
-            Some(PlayerCmd::SeekRelative(_)) => {
-                cmds.pop_back();
-                cmds.push_back(PlayerCmd::interactive_seek(seconds));
-                Ok(true)
-            }
-            _ => push_new(
-                cmds,
-                PlayerCmd::interactive_seek(seconds),
-                capacity,
-                capacity_error,
-            ),
+            _ => push_new(cmds, cmd, capacity, capacity_error),
         },
         cmd @ PlayerCmd::SeekAbsolute {
             precision: SeekPrecision::Exact,

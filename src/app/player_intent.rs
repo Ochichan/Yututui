@@ -251,6 +251,7 @@ impl App {
             } => {
                 self.supersede_source_recovery();
                 self.playback.paused = paused;
+                self.playback.request_quality.set_start_paused(paused);
                 if clear_video_pause {
                     self.video.paused_audio = false;
                 }

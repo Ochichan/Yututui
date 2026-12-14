@@ -150,6 +150,7 @@ impl EventGate {
         matches!(
             event.unscoped(),
             PlayerEvent::TimePos(_)
+                | PlayerEvent::FileLoaded
                 | PlayerEvent::Duration(_)
                 | PlayerEvent::Paused(_)
                 | PlayerEvent::Metadata(_)
@@ -175,4 +176,22 @@ fn is_audio_output_event(event: &PlayerEvent) -> bool {
 fn deck_closed_proof(from_extra: bool, event: &PlayerEvent) -> Option<ExtraProof> {
     matches!(event.unscoped(), PlayerEvent::TransportClosed(_))
         .then_some(ExtraProof::DeckClosed { from_extra })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_gate_admits_only_matching_incoming_generation_file_loaded() {
+        let gate = EventGate::new(Arc::new(AtomicU64::new(7)));
+        let _ = gate.arm_pending(true, 7);
+        let matching = PlayerEvent::file_scoped(7, PlayerEvent::FileLoaded);
+        let stale_gen = PlayerEvent::file_scoped(6, PlayerEvent::FileLoaded);
+
+        assert!(gate.admit_pending_incoming(true, &matching));
+        assert!(!gate.admit_pending_incoming(false, &matching));
+        assert!(!gate.admit_pending_incoming(true, &stale_gen));
+        assert!(!gate.admit_pending_incoming(true, &PlayerEvent::FileLoaded));
+    }
 }

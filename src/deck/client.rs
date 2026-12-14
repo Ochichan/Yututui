@@ -335,6 +335,14 @@ async fn connect_current_instance() -> Result<(Stream, String), ConnectFailure> 
     Ok((stream, instance.token))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SeekConfirmation {
+    Any,
+    Reply(u64),
+    NextSnapshotEpoch,
+    Epoch(u64),
+}
+
 /// Returns `true` to allow outer reconnection, or `false` on explicit shutdown / receiver close.
 pub(crate) async fn run_duplex_session<S>(
     stream: S,
@@ -408,6 +416,7 @@ where
     let mut seek_baseline_ms: Option<u64> = None;
     let mut last_player_video: Option<String> = None;
     let mut last_player_epoch: Option<u64> = None;
+    let mut confirmation = SeekConfirmation::Any;
     let mut last_player_elapsed: Option<u64> = None;
     let mut line_buf = Vec::with_capacity(2048);
 
@@ -439,6 +448,7 @@ where
                         return true;
                     }
                     if is_seek {
+                        confirmation = SeekConfirmation::Reply(id);
                         status_refresh_id = None;
                         seek_baseline_ms = last_player_elapsed;
                         seek_refresh_stage = Some(0);
@@ -502,7 +512,26 @@ where
                             let video = model.track.as_ref().map(|t| t.video_id.clone());
                             // Standalone relative seeks can bump `position_epoch` before mpv reports
                             // the landed position; schedule bounded authoritative Status retries.
-                            if video != last_player_video {
+                            if let SeekConfirmation::Epoch(expected) = confirmation
+                                && model.owner_mode == InstanceMode::StandaloneTui
+                                && model.position_epoch != expected
+                                && super::state::refresh_is_current(
+                                    video.as_deref(), model.position_epoch, last_player_video.as_deref(), expected,
+                                )
+                            {
+                                confirmation = SeekConfirmation::Any;
+                            }
+                            if confirmation == SeekConfirmation::NextSnapshotEpoch
+                                && last_player_epoch != Some(model.position_epoch)
+                            {
+                                confirmation = SeekConfirmation::Any;
+                            }
+                            if video != last_player_video
+                                || (model.seek_landed && model.elapsed_ms.is_some()
+                                    && (confirmation == SeekConfirmation::Any
+                                        || confirmation == SeekConfirmation::Epoch(model.position_epoch)))
+                            {
+                                confirmation = SeekConfirmation::Any;
                                 status_refresh_id = None;
                                 seek_refresh_stage = None;
                                 seek_refresh_at = None;
@@ -612,6 +641,15 @@ where
                         }
                         if id & PROBE_BIT != 0 {
                             continue;
+                        }
+                        if confirmation == SeekConfirmation::Reply(id) {
+                            // Relative seeks on standalone owners can return only a message.
+                            // The reply precedes the corresponding player snapshot.
+                            confirmation = match (resp.ok, &resp.status) {
+                                (true, Some(status)) => SeekConfirmation::Epoch(status.position_epoch),
+                                (true, None) => SeekConfirmation::NextSnapshotEpoch,
+                                (false, _) => SeekConfirmation::Any,
+                            };
                         }
                         if !resp.ok
                             && let Some(err) = resp.message.or(resp.reason)

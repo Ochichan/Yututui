@@ -176,11 +176,29 @@ impl App {
 
     fn handle_player(&mut self, pm: PlayerMsg) -> Vec<Cmd> {
         match pm {
+            PlayerMsg::SeekLanded {
+                prior_epoch,
+                seconds,
+            } => {
+                if self
+                    .playback
+                    .clock
+                    .confirm_seek(prior_epoch, seconds, Instant::now())
+                {
+                    self.dirty = true;
+                    self.playback
+                        .request_quality
+                        .record_paused_restore_confirmed(seconds, self.playback.paused);
+                }
+            }
             PlayerMsg::TimePos(t) => {
                 let t = crate::playback_policy::norm_position(t);
                 self.playback
                     .clock
                     .observe_progress(t, Instant::now(), self.playback.ab_loop);
+                self.playback
+                    .request_quality
+                    .record_progress(t, self.playback.paused);
                 if t > 0.0 {
                     self.consecutive_play_errors = 0;
                     if !self.heal.load_retry_attempted.is_empty()
@@ -231,6 +249,11 @@ impl App {
                 self.playback.chapters_track = self.prefetch.loaded_video_id.clone();
                 self.dirty = true;
             }
+            PlayerMsg::FileLoaded => {
+                self.playback
+                    .request_quality
+                    .record_file_loaded(self.playback.paused);
+            }
             PlayerMsg::SponsorBlock(event) => return self.handle_sponsorblock_event(event),
             PlayerMsg::AudioDeviceList(devices) => {
                 return self.on_audio_device_list(devices);
@@ -253,6 +276,7 @@ impl App {
             }
             PlayerMsg::Paused(p) => {
                 self.playback.paused = p;
+                self.playback.request_quality.set_start_paused(p);
                 self.dirty = true;
                 return self.observe_listening_paused(p);
             }
@@ -291,6 +315,9 @@ impl App {
             }
             PlayerMsg::Eof => {
                 tracing::info!("track ended (eof)");
+                self.playback
+                    .request_quality
+                    .record_normal_eof(self.queue.peek_next().is_some());
                 let mut commands = self.complete_listening_track();
                 commands.extend(self.advance_with_outgoing(true, true));
                 return commands;
@@ -344,8 +371,9 @@ impl App {
         }
         self.consecutive_play_errors = self.consecutive_play_errors.saturating_add(1);
         let mut cmds = if self.queue.peek_next().is_some() {
-            self.advance(false)
+            self.advance_after_error()
         } else {
+            self.playback.request_quality.record_explicit_failure();
             Vec::new()
         };
         self.status.kind = StatusKind::Error;
@@ -373,6 +401,7 @@ impl App {
         self.status.kind = StatusKind::Error;
         self.dirty = true;
         if self.consecutive_play_errors > MAX_CONSECUTIVE_PLAY_ERRORS {
+            self.playback.request_quality.record_explicit_failure();
             self.status.text = playback_error::breaker_status_for_failure(if load_retry {
                 crate::tools::PlaybackFailureClass::Unknown
             } else {
@@ -381,8 +410,9 @@ impl App {
             return Vec::new();
         }
         let mut cmds = if self.queue.peek_next().is_some() {
-            self.advance(false)
+            self.advance_after_error()
         } else {
+            self.playback.request_quality.record_explicit_failure();
             Vec::new()
         };
         self.status.text = if std::mem::take(&mut self.heal.cookies_rejected_unshown) {

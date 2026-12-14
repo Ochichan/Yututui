@@ -46,6 +46,7 @@ pub struct LoadWithResume {
     pub source_context: super::MediaSourceContext,
     pub episode_id: RecoveryEpisodeId,
     pub transport_epoch: TransportIntentEpoch,
+    pub(super) seek_prior_epoch: Option<u64>,
     origin: ResumeOrigin,
     reserved_file_generation: Option<u64>,
 }
@@ -65,6 +66,7 @@ impl LoadWithResume {
             source_context,
             episode_id: ticket.episode_id(),
             transport_epoch: ticket.transport_epoch(),
+            seek_prior_epoch: None,
             origin: ResumeOrigin::SourceRecovery(ticket),
             reserved_file_generation: None,
         }
@@ -84,6 +86,7 @@ impl LoadWithResume {
             // Unused for emergency resumes; semantics come from origin.
             episode_id: RecoveryEpisodeId(0),
             transport_epoch: TransportIntentEpoch(0),
+            seek_prior_epoch: None,
             origin: ResumeOrigin::CacheSafetyRamOnly,
             reserved_file_generation: None,
         }

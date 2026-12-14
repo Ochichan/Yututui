@@ -103,9 +103,10 @@ impl DaemonEngine {
             return (effects, false);
         };
         self.load_retry.direct = Some((video_id, stream_url));
-        let loaded = self.load_current().await;
+        let loaded = self.load_current_internal_retry().await;
         self.load_retry.direct = None;
         if let Err(e) = loaded {
+            self.playback.request_quality.record_explicit_failure();
             self.last_error = Some(e.to_string());
             self.stop_playback();
             return (Vec::new(), true);

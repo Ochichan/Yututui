@@ -44,6 +44,7 @@ fn seek_position(cmds: &[Cmd]) -> Option<f64> {
             PlayerCmd::SeekAbsolute {
                 seconds,
                 precision: crate::player::SeekPrecision::Exact,
+                ..
             } => Some(*seconds),
             _ => None,
         })
