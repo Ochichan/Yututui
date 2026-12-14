@@ -446,6 +446,13 @@ impl super::RuntimeHandles {
         super::player_lazy::reconcile_cache_safety_event(event, current_generation);
     }
 
+    pub fn sync_long_form_seek_status(&self, app: &mut App) {
+        app.playback.long_form_seek_runtime = self
+            .player
+            .handle()
+            .map(crate::player::PlayerHandle::long_form_seek_runtime_status);
+    }
+
     pub fn player_event_is_current(&self, event: &crate::player::PlayerEvent) -> bool {
         let Some(event_generation) = event.file_generation() else {
             return true;

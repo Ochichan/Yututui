@@ -336,12 +336,51 @@ fn tracked_stream_for_load(
     })
 }
 
+async fn ensure_range_cache(
+    state: &mut DispatchState,
+) -> Option<super::range_cache::RangeCacheHandle> {
+    if let Some((handle, _)) = state.range_cache.as_ref() {
+        return Some(handle.clone());
+    }
+    match super::range_cache::start(super::range_cache::RangeCacheConfig::default()).await {
+        Ok((handle, guard)) => {
+            state.range_cache = Some((handle.clone(), guard));
+            Some(handle)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "http range block cache unavailable; falling back to direct URL");
+            None
+        }
+    }
+}
+
+async fn maybe_wrap_load_with_range_cache(state: &mut DispatchState, load: &mut ValidatedLoad) {
+    let range_cache_enabled = state.cache.as_ref().is_some_and(|cache| {
+        cache.status().requested != crate::config::LongFormSeekOptimization::Off
+    });
+    if load.route_lease.is_none()
+        && super::range_cache::is_eligible_for_range_cache(
+            &load.url,
+            load.source_context,
+            range_cache_enabled,
+        )
+        && let Some(proxy) = ensure_range_cache(state).await
+        && let Ok(routed) = proxy.mint_route(&load.url)
+    {
+        let (loopback_url, lease) = routed.into_parts();
+        load.url = loopback_url.into_string();
+        load.route_lease = Some(lease);
+    }
+}
+
 async fn dispatch_validated_load(
     conn: &Stream,
     state: &mut DispatchState,
     request_id: &mut u64,
-    load: ValidatedLoad,
+    mut load: ValidatedLoad,
 ) -> io::Result<()> {
+    let tracked_upstream = tracked_stream_for_load(load.resolved_from_watch.take(), &load.url);
+    maybe_wrap_load_with_range_cache(state, &mut load).await;
     if let Some(lease) = load.route_lease {
         let installed = state
             .route_revocations
@@ -380,7 +419,7 @@ async fn dispatch_validated_load(
         .media_source_contexts
         .insert(load.file_generation, load.source_context);
     // Track direct HTTPS URLs with empty watch URL so mid-track errors evict prefetched cache entries.
-    if let Some(pair) = tracked_stream_for_load(load.resolved_from_watch, &load.url) {
+    if let Some(pair) = tracked_upstream {
         if state.resolved_watch_urls.len() >= ENTRY_GENERATION_CAPACITY {
             let oldest = state
                 .resolved_watch_urls

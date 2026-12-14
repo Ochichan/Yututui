@@ -1,0 +1,641 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+
+use super::*;
+
+#[test]
+fn block_lru_cache_enforces_hard_byte_cap_and_lru_order() {
+    let mut cache = BlockLruCache::new(4, 12); // max 3 blocks of 4 bytes
+    assert_eq!(cache.insert(0, Arc::from(*b"aaaa")), 0);
+    assert_eq!(cache.insert(1, Arc::from(*b"bbbb")), 0);
+    assert_eq!(cache.insert(2, Arc::from(*b"cccc")), 0);
+    assert_eq!(cache.cached_bytes(), 12);
+
+    // Touch block 0 so block 1 becomes LRU.
+    assert_eq!(cache.get(0).as_deref(), Some(&b"aaaa"[..]));
+    assert_eq!(cache.insert(3, Arc::from(*b"dddd")), 1);
+    assert_eq!(cache.cached_bytes(), 12);
+    assert!(cache.get(1).is_none(), "block 1 should have been evicted");
+    assert_eq!(cache.get(0).as_deref(), Some(&b"aaaa"[..]));
+    assert_eq!(cache.get(2).as_deref(), Some(&b"cccc"[..]));
+    assert_eq!(cache.get(3).as_deref(), Some(&b"dddd"[..]));
+
+    cache.clear();
+    assert_eq!(cache.cached_bytes(), 0);
+    assert!(cache.get(0).is_none());
+}
+
+#[test]
+fn coalesced_window_stops_at_eof_cap_and_already_cached_blocks() {
+    let mut cache = BlockLruCache::new(64 * 1024, 24 * 1024 * 1024);
+    cache.insert(3, Arc::from(vec![0u8; 64 * 1024]));
+    let total_len = 10 * 64 * 1024 + 1234;
+
+    // Starting at block 0 stops before cached block 3 (3 blocks: 0, 1, 2).
+    assert_eq!(
+        cache.plan_coalesced_window(0, total_len, 8),
+        Some((0, 3 * 64 * 1024 - 1, 3))
+    );
+    // Starting at block 4 coalesces to EOF (blocks 4..=10 = 7 blocks, capped at total_len - 1).
+    assert_eq!(
+        cache.plan_coalesced_window(4, total_len, 8),
+        Some((4 * 64 * 1024, total_len - 1, 7))
+    );
+    // Starting past EOF returns None.
+    assert_eq!(cache.plan_coalesced_window(11, total_len, 8), None);
+}
+
+#[test]
+fn validator_and_range_parsers_reject_weak_etags_and_invalid_ranges() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::ETAG, "W/\"weak-1\"".parse().unwrap());
+    assert!(StreamValidator::from_headers(&headers).is_err());
+
+    headers.insert(reqwest::header::ETAG, "\"strong-1\"".parse().unwrap());
+    assert_eq!(
+        StreamValidator::from_headers(&headers),
+        Ok(StreamValidator::StrongEtag("\"strong-1\"".to_owned()))
+    );
+
+    assert_eq!(
+        parse_content_range_str("bytes 0-65535/100000"),
+        Some(ParsedContentRange {
+            start: 0,
+            end: 65535,
+            total: 100000,
+        })
+    );
+    assert_eq!(parse_content_range_str("bytes 0-65535/*"), None);
+    assert_eq!(parse_content_range_str("bytes 50-10/100"), None);
+    assert_eq!(parse_content_range_str("bytes 0-100/100"), None);
+
+    assert_eq!(
+        parse_http_range("bytes=0-99").unwrap().resolve(1000),
+        Some((0, 99))
+    );
+    assert_eq!(
+        parse_http_range("bytes=-50").unwrap().resolve(1000),
+        Some((950, 999))
+    );
+    assert_eq!(parse_http_range("bytes=1000-").unwrap().resolve(1000), None);
+    assert!(parse_http_range("bytes=0-10, 20-30").is_err());
+    assert!(parse_http_range("bytes=-0").is_err());
+}
+
+#[test]
+fn eligibility_predicate_filters_live_local_watch_pages_and_off_mode() {
+    let direct = "https://rr1---sn-example.googlevideo.com/videoplayback?id=1";
+    assert!(is_eligible_for_range_cache(
+        direct,
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        direct,
+        MediaSourceContext::OnDemand,
+        false
+    ));
+    assert!(!is_eligible_for_range_cache(
+        direct,
+        MediaSourceContext::Live,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "https://youtu.be/dQw4w9WgXcQ",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "/tmp/local-track.flac",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "http://127.0.0.1:42000/stream/abcdef",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+}
+
+#[derive(Clone)]
+struct MockOriginState {
+    data: Arc<Mutex<Vec<u8>>>,
+    etag: Arc<Mutex<Option<String>>>,
+    ignore_range: Arc<Mutex<bool>>,
+    force_status: Arc<Mutex<Option<u16>>>,
+    request_count: Arc<AtomicUsize>,
+    bytes_sent: Arc<AtomicUsize>,
+}
+
+impl MockOriginState {
+    fn new(data: Vec<u8>, etag: Option<&str>) -> Self {
+        Self {
+            data: Arc::new(Mutex::new(data)),
+            etag: Arc::new(Mutex::new(etag.map(str::to_owned))),
+            ignore_range: Arc::new(Mutex::new(false)),
+            force_status: Arc::new(Mutex::new(None)),
+            request_count: Arc::new(AtomicUsize::new(0)),
+            bytes_sent: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+async fn spawn_mock_origin(state: MockOriginState) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                state.request_count.fetch_add(1, Ordering::Relaxed);
+                let text = String::from_utf8_lossy(&buf);
+                let mut lines = text.split("\r\n");
+                let first = lines.next().unwrap_or("");
+                let method = first.split_ascii_whitespace().next().unwrap_or("GET");
+                let mut range_hdr = None;
+                let mut if_range_hdr = None;
+                for line in lines {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("range") {
+                            range_hdr = Some(v.trim().to_owned());
+                        } else if k.eq_ignore_ascii_case("if-range") {
+                            if_range_hdr = Some(v.trim().to_owned());
+                        }
+                    }
+                }
+
+                let forced = *state.force_status.lock().unwrap();
+                if let Some(code) = forced {
+                    let reason = match code {
+                        403 => "Forbidden",
+                        404 => "Not Found",
+                        503 => "Service Unavailable",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+
+                let data = state.data.lock().unwrap().clone();
+                let etag = state.etag.lock().unwrap().clone();
+                let ignore_range = *state.ignore_range.lock().unwrap();
+                let total = data.len() as u64;
+
+                let if_range_matches = match (&if_range_hdr, &etag) {
+                    (Some(req_tag), Some(cur_tag)) => req_tag == cur_tag,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+
+                let etag_line = etag
+                    .as_ref()
+                    .map(|tag| format!("ETag: {tag}\r\n"))
+                    .unwrap_or_default();
+
+                if !ignore_range
+                    && if_range_matches
+                    && let Some(range_raw) = range_hdr
+                    && let Ok(parsed) = parse_http_range(&range_raw)
+                {
+                    if let Some((start, end)) = parsed.resolve(total) {
+                        let slice = &data[start as usize..=end as usize];
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/ogg\r\nAccept-Ranges: bytes\r\n{etag_line}Content-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        if method != "HEAD" {
+                            let _ = stream.write_all(slice).await;
+                            state.bytes_sent.fetch_add(slice.len(), Ordering::Relaxed);
+                        }
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                    }
+                } else {
+                    let accept = if ignore_range {
+                        ""
+                    } else {
+                        "Accept-Ranges: bytes\r\n"
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\n{accept}{etag_line}Content-Length: {total}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    if method != "HEAD" {
+                        let _ = stream.write_all(&data).await;
+                        state.bytes_sent.fetch_add(data.len(), Ordering::Relaxed);
+                    }
+                }
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (port, handle)
+}
+
+fn deterministic_fixture(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| ((i.wrapping_mul(31) ^ (i >> 7) ^ usize::from(seed)) & 0xff) as u8)
+        .collect()
+}
+
+fn test_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+fn test_config(max_bytes: usize) -> RangeCacheConfig {
+    RangeCacheConfig {
+        max_bytes,
+        allow_loopback_upstream: true,
+        ..RangeCacheConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn repeated_seeks_cut_origin_bytes_by_over_eighty_percent_with_exact_bytes() {
+    let fixture = deterministic_fixture(4 * 1024 * 1024, 0x3a);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"fixture-v1\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin.clone()).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/fixture.opus"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    let offsets = [128 * 1024usize, 1_024 * 1024, 2_048 * 1024, 3_072 * 1024];
+    let read_len = 320 * 1024usize;
+    let mut origin_after_first_sweep = 0usize;
+
+    for sweep in 0..5 {
+        for &offset in &offsets {
+            let end = offset + read_len - 1;
+            let resp = client
+                .get(proxy_url.as_str())
+                .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+            let body = resp.bytes().await.unwrap();
+            assert_eq!(body.as_ref(), &fixture[offset..=end]);
+        }
+        if sweep == 0 {
+            origin_after_first_sweep = origin.bytes_sent.load(Ordering::Relaxed);
+        }
+    }
+
+    let total_origin_bytes = origin.bytes_sent.load(Ordering::Relaxed);
+    let repeated_origin_bytes = total_origin_bytes - origin_after_first_sweep;
+    let repeated_served_bytes = 4 * offsets.len() * read_len;
+    assert_eq!(
+        repeated_origin_bytes, 0,
+        "repeated seeks within 32 MiB LRU must require zero origin re-transfer"
+    );
+    let stats = proxy.stats_snapshot();
+    assert!(
+        stats.cache_hit_bytes >= repeated_served_bytes as u64,
+        "cache hits ({}) should cover all repeated seeks ({repeated_served_bytes})",
+        stats.cache_hit_bytes
+    );
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn range_ignored_200_falls_back_cleanly_to_passthrough() {
+    let fixture = deterministic_fixture(200 * 1024, 0x77);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"no-range\""));
+    *origin.ignore_range.lock().unwrap() = true;
+    let (origin_port, origin_task) = spawn_mock_origin(origin).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/stream.mp3"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    let resp = client.get(proxy_url.as_str()).send().await.unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), fixture.as_slice());
+    assert_eq!(proxy.stats_snapshot().passthrough_routes, 1);
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn http_416_and_403_status_codes_propagate_without_corrupting_cache() {
+    let fixture = deterministic_fixture(256 * 1024, 0x19);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"v1\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin.clone()).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/audio.opus"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    // Warm metadata via block 0.
+    let ok = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-1023")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ok.bytes().await.unwrap().as_ref(), &fixture[..1024]);
+
+    // Out-of-bounds range -> 416 Range Not Satisfiable.
+    let oob = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=999999-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oob.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // Expire upstream signed URL (403 Forbidden) and request an uncached block on a fresh route.
+    *origin.force_status.lock().unwrap() = Some(403);
+    let routed2 = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/expired.opus"))
+        .unwrap();
+    let (url2, _lease2) = routed2.into_parts();
+    let url2 = url2.into_string();
+    let forbidden = client
+        .get(url2.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-1023")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn midstream_etag_change_invalidates_cache_and_never_mixes_versions() {
+    let v1 = vec![0x11u8; 1024 * 1024];
+    let v2 = vec![0x22u8; 1024 * 1024];
+    let origin = MockOriginState::new(v1.clone(), Some("\"v1\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin.clone()).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/mutable.opus"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    // Populate first 512 KiB (blocks 0..8) from v1.
+    let r1 = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-4095")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r1.bytes().await.unwrap().as_ref(), &v1[..4096]);
+
+    // Mutate resource on origin to v2 with a new ETag.
+    *origin.data.lock().unwrap() = v2.clone();
+    *origin.etag.lock().unwrap() = Some("\"v2\"".to_owned());
+
+    // Reading an uncached region at 768 KiB sends `If-Range: "v1"`, origin returns 200 -> invalidates v1 cache!
+    let r2 = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=786432-790527")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let b2 = r2.bytes().await.unwrap();
+    assert_eq!(b2.as_ref(), &v2[786432..=790527]);
+    assert!(proxy.stats_snapshot().validator_invalidations >= 1);
+
+    // Re-reading offset 0 must now return v2 bytes, NEVER stale cached v1 bytes!
+    let r3 = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-4095")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r3.bytes().await.unwrap().as_ref(), &v2[..4096]);
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn route_revocation_releases_cached_memory_and_blocks_post_close_origin_fetches() {
+    let fixture = deterministic_fixture(512 * 1024, 0x55);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"revoke\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin.clone()).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/track.opus"))
+        .unwrap();
+    let (proxy_url, lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    let resp = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-65535")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let _ = resp.bytes().await.unwrap();
+    assert!(proxy.active_cached_bytes() > 0);
+
+    // Revoke route (Stop / track switch).
+    lease.revoke();
+    assert_eq!(
+        proxy.active_cached_bytes(),
+        0,
+        "revoking a route must immediately drop cached memory"
+    );
+
+    let origin_requests_before = origin.request_count.load(Ordering::Relaxed);
+    let late = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-65535")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(
+        origin.request_count.load(Ordering::Relaxed),
+        origin_requests_before,
+        "revoked route must perform zero post-close upstream fetches"
+    );
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn lru_eviction_keeps_memory_strictly_bounded_under_large_streaming() {
+    let fixture = deterministic_fixture(1024 * 1024, 0x9c);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"bounded\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin).await;
+
+    let cap = 256 * 1024; // 4 blocks max
+    let (proxy, guard) = start(test_config(cap)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/big.opus"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    let resp = client.get(proxy_url.as_str()).send().await.unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), fixture.as_slice());
+    assert!(
+        proxy.active_cached_bytes() <= cap,
+        "cached bytes ({}) exceeded hard cap ({cap})",
+        proxy.active_cached_bytes()
+    );
+    assert!(proxy.stats_snapshot().evictions > 0);
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn suffix_range_and_head_requests_work_from_cache_without_extra_origin_fetches() {
+    let fixture = deterministic_fixture(300_000, 0x42);
+    let origin = MockOriginState::new(fixture.clone(), Some("\"suffix\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin.clone()).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let routed = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/footer.opus"))
+        .unwrap();
+    let (proxy_url, _lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    let client = test_client();
+
+    // Footer suffix probe (mpv Ogg/Opus/MP4 duration & cue probe).
+    let suffix = client
+        .get(proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=-65536")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(suffix.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let body = suffix.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), &fixture[300_000 - 65536..]);
+
+    let origin_after_probe = origin.request_count.load(Ordering::Relaxed);
+    let head = client.head(proxy_url.as_str()).send().await.unwrap();
+    assert_eq!(head.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        head.headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some("300000")
+    );
+    assert_eq!(
+        origin.request_count.load(Ordering::Relaxed),
+        origin_after_probe,
+        "HEAD after probe must serve directly from cached metadata"
+    );
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+#[ignore = "external mpv harness bridge driven by YTM_RANGE_BENCH_UPSTREAM and YTM_RANGE_BENCH_DIR"]
+async fn serve_range_cache_fixture_for_external_mpv_bench() {
+    let upstream = std::env::var("YTM_RANGE_BENCH_UPSTREAM")
+        .expect("set YTM_RANGE_BENCH_UPSTREAM to origin URL");
+    let dir = std::path::PathBuf::from(
+        std::env::var("YTM_RANGE_BENCH_DIR").expect("set YTM_RANGE_BENCH_DIR to temp directory"),
+    );
+    let max_bytes = std::env::var("YTM_RANGE_BENCH_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_BYTES);
+    let (proxy, guard) = start(test_config(max_bytes)).await.unwrap();
+    let routed = proxy.mint_route(&upstream).unwrap();
+    let (proxy_url, lease) = routed.into_parts();
+    let proxy_url = proxy_url.into_string();
+    std::fs::write(dir.join("ready.url"), &proxy_url).unwrap();
+
+    let done_path = dir.join("done.flag");
+    while !done_path.exists() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let stats = proxy.stats_snapshot();
+    let cached_before_revoke = proxy.active_cached_bytes();
+    lease.revoke();
+    let cached_after_revoke = proxy.active_cached_bytes();
+    assert_eq!(cached_after_revoke, 0);
+    let summary = format!(
+        "{{\"origin_bytes\":{},\"served_bytes\":{},\"cache_hit_bytes\":{},\"upstream_requests\":{},\"cache_hits\":{},\"cache_misses\":{},\"evictions\":{},\"validator_invalidations\":{},\"passthrough_routes\":{},\"cached_before_revoke\":{},\"cached_after_revoke\":{}}}\n",
+        stats.origin_bytes,
+        stats.served_bytes,
+        stats.cache_hit_bytes,
+        stats.upstream_requests,
+        stats.cache_hits,
+        stats.cache_misses,
+        stats.evictions,
+        stats.validator_invalidations,
+        stats.passthrough_routes,
+        cached_before_revoke,
+        cached_after_revoke
+    );
+    std::fs::write(dir.join("stats.json"), &summary).unwrap();
+    guard.shutdown().await;
+}

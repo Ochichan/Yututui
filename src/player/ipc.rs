@@ -83,6 +83,10 @@ struct DispatchState {
     cache: Option<CacheRuntime>,
     cache_actions: VecDeque<CacheAction>,
     cache_status: Option<Arc<std::sync::Mutex<SharedLongFormSeekStatus>>>,
+    range_cache: Option<(
+        super::range_cache::RangeCacheHandle,
+        super::range_cache::RangeCacheGuard,
+    )>,
     last_confirmed_time: f64,
     paused: bool,
     media_seekable: Option<bool>,
@@ -163,6 +167,7 @@ impl Default for DispatchState {
             cache: None,
             cache_actions: VecDeque::new(),
             cache_status: None,
+            range_cache: None,
             last_confirmed_time: 0.0,
             paused: true,
             media_seekable: None,

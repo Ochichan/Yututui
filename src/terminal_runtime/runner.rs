@@ -1050,6 +1050,7 @@ pub async fn run(
                     settlement,
                 },
             )) => {
+                handles.sync_long_form_seek_status(&mut app);
                 if let Some(publisher) = publisher.as_mut() {
                     publisher.handle_tracked_subscribe(
                         &app.core_view(),
@@ -1136,6 +1137,9 @@ pub async fn run(
             if shutdown.is_triggered() {
                 handles.begin_player_shutdown(&mut app);
                 break 'owner;
+            }
+            if matches!(&msg, Msg::Remote(..)) {
+                handles.sync_long_form_seek_status(&mut app);
             }
             let cmds = app.update(msg);
             if !innertube_prewarmed && app.mode == app::Mode::Search {
@@ -1251,9 +1255,12 @@ pub async fn run(
                 media.publish(snapshot);
             }
         }
-        if observer_plan != ObserverPlan::INERT
+        let long_form_before = app.playback.long_form_seek_runtime;
+        handles.sync_long_form_seek_status(&mut app);
+        let long_form_changed = long_form_before != app.playback.long_form_seek_runtime;
+        if (observer_plan != ObserverPlan::INERT || long_form_changed)
             && let Some(publisher) = publisher.as_mut()
-            && publisher.should_observe(media_changed || media_enabled_changed)
+            && publisher.should_observe(media_changed || media_enabled_changed || long_form_changed)
         {
             publisher.observe(&app.core_view());
         }

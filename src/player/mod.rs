@@ -13,6 +13,7 @@ pub mod mpv;
 mod mpv_probe_cache;
 pub(crate) mod pending;
 pub mod proto;
+pub(crate) mod range_cache;
 pub mod recovery;
 pub mod video;
 
