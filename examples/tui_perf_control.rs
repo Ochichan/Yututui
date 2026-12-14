@@ -26,6 +26,7 @@ const IPC_LINE_CAP: usize = 1024 * 1024;
 const MIN_RESUME_PROGRESS_S: f64 = 0.01;
 const MPV_EVENT_CHANNEL_CAPACITY: usize = 512;
 const CACHE_QUERY_INTERVAL: Duration = Duration::from_secs(1);
+const FIRST_WRITE_RETRY: Duration = Duration::from_millis(250);
 const MPV_SUBSCRIPTIONS: &[(u64, &str, bool)] = &[
     (9_001, "paused-for-cache", true),
     (9_002, "time-pos", true),
@@ -41,6 +42,10 @@ const MPV_SUBSCRIPTIONS: &[(u64, &str, bool)] = &[
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ControllerAction {
+    RangeProbe {
+        file_generation: String,
+        target_s: f64,
+    },
     ColdSeek {
         file_generation: String,
         target_s: f64,
@@ -62,7 +67,11 @@ enum ControllerAction {
 impl ControllerAction {
     fn validate(&self) -> Result<(), String> {
         let (generation, targets): (&str, &[f64]) = match self {
-            Self::ColdSeek {
+            Self::RangeProbe {
+                file_generation,
+                target_s,
+            }
+            | Self::ColdSeek {
                 file_generation,
                 target_s,
             }
@@ -251,6 +260,10 @@ fn scheduled_offset(window: Duration, ordinal: usize, total_actions: usize) -> D
 
 fn scheduled_action_count(actions: usize, pause_hold: Option<Duration>) -> usize {
     actions + usize::from(pause_hold.is_some())
+}
+
+fn pre_seek_offset(dispatch: Duration) -> Duration {
+    dispatch.saturating_sub(FIRST_WRITE_RETRY + Duration::from_millis(100))
 }
 
 fn burst_target_offset(window: Duration, index: usize, target_count: usize) -> Duration {
@@ -492,6 +505,21 @@ async fn run(args: Args) -> Result<(), String> {
     );
     let producer_binary_hash = producer_binary_sha256()?;
     let instance = wait_for_instance(args.wait).await?;
+    // With autoplay disabled, a dormant owner has no mpv endpoint until the first load.
+    let long_form_probe = matches!(
+        args.actions.as_slice(),
+        [ControllerAction::RangeProbe { .. }]
+    ) || (matches!(args.load, LoadAction::ResumeSession)
+        && matches!(
+            args.actions.first(),
+            Some(ControllerAction::ColdSeek { .. })
+        ));
+    if long_form_probe {
+        if !matches!(args.load, LoadAction::ResumeSession) {
+            return Err("a long-form probe requires --load resume-session".to_owned());
+        }
+        send_remote(RemoteCommand::ResumeSession).await?;
+    }
     let (owner, mpv) = discover_mpv(instance.app_pid, args.wait).await?;
     let stream = connect_mpv(&mpv.endpoint, args.wait).await?;
     let reader = subscribe_and_confirm(stream, args.wait).await?;
@@ -541,6 +569,26 @@ async fn run(args: Args) -> Result<(), String> {
                 json!({"title": status.title, "status_field": "title", "status_present": true}),
             )?;
         }
+        LoadAction::ResumeSession if long_form_probe => {
+            let ready = wait_for_mpv(
+                args.wait,
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                |event| time_pos_seconds(event).is_some_and(|position| position > 0.0),
+            )
+            .await?;
+            operation(
+                &mut out,
+                origin,
+                "probe_ready",
+                origin..ready.observed_at,
+                "mpv_event",
+                Some(&ready),
+                json!({}),
+            )?;
+        }
         LoadAction::ResumeSession => {
             perform_load(
                 RemoteCommand::ResumeSession,
@@ -576,13 +624,36 @@ async fn run(args: Args) -> Result<(), String> {
     };
     let scheduled_actions = scheduled_action_count(seek_action_count, args.pause_hold);
     for index in 0..seek_action_count {
-        if scheduled_actions > 0 && !args.observe.is_zero() {
-            let offset = scheduled_offset(args.observe, index + 1, scheduled_actions);
-            drain_to_action(origin + offset, &mut rx, &mut telemetry, &mut out).await?;
+        let offset = scheduled_offset(args.observe, index + 1, scheduled_actions);
+        let action = args.actions.get(index);
+        if !matches!(
+            action,
+            Some(ControllerAction::Recovery { .. } | ControllerAction::RangeProbe { .. })
+        ) {
+            // Budget the first-write retry before the slot, without shifting the dispatch deadline.
+            drain_to_action(
+                origin + pre_seek_offset(offset),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+            )
+            .await?;
+            let snapshot = capture_pre_seek_cache_snapshot(
+                &mpv.endpoint,
+                args.wait,
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+            );
+            if args.observe.is_zero() {
+                snapshot.await?;
+            } else {
+                snapshot_before_dispatch(origin + offset, snapshot).await?;
+            }
         }
+        drain_to_action(origin + offset, &mut rx, &mut telemetry, &mut out).await?;
         if args.actions.is_empty() {
             perform_seek_action(
-                &mpv.endpoint,
                 "seek",
                 "legacy-media-00",
                 args.seeks[index],
@@ -594,12 +665,26 @@ async fn run(args: Args) -> Result<(), String> {
             .await?;
         } else {
             match args.actions[index].clone() {
+                ControllerAction::RangeProbe {
+                    file_generation,
+                    target_s,
+                } => {
+                    perform_seek_action(
+                        "range_probe",
+                        &file_generation,
+                        target_s,
+                        Duration::from_secs(5),
+                        &mut rx,
+                        &mut telemetry,
+                        &mut out,
+                    )
+                    .await?;
+                }
                 ControllerAction::ColdSeek {
                     file_generation,
                     target_s,
                 } => {
                     perform_seek_action(
-                        &mpv.endpoint,
                         "cold_seek",
                         &file_generation,
                         target_s,
@@ -615,7 +700,6 @@ async fn run(args: Args) -> Result<(), String> {
                     target_s,
                 } => {
                     perform_seek_action(
-                        &mpv.endpoint,
                         "warm_seek",
                         &file_generation,
                         target_s,
@@ -634,7 +718,6 @@ async fn run(args: Args) -> Result<(), String> {
                     perform_seek_burst(
                         SeekBurstArgs {
                             instance: &instance,
-                            mpv_endpoint: &mpv.endpoint,
                             file_generation: &file_generation,
                             targets_s: &targets_s,
                             window_ms,
@@ -1341,6 +1424,28 @@ fn queried_property_event(
     }
 }
 
+async fn active_file_sample<R: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<R>,
+    first: Value,
+    retry_id: u64,
+    deadline: Instant,
+) -> Result<Value, String> {
+    if !first.is_object() || first.get("file-cache-bytes").is_some() {
+        return narrow_demuxer_cache_state(first);
+    }
+    // mpv may expose cache-on-disk before the first packet reaches its file.
+    let delay = FIRST_WRITE_RETRY;
+    if deadline.saturating_duration_since(Instant::now()) <= delay {
+        return Err("no time left for an initial file-cache sample".to_string());
+    }
+    sleep(delay).await;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let sample = query_mpv_property(reader, retry_id, "demuxer-cache-state", true, remaining)
+        .await?
+        .ok_or_else(|| "missing file-cache sample after retry".to_string())?;
+    narrow_demuxer_cache_state(sample)
+}
+
 async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
     let mut reader = BufReader::new(stream);
     let mut sequence = 0u64;
@@ -1377,6 +1482,7 @@ async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
                 ));
             }
             if cache_on_disk.and_then(|value| value.as_bool()) == Some(true) {
+                let deadline = Instant::now() + CACHE_QUERY_INTERVAL;
                 let state = query_mpv_property(
                     &mut reader,
                     91_002,
@@ -1388,7 +1494,7 @@ async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
                 .ok_or_else(|| "required demuxer-cache-state query returned no data".to_string())?;
                 events.push(queried_property_event(
                     "demuxer-cache-state",
-                    narrow_demuxer_cache_state(state)?,
+                    active_file_sample(&mut reader, state, 91_003, deadline).await?,
                     "active_cache_poll",
                     sequence,
                 ));
@@ -1436,6 +1542,20 @@ fn cache_query_transport_closed(message: &str) -> bool {
     .any(|needle| normalized.contains(needle))
 }
 
+async fn snapshot_before_dispatch(
+    slot: Instant,
+    capture: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    const MISSED: &str = "pre-seek cache snapshot missed the scheduled dispatch slot";
+    tokio::time::timeout_at(tokio::time::Instant::from_std(slot), capture)
+        .await
+        .map_err(|_| MISSED.to_owned())??;
+    if Instant::now() > slot {
+        return Err(MISSED.to_owned());
+    }
+    Ok(())
+}
+
 async fn capture_pre_seek_cache_snapshot(
     endpoint: &str,
     wait: Duration,
@@ -1446,16 +1566,33 @@ async fn capture_pre_seek_cache_snapshot(
     drain_pending_mpv(rx, telemetry, out)?;
     let stream = connect_mpv(endpoint, wait).await?;
     let mut reader = BufReader::new(stream);
+    let deadline = Instant::now() + wait;
     let state = query_mpv_property(&mut reader, 92_000, "demuxer-cache-state", true, wait)
         .await?
         .ok_or_else(|| "pre-seek demuxer-cache-state query returned no data".to_string())?;
+    // mpv can omit the byte counter while disk caching is disabled. Never synthesize a zero.
+    let disk_enabled = if state.get("file-cache-bytes").is_none() {
+        query_mpv_property(&mut reader, 92_002, "cache-on-disk", true, wait)
+            .await?
+            .and_then(|value| value.as_bool())
+    } else {
+        None
+    };
+    let mut events = Vec::new();
+    let snapshot = if disk_enabled == Some(true) {
+        Some(active_file_sample(&mut reader, state, 92_003, deadline).await?)
+    } else {
+        pre_seek_disk_snapshot(state, disk_enabled)?
+    };
+    if let Some(snapshot) = snapshot {
+        events.push(queried_property_event(
+            "demuxer-cache-state",
+            snapshot,
+            "pre_seek_snapshot",
+            1,
+        ));
+    }
     let cache_speed = query_mpv_property(&mut reader, 92_001, "cache-speed", false, wait).await?;
-    let mut events = vec![queried_property_event(
-        "demuxer-cache-state",
-        narrow_demuxer_cache_state(state)?,
-        "pre_seek_snapshot",
-        1,
-    )];
     if let Some(value) = cache_speed {
         events.push(queried_property_event(
             "cache-speed",
@@ -1475,6 +1612,16 @@ async fn capture_pre_seek_cache_snapshot(
         telemetry.record(&event, out)?;
     }
     Ok(())
+}
+
+fn pre_seek_disk_snapshot(
+    state: Value,
+    disk_enabled: Option<bool>,
+) -> Result<Option<Value>, String> {
+    if state.is_object() && state.get("file-cache-bytes").is_none() && disk_enabled == Some(false) {
+        return Ok(None);
+    }
+    narrow_demuxer_cache_state(state).map(Some)
 }
 
 async fn read_mpv<R>(mut reader: BufReader<R>, tx: mpsc::Sender<IpcMessage>)
@@ -1575,9 +1722,7 @@ async fn perform_load(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn perform_seek_action(
-    mpv_endpoint: &str,
     operation_name: &str,
     file_generation: &str,
     target_s: f64,
@@ -1586,14 +1731,33 @@ async fn perform_seek_action(
     telemetry: &mut Telemetry,
     out: &mut BufWriter<File>,
 ) -> Result<(), String> {
-    capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
+    drain_pending_mpv(rx, telemetry, out)?;
     let started = Instant::now();
     send_remote(RemoteCommand::SeekTo {
         ms: (target_s * 1_000.0).round() as u64,
     })
     .await?;
-    let (restart, completed, observed_target_s) =
-        wait_for_seek(wait, rx, telemetry, out, started, target_s).await?;
+    let Some((restart, completed, observed_target_s)) =
+        wait_for_seek(wait, rx, telemetry, out, started, target_s).await?
+    else {
+        if operation_name != "range_probe" {
+            return Err("timed out waiting for seek completion telemetry".to_owned());
+        }
+        return operation(
+            out,
+            telemetry.origin,
+            operation_name,
+            started..Instant::now(),
+            "seek_timeout",
+            None,
+            json!({
+                "action_kind": operation_name,
+                "file_generation": file_generation,
+                "target_s": target_s,
+                "outcome": "unconfirmed",
+            }),
+        );
+    };
     operation(
         out,
         telemetry.origin,
@@ -1617,7 +1781,6 @@ async fn perform_seek_action(
 
 struct SeekBurstArgs<'a> {
     instance: &'a yututui::remote::proto::InstanceFile,
-    mpv_endpoint: &'a str,
     file_generation: &'a str,
     targets_s: &'a [f64],
     window_ms: u64,
@@ -1636,7 +1799,6 @@ async fn perform_seek_burst(
 ) -> Result<(), String> {
     let SeekBurstArgs {
         instance,
-        mpv_endpoint,
         file_generation,
         targets_s,
         window_ms,
@@ -1646,7 +1808,7 @@ async fn perform_seek_burst(
     let final_target = *targets_s
         .last()
         .ok_or_else(|| "seek burst has no final target".to_string())?;
-    capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
+    drain_pending_mpv(rx, telemetry, out)?;
 
     if instance.protocol_version < yututui::remote::proto::PROTOCOL_VERSION {
         return Err("ordered seek bursts require the remote session protocol".to_string());
@@ -1765,7 +1927,9 @@ async fn perform_seek_burst(
         "seek burst final target did not receive an admission response".to_string()
     })?;
     let (restart, completed, observed_target_s) =
-        wait_for_seek(wait, rx, telemetry, out, final_dispatched, final_target).await?;
+        wait_for_seek(wait, rx, telemetry, out, final_dispatched, final_target)
+            .await?
+            .ok_or_else(|| "timed out waiting for seek completion telemetry".to_owned())?;
     operation(
         out,
         telemetry.origin,
@@ -1853,15 +2017,18 @@ async fn wait_for_seek(
     out: &mut BufWriter<File>,
     operation_started: Instant,
     target_s: f64,
-) -> Result<(IpcEvent, IpcEvent, f64), String> {
+) -> Result<Option<(IpcEvent, IpcEvent, f64)>, String> {
     let deadline = Instant::now() + wait;
     let mut restart = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let message = timeout(remaining, rx.recv())
-            .await
-            .map_err(|_| "timed out waiting for seek completion telemetry".to_string())?
-            .ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?;
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        let Ok(message) = timeout(remaining, rx.recv()).await else {
+            return Ok(None);
+        };
+        let message = message.ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?;
         let event = match message {
             IpcMessage::Event(event) => event,
             terminal => return Err(ipc_terminal_error(terminal)),
@@ -1880,7 +2047,7 @@ async fn wait_for_seek(
             && let Some(position) = position
             && (position - target_s).abs() <= 2.0
         {
-            return Ok((restart.expect("checked above"), event, position));
+            return Ok(Some((restart.expect("checked above"), event, position)));
         }
     }
 }
@@ -2196,6 +2363,71 @@ fn write_ndjson(out: &mut BufWriter<File>, value: &impl Serialize) -> Result<(),
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn range_probe_distinguishes_timeout_from_ipc_loss_and_keeps_observing() {
+        let action: ControllerAction = serde_json::from_str(
+            r#"{"kind":"range_probe","file_generation":"media-01","target_s":3000}"#,
+        )
+        .unwrap();
+        action.validate().unwrap();
+        let path = std::env::temp_dir().join(format!("ytt-probe-{}.ndjson", std::process::id()));
+        let mut out = BufWriter::new(File::create_new(&path).unwrap());
+        let origin = Instant::now();
+        let mut telemetry = Telemetry::new(origin, origin + Duration::from_secs(60));
+        let (tx, mut rx) = mpsc::channel(4);
+        assert!(
+            wait_for_seek(
+                Duration::from_millis(2),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for value in [
+            json!({"event": "playback-restart"}),
+            json!({"event": "property-change", "name": "time-pos", "data": 3000.0}),
+        ] {
+            tx.try_send(IpcMessage::Event(IpcEvent {
+                observed_at: Instant::now(),
+                value,
+            }))
+            .unwrap();
+        }
+        assert!(
+            wait_for_seek(
+                Duration::from_secs(5),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        drop(tx);
+        assert!(
+            wait_for_seek(
+                Duration::from_secs(5),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .is_err()
+        );
+        drop(out);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn ship_action_bounds_accept_recovery_and_reject_oversized_bursts() {
         ControllerAction::Recovery {
@@ -2235,6 +2467,52 @@ mod tests {
         ])
         .expect_err("multiple exact candidates must not be selected by iteration order");
         assert_eq!(ambiguity, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scheduled_snapshot_has_one_deadline_even_if_the_last_query_succeeds() {
+        let slot = Instant::now() + Duration::from_secs(1);
+        snapshot_before_dispatch(slot, async { Ok(()) })
+            .await
+            .unwrap();
+        for delayed in [false, true] {
+            let result =
+                snapshot_before_dispatch(Instant::now() - Duration::from_millis(1), async {
+                    if delayed {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+                .await;
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("missed the scheduled dispatch slot")
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn active_cache_requires_real_bytes_after_one_bounded_retry() {
+        for data in [json!({"file-cache-bytes": 12}), json!({})] {
+            let (stream, mut peer) = tokio::io::duplex(1024);
+            let reply = json!({"data":data, "request_id":91_003, "error":"success"});
+            peer.write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            let result = active_file_sample(
+                &mut BufReader::new(stream),
+                json!({}),
+                91_003,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+            if data.get("file-cache-bytes").is_some() {
+                assert_eq!(result.unwrap(), data);
+            } else {
+                assert!(result.unwrap_err().contains("omitted file-cache-bytes"));
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2441,6 +2719,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_pre_seek_bytes_require_explicitly_disabled_disk_cache() {
+        let state = json!({"raw-input-rate": 4096});
+        assert_eq!(
+            pre_seek_disk_snapshot(state.clone(), Some(false)).unwrap(),
+            None
+        );
+        assert!(pre_seek_disk_snapshot(state.clone(), Some(true)).is_err());
+        assert!(pre_seek_disk_snapshot(state, None).is_err());
+        assert!(pre_seek_disk_snapshot(Value::Null, Some(false)).is_err());
+        assert!(pre_seek_disk_snapshot(json!({"file-cache-bytes": -1}), Some(false)).is_err());
+        let measured = json!({"file-cache-bytes": 0});
+        assert_eq!(
+            pre_seek_disk_snapshot(measured.clone(), None).unwrap(),
+            Some(measured)
+        );
+    }
+
+    #[test]
     fn file_cache_peak_is_extracted_from_demuxer_cache_state() {
         assert_eq!(
             demuxer_cache_file_bytes(&json!({
@@ -2459,6 +2755,9 @@ mod tests {
     #[test]
     fn scheduled_actions_are_spread_across_the_observation_window() {
         let window = Duration::from_secs(70);
+        let slot = scheduled_offset(window, 1, 6);
+        assert!(pre_seek_offset(slot) + FIRST_WRITE_RETRY < slot);
+        assert_eq!(pre_seek_offset(Duration::from_millis(50)), Duration::ZERO);
         assert_eq!(scheduled_offset(window, 1, 6), Duration::from_secs(10));
         assert_eq!(scheduled_offset(window, 3, 6), Duration::from_secs(30));
         assert_eq!(scheduled_offset(window, 6, 6), Duration::from_secs(60));

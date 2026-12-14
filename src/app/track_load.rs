@@ -18,7 +18,8 @@ impl App {
             self.prefetch.resolved.peek_fresh_url(&song.video_id),
         ) {
             (
-                crate::playback_target::PlaybackDestination::Direct(playback_target),
+                original @ (crate::playback_target::PlaybackDestination::Direct(_)
+                | crate::playback_target::PlaybackDestination::YtdlpPage(_)),
                 Some(prefetched),
             ) => match crate::api::validate_playable_url(song.source, &prefetched) {
                 Ok(url) => (
@@ -27,10 +28,7 @@ impl App {
                 ),
                 Err(error) => {
                     invalid_prefetch = Some((song.video_id.clone(), error.to_string()));
-                    (
-                        crate::playback_target::PlaybackDestination::Direct(playback_target),
-                        None,
-                    )
+                    (original, None)
                 }
             },
             (destination, _) => (destination, None),
