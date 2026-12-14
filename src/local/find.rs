@@ -233,36 +233,35 @@ impl LocalFindSnapshot {
 
 #[derive(Debug, Clone, Default)]
 struct SearchFields {
-    titles: Vec<String>,
-    artists: Vec<String>,
-    albums: Vec<String>,
-    album_artists: Vec<String>,
-    genres: Vec<String>,
-    paths: Vec<String>,
-    formats: Vec<String>,
+    title: String,
+    artists: Box<[String]>,
+    album: Option<String>,
+    album_artist: Option<String>,
+    genres: Box<[String]>,
+    paths: [String; 2],
+    format: Option<String>,
 }
 
 impl SearchFields {
     fn values(&self, field: LocalFindField) -> impl Iterator<Item = &str> {
         let fields: &[String] = match field {
-            LocalFindField::Title => &self.titles,
+            LocalFindField::Title => std::slice::from_ref(&self.title),
             LocalFindField::TrackArtist => &self.artists,
-            LocalFindField::Album => &self.albums,
-            LocalFindField::AlbumArtist => &self.album_artists,
+            LocalFindField::Album => self.album.as_slice(),
+            LocalFindField::AlbumArtist => self.album_artist.as_slice(),
             LocalFindField::Genre => &self.genres,
             LocalFindField::Path => &self.paths,
-            LocalFindField::Format => &self.formats,
+            LocalFindField::Format => self.format.as_slice(),
             LocalFindField::Any => &[],
         };
         fields.iter().map(String::as_str)
     }
 
     fn major_values(&self) -> impl Iterator<Item = &str> {
-        self.titles
-            .iter()
+        std::iter::once(&self.title)
             .chain(self.artists.iter())
-            .chain(self.albums.iter())
-            .chain(self.album_artists.iter())
+            .chain(self.album.iter())
+            .chain(self.album_artist.iter())
             .chain(self.genres.iter())
             .map(String::as_str)
     }
@@ -270,7 +269,7 @@ impl SearchFields {
     fn all_values(&self) -> impl Iterator<Item = &str> {
         self.major_values()
             .chain(self.paths.iter().map(String::as_str))
-            .chain(self.formats.iter().map(String::as_str))
+            .chain(self.format.as_deref())
     }
 }
 
@@ -681,13 +680,13 @@ fn track_search_data(track: &LocalTrack, options: &LocalFindCorpusOptions) -> Tr
                 .unwrap_or_default(),
         ),
         fields: SearchFields {
-            titles: vec![title],
-            artists,
-            albums: album.into_iter().collect(),
-            album_artists: album_artist.into_iter().collect(),
-            genres,
-            paths: vec![filename, path],
-            formats: format.into_iter().collect(),
+            title,
+            artists: artists.into_boxed_slice(),
+            album,
+            album_artist,
+            genres: genres.into_boxed_slice(),
+            paths: [filename, path],
+            format,
         },
         year: track.year,
         modified_at: track.modified_at,
