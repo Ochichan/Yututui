@@ -2,7 +2,7 @@
 """Dependency-free orchestration/reporting helpers for the ytt TUI perf matrix.
 
 The Rust examples own native process and render measurements. This script owns the portable
-parts: deterministic silence fixtures, a Range-capable constrained HTTP server, scenario-file
+parts: deterministic audio fixtures, a Range-capable constrained HTTP server, scenario-file
 validation, paired fixed-seed bootstrap statistics, and merged JSON/Markdown reports.
 """
 
@@ -45,6 +45,8 @@ SCHEMA = "ytt.tui-perf.report.v1"
 SCENARIO_SCHEMA = "ytt.tui-perf.scenarios.v2"
 RESOURCE_TELEMETRY_SCHEMA = "ytt.tui-perf.resources.v2"
 FIXTURE_SCHEMA = "ytt.tui-perf.fixture.v2"
+AAC_SWEEP_GENERATION = "controlled-ffmpeg-seeded-noise-v1"
+RANGE_FAULTS = {"ignore": "range_ignored", "force_416": "range_416"}
 DEFAULT_SCENARIOS = Path(__file__).with_name("tui-perf-scenarios.json")
 RATIO_INFINITY = 1e300
 CPU_ACCOUNTING_METHOD = "time_weighted_counter_deltas_clamped_to_measure_window"
@@ -2199,6 +2201,12 @@ def scenario_finite_number(value: Any) -> bool:
         return False
 
 
+def validate_range_fault(behavior: str, fault: str) -> None:
+    if behavior in RANGE_FAULTS or fault in RANGE_FAULTS.values():
+        if RANGE_FAULTS.get(behavior) != fault:
+            raise ValueError(f"Range behavior {behavior!r} conflicts with fault {fault!r}")
+
+
 def validate_scenarios(document: dict[str, Any]) -> None:
     if document.get("schema") != SCENARIO_SCHEMA:
         raise ValueError(f"scenario schema must be {SCENARIO_SCHEMA}")
@@ -2345,6 +2353,7 @@ def validate_scenarios(document: dict[str, Any]) -> None:
             raise ValueError(
                 f"traffic_profiles.{profile_name}.range_behavior is invalid"
             )
+        validate_range_fault(profile["range_behavior"], profile.get("fault_profile", "none"))
     fixture = document.get("fixture")
     if not isinstance(fixture, dict):
         raise ValueError("fixture must be an object")
@@ -2383,6 +2392,8 @@ def validate_scenarios(document: dict[str, Any]) -> None:
         raise ValueError("long_form_contract must be an object")
     required_actions = {"cold_seek", "warm_seek", "seek_burst", "close", "recovery"}
     action_kinds = long_form.get("action_kinds")
+    if isinstance(action_kinds, list) and "range_probe" in action_kinds:
+        required_actions.add("range_probe")
     if not isinstance(action_kinds, list) or set(action_kinds) != required_actions:
         raise ValueError("long_form_contract.action_kinds is incomplete")
     requested_modes = set(long_form.get("requested_cache_modes", []))
@@ -2596,7 +2607,16 @@ def validate_scenarios(document: dict[str, Any]) -> None:
                     generation = action.get("file_generation")
                     if not isinstance(generation, str) or not generation:
                         raise ValueError(f"{label}.file_generation must be non-empty")
-                    if kind in {"cold_seek", "warm_seek"}:
+                    if kind == "range_probe":
+                        fault = traffic_profiles[profile].get("fault_profile")
+                        if (len(actions) != 1 or fault not in RANGE_FAULTS.values()
+                                or scenario.get("fault_profile") != fault
+                                or scenario["controller_load"] != "resume-session"
+                                or scenario.get("requested_cache_mode") is not None
+                                or matrix_families["F"]["ship_evidence_eligible"]
+                                or name not in matrix_families["F"]["diagnostic_scenarios"]):
+                            raise ValueError(f"{label} requires a single diagnostic Range fault")
+                    if kind in {"cold_seek", "warm_seek", "range_probe"}:
                         target = action.get("target_s")
                         if not scenario_finite_number(target) or float(target) < 0:
                             raise ValueError(f"{label}.target_s must be finite and non-negative")
@@ -2725,6 +2745,7 @@ def validate_scenarios(document: dict[str, Any]) -> None:
                 )
             if scenario.get("fault_profile") not in fault_profiles:
                 raise ValueError(f"{name}.fault_profile is invalid")
+            validate_range_fault(traffic_profiles[profile]["range_behavior"], scenario["fault_profile"])
             limits = scenario.get("cache_limits")
             if not isinstance(limits, dict) or not limits:
                 raise ValueError(f"{name}.cache_limits must be an object")
@@ -2851,8 +2872,152 @@ def validate_scenarios(document: dict[str, Any]) -> None:
             )
 
 
+def long_form_diagnostics() -> dict[str, Any]:
+    # Materialize a complete scenario file so both launchers hash the exact same inputs.
+    document, _ = load_scenarios(DEFAULT_SCENARIOS)
+    families = document["performance_matrix"]["families"]
+    if any(families[key]["status"] != "diagnostic_only_fail_closed" for key in ("A", "B", "F")):
+        raise ValueError("the sweep requires diagnostic-only A, B and F families")
+    profiles = document["traffic_profiles"]
+    # AAC encodes an hour of silence in about 1 MiB, smaller than the back cache.
+    document["fixture_profiles"]["aac-1h"]["generation"] = AAC_SWEEP_GENERATION
+    bounded = profiles["long_form_bounded"]
+    if bounded["range_response_delay_ms"] != 0:
+        raise ValueError("the original WAV control must have zero Range delay")
+    # Allow for the previous cache's stable-disable window, load and next activation.
+    # Keep the same spacing across modes and retain the dispatch lateness limit.
+    for mode in ("off", "auto", "on"):
+        template = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+        template["sample_s"] = 10 * (len(template["actions"]) + 1) - template["warmup_s"]
+    for delay in (0, 150, 350, 750):
+        traffic = "long_form_bounded"
+        if delay:
+            traffic = f"long_form_bounded_{delay}ms"
+            if traffic in profiles:
+                raise ValueError(f"duplicate diagnostic traffic profile {traffic}")
+            profiles[traffic] = {**bounded, "range_response_delay_ms": delay}
+        for codec in ("wav", "aac", "opus"):
+            if codec == "wav" and not delay:
+                continue
+            for mode in ("off", "auto", "on"):
+                template = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+                name = f"long_form_{codec}_{delay}ms_{mode}"
+                document["scenarios"].append({
+                    **template,
+                    "id": name,
+                    "description": f"{codec.upper()} 1h, {delay} ms Range delay, {mode} cache",
+                    "fixture_profile": f"{codec}-1h",
+                    "traffic_profile": traffic,
+                })
+                for family in ("A", "B"):
+                    families[family]["diagnostic_scenarios"].append(name)
+    families["A"]["missing_capabilities"] = [
+        "complete paired runs across formats and delays have not been verified",
+        "constrained absolute gates, network efficiency and generation clustering are incomplete",
+    ]
+    families["A"]["fail_closed_reason"] = (
+        "The bounded fixture sweep is diagnostic until all A gates have evidence."
+    )
+    document["long_form_contract"]["action_kinds"].append("range_probe")
+    network = find_scenario(document, "network_resilience")
+    off = find_scenario(document, "long_form_cold_warm_burst_off")
+    for behavior, fault in RANGE_FAULTS.items():
+        name = f"long_form_{fault}"
+        if name in profiles:
+            raise ValueError(f"duplicate diagnostic traffic profile {name}")
+        profiles[name] = {**bounded, "range_behavior": behavior, "fault_profile": fault}
+        document["scenarios"].append({
+            **network,
+            "id": name,
+            "description": f"Apply {fault} to nonzero GET ranges after initial access",
+            "traffic_profile": name,
+            "fixture_profile": "wav-1h",
+            "fault_profile": fault,
+            "setting_leaf_overrides": off["setting_leaf_overrides"],
+            "seeks_s": [3000],
+            "actions": [{"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}],
+            "metrics": {
+                **{k: v for k, v in network["metrics"].items() if k.startswith("buffering_")},
+                "operation.range_probe.unconfirmed": {"comparison": "no_increase", "max_delta": 0},
+            },
+        })
+        families["F"]["diagnostic_scenarios"].append(name)
+    families["F"]["missing_capabilities"] = [
+        "paired recovery, cancellation and post-close transfer bounds remain unverified"
+    ]
+    families["F"]["fail_closed_reason"] = (
+        "A recorded Range fault alone does not prove player recovery or cancellation."
+    )
+    validate_scenarios(document)
+    return document
+
+
+def command_long_form_diagnostics(_args: argparse.Namespace) -> int:
+    print(json.dumps(long_form_diagnostics(), indent=2, sort_keys=True))
+    return 0
+
+
 def scenario_validation_self_test() -> None:
     document, _digest = load_scenarios(DEFAULT_SCENARIOS)
+
+    expanded = long_form_diagnostics()
+    aac_case = find_scenario(expanded, "long_form_aac_150ms_auto")
+    aac = {"profile": "aac-1h", **expanded["fixture_profiles"]["aac-1h"]}
+    assert aac["generation"] == AAC_SWEEP_GENERATION
+    validate_fixture_profile(DEFAULT_SCENARIOS, aac, expanded, aac_case)
+    stale = {"profile": "aac-1h", **document["fixture_profiles"]["aac-1h"]}
+    try:
+        validate_fixture_profile(DEFAULT_SCENARIOS, stale, expanded, aac_case)
+    except ValueError as error:
+        assert "generation" in str(error)
+    else:
+        raise AssertionError("the AAC sweep accepted a silent fixture")
+    wav_case = find_scenario(expanded, "long_form_cold_warm_burst_auto")
+    wav = {"profile": "wav-1h", **expanded["fixture_profiles"]["wav-1h"]}
+    validate_fixture_profile(DEFAULT_SCENARIOS, wav, expanded, wav_case)
+    try:
+        validate_fixture_profile(
+            DEFAULT_SCENARIOS, {**wav, "sample_width_bytes": 1}, expanded, wav_case
+        )
+    except ValueError as error:
+        assert "sample_width_bytes" in str(error)
+    else:
+        raise AssertionError("the WAV sweep accepted an incorrect sample width")
+    families = expanded["performance_matrix"]["families"]
+    assert not families["F"]["ship_evidence_eligible"]
+    for behavior, fault in (("ignore", "range_ignored"), ("force_416", "range_416")):
+        case = find_scenario(expanded, f"long_form_{fault}")
+        assert case["id"] in families["F"]["diagnostic_scenarios"]
+        profile = expanded["traffic_profiles"][case["traffic_profile"]]
+        assert profile["range_behavior"] == behavior
+        assert profile["fault_profile"] == case["fault_profile"] == fault
+        assert case["actions"] == [
+            {"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}
+        ]
+    for family in ("A", "B"):
+        assert not families[family]["ship_evidence_eligible"]
+        names = families[family]["diagnostic_scenarios"]
+        assert len(names) == len(set(names)) == 36
+        cells = set()
+        for name in names:
+            case = find_scenario(expanded, name)
+            mode = case["requested_cache_mode"]
+            control = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+            assert case["warmup_s"] + case["sample_s"] == 460
+            for field in ("actions", "metrics", "cache_mode_roles", "cache_limits"):
+                assert case[field] == control[field]
+            profile = expanded["traffic_profiles"][case["traffic_profile"]]
+            delay = profile["range_response_delay_ms"]
+            assert {**profile, "range_response_delay_ms": 0} == (
+                document["traffic_profiles"]["long_form_bounded"]
+            )
+            cells.add((case["fixture_profile"], delay, mode))
+        assert cells == {
+            (fixture, delay, mode)
+            for fixture in ("wav-1h", "aac-1h", "opus-1h")
+            for delay in (0, 150, 350, 750)
+            for mode in ("off", "auto", "on")
+        }
 
     def first_metric(scenario_document: dict[str, Any]) -> dict[str, Any]:
         return next(iter(scenario_document["scenarios"][0]["metrics"].values()))
@@ -7179,6 +7344,22 @@ if [[ \"$waf_argument\" != \"-\" ]]; then"""
     assert "sanitized_runtime_environment(binary)" in probe
 
 
+def validate_fixture_profile(
+    path: Path, manifest: dict[str, Any], document: dict[str, Any], scenario: dict[str, Any]
+) -> None:
+    name = scenario["fixture_profile"]
+    profile = document["fixture_profiles"][name]
+    require_artifact_value(path, "fixture profile", manifest.get("profile"), name)
+    for field in ("generation", "codec", "container", "duration_s", "bitrate_bps",
+                  "sample_rate_hz", "channels"):
+        require_artifact_value(path, f"fixture {field}", manifest.get(field), profile[field])
+    if "sample_width_bytes" in profile:
+        require_artifact_value(
+            path, "fixture sample_width_bytes",
+            manifest.get("sample_width_bytes"), profile["sample_width_bytes"],
+        )
+
+
 def command_fixture(args: argparse.Namespace) -> int:
     profile_name = args.profile
     profile: dict[str, Any] | None = None
@@ -7243,6 +7424,12 @@ def command_fixture(args: argparse.Namespace) -> int:
         if codec_args is None:
             raise ValueError(f"unsupported compressed fixture codec {codec!r}")
         channel_layout = "mono" if channels == 1 else "stereo"
+        source = f"anullsrc=r={sample_rate}:cl={channel_layout}"
+        if generation == AAC_SWEEP_GENERATION:
+            source = (
+                f"anoisesrc=r={sample_rate}:amplitude=0.001:seed=20260711,"
+                f"aformat=channel_layouts={channel_layout}"
+            )
         command = [
             str(Path(ffmpeg).resolve()),
             "-nostdin",
@@ -7252,7 +7439,7 @@ def command_fixture(args: argparse.Namespace) -> int:
             "-f",
             "lavfi",
             "-i",
-            f"anullsrc=r={sample_rate}:cl={channel_layout}",
+            source,
             "-t",
             format(seconds, ".9g"),
             "-map_metadata",
@@ -7419,6 +7606,9 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         super().__init__(address, handler)
         self.fixture_file = file
         self.fixture_sha256 = sha256_file(file)
+        self.content_type = {
+            ".wav": "audio/wav", ".webm": "audio/webm", ".m4a": "audio/mp4",
+        }.get(file.suffix.lower(), "application/octet-stream")
         self.run_id = run_id
         self.shutdown_token = shutdown_token
         self.request_log = request_log.resolve()
@@ -7580,14 +7770,33 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        length = end - start + 1
-        status = 206 if partial else 200
+        # Preserve the initial bytes=0- probe so playback can start before a seek fails.
+        seek_range = send_body and partial and start > 0
         response_delay_ms = server.header_delay_ms + (
             server.range_response_delay_ms if partial else 0
         )
         if response_delay_ms:
             time.sleep(response_delay_ms / 1_000.0)
         headers_sent_ns = time.monotonic_ns()
+        if seek_range and server.range_behavior == "force_416":
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            server.log_request({
+                "kind": "request_terminal", "request_id": request_id, "method": method,
+                "path": path, "range_header": self.headers.get("Range"), "status": 416,
+                "planned_start": None, "planned_end": None, "bytes_planned": 0,
+                "server_socket_bytes_accepted": 0, "started_monotonic_ns": started_ns,
+                "response_delay_ms": response_delay_ms, "headers_sent_monotonic_ns": headers_sent_ns,
+                "finished_monotonic_ns": time.monotonic_ns(), "terminal_reason": "forced_416",
+                "outage_or_disconnect_action": None,
+            })
+            return
+        if seek_range and server.range_behavior == "ignore":
+            start, end, partial = 0, size - 1, False
+        length = end - start + 1
+        status = 206 if partial else 200
         server.log_request({
             "kind": "request_started", "request_id": request_id, "method": method,
             "path": path, "range_header": self.headers.get("Range"), "status": status,
@@ -7601,9 +7810,9 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
         })
         self.send_response(status)
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Type", server.content_type)
         self.send_header("Content-Length", str(length))
-        self.send_header("ETag", '"ytt-perf-silence-v1"')
+        self.send_header("ETag", f'"{server.fixture_sha256}"')
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -7713,7 +7922,7 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
 def parse_range(header: str | None, size: int) -> tuple[int, int, bool]:
     if not header:
         return 0, size - 1, False
-    if not header.startswith("bytes=") or "," in header:
+    if not re.fullmatch(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)", header):
         raise ValueError("unsupported range")
     first, last = header[6:].split("-", 1)
     if not first:
@@ -7974,6 +8183,7 @@ def command_stop_server(args: argparse.Namespace) -> int:
 
 
 def command_serve(args: argparse.Namespace) -> int:
+    validate_range_fault(args.range_behavior, args.fault_profile)
     if not args.file.is_file():
         raise ValueError(f"fixture does not exist: {args.file}")
     if not args.run_id:
@@ -8161,6 +8371,9 @@ def validate_http_request_log(
     )
     range_behavior = profile.get("range_behavior", "normal")
     fault_profile = profile.get("fault_profile", "none")
+    injected_ranges: set[int] = set()
+    validate_range_fault(range_behavior, fault_profile)
+    required_fault = RANGE_FAULTS.get(range_behavior)
     require_artifact_value(path, "HTTP throttle", http.get("throttle_bps"), throttle_bps)
     require_artifact_value(
         path,
@@ -8293,12 +8506,67 @@ def validate_http_request_log(
                 and finished_ns > run_contract["finished_monotonic_ns"]
             ):
                 raise ValueError(f"{path}: HTTP request interval escapes its run contract")
-        if kind == "request_started":
-            if request_id in starts:
-                raise ValueError(f"{path}: duplicate HTTP request start {request_id}")
+        forced = kind == "request_terminal" and record.get("status") == 416
+        if kind == "request_started" or forced:
+            if request_id in starts or request_id in terminal_ids:
+                raise ValueError(f"{path}: duplicate HTTP request {request_id}")
+            status = record.get("status")
+            if forced and range_behavior != "force_416":
+                raise ValueError(f"{path}: unexpected HTTP 416")
+            if required_fault:
+                header = record.get("range_header")
+                if header is not None and not isinstance(header, str):
+                    raise ValueError(f"{path}: malformed Range header")
+                offset, end, partial = parse_range(header, fixture_bytes)
+                inject = method == "GET" and partial and offset > 0
+                expected_status = 206 if partial else 200
+                if inject:
+                    injected_ranges.add(request_id)
+                    expected_status = 416 if range_behavior == "force_416" else 200
+                    offset, end = 0, fixture_bytes - 1
+                require_artifact_value(path, "Range response", status, expected_status)
+                if not forced:
+                    require_artifact_value(path, "Range start", record.get("planned_start"), offset)
+                    require_artifact_value(path, "Range end", record.get("planned_end"), end)
+            expected_response_delay_ms = header_delay_ms + (
+                range_response_delay_ms if status == 206 or request_id in injected_ranges else 0
+            )
+            if forced or expected_response_delay_ms or "response_delay_ms" in record:
+                require_artifact_value(
+                    path,
+                    f"request {request_id} response delay",
+                    record.get("response_delay_ms"),
+                    expected_response_delay_ms,
+                )
+                headers_sent_ns = non_negative_integer(
+                    record.get("headers_sent_monotonic_ns"),
+                    "HTTP headers sent time",
+                    path,
+                )
+                earliest_headers_ns = (
+                    started_ns + expected_response_delay_ms * 1_000_000
+                )
+                if (
+                    headers_sent_ns < started_ns
+                    or headers_sent_ns + HTTP_RESPONSE_DELAY_EARLY_TOLERANCE_NS
+                    < earliest_headers_ns
+                ):
+                    raise ValueError(
+                        f"{path}: request {request_id} headers precede its configured delay"
+                    )
+            if forced:
+                if finished_ns is None or headers_sent_ns > finished_ns:
+                    raise ValueError(f"{path}: missing or inconsistent 416 response timing")
+                for field, value in (
+                    ("terminal_reason", "forced_416"), ("bytes_planned", 0),
+                    ("planned_start", None), ("planned_end", None),
+                    ("server_socket_bytes_accepted", 0), ("outage_or_disconnect_action", None),
+                ):
+                    require_artifact_value(path, f"forced 416 {field}", record.get(field), value)
+                terminal_ids.add(request_id)
+                continue
             if finished_ns is not None:
                 raise ValueError(f"{path}: HTTP request start {request_id} is already finished")
-            status = record.get("status")
             if status not in {200, 206}:
                 raise ValueError(f"{path}: started request has invalid status {status!r}")
             planned_start = non_negative_integer(record.get("planned_start"), "planned_start", path)
@@ -8316,31 +8584,6 @@ def validate_http_request_log(
                 record.get("server_socket_bytes_accepted"),
                 0,
             )
-            expected_response_delay_ms = header_delay_ms + (
-                range_response_delay_ms if status == 206 else 0
-            )
-            if expected_response_delay_ms or "response_delay_ms" in record:
-                require_artifact_value(
-                    path,
-                    f"request {request_id} response delay",
-                    record.get("response_delay_ms"),
-                    expected_response_delay_ms,
-                )
-                headers_sent_ns = non_negative_integer(
-                    record.get("headers_sent_monotonic_ns"),
-                    "HTTP headers sent time",
-                    path,
-                )
-                earliest_headers_ns = (
-                    started_ns + expected_response_delay_ms * 1_000_000
-                )
-                if (
-                    headers_sent_ns + HTTP_RESPONSE_DELAY_EARLY_TOLERANCE_NS
-                    < earliest_headers_ns
-                ):
-                    raise ValueError(
-                        f"{path}: request {request_id} headers precede its configured delay"
-                    )
             starts[request_id] = record
             request_delivered[request_id] = 0
             get_count += int(method == "GET")
@@ -8561,6 +8804,10 @@ def validate_http_request_log(
                 start["method"] != "HEAD" or request_delivered[request_id] != 0
             ):
                 raise ValueError(f"{path}: HEAD completion contains body bytes")
+    if required_fault and not injected_ranges:
+        raise ValueError(f"{path}: no nonzero GET exercised {required_fault}")
+    if range_behavior == "ignore" and not any(request_delivered[key] for key in injected_ranges):
+        raise ValueError(f"{path}: ignored Range did not deliver any bytes")
     for action, first_threshold in (
         ("outage", outage_every_bytes),
         ("disconnect", disconnect_every_bytes),
@@ -8976,7 +9223,7 @@ def http_pacing_self_test() -> None:
             exercised_fault_profile,
         )
 
-        fixture = root / "fixture.bin"
+        fixture = root / "fixture.m4a"
         fixture.write_bytes(b"\0" * fixture_bytes)
         server = FixtureServer(
             ("127.0.0.1", 0),
@@ -9010,6 +9257,78 @@ def http_pacing_self_test() -> None:
 
         import http.client as http_client
 
+        for behavior, fault in (("ignore", "range_ignored"), ("force_416", "range_416")):
+            fault_log = root / f"{fault}.ndjson"
+            settings = {
+                "range_behavior": behavior, "fault_profile": fault,
+                "range_response_delay_ms": 25,
+            }
+            server = FixtureServer(
+                ("127.0.0.1", 0), RangeFixtureHandler, fixture, throttle_bps,
+                0, 0, 0, fault_log, fault, **settings,
+            )
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            conn = http_client.HTTPConnection(*server.server_address, timeout=5)
+            try:
+                for method, offset in (("HEAD", 1024), ("GET", 0), ("GET", 1024)):
+                    conn.request(method, "/fixture.wav", headers={"Range": f"bytes={offset}-"})
+                    reply = conn.getresponse()
+                    body = reply.read()
+                    if method == "HEAD" or not offset:
+                        assert reply.status == 206
+                        assert len(body) == (0 if method == "HEAD" else fixture_bytes)
+                    elif behavior == "ignore":
+                        assert reply.status == 200 and reply.getheader("Content-Range") is None
+                        assert body == fixture.read_bytes()
+                    else:
+                        assert reply.status == 416 and not body
+                        assert reply.getheader("Content-Range") == f"bytes */{fixture_bytes}"
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join(timeout=5)
+                server.server_close()
+            manifest = {
+                **http, **settings, "pid": os.getpid(), "run_id": fault,
+                "fixture_sha256": sha256_file(fixture),
+                "started_monotonic_ns": server.pacing_origin_monotonic_ns - 1,
+                "pacing_origin_monotonic_ns": server.pacing_origin_monotonic_ns,
+            }
+            traffic = {**profile, **settings}
+            totals = validate_http_request_log(fault_log, manifest, traffic)
+            assert totals["repeated_fixture_bytes"] == (fixture_bytes if behavior == "ignore" else 0)
+            records = read_ndjson(fault_log)
+            control = [row for row in records if row["request_id"] != 3]
+            expect_rejected(f"{fault}-absent", control, manifest, traffic)
+            forged = [
+                {**row, "range_header": "bytes=0-"} if row["request_id"] == 3 else row
+                for row in records
+            ]
+            expect_rejected(f"{fault}-initial", forged, manifest, traffic)
+            for invalid in ("bytes=+1024-", "bytes=1_024-", "bytes= 1024-", "bytes=1024-+5000"):
+                forged = [
+                    {**row, "range_header": invalid} if row["request_id"] == 3 else row
+                    for row in records
+                ]
+                expect_rejected(f"{fault}-invalid", forged, manifest, traffic)
+            for offset_ns in (-1, 1):
+                forged = [
+                    {**row, "headers_sent_monotonic_ns": row["started_monotonic_ns"] + offset_ns}
+                    if row["request_id"] == 3 and "headers_sent_monotonic_ns" in row else row
+                    for row in records
+                ]
+                if offset_ns < 0:
+                    # Even a profile with no delay must respect causal order.
+                    zero = {"range_response_delay_ms": 0}
+                    forged = [
+                        {**row, "response_delay_ms": 0} if "response_delay_ms" in row else row
+                        for row in forged
+                    ]
+                    expect_rejected(f"{fault}-reversed", forged, {**manifest, **zero}, {**traffic, **zero})
+                else:
+                    expect_rejected(f"{fault}-early", forged, manifest, traffic)
+
         live_log = root / "live-handler.ndjson"
         live_server = FixtureServer(
             ("127.0.0.1", 0),
@@ -9037,6 +9356,8 @@ def http_pacing_self_test() -> None:
             connection.request("GET", "/fixture.wav")
             response = connection.getresponse()
             body = response.read()
+            assert response.getheader("Content-Type") == "audio/mp4"
+            assert response.getheader("ETag") == f'"{sha256_file(fixture)}"'
             if response.status != 200 or len(body) != fixture_bytes:
                 raise AssertionError("live HTTP fixture did not return the complete fixture")
         finally:
@@ -9725,6 +10046,11 @@ def metrics_from_file(path: Path) -> dict[str, Any]:
                 ):
                     raise ValueError(f"{path}: operation has invalid raw timestamps")
                 name = str(record.get("operation"))
+                if name == "range_probe":
+                    metrics["operation.range_probe.unconfirmed"] = int(
+                        record.get("completion_source") == "seek_timeout"
+                    )
+                    continue
                 latency_ms = (completed_ns - started_ns) / 1_000_000.0
                 operations.setdefault(name, []).append(latency_ms)
                 detail = record.get("detail")
@@ -11101,7 +11427,9 @@ def validate_control_operations(
                 record.get("completion_property"),
                 event.get("name"),
             )
-        elif completion_source == "status":
+        elif completion_source == "status" or (
+            completion_source == "seek_timeout" and record.get("operation") == "range_probe"
+        ):
             require_artifact_value(
                 path,
                 f"operation {index} event timestamp",
@@ -11136,6 +11464,14 @@ def validate_control_operations(
                 record.get("completion_event_type"),
                 "playback-restart",
             )
+        elif operation_name == "probe_ready":
+            if (completion_event_payload is None
+                    or completion_event_payload.get("event") != "property-change"
+                    or completion_event_payload.get("name") != "time-pos"
+                    or finite_non_negative_number(
+                        completion_event_payload.get("data"), "probe playback position", path
+                    ) <= 0):
+                raise ValueError(f"{path}: missing initial playback position for long-form probe")
         elif operation_name == "recovery":
             require_artifact_value(
                 path,
@@ -11152,8 +11488,8 @@ def validate_control_operations(
             generation = detail.get("file_generation")
             if not isinstance(generation, str) or not generation:
                 raise ValueError(f"{path}: recovery has no new file-generation tag")
-            lifecycle = [
-                event_record["event"].get("event")
+            boundaries = [
+                event_record["event"]
                 for event_record in records[:stream_index]
                 if event_record.get("kind") == "mpv_event"
                 and isinstance(event_record.get("event"), dict)
@@ -11165,15 +11501,68 @@ def validate_control_operations(
                 )
                 <= completed_ns
                 and event_record["event"].get("event")
-                in {"start-file", "file-loaded"}
+                in {"start-file", "end-file", "file-loaded"}
             ]
+            if (boundaries and boundaries[0].get("event") == "end-file"
+                    and boundaries[0].get("reason") == "stop"):
+                boundaries.pop(0)
+            lifecycle = [boundary["event"] for boundary in boundaries]
+            # A one-entry M3U redirects the playlist entry to the media entry.
+            if lifecycle == ["start-file", "end-file", "start-file", "file-loaded"]:
+                playlist, redirect, media, _loaded = boundaries
+                source_id = non_negative_integer(
+                    playlist.get("playlist_entry_id"), "playlist entry ID", path
+                )
+                media_id = non_negative_integer(
+                    media.get("playlist_entry_id"), "media entry ID", path
+                )
+                redirect_source = non_negative_integer(
+                    redirect.get("playlist_entry_id"), "redirect source", path
+                )
+                destination = non_negative_integer(
+                    redirect.get("playlist_insert_id"), "redirect destination", path
+                )
+                count = non_negative_integer(
+                    redirect.get("playlist_insert_num_entries"), "redirect length", path
+                )
+                if (source_id == media_id or redirect.get("reason") != "redirect"
+                        or redirect_source != source_id or destination != media_id or count != 1):
+                    raise ValueError(f"{path}: invalid single-entry recovery redirect")
+                lifecycle = lifecycle[2:]
             require_artifact_value(
                 path,
                 f"operation {index} recovery lifecycle",
                 lifecycle,
                 ["start-file", "file-loaded"],
             )
-        elif operation_name in {"seek", "cold_seek", "warm_seek", "seek_burst"}:
+        elif operation_name == "range_probe" and completion_source == "seek_timeout":
+            generation = detail.get("file_generation")
+            if (scenario.get("fault_profile") not in RANGE_FAULTS.values()
+                    or completed_ns - started_ns < 5_000_000_000
+                    or detail.get("outcome") != "unconfirmed"
+                    or detail.get("action_kind") != operation_name
+                    or not isinstance(generation, str) or not generation
+                    or "observed_target_s" in detail):
+                raise ValueError(f"{path}: invalid unconfirmed Range probe")
+            target = finite_non_negative_number(detail.get("target_s"), "probe target", path)
+            actual_seek_targets_ms.append(normalized_seek_target_ms(target, "probe target", path))
+            # Mirror wait_for_seek in stream order, using only events consumed before timeout.
+            restarted = False
+            for observation in records[:stream_index]:
+                payload = observation.get("event")
+                if observation.get("kind") != "mpv_event" or not isinstance(payload, dict):
+                    continue
+                elapsed = non_negative_integer(observation.get("elapsed_ns"), "probe event", path)
+                if not started_ns <= elapsed <= completed_ns:
+                    continue
+                if payload.get("event") == "playback-restart":
+                    restarted = True
+                elif (restarted and payload.get("event") == "property-change"
+                      and payload.get("name") == "time-pos"
+                      and scenario_finite_number(payload.get("data"))
+                      and abs(payload["data"] - target) <= 2.0):
+                    raise ValueError(f"{path}: completed Range probe reported as a timeout")
+        elif operation_name in {"seek", "cold_seek", "warm_seek", "seek_burst", "range_probe"}:
             require_artifact_value(
                 path,
                 f"operation {index} seek property",
@@ -11469,8 +11858,11 @@ def validate_control_operations(
     }.get(expected_load)
     if expected_load_operation is None:
         raise ValueError(f"{path}: controller load policy is invalid")
-    expected_operations = [expected_load_operation]
     typed_actions = scenario.get("actions")
+    if (expected_load == "resume-session" and isinstance(typed_actions, list) and typed_actions
+            and typed_actions[0]["kind"] in {"range_probe", "cold_seek"}):
+        expected_load_operation = "probe_ready"
+    expected_operations = [expected_load_operation]
     if isinstance(typed_actions, list) and typed_actions:
         expected_operations.extend(str(action["kind"]) for action in typed_actions)
     else:
@@ -11484,8 +11876,32 @@ def validate_control_operations(
 
     expected_seek_targets_ms: list[int] = []
     if isinstance(typed_actions, list) and typed_actions:
-        for action in typed_actions:
-            if action["kind"] in {"cold_seek", "warm_seek"}:
+        if any(action["kind"] in {"cold_seek", "warm_seek"} for action in typed_actions):
+            # An extra load resets the cache even if the command tags still match.
+            recovery_windows = [
+                (start, end, operation_entries[index - 1][0], operation_entries[index][0])
+                for index, (start, end, name, _) in enumerate(operation_windows)
+                if name == "recovery"
+            ]
+            for stream_index, observation in enumerate(records):
+                payload = observation.get("event")
+                if (observation.get("kind") != "mpv_event" or not isinstance(payload, dict)
+                        or payload.get("event") not in {"start-file", "file-loaded"}):
+                    continue
+                elapsed = non_negative_integer(observation.get("elapsed_ns"), "file boundary", path)
+                if stream_index < operation_entries[0][0] and elapsed <= operation_windows[0][1]:
+                    continue
+                if not any(
+                    start <= elapsed <= end and previous < stream_index < current
+                    for start, end, previous, current in recovery_windows
+                ):
+                    raise ValueError(f"{path}: unscheduled file load during seek measurement")
+        for index, action in enumerate(typed_actions, start=1):
+            require_artifact_value(
+                path, f"operation {index} file generation",
+                operation_windows[index][3].get("file_generation"), action["file_generation"],
+            )
+            if action["kind"] in {"cold_seek", "warm_seek", "range_probe"}:
                 expected_seek_targets_ms.append(
                     normalized_seek_target_ms(
                         action["target_s"], "scenario typed seek target", path
@@ -11710,6 +12126,87 @@ def control_operations_self_test() -> None:
     path = Path("<control-operation-self-test>")
     validate_control_operations(path, records, 700_000_000, scenario)
 
+    probe = {"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}
+    probe_scenario = {
+        **scenario, "seeks_s": [3000], "pause_policy": "none", "pause_hold_ms": 0,
+        "actions": [probe], "fault_profile": "range_416", "sample_s": 12,
+    }
+    unconfirmed = operation(
+        "range_probe", 6_000_000_000, 11_000_000_000, "seek_timeout", None, None,
+        {"action_kind": "range_probe", "file_generation": "media-01",
+         "target_s": 3000, "outcome": "unconfirmed"},
+    )
+    probe_start = [
+        event(20_000_000, "property-change", "time-pos", 0.25),
+        operation("probe_ready", 0, 20_000_000, "mpv_event", "property-change", "time-pos", {}),
+    ]
+    validate_control_operations(path, [*probe_start, unconfirmed], 12_000_000_000, probe_scenario)
+    cold = {"kind": "cold_seek", "file_generation": "media-01", "target_s": 15}
+    cold_case = {**probe_scenario, "actions": [cold], "seeks_s": [15],
+                 "fault_profile": "none", "sample_s": 0.06}
+    cold_op = {**records[4], "operation": "cold_seek",
+               "detail": {**records[4]["detail"], "action_kind": "cold_seek",
+                          "file_generation": "media-01"}}
+    validate_control_operations(
+        path, [*probe_start, *records[2:4], cold_op], 60_000_000, cold_case
+    )
+    for extra in (
+        [event(24_000_000, "start-file"), event(25_000_000, "file-loaded")],
+        [event(31_000_000, "file-loaded")],
+        [event(15_000_000, "start-file")],
+    ):
+        try:
+            validate_control_operations(
+                path, [*probe_start, *extra, *records[2:4], cold_op], 60_000_000, cold_case
+            )
+        except ValueError as error:
+            assert "unscheduled file load" in str(error)
+        else:
+            raise AssertionError("accepted an unscheduled cache reset")
+    try:
+        validate_control_operations(
+            path, [*records[:4], cold_op], 60_000_000, cold_case
+        )
+    except ValueError as error:
+        assert "operation order" in str(error)
+    else:
+        raise AssertionError("accepted a load without initial probe playback evidence")
+    restart = event(7_000_000_000, "playback-restart")
+    landing = event(8_000_000_000, "property-change", "time-pos", 2998.0)
+    for incomplete in (
+        [event(5_999_999_999, "playback-restart"), landing],
+        [event(6_500_000_000, "property-change", "time-pos", 3000.0), restart],
+        [restart, event(8_000_000_000, "property-change", "time-pos", 3002.001)],
+    ):
+        validate_control_operations(
+            path, [*probe_start, *incomplete, unconfirmed], 12_000_000_000, probe_scenario
+        )
+    try:
+        validate_control_operations(
+            path, [*probe_start, restart, landing, unconfirmed], 12_000_000_000, probe_scenario
+        )
+    except ValueError as error:
+        assert "completed Range probe" in str(error)
+    else:
+        raise AssertionError("accepted a timeout after a completed Range probe")
+    with tempfile.TemporaryDirectory() as temporary:
+        probe_file = Path(temporary) / "probe.ndjson"
+        probe_file.write_text(json.dumps(unconfirmed) + "\n", encoding="utf-8")
+        assert metrics_from_file(probe_file) == {"operation.range_probe.unconfirmed": 1}
+    for invalid in (
+        {**unconfirmed, "operation": "cold_seek"},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": 123}},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": "media-02"}},
+        {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
+    ):
+        try:
+            validate_control_operations(path, [*probe_start, invalid], 12_000_000_000, probe_scenario)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted an invalid seek timeout")
+
     recovery_records = [
         event(20_000_000, "playback-restart"),
         operation(
@@ -11746,6 +12243,30 @@ def control_operations_self_test() -> None:
     validate_control_operations(
         path, recovery_records, 1_000_000_000, recovery_scenario
     )
+    redirected = [
+        *recovery_records[:2],
+        event(505_000_000, "end-file"),
+        event(510_000_000, "start-file"),
+        event(511_000_000, "end-file"),
+        event(512_000_000, "start-file"),
+        *recovery_records[3:],
+    ]
+    redirected[2]["event"].update(reason="stop", playlist_entry_id=2)
+    redirected[3]["event"].update(playlist_entry_id=3)
+    redirected[4]["event"].update(reason="redirect", playlist_entry_id=3,
+                                   playlist_insert_id=4, playlist_insert_num_entries=1)
+    redirected[5]["event"].update(playlist_entry_id=4)
+    validate_control_operations(path, redirected, 1_000_000_000, recovery_scenario)
+    for change in ({"reason": "error"}, {"playlist_entry_id": 2},
+                   {"playlist_insert_id": 5}, {"playlist_insert_num_entries": 2}):
+        tampered = json.loads(json.dumps(redirected))
+        tampered[4]["event"].update(change)
+        try:
+            validate_control_operations(path, tampered, 1_000_000_000, recovery_scenario)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted a mismatched recovery redirect {change}")
     missing_file_loaded = json.loads(json.dumps(recovery_records))
     missing_file_loaded.pop(3)
     try:
@@ -16693,6 +17214,7 @@ def command_compare(args: argparse.Namespace) -> int:
             fixture_manifest.get("schema"),
             FIXTURE_SCHEMA,
         )
+        validate_fixture_profile(fixture_manifest_path, fixture_manifest, document, scenario)
         fixture_path = Path(str(fixture_manifest.get("path", "")))
         if not fixture_path.is_file():
             raise ValueError(f"{fixture_manifest_path}: fixture no longer exists: {fixture_path}")
@@ -16961,6 +17483,12 @@ def build_parser() -> argparse.ArgumentParser:
     matrix_status.add_argument("--require-ship-evidence", action="store_true")
     matrix_status.set_defaults(handler=command_matrix_status)
 
+    diagnostics = sub.add_parser(
+        "long-form-diagnostics",
+        help="print a scenario JSON file for the bounded WAV/AAC/Opus Range sweep",
+    )
+    diagnostics.set_defaults(handler=command_long_form_diagnostics)
+
     scenario = sub.add_parser("scenario", help="print one scenario or a dotted scalar field")
     scenario.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS)
     scenario.add_argument("--id", required=True)
@@ -17124,7 +17652,7 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup.add_argument("--timeout-secs", type=float, default=10.0)
     cleanup.set_defaults(handler=command_cleanup)
 
-    fixture = sub.add_parser("fixture", help="create deterministic PCM WAV silence")
+    fixture = sub.add_parser("fixture", help="create a deterministic WAV, AAC or Opus fixture")
     fixture.add_argument("--output", type=Path, required=True)
     fixture.add_argument("--manifest", type=Path)
     fixture.add_argument("--seconds", type=float, default=900.0)
@@ -17157,7 +17685,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--disconnect-every-bytes", type=int, default=0)
     serve.add_argument("--header-delay-ms", type=int, default=0)
     serve.add_argument("--range-response-delay-ms", type=int, default=0)
-    serve.add_argument("--range-behavior", choices=("normal",), default="normal")
+    serve.add_argument("--range-behavior", choices=("normal", "ignore", "force_416"),
+                       default="normal", help="fault nonzero GET ranges only")
     serve.add_argument("--fault-profile", default="none")
     serve.add_argument("--verbose", action="store_true")
     serve.set_defaults(handler=command_serve)

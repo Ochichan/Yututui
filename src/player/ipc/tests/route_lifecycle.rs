@@ -104,7 +104,12 @@ async fn typed_local_file_with_colon_never_triggers_scheme_rejection() {
 
     assert!(matches!(
         outcome,
-        LoadValidationOutcome::Validated { ref url, route_lease: None, resolved_from_watch: None }
+        LoadValidationOutcome::Validated {
+            ref url,
+            route_lease: None,
+            resolved_from_watch: None,
+            range_cache_allowed: false,
+        }
             if url == "./Album: Live.mp3"
     ));
 }
@@ -263,6 +268,7 @@ async fn direct_stream_resolver_miss_falls_back_to_original_watch_url() {
             ref url,
             route_lease: None,
             resolved_from_watch: None,
+            range_cache_allowed: true,
         } if url == watch
     ));
 }
@@ -300,4 +306,91 @@ fn prefetched_cdn_url_failure_reports_resolved_url_without_watch_url() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(reported.as_slice(), &[(String::new(), cdn.to_owned())]);
+}
+
+#[tokio::test]
+async fn range_cache_wraps_only_eligible_ondemand_loads_when_long_form_seek_is_enabled() {
+    use crate::config::LongFormSeekOptimization;
+    use crate::player::cache_runtime::CacheRuntime;
+    use crate::player::cache_support::CacheSpawnSupport;
+    use crate::player::long_form_seek::{CacheOptionFamily, ControllerCapability};
+
+    let support = CacheSpawnSupport {
+        capability: ControllerCapability::Available(CacheOptionFamily::Modern),
+        option_family: Some(CacheOptionFamily::Modern),
+        override_source: None,
+        cache_dir: None,
+        spawn_args: Vec::new(),
+    };
+    let cdn = "https://rr1---sn-test.googlevideo.com/videoplayback?id=longform";
+    let make_load = |source_context, range_cache_allowed| ValidatedLoad {
+        request_id: 1,
+        file_generation: 4,
+        url: cdn.to_owned(),
+        route_lease: None,
+        resolved_from_watch: None,
+        range_cache_allowed,
+        resume: resume::ResumeLoad::None,
+        source_context,
+        wait_for_cache_reset: false,
+    };
+
+    // Off mode: never spawns proxy or wraps URL.
+    let mut off_state = DispatchState {
+        cache: Some(CacheRuntime::new(
+            support.clone(),
+            LongFormSeekOptimization::Off,
+        )),
+        ..DispatchState::default()
+    };
+    let mut off_load = make_load(MediaSourceContext::OnDemand, true);
+    maybe_wrap_load_with_range_cache(&mut off_state, &mut off_load).await;
+    assert_eq!(off_load.url, cdn);
+    assert!(off_load.route_lease.is_none());
+    assert!(off_state.range_cache.is_none());
+
+    // Auto mode on Live radio: never spawns proxy or wraps URL.
+    let mut auto_state = DispatchState {
+        cache: Some(CacheRuntime::new(
+            support.clone(),
+            LongFormSeekOptimization::Auto,
+        )),
+        ..DispatchState::default()
+    };
+    let mut live_load = make_load(MediaSourceContext::Live, true);
+    maybe_wrap_load_with_range_cache(&mut auto_state, &mut live_load).await;
+    assert_eq!(live_load.url, cdn);
+    assert!(live_load.route_lease.is_none());
+    assert!(auto_state.range_cache.is_none());
+
+    // Unresolved YtdlpPage (e.g. SoundCloud): range_cache_allowed == false must bypass proxy.
+    let mut ytdlp_load = make_load(MediaSourceContext::OnDemand, false);
+    maybe_wrap_load_with_range_cache(&mut auto_state, &mut ytdlp_load).await;
+    assert_eq!(ytdlp_load.url, cdn);
+    assert!(ytdlp_load.route_lease.is_none());
+
+    // Custom mpv HTTP/TLS/proxy flags: bypass proxy so user mpv flags stay authoritative.
+    let mut bypassed_state = DispatchState {
+        cache: Some(CacheRuntime::new(support, LongFormSeekOptimization::Auto)),
+        range_cache_bypassed_by_mpv_args: true,
+        ..DispatchState::default()
+    };
+    let mut bypassed_load = make_load(MediaSourceContext::OnDemand, true);
+    maybe_wrap_load_with_range_cache(&mut bypassed_state, &mut bypassed_load).await;
+    assert_eq!(bypassed_load.url, cdn);
+    assert!(bypassed_load.route_lease.is_none());
+    assert!(bypassed_state.range_cache.is_none());
+
+    // Auto mode on OnDemand direct HTTPS URL: wraps behind sealed loopback route lease.
+    let mut on_demand_load = make_load(MediaSourceContext::OnDemand, true);
+    let tracked = tracked_stream_for_load(
+        on_demand_load.resolved_from_watch.clone(),
+        &on_demand_load.url,
+    );
+    maybe_wrap_load_with_range_cache(&mut auto_state, &mut on_demand_load).await;
+    assert!(on_demand_load.url.starts_with("http://127.0.0.1:"));
+    assert!(on_demand_load.url.contains("/stream/"));
+    assert!(on_demand_load.route_lease.is_some());
+    assert!(auto_state.range_cache.is_some());
+    assert_eq!(tracked, Some((String::new(), cdn.to_owned())));
 }

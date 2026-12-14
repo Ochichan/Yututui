@@ -458,6 +458,7 @@ fn default_capabilities() -> Vec<String> {
         super::OPEN_SUBSONIC_CAPABILITY.to_string(),
         super::CHAPTER_JUMP_CAPABILITY.to_string(),
         super::AB_LOOP_CAPABILITY.to_string(),
+        super::LONG_FORM_SEEK_OPTIMIZATION_CAPABILITY.to_string(),
         RETAINED_REQUEST_OUTCOMES_CAPABILITY.to_string(),
         "events-v8".to_string(),
     ]
@@ -478,6 +479,13 @@ fn secondary_capabilities() -> Vec<String> {
 fn every_owner_kind_advertises_chapter_jump() {
     assert!(default_capabilities().contains(&super::CHAPTER_JUMP_CAPABILITY.to_string()));
     assert!(secondary_capabilities().contains(&super::CHAPTER_JUMP_CAPABILITY.to_string()));
+    assert!(
+        default_capabilities().contains(&super::LONG_FORM_SEEK_OPTIMIZATION_CAPABILITY.to_string())
+    );
+    assert!(
+        secondary_capabilities()
+            .contains(&super::LONG_FORM_SEEK_OPTIMIZATION_CAPABILITY.to_string())
+    );
 }
 
 fn now_unix() -> u64 {
