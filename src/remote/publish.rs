@@ -253,10 +253,7 @@ impl Publisher {
         if self.last_queue_rev != Some(queue_rev) {
             self.last_queue_rev = Some(queue_rev);
             if queue_subscribed {
-                let payload = event_payload(&PushEvent::QueueSnapshot {
-                    model: queue_model(view),
-                });
-                self.hub.broadcast(Topic::Queue, &payload);
+                self.publish_queue(queue_model(view));
             }
         }
 
@@ -287,6 +284,46 @@ impl Publisher {
         #[cfg(test)]
         {
             self.last_projection_work = work;
+        }
+    }
+
+    fn publish_queue(&self, model: QueueModel) {
+        let subscribers = self.hub.subscribers(Topic::Queue);
+        if !subscribers
+            .iter()
+            .any(RemoteSessionRef::accepts_queue_deltas)
+        {
+            let payload = event_payload(&PushEvent::QueueSnapshot { model });
+            for session in subscribers {
+                self.hub.send_queue_update(&session, &payload, None);
+            }
+            return;
+        }
+
+        let current = Arc::new(model);
+        let mut full = None;
+        // New subscribers can have different metadata at the same revision.
+        // Share a patch only for sessions that actually received the same baseline.
+        let mut patches = Vec::<(Arc<QueueModel>, Option<Arc<Vec<u8>>>)>::new();
+        for session in subscribers {
+            let patch = session.queue_base().and_then(|old| {
+                if let Some((_, bytes)) = patches.iter().find(|(base, _)| Arc::ptr_eq(base, &old)) {
+                    return bytes.clone();
+                }
+                let bytes = super::proto::QueueDelta::between(&old, &current)
+                    .map(|delta| event_payload(&PushEvent::QueueDelta { delta }));
+                patches.push((old, bytes.clone()));
+                bytes
+            });
+            let payload = patch.as_ref().unwrap_or_else(|| {
+                full.get_or_insert_with(|| {
+                    event_payload(&PushEvent::QueueSnapshot {
+                        model: (*current).clone(),
+                    })
+                })
+            });
+            self.hub
+                .send_queue_update(&session, payload, Some(&current));
         }
     }
 
@@ -347,9 +384,13 @@ impl Publisher {
                         Topic::Player => Some(event_payload(&PushEvent::PlayerSnapshot {
                             model: Box::new(player_model(view)),
                         })),
-                        Topic::Queue => Some(event_payload(&PushEvent::QueueSnapshot {
-                            model: queue_model(view),
-                        })),
+                        Topic::Queue => {
+                            let model = queue_model(view);
+                            if session.accepts_queue_deltas() {
+                                session.set_queue_base(Arc::new(model.clone()));
+                            }
+                            Some(event_payload(&PushEvent::QueueSnapshot { model }))
+                        }
                         Topic::Settings => Some(event_payload(&PushEvent::SettingsSnapshot {
                             model: Box::new(settings_model(view, self.settings_rev)),
                         })),

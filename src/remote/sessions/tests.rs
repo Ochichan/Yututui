@@ -213,3 +213,37 @@ async fn hello_ack_write_is_deadline_bounded() {
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
+
+#[test]
+fn stale_fanout_after_unsubscribe_cannot_restore_a_queue_or_emit_an_event() {
+    let hub = hub(SessionTuning::default());
+    let (session_id, handle, mut rx) = hub.register_client(true).unwrap();
+    let session = RemoteSessionRef { session_id, handle };
+    session
+        .apply_subscribe(None, &[Topic::Queue], |_| ())
+        .unwrap();
+    let captured = hub.subscribers(Topic::Queue).pop().unwrap();
+    let model = Arc::new(crate::remote::proto::QueueModel {
+        rev: 7,
+        items: Vec::new(),
+    });
+    session.set_queue_base(Arc::clone(&model));
+    assert!(session.unsubscribe_if_current(None, &[Topic::Queue]));
+    assert!(captured.queue_base().is_none());
+    let payload = Arc::new(b"{}".to_vec());
+    hub.send_queue_update(&captured, &payload, Some(&model));
+    assert!(captured.queue_base().is_none());
+    assert!(rx.try_recv().is_err());
+    session
+        .apply_subscribe(None, &[Topic::Queue], |_| ())
+        .unwrap();
+    hub.send_queue_update(&session, &payload, Some(&model));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(SessionLine::Event {
+            topic: Topic::Queue,
+            ..
+        })
+    ));
+    assert!(Arc::ptr_eq(&model, &session.queue_base().unwrap()));
+}
