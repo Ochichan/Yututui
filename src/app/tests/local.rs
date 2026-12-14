@@ -841,7 +841,12 @@ fn local_deck_session_snapshot_and_restore_use_local_queue() {
     assert_eq!(cache.local_queue.as_ref().map(|s| s.cursor), Some(1));
 
     let mut restored = App::new(100);
-    restored.restore_last_session_from_cache(&cache);
+    let commands = restored.restore_startup_session(&cache);
+    assert!(matches!(
+        commands.as_slice(),
+        [Cmd::Local(LocalCmd::LoadIndex { .. })]
+    ));
+    assert!(restored.local_mode.index.loading);
 
     assert!(restored.local_dedicated_mode);
     assert_eq!(restored.mode, Mode::Library);
@@ -859,10 +864,44 @@ fn restoring_empty_local_session_does_not_fall_back_to_normal_history() {
     app.library_mut().record_play(&songs(1)[0]);
     let cache = crate::session::SessionCache::from_last_mode(crate::session::LastMode::Local);
 
-    app.restore_last_session_from_cache(&cache);
+    let commands = app.restore_startup_session(&cache);
+    assert!(matches!(
+        commands.as_slice(),
+        [Cmd::Local(LocalCmd::LoadIndex { .. })]
+    ));
+    assert!(app.restore_startup_session(&cache).is_empty());
+    let mut index = crate::local::LocalIndex::default();
+    index.set_tracks(vec![crate::local::LocalTrack::untagged(
+        PathBuf::from("/tmp/Indexed.flac"),
+        7,
+        8,
+    )]);
+    let effects = app.update(Msg::Local(LocalMsg::IndexLoaded {
+        index_path: None,
+        index,
+        warnings: Vec::new(),
+    }));
+    assert!(
+        effects.is_empty(),
+        "an existing index should not trigger a rescan"
+    );
+    assert_eq!(app.local_mode.index.index.tracks().len(), 1);
 
     assert!(app.local_dedicated_mode);
     assert!(app.queue.is_empty());
+}
+
+#[test]
+fn startup_skips_local_index_for_normal_and_radio_sessions() {
+    use crate::session::{LastMode, SessionCache};
+    for mode in [LastMode::Normal, LastMode::Radio] {
+        let mut app = App::new(100);
+        assert!(
+            app.restore_startup_session(&SessionCache::from_last_mode(mode))
+                .is_empty()
+        );
+        assert!(!app.local_mode.index.loading);
+    }
 }
 
 #[test]
