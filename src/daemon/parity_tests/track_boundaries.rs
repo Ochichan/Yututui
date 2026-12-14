@@ -77,6 +77,11 @@ async fn ordinary_track_changes_clear_both_loop_bounds_before_loading_in_both_ow
                     daemon_writes.push(write);
                 }
             }
+            while let Ok(command) = player.try_recv() {
+                if let Some(write) = loop_write(&command) {
+                    daemon_writes.push(write);
+                }
+            }
             for writes in [app_writes, daemon_writes] {
                 assert_eq!(
                     writes,
