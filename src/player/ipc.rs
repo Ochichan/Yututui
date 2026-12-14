@@ -83,6 +83,11 @@ struct DispatchState {
     cache: Option<CacheRuntime>,
     cache_actions: VecDeque<CacheAction>,
     cache_status: Option<Arc<std::sync::Mutex<SharedLongFormSeekStatus>>>,
+    range_cache_bypassed_by_mpv_args: bool,
+    range_cache: Option<(
+        super::range_cache::RangeCacheHandle,
+        super::range_cache::RangeCacheGuard,
+    )>,
     last_confirmed_time: f64,
     paused: bool,
     media_seekable: Option<bool>,
@@ -163,6 +168,8 @@ impl Default for DispatchState {
             cache: None,
             cache_actions: VecDeque::new(),
             cache_status: None,
+            range_cache_bypassed_by_mpv_args: false,
+            range_cache: None,
             last_confirmed_time: 0.0,
             paused: true,
             media_seekable: None,
@@ -354,6 +361,7 @@ pub(super) struct ActorInput {
     pub(super) stream_resolver: crate::playback_target::DirectStreamResolverHandle,
     pub(super) cache_runtime: CacheRuntime,
     pub(super) cache_status: Arc<std::sync::Mutex<SharedLongFormSeekStatus>>,
+    pub(super) range_cache_bypassed_by_mpv_args: bool,
 }
 
 pub(super) async fn run_actor(input: ActorInput) {
@@ -368,10 +376,12 @@ pub(super) async fn run_actor(input: ActorInput) {
         stream_resolver,
         cache_runtime,
         cache_status,
+        range_cache_bypassed_by_mpv_args,
     } = input;
     let mut state = DispatchState {
         cache: Some(cache_runtime),
         cache_status: Some(cache_status),
+        range_cache_bypassed_by_mpv_args,
         route_revocations,
         stream_resolver: stream_resolver.clone(),
         ..DispatchState::default()

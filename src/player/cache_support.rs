@@ -357,6 +357,39 @@ fn inspect_args<'a>(
     saw_relevant.then_some(result)
 }
 
+/// Returns true when user mpv flags configure custom HTTP/proxy/TLS options that our local
+/// range-cache HTTP client would not inherit, so loads bypass the proxy and go directly to mpv.
+pub(crate) fn has_custom_http_or_tls_args(
+    extra_args: &[String],
+    environment_args: Option<&str>,
+) -> bool {
+    let env_tokens = environment_args.map(split_shell_like).unwrap_or_default();
+    extra_args
+        .iter()
+        .map(String::as_str)
+        .chain(env_tokens.iter().map(String::as_str))
+        .filter_map(normalize_option)
+        .any(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "http-proxy"
+                    | "http-header-fields"
+                    | "http-header-fields-add"
+                    | "http-header-fields-append"
+                    | "http-header-fields-set"
+                    | "http-header-fields-pre"
+                    | "cookies"
+                    | "cookies-file"
+                    | "referrer"
+                    | "user-agent"
+                    | "tls-verify"
+                    | "tls-ca-file"
+                    | "tls-cert-file"
+                    | "tls-key-file"
+            )
+        })
+}
+
 fn normalize_option(raw: &str) -> Option<(String, Option<String>)> {
     let mut option = raw.trim().strip_prefix('-')?.trim_start_matches('-');
     if option.is_empty() {

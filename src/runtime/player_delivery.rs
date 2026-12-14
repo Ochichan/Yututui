@@ -181,6 +181,7 @@ pub(crate) fn admit_player_intent(
     }
     let commands = std::mem::take(&mut intent.commands);
     let result = player.send_batch(commands);
+    app.playback.long_form_seek_runtime = Some(player.synced_long_form_seek_status());
     settle_player_intent(app, intent, result)
 }
 
@@ -446,6 +447,19 @@ impl super::RuntimeHandles {
         super::player_lazy::reconcile_cache_safety_event(event, current_generation);
     }
 
+    pub fn sync_long_form_seek_status(&self, app: &mut App) {
+        app.playback.long_form_seek_runtime = self
+            .player
+            .handle()
+            .map(crate::player::PlayerHandle::synced_long_form_seek_status);
+    }
+
+    pub fn long_form_seek_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.player
+            .handle()
+            .map(crate::player::PlayerHandle::long_form_seek_watch)
+    }
+
     pub fn player_event_is_current(&self, event: &crate::player::PlayerEvent) -> bool {
         let Some(event_generation) = event.file_generation() else {
             return true;
@@ -576,6 +590,7 @@ impl super::RuntimeHandles {
                 if was_recovery {
                     app.recorder_player_restart_completed(true);
                 }
+                self.sync_long_form_seek_status(app);
             }
             PlayerStartupCompletion::Failed { kind, error: e } => {
                 let was_recovery = kind.is_replacement();

@@ -31,7 +31,7 @@ pub(super) fn print(audio: &config::MpvAudioConfig, verbose: bool) {
     println!(
         "  long-form seek status source: {}",
         if summary.runtime_owner {
-            "running daemon owner"
+            "running owner"
         } else {
             "offline capability inspection"
         }
@@ -57,7 +57,7 @@ pub(super) fn print(audio: &config::MpvAudioConfig, verbose: bool) {
             }
             (true, None) => println!("  long-form seek last runtime failure: none reported"),
             (false, None) => println!(
-                "  long-form seek last runtime failure: unavailable (no compatible daemon owner)"
+                "  long-form seek last runtime failure: unavailable (no compatible running owner)"
             ),
         }
         match (summary.runtime_owner, summary.last_cleanup_ms) {
@@ -66,7 +66,7 @@ pub(super) fn print(audio: &config::MpvAudioConfig, verbose: bool) {
             }
             (true, None) => println!("  long-form seek last cleanup: none reported"),
             (false, None) => {
-                println!("  long-form seek last cleanup: unavailable (no compatible daemon owner)")
+                println!("  long-form seek last cleanup: unavailable (no compatible running owner)")
             }
         }
     }
