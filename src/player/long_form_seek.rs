@@ -498,6 +498,11 @@ impl LongFormCacheController {
         self.force_next_media_ram_only = true;
     }
 
+    pub(super) fn awaiting_enable_readback(&self) -> bool {
+        self.pending_enable
+            .is_some_and(|pending| !pending.readback_true)
+    }
+
     pub fn status(&self) -> CacheStatus {
         CacheStatus {
             requested: self.requested,

@@ -576,6 +576,11 @@ impl CacheRuntime {
     }
 
     pub(crate) fn register_file_bytes_query(&mut self, actor_request_id: u64) -> bool {
+        // mpv omits file-cache-bytes before activation. The watchdog can run while
+        // the enable write is still waiting for the durable budget reservation.
+        if self.controller.awaiting_enable_readback() {
+            return false;
+        }
         if self
             .pending
             .values()
@@ -1203,11 +1208,45 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_waits_for_enable_readback_but_keeps_the_deadline_armed() {
+        let (mut runtime, root, action) = eligible_runtime_with_root("watchdog-order");
+        let (ready, reservation) = runtime.prepare_cache_action_inner(action);
+        assert!(ready.is_none());
+        assert!(runtime.timer_active());
+        assert!(!runtime.register_file_bytes_query(1));
+        let persisted = reservation.unwrap().completion_for_test(Ok(()));
+        let enable = runtime.complete_persistence(persisted).unwrap();
+        assert!(!runtime.register_file_bytes_query(2));
+        runtime.register(3, enable);
+        assert!(!runtime.register_file_bytes_query(4));
+        let readback = runtime.handle_reply(3, true, None).unwrap();
+        runtime.register(5, readback);
+        assert!(!runtime.register_file_bytes_query(6));
+        assert!(
+            runtime
+                .handle_reply(5, true, Some(&Value::Bool(true)))
+                .is_none()
+        );
+        assert!(runtime.register_file_bytes_query(7));
+        assert!(matches!(
+            runtime.handle_reply(7, true, Some(&serde_json::json!({}))),
+            Some(CacheAction::SetCacheOnDisk { enabled: false, .. })
+        ));
+        assert!(runtime.register_file_bytes_query(8));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn watchdog_extracts_file_bytes_from_actual_cache_state_node() {
         let mut runtime = CacheRuntime::new(support_without_root(), LongFormSeekOptimization::On);
-        runtime
+        let enable = runtime
             .controller
-            .begin_media(1, eligible_facts(), 0, Some(budget()));
+            .begin_media(1, eligible_facts(), 0, Some(budget()))
+            .unwrap();
+        runtime.register(74, enable);
+        let readback = runtime.handle_reply(74, true, None).unwrap();
+        runtime.register(75, readback);
+        runtime.handle_reply(75, true, Some(&Value::Bool(true)));
         assert!(runtime.register_file_bytes_query(77));
         let state = serde_json::json!({
             "file-cache-bytes": 4_096,
