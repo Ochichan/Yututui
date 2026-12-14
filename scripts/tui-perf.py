@@ -2392,6 +2392,8 @@ def validate_scenarios(document: dict[str, Any]) -> None:
         raise ValueError("long_form_contract must be an object")
     required_actions = {"cold_seek", "warm_seek", "seek_burst", "close", "recovery"}
     action_kinds = long_form.get("action_kinds")
+    if isinstance(action_kinds, list) and "range_probe" in action_kinds:
+        required_actions.add("range_probe")
     if not isinstance(action_kinds, list) or set(action_kinds) != required_actions:
         raise ValueError("long_form_contract.action_kinds is incomplete")
     requested_modes = set(long_form.get("requested_cache_modes", []))
@@ -2605,7 +2607,15 @@ def validate_scenarios(document: dict[str, Any]) -> None:
                     generation = action.get("file_generation")
                     if not isinstance(generation, str) or not generation:
                         raise ValueError(f"{label}.file_generation must be non-empty")
-                    if kind in {"cold_seek", "warm_seek"}:
+                    if kind == "range_probe":
+                        fault = traffic_profiles[profile].get("fault_profile")
+                        if (len(actions) != 1 or fault not in RANGE_FAULTS.values()
+                                or scenario.get("fault_profile") != fault
+                                or scenario.get("requested_cache_mode") is not None
+                                or matrix_families["F"]["ship_evidence_eligible"]
+                                or name not in matrix_families["F"]["diagnostic_scenarios"]):
+                            raise ValueError(f"{label} requires a single diagnostic Range fault")
+                    if kind in {"cold_seek", "warm_seek", "range_probe"}:
                         target = action.get("target_s")
                         if not scenario_finite_number(target) or float(target) < 0:
                             raise ValueError(f"{label}.target_s must be finite and non-negative")
@@ -2902,17 +2912,25 @@ def long_form_diagnostics() -> dict[str, Any]:
     families["A"]["fail_closed_reason"] = (
         "The bounded fixture sweep is diagnostic until all A gates have evidence."
     )
+    document["long_form_contract"]["action_kinds"].append("range_probe")
+    network = find_scenario(document, "network_resilience")
+    off = find_scenario(document, "long_form_cold_warm_burst_off")
     for behavior, fault in RANGE_FAULTS.items():
         name = f"long_form_{fault}"
         if name in profiles:
             raise ValueError(f"duplicate diagnostic traffic profile {name}")
         profiles[name] = {**bounded, "range_behavior": behavior, "fault_profile": fault}
         document["scenarios"].append({
-            **find_scenario(document, "long_form_cold_warm_burst_off"),
+            **network,
             "id": name,
             "description": f"Apply {fault} to nonzero GET ranges after initial access",
             "traffic_profile": name,
+            "fixture_profile": "wav-1h",
             "fault_profile": fault,
+            "setting_leaf_overrides": off["setting_leaf_overrides"],
+            "seeks_s": [3000],
+            "actions": [{"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}],
+            "metrics": {k: v for k, v in network["metrics"].items() if k.startswith("buffering_")},
         })
         families["F"]["diagnostic_scenarios"].append(name)
     families["F"]["missing_capabilities"] = [
@@ -2964,6 +2982,9 @@ def scenario_validation_self_test() -> None:
         profile = expanded["traffic_profiles"][case["traffic_profile"]]
         assert profile["range_behavior"] == behavior
         assert profile["fault_profile"] == case["fault_profile"] == fault
+        assert case["actions"] == [
+            {"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}
+        ]
     for family in ("A", "B"):
         assert not families[family]["ship_evidence_eligible"]
         names = families[family]["diagnostic_scenarios"]
@@ -7891,7 +7912,7 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
 def parse_range(header: str | None, size: int) -> tuple[int, int, bool]:
     if not header:
         return 0, size - 1, False
-    if not header.startswith("bytes=") or "," in header:
+    if not re.fullmatch(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)", header):
         raise ValueError("unsupported range")
     first, last = header[6:].split("-", 1)
     if not first:
@@ -8516,7 +8537,8 @@ def validate_http_request_log(
                     started_ns + expected_response_delay_ms * 1_000_000
                 )
                 if (
-                    headers_sent_ns + HTTP_RESPONSE_DELAY_EARLY_TOLERANCE_NS
+                    headers_sent_ns < started_ns
+                    or headers_sent_ns + HTTP_RESPONSE_DELAY_EARLY_TOLERANCE_NS
                     < earliest_headers_ns
                 ):
                     raise ValueError(
@@ -9229,7 +9251,7 @@ def http_pacing_self_test() -> None:
             fault_log = root / f"{fault}.ndjson"
             settings = {
                 "range_behavior": behavior, "fault_profile": fault,
-                "range_response_delay_ms": 5,
+                "range_response_delay_ms": 25,
             }
             server = FixtureServer(
                 ("127.0.0.1", 0), RangeFixtureHandler, fixture, throttle_bps,
@@ -9274,6 +9296,19 @@ def http_pacing_self_test() -> None:
                 for row in records
             ]
             expect_rejected(f"{fault}-initial", forged, manifest, traffic)
+            for invalid in ("bytes=+1024-", "bytes=1_024-", "bytes= 1024-", "bytes=1024-+5000"):
+                forged = [
+                    {**row, "range_header": invalid} if row["request_id"] == 3 else row
+                    for row in records
+                ]
+                expect_rejected(f"{fault}-invalid", forged, manifest, traffic)
+            for offset_ns in (-1, 1):
+                forged = [
+                    {**row, "headers_sent_monotonic_ns": row["started_monotonic_ns"] + offset_ns}
+                    if row["request_id"] == 3 and "headers_sent_monotonic_ns" in row else row
+                    for row in records
+                ]
+                expect_rejected(f"{fault}-early", forged, manifest, traffic)
 
         live_log = root / "live-handler.ndjson"
         live_server = FixtureServer(
@@ -11368,7 +11403,9 @@ def validate_control_operations(
                 record.get("completion_property"),
                 event.get("name"),
             )
-        elif completion_source == "status":
+        elif completion_source == "status" or (
+            completion_source == "seek_timeout" and record.get("operation") == "range_probe"
+        ):
             require_artifact_value(
                 path,
                 f"operation {index} event timestamp",
@@ -11440,7 +11477,18 @@ def validate_control_operations(
                 lifecycle,
                 ["start-file", "file-loaded"],
             )
-        elif operation_name in {"seek", "cold_seek", "warm_seek", "seek_burst"}:
+        elif operation_name == "range_probe" and completion_source == "seek_timeout":
+            if (scenario.get("fault_profile") not in RANGE_FAULTS.values()
+                    or completed_ns - started_ns < 5_000_000_000
+                    or detail.get("outcome") != "unconfirmed"
+                    or detail.get("action_kind") != operation_name
+                    or not detail.get("file_generation")
+                    or "observed_target_s" in detail):
+                raise ValueError(f"{path}: invalid unconfirmed Range probe")
+            actual_seek_targets_ms.append(
+                normalized_seek_target_ms(detail.get("target_s"), "probe target", path)
+            )
+        elif operation_name in {"seek", "cold_seek", "warm_seek", "seek_burst", "range_probe"}:
             require_artifact_value(
                 path,
                 f"operation {index} seek property",
@@ -11752,7 +11800,7 @@ def validate_control_operations(
     expected_seek_targets_ms: list[int] = []
     if isinstance(typed_actions, list) and typed_actions:
         for action in typed_actions:
-            if action["kind"] in {"cold_seek", "warm_seek"}:
+            if action["kind"] in {"cold_seek", "warm_seek", "range_probe"}:
                 expected_seek_targets_ms.append(
                     normalized_seek_target_ms(
                         action["target_s"], "scenario typed seek target", path
@@ -11976,6 +12024,29 @@ def control_operations_self_test() -> None:
     }
     path = Path("<control-operation-self-test>")
     validate_control_operations(path, records, 700_000_000, scenario)
+
+    probe = {"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}
+    probe_scenario = {
+        **scenario, "seeks_s": [3000], "pause_policy": "none", "pause_hold_ms": 0,
+        "actions": [probe], "fault_profile": "range_416", "sample_s": 12,
+    }
+    unconfirmed = operation(
+        "range_probe", 6_000_000_000, 11_000_000_000, "seek_timeout", None, None,
+        {"action_kind": "range_probe", "file_generation": "media-01",
+         "target_s": 3000, "outcome": "unconfirmed"},
+    )
+    validate_control_operations(path, [*records[:2], unconfirmed], 12_000_000_000, probe_scenario)
+    for invalid in (
+        {**unconfirmed, "operation": "cold_seek"},
+        {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
+    ):
+        try:
+            validate_control_operations(path, [*records[:2], invalid], 12_000_000_000, probe_scenario)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted an invalid seek timeout")
 
     recovery_records = [
         event(20_000_000, "playback-restart"),

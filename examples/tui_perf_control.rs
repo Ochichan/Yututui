@@ -41,6 +41,10 @@ const MPV_SUBSCRIPTIONS: &[(u64, &str, bool)] = &[
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ControllerAction {
+    RangeProbe {
+        file_generation: String,
+        target_s: f64,
+    },
     ColdSeek {
         file_generation: String,
         target_s: f64,
@@ -62,7 +66,11 @@ enum ControllerAction {
 impl ControllerAction {
     fn validate(&self) -> Result<(), String> {
         let (generation, targets): (&str, &[f64]) = match self {
-            Self::ColdSeek {
+            Self::RangeProbe {
+                file_generation,
+                target_s,
+            }
+            | Self::ColdSeek {
                 file_generation,
                 target_s,
             }
@@ -594,6 +602,22 @@ async fn run(args: Args) -> Result<(), String> {
             .await?;
         } else {
             match args.actions[index].clone() {
+                ControllerAction::RangeProbe {
+                    file_generation,
+                    target_s,
+                } => {
+                    perform_seek_action(
+                        &mpv.endpoint,
+                        "range_probe",
+                        &file_generation,
+                        target_s,
+                        Duration::from_secs(5),
+                        &mut rx,
+                        &mut telemetry,
+                        &mut out,
+                    )
+                    .await?;
+                }
                 ControllerAction::ColdSeek {
                     file_generation,
                     target_s,
@@ -1592,8 +1616,27 @@ async fn perform_seek_action(
         ms: (target_s * 1_000.0).round() as u64,
     })
     .await?;
-    let (restart, completed, observed_target_s) =
-        wait_for_seek(wait, rx, telemetry, out, started, target_s).await?;
+    let Some((restart, completed, observed_target_s)) =
+        wait_for_seek(wait, rx, telemetry, out, started, target_s).await?
+    else {
+        if operation_name != "range_probe" {
+            return Err("timed out waiting for seek completion telemetry".to_owned());
+        }
+        return operation(
+            out,
+            telemetry.origin,
+            operation_name,
+            started..Instant::now(),
+            "seek_timeout",
+            None,
+            json!({
+                "action_kind": operation_name,
+                "file_generation": file_generation,
+                "target_s": target_s,
+                "outcome": "unconfirmed",
+            }),
+        );
+    };
     operation(
         out,
         telemetry.origin,
@@ -1765,7 +1808,9 @@ async fn perform_seek_burst(
         "seek burst final target did not receive an admission response".to_string()
     })?;
     let (restart, completed, observed_target_s) =
-        wait_for_seek(wait, rx, telemetry, out, final_dispatched, final_target).await?;
+        wait_for_seek(wait, rx, telemetry, out, final_dispatched, final_target)
+            .await?
+            .ok_or_else(|| "timed out waiting for seek completion telemetry".to_owned())?;
     operation(
         out,
         telemetry.origin,
@@ -1853,15 +1898,18 @@ async fn wait_for_seek(
     out: &mut BufWriter<File>,
     operation_started: Instant,
     target_s: f64,
-) -> Result<(IpcEvent, IpcEvent, f64), String> {
+) -> Result<Option<(IpcEvent, IpcEvent, f64)>, String> {
     let deadline = Instant::now() + wait;
     let mut restart = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let message = timeout(remaining, rx.recv())
-            .await
-            .map_err(|_| "timed out waiting for seek completion telemetry".to_string())?
-            .ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?;
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        let Ok(message) = timeout(remaining, rx.recv()).await else {
+            return Ok(None);
+        };
+        let message = message.ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?;
         let event = match message {
             IpcMessage::Event(event) => event,
             terminal => return Err(ipc_terminal_error(terminal)),
@@ -1880,7 +1928,7 @@ async fn wait_for_seek(
             && let Some(position) = position
             && (position - target_s).abs() <= 2.0
         {
-            return Ok((restart.expect("checked above"), event, position));
+            return Ok(Some((restart.expect("checked above"), event, position)));
         }
     }
 }
@@ -2195,6 +2243,71 @@ fn write_ndjson(out: &mut BufWriter<File>, value: &impl Serialize) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn range_probe_distinguishes_timeout_from_ipc_loss_and_keeps_observing() {
+        let action: ControllerAction = serde_json::from_str(
+            r#"{"kind":"range_probe","file_generation":"media-01","target_s":3000}"#,
+        )
+        .unwrap();
+        action.validate().unwrap();
+        let path = std::env::temp_dir().join(format!("ytt-probe-{}.ndjson", std::process::id()));
+        let mut out = BufWriter::new(File::create_new(&path).unwrap());
+        let origin = Instant::now();
+        let mut telemetry = Telemetry::new(origin, origin + Duration::from_secs(60));
+        let (tx, mut rx) = mpsc::channel(4);
+        assert!(
+            wait_for_seek(
+                Duration::from_millis(2),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for value in [
+            json!({"event": "playback-restart"}),
+            json!({"event": "property-change", "name": "time-pos", "data": 3000.0}),
+        ] {
+            tx.try_send(IpcMessage::Event(IpcEvent {
+                observed_at: Instant::now(),
+                value,
+            }))
+            .unwrap();
+        }
+        assert!(
+            wait_for_seek(
+                Duration::from_secs(5),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        drop(tx);
+        assert!(
+            wait_for_seek(
+                Duration::from_secs(5),
+                &mut rx,
+                &mut telemetry,
+                &mut out,
+                origin,
+                3000.0
+            )
+            .await
+            .is_err()
+        );
+        drop(out);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn ship_action_bounds_accept_recovery_and_reject_oversized_bursts() {
