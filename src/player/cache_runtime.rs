@@ -648,12 +648,12 @@ impl CacheRuntime {
             PendingKind::CacheState => match accepted.then_some(data).flatten() {
                 Some(state) => {
                     self.observe_cache_state_rate(state);
-                    match node_u64(state, "file-cache-bytes") {
+                    match state.get("file-cache-bytes").and_then(Value::as_u64) {
                         Some(bytes) => self.observe_file_cache_bytes(bytes),
                         // mpv exposes the enabled flag before the first packet is written.
                         // Keep the existing deadline and never count an absent sample as zero.
                         None if state.get("file-cache-bytes").is_none()
-                            && node_u64(state, "total-bytes").is_some()
+                            && state.get("total-bytes").and_then(Value::as_u64).is_some()
                             && self.last_file_sample.is_none()
                             && self.controller.status().effective
                                 == CacheEffectiveState::EnablePending
@@ -1270,6 +1270,16 @@ mod tests {
     #[test]
     fn first_write_grace_rejects_bad_counters_and_keeps_storage_limits() {
         for (label, reply, expected) in [
+            (
+                "fractional-total",
+                serde_json::json!({"total-bytes": 0.5}),
+                CacheReason::PropertyVerificationFailed,
+            ),
+            (
+                "fractional-counter",
+                serde_json::json!({"total-bytes": 80, "file-cache-bytes": 0.5}),
+                CacheReason::PropertyVerificationFailed,
+            ),
             (
                 "bad-counter",
                 serde_json::json!({"total-bytes": 80, "file-cache-bytes": -1}),

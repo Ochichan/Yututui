@@ -638,14 +638,18 @@ async fn run(args: Args) -> Result<(), String> {
                 &mut out,
             )
             .await?;
-            capture_pre_seek_cache_snapshot(
+            let snapshot = capture_pre_seek_cache_snapshot(
                 &mpv.endpoint,
                 args.wait,
                 &mut rx,
                 &mut telemetry,
                 &mut out,
-            )
-            .await?;
+            );
+            if args.observe.is_zero() {
+                snapshot.await?;
+            } else {
+                snapshot_before_dispatch(origin + offset, snapshot).await?;
+            }
         }
         drain_to_action(origin + offset, &mut rx, &mut telemetry, &mut out).await?;
         if args.actions.is_empty() {
@@ -1536,6 +1540,20 @@ fn cache_query_transport_closed(message: &str) -> bool {
     ]
     .iter()
     .any(|needle| normalized.contains(needle))
+}
+
+async fn snapshot_before_dispatch(
+    slot: Instant,
+    capture: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    const MISSED: &str = "pre-seek cache snapshot missed the scheduled dispatch slot";
+    tokio::time::timeout_at(tokio::time::Instant::from_std(slot), capture)
+        .await
+        .map_err(|_| MISSED.to_owned())??;
+    if Instant::now() > slot {
+        return Err(MISSED.to_owned());
+    }
+    Ok(())
 }
 
 async fn capture_pre_seek_cache_snapshot(
@@ -2449,6 +2467,29 @@ mod tests {
         ])
         .expect_err("multiple exact candidates must not be selected by iteration order");
         assert_eq!(ambiguity, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scheduled_snapshot_has_one_deadline_even_if_the_last_query_succeeds() {
+        let slot = Instant::now() + Duration::from_secs(1);
+        snapshot_before_dispatch(slot, async { Ok(()) })
+            .await
+            .unwrap();
+        for delayed in [false, true] {
+            let result =
+                snapshot_before_dispatch(Instant::now() - Duration::from_millis(1), async {
+                    if delayed {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+                .await;
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("missed the scheduled dispatch slot")
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
