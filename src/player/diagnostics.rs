@@ -5,6 +5,8 @@ use std::time::Instant;
 use super::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
 use crate::config::LongFormSeekOptimization;
 
+pub(crate) mod request_quality;
+
 const SUMMARY_INTERVAL_MS: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,7 +17,10 @@ pub(crate) enum SourceRecoveryOutcome {
     Superseded,
     LoadRejected,
     ResumeRejected,
-    ResumeDispatched,
+    ResumeDispatched {
+        confirmation_ms: u64,
+        position_error_ms: u64,
+    },
 }
 
 impl SourceRecoveryOutcome {
@@ -27,7 +32,7 @@ impl SourceRecoveryOutcome {
             Self::Superseded => "superseded",
             Self::LoadRejected => "load_rejected",
             Self::ResumeRejected => "resume_rejected",
-            Self::ResumeDispatched => "resume_dispatched",
+            Self::ResumeDispatched { .. } => "resume_dispatched",
         }
     }
 }
@@ -60,6 +65,11 @@ struct Snapshot {
     source_recovery_attempts: u64,
     source_recovery_causes: BTreeMap<&'static str, u64>,
     source_recovery_outcomes: BTreeMap<&'static str, u64>,
+    resume_confirmation_total_ms: u64,
+    resume_confirmation_max_ms: u64,
+    resume_position_error_total_ms: u64,
+    resume_position_error_max_ms: u64,
+    request_quality: yututui_core::playback_outcome::PlaybackQualityCounters,
 }
 
 #[derive(Default)]
@@ -203,7 +213,23 @@ impl ProductionDiagnostics {
 
     fn source_recovery_outcome(&self, outcome: SourceRecoveryOutcome) {
         self.update(|state, _| {
-            bump_map(&mut state.snapshot.source_recovery_outcomes, outcome.id());
+            let snapshot = &mut state.snapshot;
+            bump_map(&mut snapshot.source_recovery_outcomes, outcome.id());
+            if let SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms,
+                position_error_ms,
+            } = outcome
+            {
+                bump(&mut snapshot.resume_confirmation_total_ms, confirmation_ms);
+                snapshot.resume_confirmation_max_ms =
+                    snapshot.resume_confirmation_max_ms.max(confirmation_ms);
+                bump(
+                    &mut snapshot.resume_position_error_total_ms,
+                    position_error_ms,
+                );
+                snapshot.resume_position_error_max_ms =
+                    snapshot.resume_position_error_max_ms.max(position_error_ms);
+            }
             state.dirty = true;
         });
         tracing::info!(
@@ -494,8 +520,13 @@ fn log_summary(snapshot: &Snapshot) {
         source_recovery_attempts = snapshot.source_recovery_attempts,
         source_recovery_causes = ?snapshot.source_recovery_causes,
         source_recovery_outcomes = ?snapshot.source_recovery_outcomes,
+        resume_confirmation_total_ms = snapshot.resume_confirmation_total_ms,
+        resume_confirmation_max_ms = snapshot.resume_confirmation_max_ms,
+        resume_position_error_total_ms = snapshot.resume_position_error_total_ms,
+        resume_position_error_max_ms = snapshot.resume_position_error_max_ms,
         "long-form seek diagnostic summary"
     );
+    request_quality::log_summary(&snapshot.request_quality);
 }
 
 fn bump(value: &mut u64, delta: u64) {
@@ -536,6 +567,25 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot
             .clone()
+    }
+
+    #[test]
+    fn resume_measurements_count_only_confirmations_with_their_outcomes() {
+        let diagnostics = ProductionDiagnostics::default();
+        for (confirmation_ms, position_error_ms) in [(80, 12), (30, 45)] {
+            diagnostics.source_recovery_outcome(SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms,
+                position_error_ms,
+            });
+        }
+        diagnostics.source_recovery_outcome(SourceRecoveryOutcome::ResumeRejected);
+        let totals = snapshot(&diagnostics);
+        assert_eq!(totals.source_recovery_outcomes["resume_dispatched"], 2);
+        assert_eq!(totals.source_recovery_outcomes["resume_rejected"], 1);
+        assert_eq!(totals.resume_confirmation_total_ms, 110);
+        assert_eq!(totals.resume_confirmation_max_ms, 80);
+        assert_eq!(totals.resume_position_error_total_ms, 57);
+        assert_eq!(totals.resume_position_error_max_ms, 45);
     }
 
     #[test]

@@ -168,19 +168,15 @@ fn complete_resume_telemetry(
     file_generation: u64,
     request_id: u64,
 ) {
-    if let resume::TelemetryCompletion::Completed { position, purpose } =
+    if let resume::TelemetryCompletion::Completed(confirmation) =
         state.resume.complete_seek_observation(
             file_generation,
             request_id,
             Instant::now() + RESUME_POSITION_TERMINAL_TIMEOUT,
         )
     {
-        if purpose.is_source_recovery() {
-            super::diagnostics::source_recovery_outcome(
-                super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-            );
-        }
-        forward_time_pos(emit, state, position);
+        confirmation.record();
+        forward_time_pos(emit, state, confirmation.position);
     }
 }
 
@@ -202,13 +198,7 @@ fn accept_resume_position(state: &mut DispatchState, position: f64) -> bool {
         RESUME_TELEMETRY_FLOOR_TOLERANCE_SECS,
     ) {
         resume::PositionDisposition::Hold => return false,
-        resume::PositionDisposition::Completed(purpose) => {
-            if purpose.is_source_recovery() {
-                super::diagnostics::source_recovery_outcome(
-                    super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-                );
-            }
-        }
+        resume::PositionDisposition::Completed(confirmation) => confirmation.record(),
         resume::PositionDisposition::Forward => {}
     }
     true
@@ -444,11 +434,15 @@ fn remember_pending_redirect(
     }
 }
 
-fn mark_file_loaded(state: &mut DispatchState, generation: u64) {
+fn mark_file_loaded(emit: &EventSink, state: &mut DispatchState, generation: u64) {
+    let first_for_generation = state.file_loaded_generation != Some(generation);
     state.file_loaded_generation = Some(generation);
     if state.pending_load_restart_generation == Some(generation) {
         state.pending_load_restart_generation = None;
         state.playback_ready_generation = Some(generation);
+    }
+    if first_for_generation {
+        emit(PlayerEvent::file_scoped(generation, PlayerEvent::FileLoaded));
     }
 }
 
@@ -474,7 +468,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         state.uncorrelated_load_restart = false;
     }
     if state.uncorrelated_file_loaded {
-        mark_file_loaded(state, generation);
+        mark_file_loaded(emit, state, generation);
         state.uncorrelated_file_loaded = false;
     }
     if generation_changed && generation == state.issued_file_generation {
@@ -593,6 +587,8 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
             // A newer replacement is queued; discard stale quarantined events and keep waiting.
             state.active_file_generation = None;
             state.quarantined_file_events.clear();
+            state.uncorrelated_file_loaded = false;
+            state.uncorrelated_load_restart = false;
             state.legacy_redirect_generation = None;
             return;
         }
@@ -832,14 +828,18 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                         .then_some(state.active_file_generation)
                         .flatten()
                 });
+            let active_entry_matches = (playlist_entry_id.is_none()
+                && (state.active_playlist_entry_id.is_some() || state.legacy_start_waiting))
+                || (playlist_entry_id.is_some()
+                    && playlist_entry_id == state.active_playlist_entry_id);
             if let Some(generation) = event_generation {
-                mark_file_loaded(state, generation);
-            } else if playlist_entry_id == state.active_playlist_entry_id {
+                mark_file_loaded(emit, state, generation);
+            } else if active_entry_matches {
                 state.uncorrelated_file_loaded = true;
             }
             state.resume.mark_file_loaded(
                 event_generation,
-                playlist_entry_id == state.active_playlist_entry_id,
+                active_entry_matches,
                 state.active_file_generation,
             );
         }

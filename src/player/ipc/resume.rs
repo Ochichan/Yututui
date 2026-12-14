@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use super::super::diagnostics::SourceRecoveryOutcome;
 use super::super::recovery::LoadWithResume;
 use super::PlayerCmd;
 
@@ -114,9 +115,11 @@ pub(super) enum ResumeTelemetryPhase {
     Prepared,
     AwaitingSeekReply {
         request_id: u64,
+        dispatched_at: Instant,
         buffered_near_target: Option<f64>,
     },
     AwaitingPosition {
+        dispatched_at: Instant,
         deadline: Instant,
     },
 }
@@ -177,16 +180,44 @@ pub(super) enum ResumeCancellation {
 pub(super) enum TelemetryCompletion {
     Ignored,
     AwaitingPosition,
-    Completed {
-        position: f64,
-        purpose: ResumePurpose,
-    },
+    Completed(ResumeConfirmation),
 }
 
 pub(super) enum PositionDisposition {
     Forward,
     Hold,
-    Completed(ResumePurpose),
+    Completed(ResumeConfirmation),
+}
+
+// A matching position and completed seek can arrive in either order, even while paused.
+// They confirm the restore target, not subsequent playback or audio output.
+pub(super) struct ResumeConfirmation {
+    pub(super) position: f64,
+    target_secs: f64,
+    purpose: ResumePurpose,
+    dispatched_at: Instant,
+}
+
+impl ResumeConfirmation {
+    fn outcome_at(&self, now: Instant) -> Option<SourceRecoveryOutcome> {
+        self.purpose
+            .is_source_recovery()
+            .then(|| SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms: u64::try_from(
+                    now.saturating_duration_since(self.dispatched_at)
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX),
+                position_error_ms: ((self.position - self.target_secs).abs() * 1000.0).round()
+                    as u64,
+            })
+    }
+
+    pub(super) fn record(&self) {
+        if let Some(outcome) = self.outcome_at(Instant::now()) {
+            super::super::diagnostics::source_recovery_outcome(outcome);
+        }
+    }
 }
 
 impl ResumeCoordinator {
@@ -551,7 +582,7 @@ impl ResumeCoordinator {
         }
     }
 
-    pub(super) fn clear_dispatch_for_generation(&mut self, file_generation: u64) {
+    fn clear_dispatch_for_generation(&mut self, file_generation: u64) {
         if self.dispatch_generation() == Some(file_generation) {
             self.stage = ResumeStage::Idle;
         }
@@ -565,6 +596,7 @@ impl ResumeCoordinator {
         {
             telemetry.phase = ResumeTelemetryPhase::AwaitingSeekReply {
                 request_id,
+                dispatched_at: Instant::now(),
                 buffered_near_target: None,
             };
         }
@@ -585,6 +617,7 @@ impl ResumeCoordinator {
         };
         let ResumeTelemetryPhase::AwaitingSeekReply {
             request_id: expected_request_id,
+            dispatched_at,
             buffered_near_target,
         } = &mut telemetry.phase
         else {
@@ -594,11 +627,19 @@ impl ResumeCoordinator {
             return TelemetryCompletion::Ignored;
         }
         if let Some(position) = buffered_near_target.take() {
-            let purpose = telemetry.purpose;
+            let confirmation = ResumeConfirmation {
+                position,
+                target_secs: telemetry.target_secs,
+                purpose: telemetry.purpose,
+                dispatched_at: *dispatched_at,
+            };
             self.telemetry = None;
-            TelemetryCompletion::Completed { position, purpose }
+            TelemetryCompletion::Completed(confirmation)
         } else {
-            telemetry.phase = ResumeTelemetryPhase::AwaitingPosition { deadline };
+            telemetry.phase = ResumeTelemetryPhase::AwaitingPosition {
+                deadline,
+                dispatched_at: *dispatched_at,
+            };
             TelemetryCompletion::AwaitingPosition
         }
     }
@@ -633,17 +674,22 @@ impl ResumeCoordinator {
             ResumeTelemetryPhase::AwaitingPosition { .. } if !near_target => {
                 PositionDisposition::Hold
             }
-            ResumeTelemetryPhase::AwaitingPosition { .. } => {
-                let purpose = telemetry.purpose;
+            ResumeTelemetryPhase::AwaitingPosition { dispatched_at, .. } => {
+                let confirmation = ResumeConfirmation {
+                    position,
+                    target_secs: telemetry.target_secs,
+                    purpose: telemetry.purpose,
+                    dispatched_at: *dispatched_at,
+                };
                 self.telemetry = None;
-                PositionDisposition::Completed(purpose)
+                PositionDisposition::Completed(confirmation)
             }
         }
     }
 
     pub(super) fn terminal_deadline(&self) -> Option<Instant> {
         match self.telemetry.as_ref().map(|telemetry| &telemetry.phase) {
-            Some(ResumeTelemetryPhase::AwaitingPosition { deadline }) => Some(*deadline),
+            Some(ResumeTelemetryPhase::AwaitingPosition { deadline, .. }) => Some(*deadline),
             Some(
                 ResumeTelemetryPhase::Prepared | ResumeTelemetryPhase::AwaitingSeekReply { .. },
             )
@@ -668,14 +714,19 @@ impl ResumeCoordinator {
         )
     }
 
-    pub(super) fn take_telemetry_for_generation(
+    pub(super) fn reject_seek_observation(
         &mut self,
         file_generation: u64,
+        request_id: u64,
     ) -> Option<ResumePurpose> {
-        self.telemetry
-            .take()
-            .filter(|telemetry| telemetry.file_generation == file_generation)
-            .map(|telemetry| telemetry.purpose)
+        let rejected = self.telemetry.take_if(|telemetry| {
+            telemetry.file_generation == file_generation
+                && matches!(telemetry.phase, ResumeTelemetryPhase::AwaitingSeekReply {
+                    request_id: expected, ..
+                } if expected == request_id)
+        })?;
+        self.clear_dispatch_for_generation(file_generation);
+        Some(rejected.purpose)
     }
 
     pub(super) fn source_recovery_matches(&self, file_generation: u64) -> bool {
@@ -764,148 +815,4 @@ pub(super) fn merge_pending_request(request: &mut LoadWithResume, command: &Play
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request() -> LoadWithResume {
-        LoadWithResume::emergency(
-            "https://example.invalid/recovery".to_owned(),
-            42.0,
-            true,
-            crate::player::MediaSourceContext::OnDemand,
-        )
-    }
-
-    #[test]
-    fn paused_restore_keeps_the_latest_seek_epoch_before_and_after_file_loaded() {
-        let mut load = ResumeLoad::from_request(Some(request()));
-        assert!(
-            load.merge_transport(&PlayerCmd::SeekRelative(2.0, Some(8)))
-                .is_merged()
-        );
-        let mut resume = ResumeCoordinator::default();
-        resume.install(7, load.into_request().unwrap());
-        assert!(resume.merge_pending_command(&PlayerCmd::SeekRelative(3.0, Some(9))));
-        assert!(resume.telemetry_is_prepared_for(7, 47.0));
-        resume.mark_file_loaded(Some(7), true, Some(7));
-        assert!(matches!(
-            resume.front_command(),
-            Some(PlayerCmd::SeekAbsolute {
-                seconds: 47.0,
-                precision: crate::player::SeekPrecision::Exact,
-                prior_epoch: Some(9),
-            })
-        ));
-        assert!(resume.merge_dispatching_command(&PlayerCmd::SeekRelative(1.0, Some(10)), 0.0));
-        assert!(matches!(
-            resume.pop_command(),
-            Some(PlayerCmd::SeekAbsolute {
-                seconds: 48.0,
-                precision: crate::player::SeekPrecision::Exact,
-                prior_epoch: Some(10),
-            })
-        ));
-        assert!(resume.merge_dispatching_command(&PlayerCmd::SeekRelative(-5.0, Some(11)), 0.0));
-        assert!(matches!(
-            resume.pop_command(),
-            Some(PlayerCmd::SeekAbsolute {
-                seconds: 43.0,
-                precision: crate::player::SeekPrecision::Exact,
-                prior_epoch: Some(11),
-            })
-        ));
-        assert!(
-            matches!(resume.pop_command(), Some(PlayerCmd::SetProperty {name, value})
-            if name == "pause" && value.as_bool() == Some(true))
-        );
-    }
-
-    fn source_recovery_request(position_secs: f64) -> LoadWithResume {
-        let mut planner = crate::player::recovery::RecoveryPlanner::default();
-        let ticket = planner
-            .begin_ticket("HTTP error 403 Forbidden", 11, 7)
-            .expect("fixture is recoverable");
-        LoadWithResume::source_recovery(
-            "https://example.invalid/recovery".to_owned(),
-            position_secs,
-            true,
-            crate::player::MediaSourceContext::OnDemand,
-            ticket,
-        )
-    }
-
-    #[test]
-    fn legacy_file_loaded_without_generation_waits_for_correlation_and_dispatches_once() {
-        let mut coordinator = ResumeCoordinator::default();
-        coordinator.install(8, request());
-
-        coordinator.mark_file_loaded(None, true, None);
-        coordinator.mark_file_loaded(None, true, None);
-
-        assert!(matches!(
-            &coordinator.stage,
-            ResumeStage::AwaitingCorrelation(_)
-        ));
-        assert_eq!(coordinator.command_count(), 0);
-
-        coordinator.release_if_correlated(Some(8));
-        coordinator.release_if_correlated(Some(8));
-        coordinator.mark_file_loaded(None, true, Some(8));
-
-        assert_eq!(coordinator.dispatch_generation(), Some(8));
-        assert_eq!(coordinator.command_count(), 2);
-    }
-
-    #[test]
-    fn staged_resume_ownership_transitions_once_without_dropping_request() {
-        let mut load = ResumeLoad::from_request(Some(request()));
-
-        assert!(load.is_restore_owned());
-        assert_eq!(
-            load.merge_transport(&PlayerCmd::SetVolume(25)),
-            ResumeMerge::NotMerged
-        );
-        assert_eq!(
-            load.merge_transport(&PlayerCmd::CyclePause),
-            ResumeMerge::MergedOwned(ResumePurpose::Other)
-        );
-        assert!(!load.is_restore_owned());
-        assert_eq!(
-            load.merge_transport(&PlayerCmd::CyclePause),
-            ResumeMerge::Merged
-        );
-        assert_eq!(load.into_request(), Some(request()));
-    }
-
-    #[test]
-    fn cancellation_reports_only_owned_source_recovery_and_preserves_in_flight_telemetry() {
-        let mut owned = ResumeCoordinator::default();
-        owned.install(8, source_recovery_request(0.0));
-        assert!(!owned.telemetry_is_some());
-        assert!(matches!(
-            owned.cancel_if_owned(),
-            ResumeCancellation::Owned(ResumePurpose::SourceRecovery)
-        ));
-        assert!(!owned.telemetry_is_some());
-        assert!(!owned.is_awaiting_boundary());
-        assert_eq!(owned.dispatch_generation(), None);
-
-        let mut other = ResumeCoordinator::default();
-        other.install(8, request());
-        assert!(matches!(
-            other.cancel_if_owned(),
-            ResumeCancellation::Owned(ResumePurpose::Other)
-        ));
-
-        let mut in_flight = ResumeCoordinator::default();
-        in_flight.install(8, source_recovery_request(42.0));
-        in_flight.mark_file_loaded(Some(8), true, Some(8));
-        in_flight.finish_dispatch();
-        assert!(in_flight.source_recovery_matches(8));
-        assert!(matches!(
-            in_flight.cancel_if_owned(),
-            ResumeCancellation::NotOwned
-        ));
-        assert!(in_flight.source_recovery_matches(8));
-    }
-}
+mod tests;

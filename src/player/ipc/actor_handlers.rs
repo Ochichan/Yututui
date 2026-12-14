@@ -127,6 +127,10 @@ pub(super) fn handle_seek_timeout(
     let timed_out = seek_flight
         .take()
         .expect("timed out seek flight remains installed");
+    let exit = transport_exit_or_shutdown(cmd_rx, intentional_close, ActorExit::SeekCausalityLost);
+    if matches!(exit, ActorExit::SeekCausalityLost) {
+        reject_resume_flight(state, &timed_out);
+    }
     tracing::warn!(
         sequence = timed_out.sequence,
         request_id = timed_out.request_id,
@@ -134,11 +138,7 @@ pub(super) fn handle_seek_timeout(
         timeout_ms = INTERACTIVE_SEEK_TIMEOUT.as_millis() as u64,
         "seek completion became ambiguous; recycling player"
     );
-    Err(transport_exit_or_shutdown(
-        cmd_rx,
-        intentional_close,
-        ActorExit::SeekCausalityLost,
-    ))
+    Err(exit)
 }
 
 pub(super) fn handle_resume_timeout(

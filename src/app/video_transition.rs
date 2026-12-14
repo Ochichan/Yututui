@@ -190,6 +190,7 @@ impl App {
             "video-open state changed before player admission commit"
         );
         self.playback.paused = true;
+        self.playback.request_quality.set_start_paused(true);
         self.video.paused_audio = true;
         self.dirty = true;
 
@@ -264,6 +265,7 @@ impl App {
         self.close_video();
         self.video.paused_audio = false;
         self.playback.paused = false;
+        self.playback.request_quality.set_start_paused(false);
         self.set_video_transition_status(plan.kind, &plan.status);
         Vec::new()
     }

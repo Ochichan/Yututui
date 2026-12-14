@@ -18,6 +18,7 @@ pub enum PlayerMsg {
     AudioCodec(Option<String>),
     FileFormat(Option<String>),
     Chapters(Vec<crate::player::Chapter>),
+    FileLoaded,
     SponsorBlock(crate::sponsorblock::SponsorBlockEvent),
     AudioDeviceList(Vec<crate::player::AudioDevice>),
     AudioDeviceRefreshFailed(String),
@@ -311,7 +312,7 @@ impl App {
         if self.consecutive_play_errors <= MAX_CONSECUTIVE_PLAY_ERRORS
             && self.queue.peek_next().is_some()
         {
-            let mut cmds = self.advance(false);
+            let mut cmds = self.advance_after_error();
             self.status.text = playback_error::skipped_status_for_failure(failure_class);
             Self::attach_track_commit_status(
                 &mut cmds,
@@ -321,6 +322,7 @@ impl App {
             self.dirty = true;
             return cmds;
         }
+        self.playback.request_quality.record_explicit_failure();
         self.status.text = if self.consecutive_play_errors > MAX_CONSECUTIVE_PLAY_ERRORS {
             playback_error::breaker_status_for_failure(failure_class)
         } else {

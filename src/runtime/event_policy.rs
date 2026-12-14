@@ -206,6 +206,7 @@ pub(super) fn player_msg_policy(msg: &PlayerMsg) -> EventPolicy {
             lane: Lane::Control,
         },
         PlayerMsg::SeekLanded { .. }
+        | PlayerMsg::FileLoaded
         | PlayerMsg::Eof
         | PlayerMsg::Error(_)
         | PlayerMsg::TransportClosed(_)
@@ -237,5 +238,20 @@ pub(super) fn video_event_policy(event: &crate::player::video::VideoEvent) -> Ev
         | crate::player::video::VideoEvent::ToggleMute => EventPolicy::MustDeliver {
             lane: Lane::Control,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_msg_file_loaded_is_must_deliver_on_control_lane() {
+        assert_eq!(
+            player_msg_policy(&PlayerMsg::FileLoaded),
+            EventPolicy::MustDeliver {
+                lane: Lane::Control,
+            }
+        );
     }
 }

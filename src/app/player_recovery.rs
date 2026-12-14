@@ -133,6 +133,9 @@ impl App {
         crate::player::diagnostics::source_recovery_outcome(
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionAccepted,
         );
+        self.playback
+            .request_quality
+            .record_internal_retry(true, plan.paused);
         self.prefetch.source_file_generation = self.prefetch.source_file_generation.wrapping_add(1);
 
         // Publish saved position directly with one epoch bump and no transient zero.
@@ -165,12 +168,22 @@ impl App {
     }
 
     pub(crate) fn reject_source_recovery(&mut self, plan: &SourceRecoveryPlan) {
+        let is_current = self.source_recovery_is_current(plan);
         self.prefetch
             .source_recovery
             .cancel_unadmitted_ticket(plan.ticket);
+        if is_current {
+            self.playback.request_quality.record_explicit_failure();
+        }
         crate::player::diagnostics::source_recovery_outcome(
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionRejected,
         );
+    }
+
+    pub(crate) fn reject_prefetch_watch_retry(&mut self, plan: &PrefetchWatchRetryPlan) {
+        if self.prefetch_watch_retry_is_current(plan) {
+            self.playback.request_quality.record_explicit_failure();
+        }
     }
 
     pub(in crate::app) fn prefetch_watch_retry_intent(
@@ -222,6 +235,9 @@ impl App {
             .insert(plan.expected_video_id.clone());
         self.prefetch.last_load_prefetched = false;
         self.begin_source_logical_item();
+        self.playback
+            .request_quality
+            .record_internal_retry(false, false);
         self.reset_progress();
         self.status.kind = StatusKind::Info;
         self.status.text = if prefetch_paused {

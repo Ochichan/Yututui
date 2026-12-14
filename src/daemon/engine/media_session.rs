@@ -12,6 +12,7 @@ use crate::signals;
 impl DaemonEngine {
     pub(crate) fn shutdown_media_owners(&mut self) {
         self.snapshot_listening_progress();
+        self.playback.request_quality.record_user_cancel();
         self.player = None;
     }
 
