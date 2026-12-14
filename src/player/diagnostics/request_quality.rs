@@ -65,8 +65,30 @@ impl RequestQualityMonitor {
         });
     }
 
-    pub(crate) fn record_file_loaded(&mut self) {
-        self.tracker.record_file_loaded();
+    pub(crate) fn set_start_paused(&mut self, paused: bool) -> Option<PlaybackRequestOutcome> {
+        self.set_start_paused_at(Instant::now(), paused)
+    }
+
+    pub(crate) fn set_start_paused_at(
+        &mut self,
+        now: Instant,
+        paused: bool,
+    ) -> Option<PlaybackRequestOutcome> {
+        let now_ms = self.now_ms(now);
+        self.record_with(|tracker| tracker.set_request_start_paused(now_ms, paused))
+    }
+
+    pub(crate) fn record_file_loaded(&mut self, paused: bool) -> Option<PlaybackRequestOutcome> {
+        self.record_file_loaded_at(Instant::now(), paused)
+    }
+
+    pub(crate) fn record_file_loaded_at(
+        &mut self,
+        now: Instant,
+        paused: bool,
+    ) -> Option<PlaybackRequestOutcome> {
+        let now_ms = self.now_ms(now);
+        self.record_with(|tracker| tracker.record_file_loaded(now_ms, paused))
     }
 
     pub(crate) fn record_progress(
@@ -135,13 +157,20 @@ impl RequestQualityMonitor {
         self.record_with(PlaybackRequestTracker::record_user_cancel)
     }
 
-    pub(crate) fn record_normal_eof(&mut self) -> Option<PlaybackRequestOutcome> {
-        self.record_normal_eof_at(Instant::now())
+    pub(crate) fn record_normal_eof(
+        &mut self,
+        advancing_to_next: bool,
+    ) -> Option<PlaybackRequestOutcome> {
+        self.record_normal_eof_at(Instant::now(), advancing_to_next)
     }
 
-    pub(crate) fn record_normal_eof_at(&mut self, now: Instant) -> Option<PlaybackRequestOutcome> {
+    pub(crate) fn record_normal_eof_at(
+        &mut self,
+        now: Instant,
+        advancing_to_next: bool,
+    ) -> Option<PlaybackRequestOutcome> {
         let now_ms = self.now_ms(now);
-        self.record_with(|tracker| tracker.record_normal_eof(now_ms))
+        self.record_with(|tracker| tracker.record_normal_eof(now_ms, advancing_to_next))
     }
 }
 
@@ -190,9 +219,9 @@ mod tests {
         let mut monitor = RequestQualityMonitor::default();
         let t0 = Instant::now();
         monitor.begin_request_at(t0, false);
-        monitor.record_file_loaded();
+        monitor.record_file_loaded_at(t0 + Duration::from_millis(60), false);
         monitor.record_internal_retry_at(t0 + Duration::from_millis(120), false, false);
-        monitor.record_file_loaded();
+        monitor.record_file_loaded_at(t0 + Duration::from_millis(200), false);
         let outcome = monitor.record_progress_at(t0 + Duration::from_millis(450), 1.2, false);
         assert_eq!(
             outcome,
@@ -216,7 +245,7 @@ mod tests {
         let mut tracker = PlaybackRequestTracker::default();
         let before = tracker.counters();
         tracker.begin_request(10, false);
-        tracker.record_file_loaded();
+        tracker.record_file_loaded(20, false);
         tracker.record_unexpected_skip(50);
         let after = tracker.counters();
         diagnostics.update_at(100, |state, _| {

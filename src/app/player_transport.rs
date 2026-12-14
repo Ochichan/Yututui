@@ -103,12 +103,6 @@ impl App {
             }
         };
 
-        if self.prefetch.loaded_video_id.as_deref() == Some(song.video_id.as_str()) {
-            self.playback
-                .request_quality
-                .record_internal_retry(true, paused);
-        }
-
         let af = match self.settings.as_deref() {
             Some(st) => eq::build_af_string(&st.draft.eq_bands, st.draft.normalize),
             None => self.current_af(),
@@ -191,11 +185,6 @@ impl App {
             }
         };
 
-        if self.prefetch.loaded_video_id.as_deref() == Some(song.video_id.as_str()) {
-            self.playback
-                .request_quality
-                .record_internal_retry(true, was_paused);
-        }
         let af = match self.settings.as_deref() {
             Some(st) => eq::build_af_string(&st.draft.eq_bands, st.draft.normalize),
             None => self.current_af(),

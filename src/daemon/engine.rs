@@ -502,12 +502,15 @@ impl DaemonEngine {
                 prior_epoch,
                 seconds,
             } => {
-                self.playback
+                if self
+                    .playback
                     .clock
-                    .confirm_seek(prior_epoch, seconds, Instant::now());
-                self.playback
-                    .request_quality
-                    .record_paused_restore_confirmed(seconds, self.playback.paused);
+                    .confirm_seek(prior_epoch, seconds, Instant::now())
+                {
+                    self.playback
+                        .request_quality
+                        .record_paused_restore_confirmed(seconds, self.playback.paused);
+                }
                 Vec::new()
             }
             PlayerEvent::TimePos(t) => {
@@ -544,6 +547,7 @@ impl DaemonEngine {
                     self.playback.clock.rebase(Instant::now());
                 }
                 self.playback.paused = paused;
+                self.playback.request_quality.set_start_paused(paused);
                 self.observe_listening_paused(paused);
                 Vec::new()
             }
@@ -570,7 +574,9 @@ impl DaemonEngine {
                 Vec::new()
             }
             PlayerEvent::FileLoaded => {
-                self.playback.request_quality.record_file_loaded();
+                self.playback
+                    .request_quality
+                    .record_file_loaded(self.playback.paused);
                 Vec::new()
             }
             PlayerEvent::AudioDeviceList(_)
@@ -579,7 +585,9 @@ impl DaemonEngine {
             | PlayerEvent::CurrentAudioOutput(_)
             | PlayerEvent::AudioDeviceSelectionResult { .. } => Vec::new(),
             PlayerEvent::Eof => {
-                self.playback.request_quality.record_normal_eof();
+                self.playback
+                    .request_quality
+                    .record_normal_eof(self.queue.peek_next().is_some());
                 self.complete_listening_track();
                 self.record_outgoing(true);
                 self.advance_after_end().await
@@ -941,6 +949,9 @@ impl DaemonEngine {
         }
         self.source_recovery.supersede_transport();
         self.playback.paused = !self.playback.paused;
+        self.playback
+            .request_quality
+            .set_start_paused(self.playback.paused);
         RemoteResponse::status(self.status())
     }
 
@@ -1095,6 +1106,7 @@ impl DaemonEngine {
                 if !self.playback.paused && !self.queue.is_empty() {
                     let _ = self.send_player_command_if_active("sleep_fire", PlayerCmd::CyclePause);
                     self.playback.paused = true;
+                    self.playback.request_quality.set_start_paused(true);
                 }
                 true
             }
@@ -1334,9 +1346,9 @@ impl DaemonEngine {
         if self.consecutive_play_errors <= MAX_CONSECUTIVE_PLAY_ERRORS
             && self.queue.peek_next().is_some()
         {
-            self.playback.request_quality.record_unexpected_skip();
             self.queue.next(false);
-            if let Err(e) = self.load_current().await {
+            if let Err(e) = self.load_current_after_error().await {
+                self.playback.request_quality.record_explicit_failure();
                 self.last_error = Some(e.to_string());
                 self.stop_playback();
             }
@@ -1384,6 +1396,17 @@ impl DaemonEngine {
         self.load_current_loaded()
     }
 
+    async fn load_current_after_error(&mut self) -> Result<(), EngineError> {
+        self.ensure_player().await?;
+        self.load_current_loaded_with_retry(
+            transport::LoadCurrentIntent::Ordinary,
+            crate::crossfade::AdvanceCause::Manual,
+            None,
+            false,
+            true,
+        )
+    }
+
     pub(super) async fn load_current_internal_retry(&mut self) -> Result<(), EngineError> {
         self.ensure_player().await?;
         self.load_current_loaded_with_retry(
@@ -1391,6 +1414,7 @@ impl DaemonEngine {
             crate::crossfade::AdvanceCause::Manual,
             None,
             true,
+            false,
         )
     }
 

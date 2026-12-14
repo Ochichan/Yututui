@@ -44,6 +44,7 @@ pub(in crate::app) struct TrackPostCommit {
     pub(in crate::app) romanize_songs: Vec<Song>,
     pub(in crate::app) persist_playback_modes: bool,
     pub(in crate::app) clear_heal_video_id: Option<String>,
+    pub(in crate::app) error_skip: bool,
     pub(in crate::app) mode_switch: Option<super::mode_transition::ModeSwitchPlan>,
     pub(in crate::app) why_gem: Option<super::why_gem::WhyGemCommit>,
     pub(in crate::app) recommendation_queued: Option<why_gem::RecommendationQueuedCommit>,
@@ -174,6 +175,9 @@ impl App {
     }
 
     pub(crate) fn reject_track_transition(&mut self, plan: &TrackTransitionPlan) {
+        if plan.post_commit.error_skip || plan.post_commit.clear_heal_video_id.is_some() {
+            self.playback.request_quality.record_explicit_failure();
+        }
         if plan
             .post_commit
             .recommendation_queued
@@ -202,8 +206,27 @@ impl App {
     }
 
     /// Advances without recording an outgoing signal; playback errors are not dislikes.
+    #[cfg(test)]
     pub(in crate::app) fn advance(&mut self, auto: bool) -> Vec<Cmd> {
         self.prepare_track_transition(TrackMove::Next { auto }, None, TrackPostCommit::default())
+    }
+
+    pub(in crate::app) fn advance_after_error(&mut self) -> Vec<Cmd> {
+        let cmds = self.prepare_track_transition(
+            TrackMove::Next { auto: false },
+            None,
+            TrackPostCommit {
+                error_skip: true,
+                ..TrackPostCommit::default()
+            },
+        );
+        if !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::PlayerControl(PlayerControl::Intent(_))))
+        {
+            self.playback.request_quality.record_explicit_failure();
+        }
+        cmds
     }
 
     pub(in crate::app) fn advance_with_outgoing(&mut self, auto: bool, full: bool) -> Vec<Cmd> {
@@ -606,6 +629,9 @@ impl App {
                 }
                 self.log_skipped_candidates(&skipped);
                 let is_internal_retry = post_commit.clear_heal_video_id.is_some();
+                if post_commit.error_skip {
+                    self.playback.request_quality.record_unexpected_skip();
+                }
                 let start_paused = matches!(video_follow_up, Some(VideoFollowUp::Continue { .. }));
                 effects.extend(self.commit_prepared_track_load(
                     *load,
@@ -626,6 +652,9 @@ impl App {
                     );
                 }
                 self.log_skipped_candidates(&skipped);
+                if post_commit.error_skip || post_commit.clear_heal_video_id.is_some() {
+                    self.playback.request_quality.record_explicit_failure();
+                }
                 effects.extend(self.commit_playback_cleared());
                 if !skipped.is_empty() {
                     self.status.kind = StatusKind::Error;

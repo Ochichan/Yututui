@@ -208,7 +208,26 @@ pub(super) fn admit_ready_player_work(
     pending: &mut PendingPlayerIntents,
 ) -> Vec<Cmd> {
     if !restore.is_empty() {
-        report_player_delivery(app, "transport_restore", player.send_batch(restore));
+        let restore_load_paused = restore.iter().find_map(|cmd| match cmd {
+            PlayerCmd::LoadWithResume(request) => Some(request.paused),
+            PlayerCmd::Load(_) => Some(
+                restore
+                    .iter()
+                    .any(|candidate| matches!(candidate, PlayerCmd::CyclePause)),
+            ),
+            _ => None,
+        });
+        let result = player.send_batch(restore);
+        if let Some(paused) = restore_load_paused {
+            if result.is_ok() {
+                app.playback
+                    .request_quality
+                    .record_internal_retry(true, paused);
+            } else {
+                app.playback.request_quality.record_explicit_failure();
+            }
+        }
+        report_player_delivery(app, "transport_restore", result);
     }
     pending
         .drain()
@@ -223,6 +242,7 @@ pub(super) fn begin_player_shutdown_state<H, G>(
     pending_intents: &mut PendingPlayerIntents,
     app: &mut App,
 ) -> Vec<Cmd> {
+    app.playback.request_quality.record_user_cancel();
     player.begin_shutdown();
     let mut follow_ups = reject_pending_player_intents(pending_intents, app);
     follow_ups.extend(app.settle_recorder_owner_shutdown());
@@ -587,6 +607,7 @@ impl super::RuntimeHandles {
                 tracing::error!(error = %e, "failed to start mpv");
                 self.reject_pending_player_intents(app);
                 if was_recovery {
+                    app.playback.request_quality.record_explicit_failure();
                     app.recorder_player_restart_completed(false);
                     app.set_status_error(format!(
                         "{}: {e}",
@@ -631,6 +652,9 @@ impl super::RuntimeHandles {
         match decision {
             PlayerRestartDecision::Start => {
                 if let Some(result) = restore_delivery {
+                    if result.is_err() {
+                        app.playback.request_quality.record_explicit_failure();
+                    }
                     report_player_delivery(app, "transport_restore", result);
                 }
                 true
@@ -641,6 +665,7 @@ impl super::RuntimeHandles {
             }
             PlayerRestartDecision::Exhausted => {
                 self.reject_pending_player_intents(app);
+                app.playback.request_quality.record_explicit_failure();
                 app.set_status_error(crate::t!(
                     "Player stopped after the replacement also disconnected",
                     "교체한 플레이어 연결도 끊어져 재생을 중지했습니다",
@@ -649,6 +674,7 @@ impl super::RuntimeHandles {
                 false
             }
             PlayerRestartDecision::Suppressed => {
+                app.playback.request_quality.record_user_cancel();
                 tracing::debug!("player replacement suppressed during shutdown");
                 false
             }

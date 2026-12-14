@@ -162,6 +162,8 @@ impl App {
         let effects = self.snapshot_listening_progress();
         self.clear_listening_track();
         self.supersede_source_recovery();
+        self.heal.pending_video_id = None;
+        self.heal.pending_is_load_retry = false;
         self.playback.request_quality.record_user_cancel();
         self.playback
             .clock

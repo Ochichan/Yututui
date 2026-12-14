@@ -450,3 +450,35 @@ async fn recovery_restore_batch_reaches_player_before_deferred_user_intent() {
             if (position - 15.0).abs() < f64::EPSILON
     ));
 }
+
+#[tokio::test]
+async fn transport_restore_admission_failure_and_shutdown_settle_request_quality() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let player = PlayerHandle::test_handle(tx);
+    let mut app = App::new(50);
+    app.playback.request_quality.begin_request(false);
+    let mut pending = PendingPlayerIntents::default();
+
+    // Closed player handle -> restore delivery fails -> explicit_failure settles active request.
+    drop(rx);
+    let restore = vec![PlayerCmd::load(
+        "https://example.invalid/recovered",
+        crate::player::MediaSourceContext::OnDemand,
+    )];
+    let _ = admit_ready_player_work(&player, &mut app, restore, &mut pending);
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.midtrack_recoveries, 0);
+    assert!(app.playback.check_playback_quality_invariants());
+
+    // Clean shutdown cancels an in-flight playback request cleanly.
+    let mut app_shutdown = App::new(50);
+    app_shutdown.playback.request_quality.begin_request(false);
+    let mut lifecycle = RuntimePlayerLifecycle::<(), ()>::StartingInitial;
+    let _ = begin_player_shutdown_state(&mut lifecycle, &mut pending, &mut app_shutdown);
+    let c = app_shutdown.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.user_cancelled, 1);
+    assert!(app_shutdown.playback.check_playback_quality_invariants());
+}

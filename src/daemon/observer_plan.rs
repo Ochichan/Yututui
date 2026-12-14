@@ -172,6 +172,15 @@ mod tests {
             DaemonEvent::Player(PlayerEvent::AudioDeviceList(Vec::new())).observer_plan(),
             ObserverPlan::INERT
         );
+        assert_eq!(
+            DaemonEvent::Player(PlayerEvent::FileLoaded).observer_plan(),
+            ObserverPlan::INERT
+        );
+        assert_eq!(
+            DaemonEvent::Player(PlayerEvent::file_scoped(1, PlayerEvent::FileLoaded))
+                .observer_plan(),
+            ObserverPlan::INERT
+        );
         assert_eq!(DaemonEvent::Signal.observer_plan(), ObserverPlan::INERT);
         assert_eq!(
             DaemonEvent::Lyrics(crate::lyrics::LyricsEvent::Result {

@@ -148,7 +148,7 @@ async fn midtrack_source_recovery_and_relapse_match_in_both_owners() {
 }
 
 #[tokio::test]
-async fn paused_midtrack_recovery_confirms_via_seek_landed_in_both_owners() {
+async fn paused_midtrack_recovery_confirms_only_on_real_evidence_in_both_owners() {
     const SOURCE_ERR: &str = "connection reset while reading source";
     let (mut app, mut engine) = hermetic_pair();
     let _rx = start_track_both(&mut app, &mut engine, 1).await;
@@ -165,6 +165,7 @@ async fn paused_midtrack_recovery_confirms_via_seek_landed_in_both_owners() {
         .await;
     assert_quality_parity("paused recovery admitted", &app, &engine);
 
+    // Stale/unmatched SeekLanded (confirm_seek == false) must NOT confirm paused recovery.
     let app_epoch = app.playback.position_epoch();
     let (_, engine_epoch) = engine.seek_parity_projection();
     let _ = app.update(PlayerMsg::SeekLanded {
@@ -177,11 +178,171 @@ async fn paused_midtrack_recovery_confirms_via_seek_landed_in_both_owners() {
             seconds: 45.0,
         })
         .await;
-    assert_quality_parity("paused recovery confirmed by SeekLanded", &app, &engine);
+    assert_quality_parity("stale SeekLanded ignored", &app, &engine);
+    assert_eq!(
+        app.playback
+            .playback_quality_counters()
+            .midtrack_recoveries_confirmed,
+        0
+    );
+
+    // Real paused source_recovery confirms on FileLoaded + TimePos(45.0).
+    let _ = app.update(PlayerMsg::FileLoaded);
+    let _ = engine.handle_player_event(PlayerEvent::FileLoaded).await;
+    let _ = app.update(PlayerMsg::TimePos(45.0));
+    let _ = engine.handle_player_event(PlayerEvent::TimePos(45.0)).await;
+    assert_quality_parity(
+        "paused recovery confirmed by FileLoaded+TimePos",
+        &app,
+        &engine,
+    );
     let c = app.playback.playback_quality_counters();
     assert_eq!(c.midtrack_recoveries, 1);
     assert_eq!(c.midtrack_recoveries_confirmed, 1);
     assert_eq!(c.explicit_failure, 0);
+}
+
+#[tokio::test]
+async fn paused_merged_seek_confirms_via_matching_seek_landed_in_both_owners() {
+    const SOURCE_ERR: &str = "connection reset while reading source";
+    let (mut app, mut engine) = hermetic_pair();
+    let _rx = start_track_both(&mut app, &mut engine, 1).await;
+
+    let _ = app.update(PlayerMsg::TimePos(45.0));
+    let _ = engine.handle_player_event(PlayerEvent::TimePos(45.0)).await;
+    let _ = app.update(PlayerMsg::Paused(true));
+    let _ = engine.handle_player_event(PlayerEvent::Paused(true)).await;
+
+    let app_cmds = app.update(PlayerMsg::Error(SOURCE_ERR.to_owned()));
+    admit_app_player_intents(&mut app, app_cmds);
+    let _ = engine
+        .handle_player_event(PlayerEvent::Error(SOURCE_ERR.to_owned()))
+        .await;
+
+    // Issue an interactive seek while paused recovery is active so both clocks enter Pending seek.
+    let prior_app_epoch = app.playback.position_epoch();
+    let (_, prior_engine_epoch) = engine.seek_parity_projection();
+    let (app_resp, seek_cmds) = app_apply_with_cmds(&mut app, RemoteCommand::SeekTo { ms: 60_000 });
+    assert!(app_resp.ok);
+    admit_app_player_intents(&mut app, seek_cmds);
+    let (engine_resp, _, _) = engine
+        .handle_remote(RemoteCommand::SeekTo { ms: 60_000 })
+        .await;
+    assert!(engine_resp.ok);
+
+    let _ = app.update(PlayerMsg::SeekLanded {
+        prior_epoch: prior_app_epoch,
+        seconds: 60.0,
+    });
+    let _ = engine
+        .handle_player_event(PlayerEvent::SeekLanded {
+            prior_epoch: prior_engine_epoch,
+            seconds: 60.0,
+        })
+        .await;
+    assert_quality_parity(
+        "paused recovery confirmed by valid SeekLanded",
+        &app,
+        &engine,
+    );
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.midtrack_recoveries, 1);
+    assert_eq!(c.midtrack_recoveries_confirmed, 1);
+}
+
+#[tokio::test]
+async fn pause_during_load_and_zero_pos_before_file_loaded_match_in_both_owners() {
+    let (mut app, mut engine) = hermetic_pair();
+    let _rx = start_track_both(&mut app, &mut engine, 0).await;
+
+    // User pauses before FileLoaded arrives; then TimePos(0.0) arrives BEFORE FileLoaded.
+    let (app_resp, pause_cmds) = app_apply_with_cmds(&mut app, RemoteCommand::TogglePause);
+    assert!(app_resp.ok);
+    admit_app_player_intents(&mut app, pause_cmds);
+    let (engine_resp, _, _) = engine.handle_remote(RemoteCommand::TogglePause).await;
+    assert!(engine_resp.ok);
+    assert_quality_parity("paused before file-loaded", &app, &engine);
+
+    let _ = app.update(PlayerMsg::TimePos(0.0));
+    let _ = engine.handle_player_event(PlayerEvent::TimePos(0.0)).await;
+    assert_eq!(app.playback.playback_quality_counters().paused_restore, 0);
+
+    let _ = app.update(PlayerMsg::FileLoaded);
+    let _ = engine.handle_player_event(PlayerEvent::FileLoaded).await;
+    assert_quality_parity(
+        "settled paused restore on FileLoaded after TimePos(0.0)",
+        &app,
+        &engine,
+    );
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.paused_restore, 1);
+    assert_eq!(c.confirmed_progress, 0);
+}
+
+#[tokio::test]
+async fn unloaded_eof_records_failure_and_loaded_short_eof_confirms_in_both_owners() {
+    let (mut app, mut engine) = hermetic_pair();
+    // Start on last track (index 3) so unloaded EOF settles as ExplicitFailure.
+    let _rx = start_track_both(&mut app, &mut engine, 3).await;
+    let app_cmds = app.update(PlayerMsg::Eof);
+    admit_app_player_intents(&mut app, app_cmds);
+    let _ = engine.handle_player_event(PlayerEvent::Eof).await;
+    assert_quality_parity("unloaded EOF on last track", &app, &engine);
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.confirmed_progress, 0);
+
+    // Loaded short (<1s) track ending cleanly in EOF confirms progress.
+    let _rx = start_track_both(&mut app, &mut engine, 3).await;
+    let _ = app.update(PlayerMsg::FileLoaded);
+    let _ = engine.handle_player_event(PlayerEvent::FileLoaded).await;
+    let app_cmds = app.update(PlayerMsg::Eof);
+    admit_app_player_intents(&mut app, app_cmds);
+    let _ = engine.handle_player_event(PlayerEvent::Eof).await;
+    assert_quality_parity("loaded short EOF on last track", &app, &engine);
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 2);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.confirmed_progress, 1);
+}
+
+#[tokio::test]
+async fn stop_clears_pending_heal_so_late_resolve_cannot_fabricate_midtrack_recovery() {
+    let generic_err = crate::player::recovery::GENERIC_LOADING_FAILURE;
+    let (mut app, mut engine) = hermetic_pair();
+    let _rx = start_track_both(&mut app, &mut engine, 0).await;
+
+    let _ = app.update(PlayerMsg::Error(generic_err.to_owned()));
+    let _ = engine
+        .handle_player_event(PlayerEvent::Error(generic_err.to_owned()))
+        .await;
+
+    let stop_cmds = app.update(Msg::Media(MediaCommand::Stop));
+    admit_app_player_intents(&mut app, stop_cmds);
+    let _ = engine.handle_media(MediaCommand::Stop).await;
+    assert_quality_parity("stopped during pending heal", &app, &engine);
+
+    // Late self-heal resolve must be ignored in both owners.
+    let late_app_cmds = app.update(Msg::Streaming(StreamingMsg::Resolved {
+        video_id: "a".to_owned(),
+        stream_url: "https://media.example/late-a".to_owned(),
+        self_heal: true,
+    }));
+    assert!(late_app_cmds.is_empty());
+    let _ = engine
+        .handle_resolve_retry(
+            "a".to_owned(),
+            Some("https://media.example/late-a".to_owned()),
+            false,
+        )
+        .await;
+    assert_quality_parity("after late resolve following stop", &app, &engine);
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.user_cancelled, 1);
+    assert_eq!(c.midtrack_recoveries, 0);
 }
 
 #[tokio::test]

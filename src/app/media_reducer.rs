@@ -304,6 +304,8 @@ impl App {
         self.validate_recorder_transition(&recorder);
 
         let effects = self.commit_recorder_transition(recorder);
+        self.heal.pending_video_id = None;
+        self.heal.pending_is_load_retry = false;
         self.playback.request_quality.record_user_cancel();
         self.playback.paused = true;
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;

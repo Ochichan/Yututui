@@ -312,8 +312,7 @@ impl App {
         if self.consecutive_play_errors <= MAX_CONSECUTIVE_PLAY_ERRORS
             && self.queue.peek_next().is_some()
         {
-            self.playback.request_quality.record_unexpected_skip();
-            let mut cmds = self.advance(false);
+            let mut cmds = self.advance_after_error();
             self.status.text = playback_error::skipped_status_for_failure(failure_class);
             Self::attach_track_commit_status(
                 &mut cmds,

@@ -342,7 +342,7 @@ impl DaemonEngine {
         advance_cause: crate::crossfade::AdvanceCause,
         outgoing: Option<crate::player::PlaybackLoad>,
     ) -> Result<(), EngineError> {
-        self.load_current_loaded_with_retry(intent, advance_cause, outgoing, false)
+        self.load_current_loaded_with_retry(intent, advance_cause, outgoing, false, false)
     }
 
     pub(super) fn load_current_loaded_with_retry(
@@ -351,8 +351,14 @@ impl DaemonEngine {
         advance_cause: crate::crossfade::AdvanceCause,
         outgoing: Option<crate::player::PlaybackLoad>,
         internal_retry: bool,
+        error_skip: bool,
     ) -> Result<(), EngineError> {
+        let fail_on_abort =
+            error_skip || internal_retry || matches!(intent, LoadCurrentIntent::TransportRecovery);
         let Some(song) = self.queue.current().cloned() else {
+            if fail_on_abort {
+                self.playback.request_quality.record_explicit_failure();
+            }
             self.stop_playback();
             return Ok(());
         };
@@ -366,7 +372,7 @@ impl DaemonEngine {
                     %error,
                     "refusing to load track with invalid playback URL"
                 );
-                if matches!(intent, LoadCurrentIntent::TransportRecovery) || internal_retry {
+                if fail_on_abort {
                     self.playback.request_quality.record_explicit_failure();
                 }
                 self.last_error = Some(format!("invalid playback URL: {error}"));
@@ -458,16 +464,17 @@ impl DaemonEngine {
         self.playback.duration = None;
         self.loaded_video_id = Some(song.video_id.clone());
 
+        let paused = self.playback.paused;
+        let rq = &mut self.playback.request_quality;
         match intent {
             LoadCurrentIntent::Ordinary => {
                 if internal_retry {
-                    self.playback
-                        .request_quality
-                        .record_internal_retry(false, self.playback.paused);
+                    rq.record_internal_retry(false, paused);
                 } else {
-                    self.playback
-                        .request_quality
-                        .begin_request(self.playback.paused);
+                    if error_skip {
+                        rq.record_unexpected_skip();
+                    }
+                    rq.begin_request(paused);
                 }
                 self.transport_recovery.rearm_after_normal_load_or_stop();
                 self.begin_source_logical_item();
@@ -476,9 +483,7 @@ impl DaemonEngine {
                 self.library_invalidations = self.library_invalidations.wrapping_add(1);
             }
             LoadCurrentIntent::TransportRecovery => {
-                self.playback
-                    .request_quality
-                    .record_internal_retry(true, self.playback.paused);
+                rq.record_internal_retry(true, paused);
                 self.transport_recovery.finish_recovery();
                 self.source_file_generation = self.source_file_generation.wrapping_add(1);
                 self.source_recovery.supersede_transport();

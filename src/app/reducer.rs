@@ -186,10 +186,10 @@ impl App {
                     .confirm_seek(prior_epoch, seconds, Instant::now())
                 {
                     self.dirty = true;
+                    self.playback
+                        .request_quality
+                        .record_paused_restore_confirmed(seconds, self.playback.paused);
                 }
-                self.playback
-                    .request_quality
-                    .record_paused_restore_confirmed(seconds, self.playback.paused);
             }
             PlayerMsg::TimePos(t) => {
                 let t = crate::playback_policy::norm_position(t);
@@ -250,7 +250,9 @@ impl App {
                 self.dirty = true;
             }
             PlayerMsg::FileLoaded => {
-                self.playback.request_quality.record_file_loaded();
+                self.playback
+                    .request_quality
+                    .record_file_loaded(self.playback.paused);
             }
             PlayerMsg::SponsorBlock(event) => return self.handle_sponsorblock_event(event),
             PlayerMsg::AudioDeviceList(devices) => {
@@ -274,6 +276,7 @@ impl App {
             }
             PlayerMsg::Paused(p) => {
                 self.playback.paused = p;
+                self.playback.request_quality.set_start_paused(p);
                 self.dirty = true;
                 return self.observe_listening_paused(p);
             }
@@ -312,7 +315,9 @@ impl App {
             }
             PlayerMsg::Eof => {
                 tracing::info!("track ended (eof)");
-                self.playback.request_quality.record_normal_eof();
+                self.playback
+                    .request_quality
+                    .record_normal_eof(self.queue.peek_next().is_some());
                 let mut commands = self.complete_listening_track();
                 commands.extend(self.advance_with_outgoing(true, true));
                 return commands;
@@ -366,8 +371,7 @@ impl App {
         }
         self.consecutive_play_errors = self.consecutive_play_errors.saturating_add(1);
         let mut cmds = if self.queue.peek_next().is_some() {
-            self.playback.request_quality.record_unexpected_skip();
-            self.advance(false)
+            self.advance_after_error()
         } else {
             self.playback.request_quality.record_explicit_failure();
             Vec::new()
@@ -406,8 +410,7 @@ impl App {
             return Vec::new();
         }
         let mut cmds = if self.queue.peek_next().is_some() {
-            self.playback.request_quality.record_unexpected_skip();
-            self.advance(false)
+            self.advance_after_error()
         } else {
             self.playback.request_quality.record_explicit_failure();
             Vec::new()

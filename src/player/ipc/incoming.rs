@@ -587,6 +587,8 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
             // A newer replacement is queued; discard stale quarantined events and keep waiting.
             state.active_file_generation = None;
             state.quarantined_file_events.clear();
+            state.uncorrelated_file_loaded = false;
+            state.uncorrelated_load_restart = false;
             state.legacy_redirect_generation = None;
             return;
         }
@@ -826,14 +828,18 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                         .then_some(state.active_file_generation)
                         .flatten()
                 });
+            let active_entry_matches = (playlist_entry_id.is_none()
+                && (state.active_playlist_entry_id.is_some() || state.legacy_start_waiting))
+                || (playlist_entry_id.is_some()
+                    && playlist_entry_id == state.active_playlist_entry_id);
             if let Some(generation) = event_generation {
                 mark_file_loaded(emit, state, generation);
-            } else if playlist_entry_id == state.active_playlist_entry_id {
+            } else if active_entry_matches {
                 state.uncorrelated_file_loaded = true;
             }
             state.resume.mark_file_loaded(
                 event_generation,
-                playlist_entry_id == state.active_playlist_entry_id,
+                active_entry_matches,
                 state.active_file_generation,
             );
         }

@@ -240,3 +240,18 @@ pub(super) fn video_event_policy(event: &crate::player::video::VideoEvent) -> Ev
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_msg_file_loaded_is_must_deliver_on_control_lane() {
+        assert_eq!(
+            player_msg_policy(&PlayerMsg::FileLoaded),
+            EventPolicy::MustDeliver {
+                lane: Lane::Control,
+            }
+        );
+    }
+}
