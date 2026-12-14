@@ -1,5 +1,4 @@
 use ratatui_image::thread::ResizeResponse;
-use std::sync::atomic::AtomicU64;
 
 use crate::app::PersistCmd;
 use crate::app::{
@@ -617,7 +616,7 @@ pub struct RuntimeHandles {
     atlas_handle: Option<crate::atlas::fetch::AtlasHandle>,
     persist: crate::persist::PersistHandle,
     background_tasks: RuntimeTaskSet,
-    local_find_query_epoch: std::sync::Arc<AtomicU64>,
+    local_find_queries: std::sync::Arc<local_find::FindQueries>,
     persistence_read_only: Option<std::sync::Arc<str>>,
     open_subsonic_routes: crate::playback_target::PlaybackRouteProviderSlot,
     /// Credential-owning proxy guard; never projected into reducer state.
@@ -701,7 +700,7 @@ impl RuntimeHandles {
             atlas_handle: None,
             persist,
             background_tasks: RuntimeTaskSet::new(),
-            local_find_query_epoch: std::sync::Arc::new(AtomicU64::new(0)),
+            local_find_queries: Default::default(),
             persistence_read_only: match crate::persist::persistence_access() {
                 crate::persist::PersistenceAccess::Writable => None,
                 crate::persist::PersistenceAccess::ReadOnly { reason } => Some(reason),

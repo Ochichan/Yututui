@@ -214,6 +214,10 @@ impl RuntimeTaskSet {
         admitted
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.admission.while_open(|| ()).is_some()
+    }
+
     pub(super) fn close_admission(&self) -> bool {
         self.admission.close()
     }
