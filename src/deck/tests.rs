@@ -746,8 +746,14 @@ async fn confirmed_subsecond_landing_stops_status_probes() {
     exercise_seek_refresh(ProbeCase::Landed).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn delayed_daemon_landing_cannot_cancel_a_newer_seeks_probe() {
+    exercise_seek_refresh(ProbeCase::Overlapping).await;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ProbeCase {
+    Overlapping,
     Landed,
     Retry,
     EpochChange,
@@ -760,6 +766,11 @@ async fn exercise_seek_refresh(case: ProbeCase) {
     let (event_tx, mut event_rx) = mpsc::channel(16);
     let (control_tx, mut control_rx) = mpsc::channel(16);
 
+    let owner_mode = if case == ProbeCase::Overlapping {
+        InstanceMode::Daemon
+    } else {
+        InstanceMode::StandaloneTui
+    };
     let commands = control_tx.clone();
     let server_task = tokio::spawn(async move {
         let (read_half, mut write_half) = tokio::io::split(server_stream);
@@ -773,7 +784,7 @@ async fn exercise_seek_refresh(case: ProbeCase) {
             version: PROTOCOL_VERSION,
             session_id: 3,
             capabilities: vec!["events-v8".to_owned()],
-            owner_mode: InstanceMode::StandaloneTui,
+            owner_mode,
             reason: None,
         };
         let mut bytes = serde_json::to_vec(&ack).unwrap();
@@ -786,7 +797,7 @@ async fn exercise_seek_refresh(case: ProbeCase) {
         let sub: ClientFrame = serde_json::from_str(&line).unwrap();
 
         let mut initial = sample_player(Some(sample_track("v1", "Song", "Art")), false);
-        initial.owner_mode = InstanceMode::StandaloneTui;
+        initial.owner_mode = owner_mode;
         initial.elapsed_ms = Some(60_000);
         initial.position_epoch = 1;
         let push1 = ServerFrame::Event {
@@ -808,6 +819,75 @@ async fn exercise_seek_refresh(case: ProbeCase) {
         bs.push(b'\n');
         write_half.write_all(&bs).await.unwrap();
         write_half.flush().await.unwrap();
+
+        let mut snap1 = crate::remote::proto::StatusSnapshot {
+            title: Some("Song".to_owned()),
+            artist: Some("Art".to_owned()),
+            paused: false,
+            volume: 75,
+            position: 1,
+            total: 1,
+            streaming: false,
+            owner_mode,
+            settings: Default::default(),
+            queue: Vec::new(),
+            shuffle: false,
+            repeat: Repeat::Off,
+            elapsed_ms: Some(60_400),
+            duration_ms: Some(240_000),
+            is_live: false,
+            queue_rev: Some(1),
+            track_id: Some("v1".to_owned()),
+            position_epoch: 2,
+            artwork: None,
+            personal_sync: None,
+            sleep_remaining_secs: None,
+            banned_tracks: 0,
+            banned_artists: 0,
+            seed_terms: 0,
+            ab_loop: None,
+        };
+
+        if case == ProbeCase::Overlapping {
+            let mut seeks = Vec::new();
+            for _ in 0..2 {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                let seek: ClientFrame = serde_json::from_str(&line).unwrap();
+                assert_eq!(seek.op, ClientOp::Command(RemoteCommand::SeekForward));
+                seeks.push(seek.id);
+            }
+            for (index, id) in seeks.into_iter().enumerate() {
+                let epoch = 2 + index as u64;
+                snap1.position_epoch = epoch;
+                initial.position_epoch = epoch;
+                initial.seek_landed = index == 0;
+                let reply = ServerFrame::Reply {
+                    id,
+                    resp: RemoteResponse::status(snap1.clone()),
+                };
+                let push = ServerFrame::Event {
+                    seq: epoch,
+                    topic: Topic::Player,
+                    event: PushEvent::PlayerSnapshot {
+                        model: Box::new(initial.clone()),
+                    },
+                };
+                for frame in [reply, push] {
+                    let mut bytes = serde_json::to_vec(&frame).unwrap();
+                    bytes.push(b'\n');
+                    write_half.write_all(&bytes).await.unwrap();
+                }
+            }
+            line.clear();
+            tokio::time::timeout(Duration::from_millis(600), reader.read_line(&mut line))
+                .await
+                .expect("the second seek still needs a probe")
+                .unwrap();
+            let probe: ClientFrame = serde_json::from_str(&line).unwrap();
+            assert_eq!(probe.op, ClientOp::Command(RemoteCommand::Status));
+            return;
+        }
 
         // Standalone bumps position_epoch on seek while elapsed_ms is still old (60_000).
         initial.position_epoch = 2;
@@ -852,33 +932,6 @@ async fn exercise_seek_refresh(case: ProbeCase) {
         reader.read_line(&mut line).await.unwrap();
         let st1: ClientFrame = serde_json::from_str(&line).unwrap();
         assert_eq!(st1.op, ClientOp::Command(RemoteCommand::Status));
-        let mut snap1 = crate::remote::proto::StatusSnapshot {
-            title: Some("Song".to_owned()),
-            artist: Some("Art".to_owned()),
-            paused: false,
-            volume: 75,
-            position: 1,
-            total: 1,
-            streaming: false,
-            owner_mode: InstanceMode::StandaloneTui,
-            settings: Default::default(),
-            queue: Vec::new(),
-            shuffle: false,
-            repeat: Repeat::Off,
-            elapsed_ms: Some(60_400),
-            duration_ms: Some(240_000),
-            is_live: false,
-            queue_rev: Some(1),
-            track_id: Some("v1".to_owned()),
-            position_epoch: 2,
-            artwork: None,
-            personal_sync: None,
-            sleep_remaining_secs: None,
-            banned_tracks: 0,
-            banned_artists: 0,
-            seed_terms: 0,
-            ab_loop: None,
-        };
         if case == ProbeCase::EpochChange {
             initial.position_epoch = 3;
             let push = ServerFrame::Event {
@@ -944,6 +997,22 @@ async fn exercise_seek_refresh(case: ProbeCase) {
 
     let _ = event_rx.recv().await; // Online
     let _ = event_rx.recv().await; // Push 1
+    if case == ProbeCase::Overlapping {
+        for _ in 0..2 {
+            super::client::test_send_command(&control_tx, RemoteCommand::SeekForward).await;
+        }
+        for epoch in [2, 3] {
+            assert!(matches!(event_rx.recv().await,
+                Some(DeckClientEvent::Push(PushEvent::PlayerSnapshot { model }))
+                    if model.position_epoch == epoch && model.seek_landed == (epoch == 2)
+            ));
+        }
+        tokio::time::advance(Duration::from_millis(360)).await;
+        server_task.await.unwrap();
+        drop(control_tx);
+        let _ = session_task.await.unwrap();
+        return;
+    }
     let _ = event_rx.recv().await; // Push 2 (epoch bump)
 
     if case == ProbeCase::Landed {
@@ -959,7 +1028,7 @@ async fn exercise_seek_refresh(case: ProbeCase) {
     }
     tokio::time::advance(Duration::from_millis(360)).await;
     match case {
-        ProbeCase::Landed => unreachable!(),
+        ProbeCase::Landed | ProbeCase::Overlapping => unreachable!(),
         ProbeCase::EpochChange => assert!(matches!(
             event_rx.recv().await,
             Some(DeckClientEvent::Push(PushEvent::PlayerSnapshot { model })) if model.position_epoch == 3

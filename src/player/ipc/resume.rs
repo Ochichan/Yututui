@@ -199,13 +199,20 @@ impl ResumeCoordinator {
     }
 
     pub(super) fn install_telemetry(&mut self, file_generation: u64, request: &LoadWithResume) {
-        self.telemetry = (request.position_secs > 0.0).then(|| {
+        self.telemetry = Self::prepared_telemetry(file_generation, request);
+    }
+
+    fn prepared_telemetry(
+        file_generation: u64,
+        request: &LoadWithResume,
+    ) -> Option<ResumeTelemetry> {
+        (request.position_secs > 0.0 || request.seek_prior_epoch.is_some()).then(|| {
             ResumeTelemetry::new(
                 file_generation,
                 request.position_secs,
                 ResumePurpose::from_request(request),
             )
-        });
+        })
     }
 
     pub(super) fn reset_post_load(&mut self) {
@@ -325,8 +332,11 @@ impl ResumeCoordinator {
 
     fn dispatching(pending: PendingResume) -> ResumeStage {
         let mut commands = VecDeque::new();
-        if pending.request.position_secs > 0.0 {
-            commands.push_back(PlayerCmd::exact_seek(pending.request.position_secs));
+        if pending.request.position_secs > 0.0 || pending.request.seek_prior_epoch.is_some() {
+            commands.push_back(resume_seek(
+                pending.request.position_secs,
+                pending.request.seek_prior_epoch,
+            ));
         }
         commands.push_back(PlayerCmd::SetProperty {
             name: "pause".to_owned(),
@@ -366,17 +376,22 @@ impl ResumeCoordinator {
         }
     }
 
-    pub(super) fn pending_request_mut(&mut self) -> Option<&mut LoadWithResume> {
-        match &mut self.stage {
-            ResumeStage::AwaitingFileLoaded(pending)
-            | ResumeStage::AwaitingCorrelation(pending) => Some(&mut pending.request),
-            ResumeStage::Idle | ResumeStage::Dispatching { .. } => None,
-        }
-    }
-
     pub(super) fn merge_pending_command(&mut self, command: &PlayerCmd) -> bool {
-        self.pending_request_mut()
-            .is_some_and(|request| merge_pending_request(request, command))
+        let (ResumeStage::AwaitingFileLoaded(pending) | ResumeStage::AwaitingCorrelation(pending)) =
+            &mut self.stage
+        else {
+            return false;
+        };
+        if !merge_pending_request(&mut pending.request, command) {
+            return false;
+        }
+        if matches!(
+            command,
+            PlayerCmd::SeekAbsolute { .. } | PlayerCmd::SeekRelative(..)
+        ) {
+            self.telemetry = Self::prepared_telemetry(pending.file_generation, &pending.request);
+        }
+        true
     }
 
     pub(super) fn merge_dispatching_command(
@@ -419,7 +434,8 @@ impl ResumeCoordinator {
                     true
                 })
             }
-            PlayerCmd::SeekAbsolute { .. } | PlayerCmd::SeekRelative(_, _) => {
+            PlayerCmd::SeekAbsolute { prior_epoch, .. }
+            | PlayerCmd::SeekRelative(_, prior_epoch) => {
                 let queued_target = commands.iter().find_map(|queued| match queued {
                     PlayerCmd::SeekAbsolute { seconds, .. } => Some(*seconds),
                     _ => None,
@@ -441,22 +457,20 @@ impl ResumeCoordinator {
                     }
                     _ => unreachable!("post-load seek match is exhaustive"),
                 };
-                let mut replaced_queued = false;
-                for queued in commands.iter_mut() {
-                    if let PlayerCmd::SeekAbsolute { seconds, .. } = queued {
-                        *seconds = target;
-                        replaced_queued = true;
-                        break;
-                    }
-                }
-                if !replaced_queued {
+                let seek = resume_seek(target, *prior_epoch);
+                if let Some(queued) = commands
+                    .iter_mut()
+                    .find(|queued| matches!(queued, PlayerCmd::SeekAbsolute { .. }))
+                {
+                    *queued = seek;
+                } else {
                     let before_pause = commands
                         .iter()
                         .position(|queued| {
                             matches!(queued, PlayerCmd::SetProperty { name, .. } if name == "pause")
                         })
                         .unwrap_or(commands.len());
-                    commands.insert(before_pause, PlayerCmd::exact_seek(target));
+                    commands.insert(before_pause, seek);
                 }
                 if let Some(telemetry) = self
                     .telemetry
@@ -710,6 +724,14 @@ impl ResumeCoordinator {
     }
 }
 
+fn resume_seek(seconds: f64, prior_epoch: Option<u64>) -> PlayerCmd {
+    PlayerCmd::SeekAbsolute {
+        seconds,
+        precision: crate::player::SeekPrecision::Exact,
+        prior_epoch,
+    }
+}
+
 pub(super) fn merge_pending_request(request: &mut LoadWithResume, command: &PlayerCmd) -> bool {
     match command {
         PlayerCmd::CyclePause => {
@@ -722,11 +744,17 @@ pub(super) fn merge_pending_request(request: &mut LoadWithResume, command: &Play
                 true
             })
         }
-        PlayerCmd::SeekAbsolute { seconds, .. } => {
+        PlayerCmd::SeekAbsolute {
+            seconds,
+            prior_epoch,
+            ..
+        } => {
+            request.seek_prior_epoch = *prior_epoch;
             request.position_secs = crate::playback_policy::norm_position(*seconds);
             true
         }
-        PlayerCmd::SeekRelative(delta, _) => {
+        PlayerCmd::SeekRelative(delta, prior_epoch) => {
+            request.seek_prior_epoch = *prior_epoch;
             request.position_secs =
                 crate::playback_policy::norm_position(request.position_secs + delta);
             true
@@ -746,6 +774,69 @@ mod tests {
             true,
             crate::player::MediaSourceContext::OnDemand,
         )
+    }
+
+    #[test]
+    fn paused_restore_keeps_the_latest_seek_epoch_before_and_after_file_loaded() {
+        let mut load = ResumeLoad::from_request(Some(request()));
+        assert!(
+            load.merge_transport(&PlayerCmd::SeekRelative(2.0, Some(8)))
+                .is_merged()
+        );
+        let mut resume = ResumeCoordinator::default();
+        resume.install(7, load.into_request().unwrap());
+        assert!(resume.merge_pending_command(&PlayerCmd::SeekRelative(3.0, Some(9))));
+        assert!(resume.telemetry_is_prepared_for(7, 47.0));
+        resume.mark_file_loaded(Some(7), true, Some(7));
+        assert!(matches!(
+            resume.front_command(),
+            Some(PlayerCmd::SeekAbsolute {
+                seconds: 47.0,
+                precision: crate::player::SeekPrecision::Exact,
+                prior_epoch: Some(9),
+            })
+        ));
+        assert!(resume.merge_dispatching_command(&PlayerCmd::SeekRelative(1.0, Some(10)), 0.0));
+        assert!(matches!(
+            resume.pop_command(),
+            Some(PlayerCmd::SeekAbsolute {
+                seconds: 48.0,
+                precision: crate::player::SeekPrecision::Exact,
+                prior_epoch: Some(10),
+            })
+        ));
+        assert!(resume.merge_dispatching_command(&PlayerCmd::SeekRelative(-5.0, Some(11)), 0.0));
+        assert!(matches!(
+            resume.pop_command(),
+            Some(PlayerCmd::SeekAbsolute {
+                seconds: 43.0,
+                precision: crate::player::SeekPrecision::Exact,
+                prior_epoch: Some(11),
+            })
+        ));
+        assert!(
+            matches!(resume.pop_command(), Some(PlayerCmd::SetProperty {name, value})
+            if name == "pause" && value.as_bool() == Some(true))
+        );
+    }
+
+    #[test]
+    fn merged_seek_to_zero_still_requests_a_landing() {
+        let mut load = ResumeLoad::from_request(Some(request()));
+        let mut seek = PlayerCmd::interactive_seek(0.0);
+        seek.tag_seek(5);
+        assert!(load.merge_transport(&seek).is_merged());
+        let mut resume = ResumeCoordinator::default();
+        resume.install(7, load.into_request().unwrap());
+        resume.mark_file_loaded(Some(7), true, Some(7));
+        assert!(matches!(
+            resume.front_command(),
+            Some(PlayerCmd::SeekAbsolute {
+                seconds: 0.0,
+                prior_epoch: Some(5),
+                ..
+            })
+        ));
     }
 
     fn source_recovery_request(position_secs: f64) -> LoadWithResume {
