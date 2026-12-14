@@ -224,9 +224,22 @@ pub struct Playback {
     pub chapters_track: Option<String>,
     pub loaded: Option<crate::player::PlaybackLoad>,
     pub overlap_fired: bool,
+    pub(crate) request_quality: crate::player::diagnostics::request_quality::RequestQualityMonitor,
 }
 
 impl Playback {
+    #[cfg(test)]
+    pub(crate) fn playback_quality_counters(
+        &self,
+    ) -> yututui_core::playback_outcome::PlaybackQualityCounters {
+        self.request_quality.counters()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_playback_quality_invariants(&self) -> bool {
+        self.request_quality.check_invariants()
+    }
+
     pub fn time_pos(&self) -> Option<f64> {
         self.clock.time_pos()
     }

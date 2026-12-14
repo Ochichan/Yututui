@@ -150,6 +150,7 @@ impl EventGate {
         matches!(
             event.unscoped(),
             PlayerEvent::TimePos(_)
+                | PlayerEvent::FileLoaded
                 | PlayerEvent::Duration(_)
                 | PlayerEvent::Paused(_)
                 | PlayerEvent::Metadata(_)

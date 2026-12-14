@@ -398,6 +398,9 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
         &emit,
         &mut state,
     );
+    let (loaded_generation, loaded_event) = recv_file_event(&mut rx);
+    assert_eq!(loaded_generation, 9);
+    assert!(matches!(loaded_event, PlayerEvent::FileLoaded));
     dispatch_incoming(r#"{"event":"playback-restart"}"#, &emit, &mut state);
     let exact = pop_next_actor_command(&mut state, &mut VecDeque::new())
         .expect("correlated recovery releases exact seek");

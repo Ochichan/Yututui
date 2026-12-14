@@ -304,6 +304,7 @@ impl App {
         self.validate_recorder_transition(&recorder);
 
         let effects = self.commit_recorder_transition(recorder);
+        self.playback.request_quality.record_user_cancel();
         self.playback.paused = true;
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
         self.playback.clock.jump(Discontinuity::Stop, None, None);

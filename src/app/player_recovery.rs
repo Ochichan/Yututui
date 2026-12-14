@@ -133,6 +133,9 @@ impl App {
         crate::player::diagnostics::source_recovery_outcome(
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionAccepted,
         );
+        self.playback
+            .request_quality
+            .record_internal_retry(true, plan.paused);
         self.prefetch.source_file_generation = self.prefetch.source_file_generation.wrapping_add(1);
 
         // Publish saved position directly with one epoch bump and no transient zero.
@@ -222,6 +225,9 @@ impl App {
             .insert(plan.expected_video_id.clone());
         self.prefetch.last_load_prefetched = false;
         self.begin_source_logical_item();
+        self.playback
+            .request_quality
+            .record_internal_retry(false, false);
         self.reset_progress();
         self.status.kind = StatusKind::Info;
         self.status.text = if prefetch_paused {

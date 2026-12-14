@@ -137,6 +137,9 @@ impl DaemonEngine {
         crate::player::diagnostics::source_recovery_outcome(
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionAccepted,
         );
+        self.playback
+            .request_quality
+            .record_internal_retry(true, self.playback.paused);
         self.source_file_generation = self.source_file_generation.wrapping_add(1);
         self.playback.clock.jump(
             Discontinuity::SourceRecovery,
@@ -187,6 +190,7 @@ impl DaemonEngine {
                 attempts: 0,
             }));
         if had_loaded_video && !should_recover {
+            self.playback.request_quality.record_explicit_failure();
             tracing::error!(
                 generation,
                 "suppressed repeated daemon player restart before playback became stable"
@@ -238,6 +242,7 @@ impl DaemonEngine {
 
         let position_secs = position_secs.map(crate::playback_policy::norm_position);
         let loaded_video_id = self.loaded_video_id.take();
+        let had_loaded_video = loaded_video_id.is_some();
         self.transport_recovery_generation = self.transport_recovery_generation.wrapping_add(1);
         let generation = self.transport_recovery_generation;
         let should_recover = self
@@ -249,6 +254,9 @@ impl DaemonEngine {
                 generation,
                 attempts: 0,
             }));
+        if had_loaded_video && !should_recover {
+            self.playback.request_quality.record_explicit_failure();
+        }
         self.playback
             .clock
             .jump(Discontinuity::TransportRecovery, position_secs, None);
@@ -317,6 +325,7 @@ impl DaemonEngine {
                 retry_after: TRANSPORT_RECOVERY_RETRY_DELAY,
             }]
         } else {
+            self.playback.request_quality.record_explicit_failure();
             tracing::error!(
                 generation,
                 attempt,
@@ -333,6 +342,16 @@ impl DaemonEngine {
         advance_cause: crate::crossfade::AdvanceCause,
         outgoing: Option<crate::player::PlaybackLoad>,
     ) -> Result<(), EngineError> {
+        self.load_current_loaded_with_retry(intent, advance_cause, outgoing, false)
+    }
+
+    pub(super) fn load_current_loaded_with_retry(
+        &mut self,
+        intent: LoadCurrentIntent,
+        advance_cause: crate::crossfade::AdvanceCause,
+        outgoing: Option<crate::player::PlaybackLoad>,
+        internal_retry: bool,
+    ) -> Result<(), EngineError> {
         let Some(song) = self.queue.current().cloned() else {
             self.stop_playback();
             return Ok(());
@@ -347,6 +366,9 @@ impl DaemonEngine {
                     %error,
                     "refusing to load track with invalid playback URL"
                 );
+                if matches!(intent, LoadCurrentIntent::TransportRecovery) || internal_retry {
+                    self.playback.request_quality.record_explicit_failure();
+                }
                 self.last_error = Some(format!("invalid playback URL: {error}"));
                 self.stop_playback();
                 return Ok(());
@@ -438,6 +460,15 @@ impl DaemonEngine {
 
         match intent {
             LoadCurrentIntent::Ordinary => {
+                if internal_retry {
+                    self.playback
+                        .request_quality
+                        .record_internal_retry(false, self.playback.paused);
+                } else {
+                    self.playback
+                        .request_quality
+                        .begin_request(self.playback.paused);
+                }
                 self.transport_recovery.rearm_after_normal_load_or_stop();
                 self.begin_source_logical_item();
                 self.library.record_play(&song);
@@ -445,6 +476,9 @@ impl DaemonEngine {
                 self.library_invalidations = self.library_invalidations.wrapping_add(1);
             }
             LoadCurrentIntent::TransportRecovery => {
+                self.playback
+                    .request_quality
+                    .record_internal_retry(true, self.playback.paused);
                 self.transport_recovery.finish_recovery();
                 self.source_file_generation = self.source_file_generation.wrapping_add(1);
                 self.source_recovery.supersede_transport();

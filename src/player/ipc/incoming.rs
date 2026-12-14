@@ -434,11 +434,15 @@ fn remember_pending_redirect(
     }
 }
 
-fn mark_file_loaded(state: &mut DispatchState, generation: u64) {
+fn mark_file_loaded(emit: &EventSink, state: &mut DispatchState, generation: u64) {
+    let first_for_generation = state.file_loaded_generation != Some(generation);
     state.file_loaded_generation = Some(generation);
     if state.pending_load_restart_generation == Some(generation) {
         state.pending_load_restart_generation = None;
         state.playback_ready_generation = Some(generation);
+    }
+    if first_for_generation {
+        emit(PlayerEvent::file_scoped(generation, PlayerEvent::FileLoaded));
     }
 }
 
@@ -464,7 +468,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         state.uncorrelated_load_restart = false;
     }
     if state.uncorrelated_file_loaded {
-        mark_file_loaded(state, generation);
+        mark_file_loaded(emit, state, generation);
         state.uncorrelated_file_loaded = false;
     }
     if generation_changed && generation == state.issued_file_generation {
@@ -823,7 +827,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                         .flatten()
                 });
             if let Some(generation) = event_generation {
-                mark_file_loaded(state, generation);
+                mark_file_loaded(emit, state, generation);
             } else if playlist_entry_id == state.active_playlist_entry_id {
                 state.uncorrelated_file_loaded = true;
             }

@@ -206,6 +206,7 @@ pub(super) fn player_msg_policy(msg: &PlayerMsg) -> EventPolicy {
             lane: Lane::Control,
         },
         PlayerMsg::SeekLanded { .. }
+        | PlayerMsg::FileLoaded
         | PlayerMsg::Eof
         | PlayerMsg::Error(_)
         | PlayerMsg::TransportClosed(_)

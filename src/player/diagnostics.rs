@@ -5,6 +5,8 @@ use std::time::Instant;
 use super::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
 use crate::config::LongFormSeekOptimization;
 
+pub(crate) mod request_quality;
+
 const SUMMARY_INTERVAL_MS: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +69,7 @@ struct Snapshot {
     resume_confirmation_max_ms: u64,
     resume_position_error_total_ms: u64,
     resume_position_error_max_ms: u64,
+    request_quality: yututui_core::playback_outcome::PlaybackQualityCounters,
 }
 
 #[derive(Default)]
@@ -523,6 +526,7 @@ fn log_summary(snapshot: &Snapshot) {
         resume_position_error_max_ms = snapshot.resume_position_error_max_ms,
         "long-form seek diagnostic summary"
     );
+    request_quality::log_summary(&snapshot.request_quality);
 }
 
 fn bump(value: &mut u64, delta: u64) {

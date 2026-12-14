@@ -605,7 +605,14 @@ impl App {
                     );
                 }
                 self.log_skipped_candidates(&skipped);
-                effects.extend(self.commit_prepared_track_load(*load, listening_reason));
+                let is_internal_retry = post_commit.clear_heal_video_id.is_some();
+                let start_paused = matches!(video_follow_up, Some(VideoFollowUp::Continue { .. }));
+                effects.extend(self.commit_prepared_track_load(
+                    *load,
+                    listening_reason,
+                    is_internal_retry,
+                    start_paused,
+                ));
             }
             TrackTransitionKind::End { target_cursor } => {
                 if let Some(plan) = mutation.take() {

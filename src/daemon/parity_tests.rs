@@ -5,6 +5,7 @@ mod harness;
 mod listening;
 mod local_destination;
 mod personal_sync;
+mod playback_quality;
 mod rating_recommendation;
 mod sleep_timer;
 mod sponsorblock;
