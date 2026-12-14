@@ -2917,6 +2917,17 @@ def scenario_validation_self_test() -> None:
         assert "generation" in str(error)
     else:
         raise AssertionError("the AAC sweep accepted a silent fixture")
+    wav_case = find_scenario(expanded, "long_form_cold_warm_burst_auto")
+    wav = {"profile": "wav-1h", **expanded["fixture_profiles"]["wav-1h"]}
+    validate_fixture_profile(DEFAULT_SCENARIOS, wav, expanded, wav_case)
+    try:
+        validate_fixture_profile(
+            DEFAULT_SCENARIOS, {**wav, "sample_width_bytes": 1}, expanded, wav_case
+        )
+    except ValueError as error:
+        assert "sample_width_bytes" in str(error)
+    else:
+        raise AssertionError("the WAV sweep accepted an incorrect sample width")
     families = expanded["performance_matrix"]["families"]
     for family in ("A", "B"):
         assert not families[family]["ship_evidence_eligible"]
@@ -7276,6 +7287,11 @@ def validate_fixture_profile(
     for field in ("generation", "codec", "container", "duration_s", "bitrate_bps",
                   "sample_rate_hz", "channels"):
         require_artifact_value(path, f"fixture {field}", manifest.get(field), profile[field])
+    if "sample_width_bytes" in profile:
+        require_artifact_value(
+            path, "fixture sample_width_bytes",
+            manifest.get("sample_width_bytes"), profile["sample_width_bytes"],
+        )
 
 
 def command_fixture(args: argparse.Namespace) -> int:
