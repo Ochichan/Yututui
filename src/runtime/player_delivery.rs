@@ -146,6 +146,9 @@ pub(crate) fn settle_player_intent(
             if let crate::app::PlayerCommit::SourceRecovery(plan) = &commit {
                 app.reject_source_recovery(plan);
             }
+            if let crate::app::PlayerCommit::PrefetchWatchRetry(plan) = &commit {
+                app.reject_prefetch_watch_retry(plan);
+            }
             if let crate::app::PlayerCommit::Track(plan) = &commit {
                 app.reject_track_transition(plan);
             }

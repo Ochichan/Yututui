@@ -168,12 +168,22 @@ impl App {
     }
 
     pub(crate) fn reject_source_recovery(&mut self, plan: &SourceRecoveryPlan) {
+        let is_current = self.source_recovery_is_current(plan);
         self.prefetch
             .source_recovery
             .cancel_unadmitted_ticket(plan.ticket);
+        if is_current {
+            self.playback.request_quality.record_explicit_failure();
+        }
         crate::player::diagnostics::source_recovery_outcome(
             crate::player::diagnostics::SourceRecoveryOutcome::AdmissionRejected,
         );
+    }
+
+    pub(crate) fn reject_prefetch_watch_retry(&mut self, plan: &PrefetchWatchRetryPlan) {
+        if self.prefetch_watch_retry_is_current(plan) {
+            self.playback.request_quality.record_explicit_failure();
+        }
     }
 
     pub(in crate::app) fn prefetch_watch_retry_intent(
