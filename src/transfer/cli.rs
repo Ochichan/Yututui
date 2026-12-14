@@ -5,10 +5,9 @@ use std::time::Duration;
 use super::checkpoint::{Checkpoint, ReviewDecision, TransferReport};
 use super::session::{ImportSession, ImportSessionRowStatus};
 #[cfg(test)]
-use super::{FileFormat, ImportMediaKind, MatchPolicy, TransferCacheMode};
+use super::{FileFormat, ImportMediaKind, MatchPolicy, TransferCacheMode, TransferSource};
 use super::{
-    JobCtx, JobError, JobSpec, Stage, TransferDest, TransferProgress, TransferSource, new_job_id,
-    run_job,
+    JobCtx, JobError, JobSpec, Stage, TransferDest, TransferProgress, new_job_id, run_job,
 };
 use crate::config::Config;
 use crate::spotify::auth::{self, SpotifyToken};
@@ -170,67 +169,13 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
-    let needs_spotify = matches!(
-        spec.source,
-        TransferSource::SpotifyPlaylist { .. } | TransferSource::SpotifyLiked
-    ) || matches!(
-        spec.dest,
-        TransferDest::SpotifyNewPlaylist { .. } | TransferDest::SpotifyMirrorPlaylist { .. }
-    );
-    let needs_ytm = matches!(spec.source, TransferSource::YtmPlaylist { .. })
-        || matches!(
-            spec.dest,
-            TransferDest::YtmNewPlaylist { .. }
-                | TransferDest::YtmExistingPlaylist { .. }
-                | TransferDest::YtmLikes
-                | TransferDest::LocalPlaylist { .. }
-        );
-    let spotify = if needs_spotify {
-        Some(
-            SpotifyClient::from_saved(cfg.spotify.client_id.as_deref())
-                .map_err(|e| e.to_string())?,
-        )
-    } else {
-        None
-    };
-    let ytm = if needs_ytm {
-        match cfg.effective_cookie() {
-            Some(cookie) => Some(
-                crate::api::ytmusic::YtMusicApi::from_cookie(&cookie)
-                    .await
-                    .map_err(|e| {
-                        crate::util::sanitize::sanitize_error_text(format!(
-                            "YouTube Music auth failed: {e:#}"
-                        ))
-                    })?,
-            ),
-            None => {
-                let account_op = matches!(spec.source, TransferSource::YtmPlaylist { .. })
-                    || matches!(
-                        spec.dest,
-                        TransferDest::YtmNewPlaylist { .. }
-                            | TransferDest::YtmExistingPlaylist { .. }
-                            | TransferDest::YtmLikes
-                    );
-                if account_op {
-                    return Err(
-                        "this needs a YouTube Music cookie — add cookies.txt (or `cookie`) in Settings › General"
-                            .to_owned(),
-                    );
-                }
-                Some(crate::api::ytmusic::YtMusicApi::Anonymous)
-            }
-        }
-    } else {
-        None
-    };
-    Ok(JobCtx {
-        ytm,
-        spotify,
-        search_config: cfg.effective_search(),
-        market: cfg.spotify.market.clone(),
-    })
+pub(super) async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
+    super::context::build(
+        spec,
+        cfg,
+        "this needs a YouTube Music cookie — add cookies.txt (or `cookie`) in Settings › General",
+    )
+    .await
 }
 
 async fn execute_new(spec: JobSpec, yes: bool, kind: &str) -> i32 {
@@ -977,34 +922,6 @@ mod tests {
 
     fn raw_playlist_id() -> &'static str {
         "37i9dQZF1DXcBWIGoYBM5M"
-    }
-
-    fn file_spec(dest: TransferDest) -> JobSpec {
-        JobSpec {
-            source: TransferSource::File {
-                path: "input.csv".into(),
-            },
-            dest,
-            media_kind: ImportMediaKind::Track,
-            dry_run: false,
-            min_score: 0.80,
-            take_best: false,
-            auto_accept_ambiguous_min_score: None,
-            match_policy: MatchPolicy::Strict,
-            allow_user_videos: false,
-            cache_mode: TransferCacheMode::Use,
-            rematch: false,
-        }
-    }
-
-    fn config_without_cookie() -> Config {
-        Config {
-            cookie: None,
-            cookies_file: Some(
-                std::env::temp_dir().join(format!("yututui-missing-cookie-{}", std::process::id())),
-            ),
-            ..Config::default()
-        }
     }
 
     fn parse_common_err(args: &mut Vec<&str>) -> String {
