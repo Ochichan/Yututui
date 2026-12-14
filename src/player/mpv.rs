@@ -178,137 +178,90 @@ pub fn warm_startup_probes(check_stream_record: bool) -> bool {
     sr_ok
 }
 
-pub fn headless_audio_flags_supported() -> bool {
-    let program = crate::tools::mpv_program();
-    if !crate::deps::on_path(&program) {
-        return false;
-    }
-    let stamp = super::mpv_probe_cache::capture_stamp(&program);
-    let key = binary_key(&program, &stamp);
-    if let Some(supported) = lookup_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY) {
-        return supported;
-    }
-    if let Some(ref stamp) = stamp
-        && let Some(supported) =
-            super::mpv_probe_cache::lookup_flag(stamp, HEADLESS_AUDIO_CACHE_KEY)
-    {
-        cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, supported);
-        return supported;
-    }
-    let mut args = Vec::with_capacity(HEADLESS_AUDIO_FLAGS.len() + 2);
-    args.push("--no-config".to_owned());
-    for &flag in HEADLESS_AUDIO_FLAGS {
-        args.push(flag.to_owned());
-    }
-    args.push("--version".to_owned());
-    let supported = match super::guardian::probe(
-        &program,
-        args,
-        std::time::Duration::from_secs(5),
-        64 * 1024,
-    ) {
-        Ok(out) => {
-            let decided = out.decided_success();
-            if let Some(success) = decided
-                && let Some(ref stamp) = stamp
-            {
-                super::mpv_probe_cache::store_flag(
-                    &program,
-                    stamp,
-                    HEADLESS_AUDIO_CACHE_KEY,
-                    success,
-                );
-            }
-            decided == Some(true)
-        }
-        Err(_) => false,
+#[derive(Clone, Copy)]
+enum Capability<'a> {
+    Flag(&'a str),
+    Lifeline,
+}
+
+fn cached_capability(
+    key: &BinaryKey,
+    capability: Capability<'_>,
+    probe: impl FnOnce() -> Result<super::guardian::ProbeOutput>,
+) -> bool {
+    use super::mpv_probe_cache;
+
+    let (program, stamp) = key;
+    let memory = match capability {
+        Capability::Flag(flag) => lookup_flag_in_memory(key, flag),
+        Capability::Lifeline => lookup_lifeline_in_memory(key),
     };
-    cache_flag_in_memory(&key, HEADLESS_AUDIO_CACHE_KEY, supported);
+    if let Some(supported) = memory {
+        return supported;
+    }
+    let disk = stamp.as_ref().and_then(|stamp| match capability {
+        Capability::Flag(flag) => mpv_probe_cache::lookup_flag(stamp, flag),
+        Capability::Lifeline => mpv_probe_cache::lookup_lifeline(stamp),
+    });
+    let supported = if let Some(supported) = disk {
+        supported
+    } else {
+        // A timeout or guardian error says nothing about the executable's capabilities.
+        let Some(supported) = probe().ok().and_then(|out| out.decided_success()) else {
+            return false;
+        };
+        if let Some(stamp) = stamp {
+            match capability {
+                Capability::Flag(flag) => {
+                    mpv_probe_cache::store_flag(program, stamp, flag, supported)
+                }
+                Capability::Lifeline => mpv_probe_cache::store_lifeline(program, stamp, supported),
+            }
+        }
+        supported
+    };
+    match capability {
+        Capability::Flag(flag) => cache_flag_in_memory(key, flag, supported),
+        Capability::Lifeline => cache_lifeline_in_memory(key, supported),
+    }
     supported
 }
 
-pub fn flag_supported(flag: &str) -> bool {
+fn capability_supported(capability: Capability<'_>, flags: &[&str]) -> bool {
     let program = crate::tools::mpv_program();
     if !crate::deps::on_path(&program) {
         return false;
     }
     let stamp = super::mpv_probe_cache::capture_stamp(&program);
-    let key = binary_key(&program, &stamp);
-    if let Some(supported) = lookup_flag_in_memory(&key, flag) {
-        return supported;
-    }
-    if let Some(ref stamp) = stamp
-        && let Some(supported) = super::mpv_probe_cache::lookup_flag(stamp, flag)
-    {
-        cache_flag_in_memory(&key, flag, supported);
-        return supported;
-    }
-    // Timeout yields false for this call only; decided_success is None so it is not cached.
-    let probe = super::guardian::probe(
-        &program,
-        vec![
-            "--no-config".to_owned(),
-            flag.to_owned(),
-            "--version".to_owned(),
-        ],
-        std::time::Duration::from_secs(5),
-        64 * 1024,
-    );
-    let supported = match probe {
-        Ok(out) => {
-            let decided = out.decided_success();
-            if let Some(success) = decided
-                && let Some(ref stamp) = stamp
-            {
-                super::mpv_probe_cache::store_flag(&program, stamp, flag, success);
-            }
-            decided == Some(true)
+    let key = (program, stamp);
+    cached_capability(&key, capability, || {
+        let mut args = Vec::with_capacity(flags.len() + 2);
+        if !flags.is_empty() {
+            args.push("--no-config".to_owned());
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
         }
-        Err(_) => false,
-    };
-    cache_flag_in_memory(&key, flag, supported);
-    supported
+        args.push("--version".to_owned());
+        super::guardian::probe(&key.0, args, std::time::Duration::from_secs(5), 64 * 1024)
+    })
+}
+
+pub fn headless_audio_flags_supported() -> bool {
+    capability_supported(
+        Capability::Flag(HEADLESS_AUDIO_CACHE_KEY),
+        HEADLESS_AUDIO_FLAGS,
+    )
+}
+
+pub fn flag_supported(flag: &str) -> bool {
+    capability_supported(Capability::Flag(flag), &[flag])
 }
 
 /// POSIX requires mpv >= 0.33 (`--input-ipc-client=fd://`); Windows uses nested Job Objects.
 pub fn lifeline_supported() -> bool {
     #[cfg(any(unix, windows))]
     {
-        let program = crate::tools::mpv_program();
-        if !crate::deps::on_path(&program) {
-            return false;
-        }
-        let stamp = super::mpv_probe_cache::capture_stamp(&program);
-        let key = binary_key(&program, &stamp);
-        if let Some(supported) = lookup_lifeline_in_memory(&key) {
-            return supported;
-        }
-        if let Some(ref stamp) = stamp
-            && let Some(supported) = super::mpv_probe_cache::lookup_lifeline(stamp)
-        {
-            cache_lifeline_in_memory(&key, supported);
-            return supported;
-        }
-        // On POSIX the guardian injects fd:// before --version so unsupported mpv fails the probe.
-        let supported = match super::guardian::probe(
-            &program,
-            vec!["--version".to_owned()],
-            std::time::Duration::from_secs(5),
-            64 * 1024,
-        ) {
-            Ok(output) => {
-                let decided = output.decided_success();
-                if let Some(success) = decided
-                    && let Some(ref stamp) = stamp
-                {
-                    super::mpv_probe_cache::store_lifeline(&program, stamp, success);
-                }
-                decided == Some(true)
-            }
-            Err(_) => false,
-        };
-        cache_lifeline_in_memory(&key, supported);
-        supported
+        // The guardian injects the POSIX lifeline before --version.
+        capability_supported(Capability::Lifeline, &[])
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -704,6 +657,51 @@ mod tests {
     };
     use crate::config::MpvAudioRuntimeConfig;
     use std::path::Path;
+
+    #[test]
+    fn transient_probes_retry_for_the_same_binary_and_cache_only_decided_exits() {
+        use super::{Capability, HEADLESS_AUDIO_CACHE_KEY, cached_capability};
+        use crate::player::guardian::ProbeOutput;
+
+        for (flag, verdict) in [("--test-probe", false), (HEADLESS_AUDIO_CACHE_KEY, true)] {
+            let key = ("probe-retry-test".to_owned(), None);
+            let capability = Capability::Flag(flag);
+            for failure in [
+                Ok(ProbeOutput::from_response(false, true, Vec::new())),
+                Err(anyhow::anyhow!("guardian unavailable")),
+            ] {
+                assert!(!cached_capability(&key, capability, || failure));
+                assert_eq!(super::lookup_flag_in_memory(&key, flag), None);
+            }
+            assert_eq!(
+                cached_capability(&key, capability, || {
+                    Ok(ProbeOutput::from_response(true, verdict, Vec::new()))
+                }),
+                verdict
+            );
+            assert_eq!(
+                cached_capability(&key, capability, || panic!("cached exit was retried")),
+                verdict
+            );
+        }
+    }
+
+    #[test]
+    fn lifeline_timeout_does_not_install_a_negative_verdict() {
+        let key = ("lifeline-timeout-test".to_owned(), None);
+        assert!(!super::cached_capability(
+            &key,
+            super::Capability::Lifeline,
+            || {
+                Ok(crate::player::guardian::ProbeOutput::from_response(
+                    false,
+                    false,
+                    Vec::new(),
+                ))
+            }
+        ));
+        assert_eq!(super::lookup_lifeline_in_memory(&key), None);
+    }
 
     #[test]
     fn split_shell_like_keeps_quoted_spaces_together() {
