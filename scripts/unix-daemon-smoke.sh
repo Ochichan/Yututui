@@ -260,7 +260,9 @@ status_stopped() {
 
 "$ytt" daemon start >/dev/null
 wait_until "idle daemon status" "$smoke_wait_seconds" status_idle
-# Only the playback process receives this per-run log path. Capability probes do not.
+# Leave time for deferred startup. The playback log persists even if mpv exits.
+sleep 1
+status_idle || { echo "daemon did not stay idle before resume" >&2; exit 1; }
 if [[ -e "$work_root/mpv.log" ]]; then
   echo "idle daemon started mpv before resume" >&2
   exit 1
