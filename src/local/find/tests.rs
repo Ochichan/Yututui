@@ -359,10 +359,6 @@ fn collection_mix_expands_and_deduplicates_stable_track_ids() {
         9,
     );
     assert_eq!(snapshot.groups[0].hits[0].locally_playable_count, 3);
-    assert_eq!(
-        snapshot.groups[0].hits[0].match_reason,
-        Some(LocalFindMatchReason::PlaylistName)
-    );
     assert_eq!(corpus.mix_for_snapshot(&snapshot).unwrap().len(), 2);
     assert_eq!(snapshot.corpus_revision.index, 4);
 
@@ -371,6 +367,20 @@ fn collection_mix_expands_and_deduplicates_stable_track_ids() {
         LocalFindScope::Playlists,
         LocalFindSort::Relevance,
         10,
+    );
+    let sorted = corpus.search(
+        &LocalFindQuery::parse("sort:title").unwrap(),
+        LocalFindScope::Playlists,
+        LocalFindSort::Relevance,
+        11,
+    );
+    let playlist = sorted.hit_at(0).unwrap();
+    assert_eq!(playlist.match_reason, None);
+    assert_eq!(snapshot.hit_at(0).unwrap().id, playlist.id);
+    assert_eq!(track_match.hit_at(0).unwrap().id, playlist.id);
+    assert_eq!(
+        snapshot.groups[0].hits[0].match_reason,
+        Some(LocalFindMatchReason::PlaylistName)
     );
     assert_eq!(
         track_match.groups[0].hits[0].match_reason,
