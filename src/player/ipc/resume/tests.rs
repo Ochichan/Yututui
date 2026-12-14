@@ -141,8 +141,7 @@ fn emergency_restore_does_not_count_as_source_recovery() {
     resume.install(8, request());
     resume.begin_seek_observation(8, 19);
     resume.complete_seek_observation(8, 19, Instant::now());
-    let PositionDisposition::Completed(confirmed) =
-        resume.observe_position(Some(8), 42.0, 0.25)
+    let PositionDisposition::Completed(confirmed) = resume.observe_position(Some(8), 42.0, 0.25)
     else {
         panic!("expected a completed restore");
     };
