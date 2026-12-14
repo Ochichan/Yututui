@@ -15213,6 +15213,16 @@ def macos_process_absence_probe_self_test() -> None:
 
 
 def command_self_test(_args: argparse.Namespace) -> int:
+    from unittest.mock import patch
+
+    # Git's repository environment overrides -C, including for init and config.
+    with patch.dict(os.environ):
+        for key in run_git(Path.cwd(), "rev-parse", "--local-env-vars").splitlines():
+            os.environ.pop(key, None)
+        return run_self_tests()
+
+
+def run_self_tests() -> int:
     scenario_validation_self_test()
     tree_digest_self_test()
     effective_worktree_digest_self_test()
