@@ -156,10 +156,10 @@ fn local_find_playlist_inputs(
     if playlists.list().is_empty() {
         return Vec::new();
     }
-    let by_path: std::collections::BTreeMap<_, _> = tracks
-        .iter()
-        .map(|track| (track.path.as_path(), &track.id))
-        .collect();
+    let mut by_path = std::collections::HashMap::with_capacity(tracks.len());
+    for track in tracks {
+        by_path.insert(track.path.as_path(), &track.id);
+    }
     playlists
         .list()
         .iter()
