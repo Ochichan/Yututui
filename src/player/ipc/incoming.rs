@@ -190,12 +190,18 @@ fn resume_position_terminal_deadline(state: &DispatchState) -> Option<Instant> {
 
 fn observe_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
     let position = crate::playback_policy::norm_position(position);
+    if accept_resume_position(state, position) {
+        forward_time_pos(emit, state, position);
+    }
+}
+
+fn accept_resume_position(state: &mut DispatchState, position: f64) -> bool {
     match state.resume.observe_position(
         state.active_file_generation,
         position,
         RESUME_TELEMETRY_FLOOR_TOLERANCE_SECS,
     ) {
-        resume::PositionDisposition::Hold => return,
+        resume::PositionDisposition::Hold => return false,
         resume::PositionDisposition::Completed(purpose) => {
             if purpose.is_source_recovery() {
                 super::diagnostics::source_recovery_outcome(
@@ -205,16 +211,20 @@ fn observe_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) 
         }
         resume::PositionDisposition::Forward => {}
     }
-    forward_time_pos(emit, state, position);
+    true
 }
 
 const RESUME_POSITION_TERMINAL_TIMEOUT: Duration = Duration::from_millis(250);
 
-fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
+fn record_confirmed_position(state: &mut DispatchState, position: f64) {
     state.last_confirmed_time = position;
     if let Some(cache) = state.cache.as_mut() {
         cache.observe_transport(position, state.paused);
     }
+}
+
+fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
+    record_confirmed_position(state, position);
     let second = position as i64;
     if state.last_sent_time_sec != Some(second) {
         state.last_sent_time_sec = Some(second);
@@ -959,7 +969,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                     && let Some(seconds) = data.as_ref().and_then(serde_json::Value::as_f64)
                     && seconds.is_finite()
                     && seconds >= 0.0
+                    && accept_resume_position(state, seconds)
                 {
+                    // A paused seek can land without a property change. Keep the owner epoch
+                    // on this observation so a newer seek can still reject it.
+                    record_confirmed_position(state, seconds);
                     emit_file_event(
                         emit,
                         state,

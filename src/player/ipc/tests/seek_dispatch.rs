@@ -579,3 +579,78 @@ fn only_a_current_successful_seek_reads_and_forwards_its_landing_once() {
         assert!(rx.try_recv().is_err());
     }
 }
+
+#[test]
+fn merged_seek_to_zero_releases_pause_on_the_correlated_position_reply() {
+    for (seconds, confirmed) in [(0.0, true), (42.0, false)] {
+        let (emit, mut rx) = event_sink(8);
+        let mut state = DispatchState {
+            active_file_generation: Some(7),
+            issued_file_generation: 7,
+            last_confirmed_time: 42.0,
+            paused: true,
+            ..Default::default()
+        };
+        let mut load = resume::ResumeLoad::from_request(Some(emergency_request(42.0, true)));
+        let mut seek = PlayerCmd::interactive_seek(0.0);
+        seek.tag_seek(5);
+        assert!(load.merge_transport(&seek).is_merged());
+        state.resume.install(7, load.into_request().unwrap());
+        state.resume.mark_file_loaded(Some(7), true, Some(7));
+        let Some(PlayerCmd::SeekAbsolute {
+            seconds: 0.0,
+            prior_epoch: Some(epoch),
+            ..
+        }) = state.resume.pop_command()
+        else {
+            panic!("expected a tagged zero seek")
+        };
+        assert_eq!(epoch, 5);
+        begin_resume_seek_observation(&mut state, 7, 20);
+        let mut flight = SeekFlight::new(10, 20, 7, SeekPurpose::CompletionBarrier, false);
+        flight.prior_epoch = Some(epoch);
+        assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(7)));
+        assert!(flight.observe(
+            SeekObservation::CommandReply {
+                request_id: 20,
+                accepted: true
+            },
+            Some(7)
+        ));
+        finish_seek_flight(&emit, &mut state, flight);
+        let pause_ready = |state: &DispatchState| {
+            command_ready_for_dispatch(state, state.resume.front_command().unwrap())
+        };
+        assert!(!pause_ready(&state));
+        assert!(resume_position_terminal_deadline(&state).is_some());
+        state.seek_landing.as_mut().unwrap().request_id = Some(21);
+        dispatch_incoming(
+            &format!(r#"{{"request_id":21,"error":"success","data":{seconds}}}"#),
+            &emit,
+            &mut state,
+        );
+        assert_eq!(pause_ready(&state), confirmed);
+        assert_eq!(
+            resume_position_terminal_deadline(&state).is_none(),
+            confirmed
+        );
+        if confirmed {
+            assert_eq!(state.last_confirmed_time, 0.0);
+            assert!(matches!(
+                recv_file_event(&mut rx),
+                (
+                    7,
+                    PlayerEvent::SeekLanded {
+                        prior_epoch: 5,
+                        seconds: 0.0
+                    }
+                )
+            ));
+            assert!(
+                matches!(state.resume.pop_command(), Some(PlayerCmd::SetProperty { name, value })
+                if name == "pause" && value.as_bool() == Some(true))
+            );
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}

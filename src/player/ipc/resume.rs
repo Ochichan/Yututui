@@ -820,25 +820,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn merged_seek_to_zero_still_requests_a_landing() {
-        let mut load = ResumeLoad::from_request(Some(request()));
-        let mut seek = PlayerCmd::interactive_seek(0.0);
-        seek.tag_seek(5);
-        assert!(load.merge_transport(&seek).is_merged());
-        let mut resume = ResumeCoordinator::default();
-        resume.install(7, load.into_request().unwrap());
-        resume.mark_file_loaded(Some(7), true, Some(7));
-        assert!(matches!(
-            resume.front_command(),
-            Some(PlayerCmd::SeekAbsolute {
-                seconds: 0.0,
-                prior_epoch: Some(5),
-                ..
-            })
-        ));
-    }
-
     fn source_recovery_request(position_secs: f64) -> LoadWithResume {
         let mut planner = crate::player::recovery::RecoveryPlanner::default();
         let ticket = planner
