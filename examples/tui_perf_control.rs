@@ -1641,7 +1641,12 @@ async fn perform_seek_action(
     telemetry: &mut Telemetry,
     out: &mut BufWriter<File>,
 ) -> Result<(), String> {
-    capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
+    if operation_name == "range_probe" {
+        // The network fault control runs with disk cache off. mpv may omit file-cache-bytes.
+        drain_pending_mpv(rx, telemetry, out)?;
+    } else {
+        capture_pre_seek_cache_snapshot(mpv_endpoint, wait, rx, telemetry, out).await?;
+    }
     let started = Instant::now();
     send_remote(RemoteCommand::SeekTo {
         ms: (target_s * 1_000.0).round() as u64,
