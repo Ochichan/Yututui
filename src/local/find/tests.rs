@@ -900,9 +900,9 @@ fn folders_preserve_input_order_for_component_equal_parent_paths() {
     let mut earlier_canonical = track("/music/rock/01.flac", "Alpha", &["Abe"]);
     earlier_canonical.album = Some("Abe Album".to_owned());
 
-    // Input order has `/music/./rock` first even though canonical track order puts `earlier_canonical` first.
+    // Unique-ID path: input order has `/music/./rock` first even though canonical order puts `earlier_canonical` first.
     let corpus = LocalFindCorpus::build(
-        &[later_canonical, earlier_canonical],
+        &[later_canonical.clone(), earlier_canonical.clone()],
         &[],
         Default::default(),
         &Default::default(),
@@ -931,6 +931,29 @@ fn folders_preserve_input_order_for_component_equal_parent_paths() {
         lexical_snapshot.groups[0].hits[0].secondary,
         "/music/./rock"
     );
+
+    // Duplicate-ID path (`dup_slots.is_some()`): earlier duplicate row supplies `/music/./rock`.
+    let mut dup_latest = track("/music/rock/02-latest.flac", "Zebra Latest", &["Zed"]);
+    dup_latest.id = later_canonical.id.clone();
+    let dup_corpus = LocalFindCorpus::build(
+        &[later_canonical, earlier_canonical, dup_latest],
+        &[],
+        Default::default(),
+        &Default::default(),
+    );
+    let dup_snapshot = dup_corpus.search(
+        &LocalFindQuery::parse("rock").unwrap(),
+        LocalFindScope::Folders,
+        LocalFindSort::Title,
+        3,
+    );
+    let dup_folder = dup_snapshot.groups[0].hits.first().expect("dup folder hit");
+    assert_eq!(
+        dup_folder.id,
+        LocalFindHitId::Folder(PathBuf::from("/music/./rock"))
+    );
+    assert_eq!(dup_folder.secondary, "/music/./rock");
+    assert_eq!(dup_folder.total_track_count, 2);
 }
 
 #[test]
@@ -942,18 +965,25 @@ fn playlist_resolver_caps_ambiguous_buckets_without_losing_resolution() {
         t.linked_video_id = Some("shared-vid".to_owned());
         t.isrc = Some("US-SHARED-0001".to_owned());
     }
+    let t3_id = t3.id.clone();
     let mut unique = track("/music/unique.flac", "Unique", &["Artist"]);
     unique.linked_video_id = Some("unique-vid".to_owned());
     unique.origin_key = Some("unique-vid".to_owned());
     unique.isrc = Some("US-UNIQUE-0001".to_owned());
     let unique_id = unique.id.clone();
+    let unique_dup = unique.clone();
 
-    let tracks = vec![t1, t2, t3, unique];
+    let tracks = vec![t1, t2, t3, unique, unique_dup];
     let playlist = LocalFindPlaylistInput {
         id: "pl-ambig".to_owned(),
         name: "Ambiguous Buckets".to_owned(),
         entries: vec![
             LocalFindPlaylistEntryInput {
+                stable_keys: vec!["shared-vid".to_owned()],
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
+                local_track_id: Some(t3_id),
                 stable_keys: vec!["shared-vid".to_owned()],
                 ..Default::default()
             },
@@ -967,6 +997,10 @@ fn playlist_resolver_caps_ambiguous_buckets_without_losing_resolution() {
                 ..Default::default()
             },
             LocalFindPlaylistEntryInput {
+                readable_local_path: Some(PathBuf::from("/music/unique.flac")),
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
                 stable_keys: vec!["unique-vid".to_owned()],
                 ..Default::default()
             },
@@ -974,9 +1008,40 @@ fn playlist_resolver_caps_ambiguous_buckets_without_losing_resolution() {
                 isrc: Some("us-unique-0001".to_owned()),
                 ..Default::default()
             },
+            LocalFindPlaylistEntryInput {
+                title: "Unique".to_owned(),
+                artists: vec!["Artist".to_owned()],
+                ..Default::default()
+            },
         ],
     };
 
+    let projection = resolve_playlist_projection(&tracks, &playlist);
+    assert_eq!(
+        projection.resolutions,
+        vec![
+            LocalFindPlaylistEntryResolution::Ambiguous,
+            LocalFindPlaylistEntryResolution::Ambiguous,
+            LocalFindPlaylistEntryResolution::Ambiguous,
+            LocalFindPlaylistEntryResolution::Ambiguous,
+            LocalFindPlaylistEntryResolution::Resolved {
+                track_id: unique_id.clone(),
+                matched_by: LocalFindPlaylistMatch::LocalPath,
+            },
+            LocalFindPlaylistEntryResolution::Resolved {
+                track_id: unique_id.clone(),
+                matched_by: LocalFindPlaylistMatch::StableIdentity,
+            },
+            LocalFindPlaylistEntryResolution::Resolved {
+                track_id: unique_id.clone(),
+                matched_by: LocalFindPlaylistMatch::Isrc,
+            },
+            LocalFindPlaylistEntryResolution::Resolved {
+                track_id: unique_id.clone(),
+                matched_by: LocalFindPlaylistMatch::Metadata,
+            },
+        ]
+    );
     let corpus = LocalFindCorpus::build(
         &tracks,
         &[playlist],

@@ -20,7 +20,7 @@ const EMPTY_SLOT: u32 = u32::MAX;
 
 #[inline]
 fn slot_index_u32(index: usize, label: &str) -> u32 {
-    assert!(index < EMPTY_SLOT as usize, "{label} exceeds u32::MAX - 1");
+    assert!(index < EMPTY_SLOT as usize, "{label} exceeds u32::MAX");
     index as u32
 }
 
@@ -895,6 +895,8 @@ fn build_folders<'a>(
     let mut groups: HashMap<&'a Path, FolderGroup<'a>> =
         HashMap::with_capacity(source_rows.len() / 8);
     if let Some(slots) = dup_slots {
+        // Iterating `tracks` in ascending input order ensures the first insert
+        // already holds the earliest lexical representation for component-equal paths.
         for (row, (track, &slot)) in tracks.iter().zip(slots).enumerate() {
             if let Some(parent) = track.path.parent() {
                 groups

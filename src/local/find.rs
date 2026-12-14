@@ -798,22 +798,63 @@ fn playlist_document(
     }
 }
 
+#[derive(Clone, Copy)]
+enum IdBucket<'a> {
+    One(&'a LocalTrackId),
+    Ambiguous,
+}
+
+impl<'a> IdBucket<'a> {
+    fn insert(slot: &mut Option<Self>, id: &'a LocalTrackId) {
+        *slot = match *slot {
+            None => Some(Self::One(id)),
+            Some(Self::One(existing)) if existing == id => Some(Self::One(existing)),
+            Some(Self::One(_)) | Some(Self::Ambiguous) => Some(Self::Ambiguous),
+        };
+    }
+
+    fn merge(slot: &mut Option<Self>, other: Self) {
+        match other {
+            Self::One(id) => Self::insert(slot, id),
+            Self::Ambiguous => *slot = Some(Self::Ambiguous),
+        }
+    }
+
+    fn record_in_map<K: Eq + std::hash::Hash>(
+        map: &mut HashMap<K, Self>,
+        key: K,
+        id: &'a LocalTrackId,
+    ) {
+        map.entry(key)
+            .and_modify(|bucket| {
+                if let Self::One(existing) = *bucket
+                    && existing != id
+                {
+                    *bucket = Self::Ambiguous;
+                }
+            })
+            .or_insert(Self::One(id));
+    }
+
+    fn resolve(self, matched_by: LocalFindPlaylistMatch) -> LocalFindPlaylistEntryResolution {
+        match self {
+            Self::One(track_id) => LocalFindPlaylistEntryResolution::Resolved {
+                track_id: track_id.clone(),
+                matched_by,
+            },
+            Self::Ambiguous => LocalFindPlaylistEntryResolution::Ambiguous,
+        }
+    }
+}
+
 #[derive(Default)]
 struct PlaylistResolver<'a> {
     tracks: &'a [LocalTrack],
     by_title: std::cell::OnceCell<HashMap<String, Vec<&'a LocalTrack>>>,
     ids: HashSet<&'a LocalTrackId>,
-    by_path: HashMap<&'a Path, Vec<&'a LocalTrackId>>,
-    by_stable_key: HashMap<&'a str, Vec<&'a LocalTrackId>>,
-    by_isrc: HashMap<String, Vec<&'a LocalTrackId>>,
-}
-
-fn push_unique_id<'a>(bucket: &mut Vec<&'a LocalTrackId>, id: &'a LocalTrackId) {
-    // `resolve_unique_slice` treats any `len >= 2` identically as `Ambiguous`,
-    // so capping at 2 distinct IDs avoids O(k^2) growth on shared keys.
-    if bucket.len() < 2 && !bucket.contains(&id) {
-        bucket.push(id);
-    }
+    by_path: HashMap<&'a Path, IdBucket<'a>>,
+    by_stable_key: HashMap<&'a str, IdBucket<'a>>,
+    by_isrc: HashMap<String, IdBucket<'a>>,
 }
 
 impl<'a> PlaylistResolver<'a> {
@@ -828,10 +869,7 @@ impl<'a> PlaylistResolver<'a> {
         };
         for track in tracks {
             resolver.ids.insert(&track.id);
-            push_unique_id(
-                resolver.by_path.entry(track.path.as_path()).or_default(),
-                &track.id,
-            );
+            IdBucket::record_in_map(&mut resolver.by_path, track.path.as_path(), &track.id);
             for key in [
                 track.linked_video_id.as_deref(),
                 track.origin_key.as_deref(),
@@ -842,7 +880,7 @@ impl<'a> PlaylistResolver<'a> {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             {
-                push_unique_id(resolver.by_stable_key.entry(key).or_default(), &track.id);
+                IdBucket::record_in_map(&mut resolver.by_stable_key, key, &track.id);
             }
             if let Some(isrc) = track
                 .isrc
@@ -850,10 +888,7 @@ impl<'a> PlaylistResolver<'a> {
                 .map(str::trim)
                 .filter(|isrc| !isrc.is_empty())
             {
-                push_unique_id(
-                    resolver.by_isrc.entry(normalize_text(isrc)).or_default(),
-                    &track.id,
-                );
+                IdBucket::record_in_map(&mut resolver.by_isrc, normalize_text(isrc), &track.id);
             }
         }
         resolver
@@ -889,19 +924,16 @@ impl<'a> PlaylistResolver<'a> {
         entry: &LocalFindPlaylistEntryInput,
     ) -> LocalFindPlaylistEntryResolution {
         if let Some(path) = &entry.readable_local_path
-            && let Some(resolution) = resolve_unique_slice(
-                self.by_path.get(path.as_path()).map(Vec::as_slice),
-                LocalFindPlaylistMatch::LocalPath,
-            )
+            && let Some(bucket) = self.by_path.get(path.as_path()).copied()
         {
-            return resolution;
+            return bucket.resolve(LocalFindPlaylistMatch::LocalPath);
         }
 
-        let mut stable_candidates: Vec<&LocalTrackId> = Vec::new();
+        let mut stable_candidates = None;
         if let Some(id) = &entry.local_track_id
             && let Some(&existing) = self.ids.get(id)
         {
-            push_unique_id(&mut stable_candidates, existing);
+            IdBucket::insert(&mut stable_candidates, existing);
         }
         for key in entry
             .stable_keys
@@ -909,23 +941,15 @@ impl<'a> PlaylistResolver<'a> {
             .map(|key| key.trim())
             .filter(|key| !key.is_empty())
         {
-            if let Some(ids) = self.by_stable_key.get(key) {
-                for &id in ids {
-                    push_unique_id(&mut stable_candidates, id);
-                    if stable_candidates.len() >= 2 {
-                        break;
-                    }
+            if let Some(bucket) = self.by_stable_key.get(key).copied() {
+                IdBucket::merge(&mut stable_candidates, bucket);
+                if matches!(stable_candidates, Some(IdBucket::Ambiguous)) {
+                    break;
                 }
             }
-            if stable_candidates.len() >= 2 {
-                break;
-            }
         }
-        if let Some(resolution) = resolve_unique_slice(
-            (!stable_candidates.is_empty()).then_some(stable_candidates.as_slice()),
-            LocalFindPlaylistMatch::StableIdentity,
-        ) {
-            return resolution;
+        if let Some(bucket) = stable_candidates {
+            return bucket.resolve(LocalFindPlaylistMatch::StableIdentity);
         }
 
         if let Some(isrc) = entry
@@ -933,27 +957,21 @@ impl<'a> PlaylistResolver<'a> {
             .as_deref()
             .map(str::trim)
             .filter(|isrc| !isrc.is_empty())
-            && let Some(resolution) = resolve_unique_slice(
-                self.by_isrc.get(&normalize_text(isrc)).map(Vec::as_slice),
-                LocalFindPlaylistMatch::Isrc,
-            )
+            && let Some(bucket) = self.by_isrc.get(&normalize_text(isrc)).copied()
         {
-            return resolution;
+            return bucket.resolve(LocalFindPlaylistMatch::Isrc);
         }
 
-        let metadata_candidates = self.metadata_candidates(entry);
-        resolve_unique_slice(
-            (!metadata_candidates.is_empty()).then_some(metadata_candidates.as_slice()),
-            LocalFindPlaylistMatch::Metadata,
-        )
-        .unwrap_or(LocalFindPlaylistEntryResolution::Unresolved)
+        self.metadata_candidates(entry)
+            .map(|bucket| bucket.resolve(LocalFindPlaylistMatch::Metadata))
+            .unwrap_or(LocalFindPlaylistEntryResolution::Unresolved)
     }
 
-    fn metadata_candidates(&self, entry: &LocalFindPlaylistEntryInput) -> Vec<&'a LocalTrackId> {
+    fn metadata_candidates(&self, entry: &LocalFindPlaylistEntryInput) -> Option<IdBucket<'a>> {
         let title = normalize_text(entry.title.trim());
         let artists = normalized_nonempty(entry.artists.iter().map(String::as_str));
         if title.is_empty() || artists.is_empty() {
-            return Vec::new();
+            return None;
         }
         let album = normalize_optional(entry.album.as_deref());
         let titles = self.by_title.get_or_init(|| {
@@ -966,7 +984,7 @@ impl<'a> PlaylistResolver<'a> {
             }
             titles
         });
-        let mut matched = Vec::new();
+        let mut matched = None;
         for track in titles
             .get(&title)
             .into_iter()
@@ -988,27 +1006,12 @@ impl<'a> PlaylistResolver<'a> {
                 })
             })
         {
-            push_unique_id(&mut matched, &track.id);
-            if matched.len() >= 2 {
+            IdBucket::insert(&mut matched, &track.id);
+            if matches!(matched, Some(IdBucket::Ambiguous)) {
                 break;
             }
         }
         matched
-    }
-}
-
-fn resolve_unique_slice(
-    candidates: Option<&[&LocalTrackId]>,
-    matched_by: LocalFindPlaylistMatch,
-) -> Option<LocalFindPlaylistEntryResolution> {
-    let candidates = candidates?;
-    match candidates.len() {
-        0 => None,
-        1 => Some(LocalFindPlaylistEntryResolution::Resolved {
-            track_id: candidates[0].clone(),
-            matched_by,
-        }),
-        _ => Some(LocalFindPlaylistEntryResolution::Ambiguous),
     }
 }
 
