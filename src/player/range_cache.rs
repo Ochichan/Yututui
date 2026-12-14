@@ -504,10 +504,6 @@ pub(crate) fn is_eligible_for_range_cache(
             return false;
         }
     }
-    if matches!(normalized.as_str(), "127.0.0.1" | "::1" | "[::1]")
-        && parsed.path().starts_with("/stream/")
-    {
-        return false;
-    }
-    true
+    !(matches!(normalized.as_str(), "127.0.0.1" | "::1" | "[::1]")
+        && parsed.path().starts_with("/stream/"))
 }
