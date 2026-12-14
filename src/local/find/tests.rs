@@ -93,7 +93,7 @@ fn duplicate_ids_keep_all_collection_memberships_on_the_last_track() {
             let doc = docs.iter().find(|doc| doc.label == label).unwrap();
             assert_eq!(
                 corpus.mix_for_hit(&doc.id).unwrap(),
-                [id.clone()],
+                std::slice::from_ref(&id),
                 "{label}"
             );
         }
