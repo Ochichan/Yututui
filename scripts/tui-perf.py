@@ -12,6 +12,7 @@ import argparse
 import collections
 import contextlib
 import hashlib
+import html
 import http.client
 import http.server
 import ipaddress
@@ -7647,9 +7648,8 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
                         self.wfile.write(chunk)
                         self.wfile.flush()
                     except (BrokenPipeError, ConnectionResetError):
-                        # No body bytes were delivered.  Because this handler still owns the
-                        # global transfer lock, discard the failed reservation without granting
-                        # future credit; the next successful chunk will wait its complete time.
+                        # A failed write can leave an unknown prefix on the socket. Discard
+                        # the reservation without granting credit to the next chunk.
                         if server.throttle_bps:
                             server.next_byte_deadline_monotonic_ns = time.monotonic_ns()
                         terminal_reason = "client_disconnect"
@@ -8111,8 +8111,8 @@ def command_serve(args: argparse.Namespace) -> int:
 def http_fixture_coverage(
     starts: dict[int, dict[str, Any]], delivered: dict[int, int]
 ) -> dict[str, int]:
-    # Each fixture GET streams a contiguous prefix of its planned range. The
-    # validated chunk totals also cover handlers cut off before a terminal row.
+    # Delivery records cover a contiguous prefix even without a terminal row.
+    # A partial write that raised, or an unlogged in-flight write, is excluded.
     spans = sorted(
         (request["planned_start"], delivered[key])
         for key, request in starts.items()
@@ -8894,6 +8894,10 @@ def http_pacing_self_test() -> None:
             "unique_fixture_bytes": 10 * chunk,
             "repeated_fixture_bytes": 6 * chunk,
         }
+        row = http_transfer_row({"role": "baseline", "run_id": "a|b\r\nc\nd\u2028e", **coverage})
+        assert row.splitlines() == [
+            f"| baseline | a&#124;b\\r\\nc\\nd↵e | {16 * chunk} | {10 * chunk} | {6 * chunk} |"
+        ]
 
         instant = json.loads(json.dumps(valid))
         first_delivery = next(
@@ -16826,6 +16830,11 @@ def command_compare(args: argparse.Namespace) -> int:
         "pass": all(result["pass"] for result in results)
         and rate_factor_gate["pass"],
     }
+    if http_transfers:
+        report["limitations"].append(
+            "HTTP fixture coverage includes only recorded successful GET body writes. "
+            "A disconnect or unfinished request can leave partial or in-flight bytes unrecorded."
+        )
     atomic_json(args.output_json, report)
     args.output_markdown.parent.mkdir(parents=True, exist_ok=True)
     args.output_markdown.write_text(markdown_report(report), encoding="utf-8")
@@ -16834,6 +16843,16 @@ def command_compare(args: argparse.Namespace) -> int:
                       "json": str(args.output_json),
                       "markdown": str(args.output_markdown), "scenario_sha256": scenario_hash}))
     return 0 if report["pass"] else 1
+
+
+def http_transfer_row(transfer: dict[str, Any]) -> str:
+    run_id = json.dumps(transfer["run_id"], ensure_ascii=False)[1:-1]
+    run_id = html.escape("↵".join(run_id.splitlines())).replace("|", "&#124;")
+    return (
+        f"| {transfer['role']} | {run_id} | "
+        f"{transfer['get_socket_bytes_accepted']} | {transfer['unique_fixture_bytes']} | "
+        f"{transfer['repeated_fixture_bytes']} |"
+    )
 
 
 def markdown_report(report: dict[str, Any]) -> str:
@@ -16887,19 +16906,13 @@ def markdown_report(report: dict[str, Any]) -> str:
             "",
             "## HTTP fixture transfers",
             "",
-            "GET body bytes accepted by the server socket across each entire run. "
-            "Repeated bytes count all transfers of a fixture offset after its first delivery. "
+            "Repeated bytes count recorded writes of an offset after its first recorded delivery. "
             "This diagnostic includes startup and retries and cannot establish playback.",
             "",
-            "| Role | Run | Accepted bytes | Unique bytes | Repeated bytes |",
+            "| Role | Run | Logged bytes | Unique bytes | Repeated bytes |",
             "| --- | --- | ---: | ---: | ---: |",
         ])
-        for transfer in transfers:
-            lines.append(
-                f"| {transfer['role']} | {transfer['run_id']} | "
-                f"{transfer['get_socket_bytes_accepted']} | {transfer['unique_fixture_bytes']} | "
-                f"{transfer['repeated_fixture_bytes']} |"
-            )
+        lines.extend(http_transfer_row(transfer) for transfer in transfers)
     lines.extend([
         "",
         "Visual runtime checklist: **NOT RUN by this performance harness**",
