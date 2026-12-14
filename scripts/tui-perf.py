@@ -11870,6 +11870,26 @@ def validate_control_operations(
 
     expected_seek_targets_ms: list[int] = []
     if isinstance(typed_actions, list) and typed_actions:
+        if any(action["kind"] in {"cold_seek", "warm_seek"} for action in typed_actions):
+            # An extra load resets the cache even if the command tags still match.
+            recovery_windows = [
+                (start, end, operation_entries[index - 1][0], operation_entries[index][0])
+                for index, (start, end, name, _) in enumerate(operation_windows)
+                if name == "recovery"
+            ]
+            for stream_index, observation in enumerate(records):
+                payload = observation.get("event")
+                if (observation.get("kind") != "mpv_event" or not isinstance(payload, dict)
+                        or payload.get("event") not in {"start-file", "file-loaded"}):
+                    continue
+                elapsed = non_negative_integer(observation.get("elapsed_ns"), "file boundary", path)
+                if stream_index < operation_entries[0][0] and elapsed <= operation_windows[0][1]:
+                    continue
+                if not any(
+                    start <= elapsed <= end and previous < stream_index < current
+                    for start, end, previous, current in recovery_windows
+                ):
+                    raise ValueError(f"{path}: unscheduled file load during seek measurement")
         for index, action in enumerate(typed_actions, start=1):
             require_artifact_value(
                 path, f"operation {index} file generation",
@@ -12124,6 +12144,19 @@ def control_operations_self_test() -> None:
     validate_control_operations(
         path, [*probe_start, *records[2:4], cold_op], 60_000_000, cold_case
     )
+    for extra in (
+        [event(24_000_000, "start-file"), event(25_000_000, "file-loaded")],
+        [event(31_000_000, "file-loaded")],
+        [event(15_000_000, "start-file")],
+    ):
+        try:
+            validate_control_operations(
+                path, [*probe_start, *extra, *records[2:4], cold_op], 60_000_000, cold_case
+            )
+        except ValueError as error:
+            assert "unscheduled file load" in str(error)
+        else:
+            raise AssertionError("accepted an unscheduled cache reset")
     try:
         validate_control_operations(
             path, [*records[:4], cold_op], 60_000_000, cold_case
