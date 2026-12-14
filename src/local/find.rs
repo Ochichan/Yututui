@@ -201,7 +201,7 @@ impl LocalFindHit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalFindGroup {
     pub scope: LocalFindScope,
-    pub hits: Vec<LocalFindHit>,
+    pub hits: Vec<Arc<LocalFindHit>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,13 +217,16 @@ pub struct LocalFindSnapshot {
 
 impl LocalFindSnapshot {
     pub fn hits(&self) -> impl Iterator<Item = &LocalFindHit> {
-        self.groups.iter().flat_map(|group| group.hits.iter())
+        self.groups
+            .iter()
+            .flat_map(|group| group.hits.iter())
+            .map(Arc::as_ref)
     }
 
     pub fn hit_at(&self, mut index: usize) -> Option<&LocalFindHit> {
         for group in &self.groups {
             if index < group.hits.len() {
-                return group.hits.get(index);
+                return group.hits.get(index).map(Arc::as_ref);
             }
             index -= group.hits.len();
         }
@@ -319,33 +322,14 @@ impl TrackSearchData {
 
 #[derive(Debug, Clone)]
 struct SearchDocument {
-    id: LocalFindHitId,
-    label: String,
+    hit: Arc<LocalFindHit>,
     label_sort: Arc<str>,
-    secondary: String,
     secondary_sort: Arc<str>,
     members: Vec<usize>,
     mask: TermMask,
-    year: Option<i32>,
     recent: i64,
     artist_sort: Arc<str>,
     album_sort: Arc<str>,
-    locally_playable_count: usize,
-    total_track_count: usize,
-}
-
-impl SearchDocument {
-    fn hit(&self) -> LocalFindHit {
-        LocalFindHit {
-            id: self.id.clone(),
-            label: self.label.clone(),
-            secondary: self.secondary.clone(),
-            year: self.year,
-            locally_playable_count: self.locally_playable_count,
-            total_track_count: self.total_track_count,
-            match_reason: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -363,6 +347,7 @@ struct LibraryDocuments {
     source_rows: Vec<usize>,
     order: BTreeMap<LocalTrackId, usize>,
     tracks: Vec<SearchDocument>,
+    title_ranks: Vec<usize>,
     albums: Vec<SearchDocument>,
     artists: Vec<SearchDocument>,
     genres: Vec<SearchDocument>,
@@ -413,6 +398,13 @@ impl LocalFindBuild {
 }
 
 impl SearchDocument {
+    fn compare_title(&self, other: &Self) -> Ordering {
+        self.label_sort
+            .cmp(&other.label_sort)
+            .then_with(|| self.secondary_sort.cmp(&other.secondary_sort))
+            .then_with(|| self.hit.id.cmp(&other.hit.id))
+    }
+
     fn index_members(&mut self, tracks: &[Self]) {
         self.mask = TermMask::from_values(
             [self.label_sort.as_ref(), self.secondary_sort.as_ref()].into_iter(),
@@ -478,10 +470,7 @@ impl LocalFindCorpus {
         for (slot, (i, data)) in rows.iter().enumerate() {
             let track = &tracks[*i];
             track_docs.push(SearchDocument {
-                id: LocalFindHitId::Track(track.id.clone()),
-                label: track.display_title(),
                 label_sort: data.title_sort.clone(),
-                secondary: track.display_artist(),
                 secondary_sort: data.artist_sort.clone(),
                 members: vec![slot],
                 mask: TermMask::from_values(
@@ -489,12 +478,18 @@ impl LocalFindCorpus {
                         .all_values()
                         .chain([data.title_sort.as_ref(), data.artist_sort.as_ref()]),
                 ),
-                year: track.year,
                 recent: track.modified_at,
                 artist_sort: data.artist_sort.clone(),
                 album_sort: data.album_sort.clone(),
-                locally_playable_count: 1,
-                total_track_count: 1,
+                hit: Arc::new(LocalFindHit {
+                    id: LocalFindHitId::Track(track.id.clone()),
+                    label: track.display_title(),
+                    secondary: track.display_artist(),
+                    year: track.year,
+                    locally_playable_count: 1,
+                    total_track_count: 1,
+                    match_reason: None,
+                }),
             });
         }
 
@@ -526,11 +521,19 @@ impl LocalFindCorpus {
         ] {
             for (index, document) in documents.iter_mut().enumerate() {
                 document.index_members(&track_docs);
-                collections.insert(document.id.clone(), (scope, index));
+                collections.insert(document.hit.id.clone(), (scope, index));
             }
         }
 
+        // Collection membership uses canonical album order. Search ties use title, artist and ID.
+        let mut by_title: Vec<_> = (0..track_docs.len()).collect();
+        by_title.sort_unstable_by(|&a, &b| track_docs[a].compare_title(&track_docs[b]));
+        let mut title_ranks = vec![0; by_title.len()];
+        for (rank, slot) in by_title.into_iter().enumerate() {
+            title_ranks[slot] = rank;
+        }
         let library = Arc::new(LibraryDocuments {
+            title_ranks,
             index,
             options: options.clone(),
             source_rows,
@@ -559,7 +562,7 @@ impl LocalFindCorpus {
                 let mut document =
                     playlist_document(resolver.resolve(input), &library.track_data, &library.order);
                 document.index_members(&library.tracks);
-                playlist_rows.insert(document.id.clone(), playlists.len());
+                playlist_rows.insert(document.hit.id.clone(), playlists.len());
                 playlists.push(document);
             }
         }
@@ -833,22 +836,25 @@ fn build_albums(
             let album_sort = sort_key_from(&album_key);
             let artist_sort = sort_key_from(&artist_key);
             SearchDocument {
-                id: LocalFindHitId::Album(LocalAlbumId::from_parts(
-                    &group.display,
-                    &group.secondary,
-                )),
-                label: group.display,
                 label_sort: Arc::clone(&album_sort),
-                secondary: group.secondary,
                 secondary_sort: Arc::clone(&artist_sort),
                 members: ids,
                 mask: TermMask::default(),
-                year,
                 recent,
                 artist_sort,
                 album_sort,
-                locally_playable_count: count,
-                total_track_count: count,
+                hit: Arc::new(LocalFindHit {
+                    id: LocalFindHitId::Album(LocalAlbumId::from_parts(
+                        &group.display,
+                        &group.secondary,
+                    )),
+                    label: group.display,
+                    secondary: group.secondary,
+                    year,
+                    locally_playable_count: count,
+                    total_track_count: count,
+                    match_reason: None,
+                }),
             }
         })
         .collect()
@@ -891,19 +897,22 @@ fn build_artists(
             let count = ids.len();
             let artist_sort = sort_key_from(&artist_key);
             SearchDocument {
-                id: LocalFindHitId::Artist(LocalArtistId::from_name(&group.display)),
-                label: group.display,
                 label_sort: Arc::clone(&artist_sort),
-                secondary: String::new(),
                 secondary_sort: sort_key_from(""),
                 members: ids,
                 mask: TermMask::default(),
-                year,
                 recent,
                 artist_sort,
                 album_sort: sort_key_from(""),
-                locally_playable_count: count,
-                total_track_count: count,
+                hit: Arc::new(LocalFindHit {
+                    id: LocalFindHitId::Artist(LocalArtistId::from_name(&group.display)),
+                    label: group.display,
+                    secondary: String::new(),
+                    year,
+                    locally_playable_count: count,
+                    total_track_count: count,
+                    match_reason: None,
+                }),
             }
         })
         .collect()
@@ -934,19 +943,22 @@ fn build_genres(
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();
             SearchDocument {
-                id: LocalFindHitId::Genre(genre_key.clone()),
-                label: group.display,
                 label_sort: sort_key_from(&genre_key),
-                secondary: String::new(),
                 secondary_sort: sort_key_from(""),
                 members: ids,
                 mask: TermMask::default(),
-                year,
                 recent,
                 artist_sort: sort_key_from(""),
                 album_sort: sort_key_from(""),
-                locally_playable_count: count,
-                total_track_count: count,
+                hit: Arc::new(LocalFindHit {
+                    id: LocalFindHitId::Genre(genre_key.clone()),
+                    label: group.display,
+                    secondary: String::new(),
+                    year,
+                    locally_playable_count: count,
+                    total_track_count: count,
+                    match_reason: None,
+                }),
             }
         })
         .collect()
@@ -978,19 +990,22 @@ fn build_folders(
             let path_display = path.to_string_lossy().into_owned();
             let path_key = normalize_text(&path_display);
             SearchDocument {
-                id: LocalFindHitId::Folder(path),
                 label_sort: sort_key_from(&normalize_text(&label)),
-                label,
-                secondary: path_display,
                 secondary_sort: sort_key_from(&path_key),
                 members: ids,
                 mask: TermMask::default(),
-                year,
                 recent,
                 artist_sort: sort_key_from(""),
                 album_sort: sort_key_from(""),
-                locally_playable_count: count,
-                total_track_count: count,
+                hit: Arc::new(LocalFindHit {
+                    id: LocalFindHitId::Folder(path),
+                    label,
+                    secondary: path_display,
+                    year,
+                    locally_playable_count: count,
+                    total_track_count: count,
+                    match_reason: None,
+                }),
             }
         })
         .collect()
@@ -1005,19 +1020,22 @@ fn playlist_document(
     let (year, recent) = document_stats(&members, track_data);
     let local_count = projection.locally_playable_count();
     SearchDocument {
-        id: LocalFindHitId::Playlist(projection.id),
         label_sort: sort_key_from(&normalize_text(&projection.name)),
-        label: projection.name,
-        secondary: String::new(),
         secondary_sort: sort_key_from(""),
         members,
         mask: TermMask::default(),
-        year,
         recent,
         artist_sort: sort_key_from(""),
         album_sort: sort_key_from(""),
-        locally_playable_count: local_count,
-        total_track_count: projection.total_track_count,
+        hit: Arc::new(LocalFindHit {
+            id: LocalFindHitId::Playlist(projection.id),
+            label: projection.name,
+            secondary: String::new(),
+            year,
+            locally_playable_count: local_count,
+            total_track_count: projection.total_track_count,
+            match_reason: None,
+        }),
     }
 }
 

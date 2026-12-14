@@ -38,6 +38,7 @@ impl LocalFindCorpus {
                     total_track_count: 0,
                     match_reason: None,
                 })
+                .map(Arc::new)
                 .collect::<Vec<_>>();
             if commands.is_empty() {
                 Vec::new()
@@ -95,6 +96,8 @@ impl LocalFindCorpus {
             if should_cancel() {
                 return None;
             }
+            let ranked_tracks = *result_scope == LocalFindScope::Tracks
+                && matches!(sort, LocalFindSort::Title | LocalFindSort::Relevance);
             let mut matches = Vec::new();
             for (index, document) in self.documents(*result_scope).iter().enumerate() {
                 if index.is_multiple_of(64) && should_cancel() {
@@ -105,7 +108,7 @@ impl LocalFindCorpus {
                 }
                 if *result_scope == LocalFindScope::Playlists
                     && scope != LocalFindScope::Playlists
-                    && document.locally_playable_count == 0
+                    && document.hit.locally_playable_count == 0
                 {
                     continue;
                 }
@@ -124,6 +127,11 @@ impl LocalFindCorpus {
                 matches.push(MatchedDocument {
                     document,
                     relevance,
+                    title_rank: if ranked_tracks {
+                        self.library.title_ranks[index]
+                    } else {
+                        0
+                    },
                     match_reason,
                 });
             }
@@ -131,14 +139,20 @@ impl LocalFindCorpus {
                 if should_cancel() {
                     return None;
                 }
-                matches.sort_by(|left, right| compare_matches(left, right, sort));
+                if ranked_tracks {
+                    matches.sort_unstable_by_key(|m| (m.relevance, m.title_rank));
+                } else {
+                    matches.sort_by(|left, right| compare_matches(left, right, sort));
+                }
                 let mut hits = Vec::with_capacity(matches.len());
                 for (index, matched) in matches.into_iter().enumerate() {
                     if index.is_multiple_of(64) && should_cancel() {
                         return None;
                     }
-                    let mut hit = matched.document.hit();
-                    hit.match_reason = matched.match_reason;
+                    let mut hit = Arc::clone(&matched.document.hit);
+                    if matched.match_reason.is_some() {
+                        Arc::make_mut(&mut hit).match_reason = matched.match_reason;
+                    }
                     hits.push(hit);
                 }
                 groups.push(LocalFindGroup {
@@ -196,7 +210,7 @@ impl LocalFindCorpus {
             }
         }
         for range in &query.years {
-            if !document.year.is_some_and(|year| range.contains(year))
+            if !document.hit.year.is_some_and(|year| range.contains(year))
                 && !self.any_track(&document.members, should_cancel, |track, _| {
                     track.year.is_some_and(|year| range.contains(year))
                 })?
@@ -435,7 +449,7 @@ fn track_term_matches(track: &TrackSearchData, term: &LocalFindTerm) -> bool {
 fn document_term_matches(document: &SearchDocument, term: &LocalFindTerm) -> bool {
     use LocalFindField as Field;
     use LocalFindHitId as Hit;
-    match (&document.id, term.field) {
+    match (&document.hit.id, term.field) {
         (_, Field::Any) => {
             document.label_sort.contains(&term.value)
                 || document.secondary_sort.contains(&term.value)
@@ -478,6 +492,7 @@ fn word_prefix_match(value: &str, term: &str) -> bool {
 struct MatchedDocument<'a> {
     document: &'a SearchDocument,
     relevance: u8,
+    title_rank: usize,
     match_reason: Option<LocalFindMatchReason>,
 }
 
@@ -499,13 +514,10 @@ fn compare_matches(
         LocalFindSort::Title => Ordering::Equal,
         LocalFindSort::Artist => empty_last(&left_doc.artist_sort, &right_doc.artist_sort),
         LocalFindSort::Album => empty_last(&left_doc.album_sort, &right_doc.album_sort),
-        LocalFindSort::Year => option_desc(left_doc.year, right_doc.year),
+        LocalFindSort::Year => option_desc(left_doc.hit.year, right_doc.hit.year),
         LocalFindSort::Recent => right_doc.recent.cmp(&left_doc.recent),
     };
-    primary
-        .then_with(|| left_doc.label_sort.cmp(&right_doc.label_sort))
-        .then_with(|| left_doc.secondary_sort.cmp(&right_doc.secondary_sort))
-        .then_with(|| left_doc.id.cmp(&right_doc.id))
+    primary.then_with(|| left_doc.compare_title(right_doc))
 }
 
 fn empty_last(left: &str, right: &str) -> Ordering {

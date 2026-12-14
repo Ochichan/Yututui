@@ -90,9 +90,9 @@ fn duplicate_ids_keep_all_collection_memberships_on_the_last_track() {
         (&corpus.library.folders, ["old", "new"]),
     ] {
         for label in labels {
-            let doc = docs.iter().find(|doc| doc.label == label).unwrap();
+            let doc = docs.iter().find(|doc| doc.hit.label == label).unwrap();
             assert_eq!(
-                corpus.mix_for_hit(&doc.id).unwrap(),
+                corpus.mix_for_hit(&doc.hit.id).unwrap(),
                 std::slice::from_ref(&id),
                 "{label}"
             );
@@ -154,6 +154,26 @@ fn search_applies_and_field_year_boolean_missing_and_format_filters() {
     assert_eq!(snapshot.total_hits, 1);
     assert_eq!(snapshot.groups[0].hits[0].label, "Ｐａｌｅｔｔｅ");
     assert_eq!(snapshot.generation, 7);
+}
+
+#[test]
+fn title_ties_use_the_track_id_and_share_hits_across_queries() {
+    let mut tracks = [
+        track("/a.mp3", "Same", &["Band"]),
+        track("/b.mp3", "Ｓａｍｅ", &["Band"]),
+        track("/c.mp3", "Same", &["Another"]),
+    ];
+    tracks[..2].sort_by(|a, b| a.id.cmp(&b.id));
+    tracks[0].track_no = Some(2);
+    tracks[1].track_no = Some(1);
+    let corpus = LocalFindCorpus::from_tracks(&tracks);
+    let first = search_tracks(&corpus, "same");
+    let second = search_tracks(&corpus, "sam sort:title");
+    for (row, slot) in [2, 0, 1].into_iter().enumerate() {
+        let hit = &first.groups[0].hits[row];
+        assert_eq!(hit.id, LocalFindHitId::Track(tracks[slot].id.clone()));
+        assert!(Arc::ptr_eq(hit, &second.groups[0].hits[row]));
+    }
 }
 
 #[test]
