@@ -900,9 +900,16 @@ pub async fn run(
                             player_ready_pending = false;
                             ytdlp_pin_changed = true;
                         } else if app_allows_idle_mpv_retire(&app, &handles) {
-                            handles.retire_idle_player(&app);
-                            long_form_seek_rx = None;
-                            sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
+                            let long_form_before = app.playback.long_form_seek_runtime;
+                            if handles.retire_idle_player(&app) {
+                                long_form_seek_rx = None;
+                                sync_long_form_seek_and_publish(
+                                    &handles,
+                                    &mut app,
+                                    long_form_before,
+                                    publisher.as_mut(),
+                                );
+                            }
                             ytdlp_pin_changed = true;
                         }
                     }
@@ -947,9 +954,15 @@ pub async fn run(
                         drop(result);
                         break 'owner;
                     }
+                    let long_form_before = app.playback.long_form_seek_runtime;
                     handles.handle_player_ready(result, &mut app);
                     long_form_seek_rx = handles.long_form_seek_watch();
-                    sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
+                    sync_long_form_seek_and_publish(
+                        &handles,
+                        &mut app,
+                        long_form_before,
+                        publisher.as_mut(),
+                    );
                     reducer_turn_unrendered = true;
                     if app.dirty {
                         draw_or_break!('owner);
@@ -1020,9 +1033,16 @@ pub async fn run(
                 )), if idle_mpv_retire_at.is_some() => {
                     idle_mpv_retire_at = None;
                     if app_allows_idle_mpv_retire(&app, &handles) {
-                        handles.retire_idle_player(&app);
-                        long_form_seek_rx = None;
-                        sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
+                        let long_form_before = app.playback.long_form_seek_runtime;
+                        if handles.retire_idle_player(&app) {
+                            long_form_seek_rx = None;
+                            sync_long_form_seek_and_publish(
+                                &handles,
+                                &mut app,
+                                long_form_before,
+                                publisher.as_mut(),
+                            );
+                        }
                     }
                     continue;
                 },
@@ -1030,7 +1050,13 @@ pub async fn run(
                     if !changed {
                         long_form_seek_rx = None;
                     }
-                    sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
+                    let long_form_before = app.playback.long_form_seek_runtime;
+                    sync_long_form_seek_and_publish(
+                        &handles,
+                        &mut app,
+                        long_form_before,
+                        publisher.as_mut(),
+                    );
                     continue;
                 },
             }
@@ -1064,7 +1090,13 @@ pub async fn run(
                     settlement,
                 },
             )) => {
-                handles.sync_long_form_seek_status(&mut app);
+                let long_form_before = app.playback.long_form_seek_runtime;
+                sync_long_form_seek_and_publish(
+                    &handles,
+                    &mut app,
+                    long_form_before,
+                    publisher.as_mut(),
+                );
                 if let Some(publisher) = publisher.as_mut() {
                     publisher.handle_tracked_subscribe(
                         &app.core_view(),
@@ -1143,6 +1175,7 @@ pub async fn run(
             || matches!(&paired_progress, Some(Msg::ArtworkResized(_)));
         // Skip fingerprints on progress turns; seeks bump `position_epoch` via a separate message.
         let media_before = observer_plan.project_state.then(|| app.media_fingerprint());
+        let long_form_before = app.playback.long_form_seek_runtime;
         arm_unrendered_reducer_turn(&mut reducer_turn_unrendered, &msg);
         for msg in std::iter::once(msg)
             .chain(paired_progress)
@@ -1269,7 +1302,6 @@ pub async fn run(
                 media.publish(snapshot);
             }
         }
-        let long_form_before = app.playback.long_form_seek_runtime;
         handles.sync_long_form_seek_status(&mut app);
         let long_form_changed = long_form_before != app.playback.long_form_seek_runtime;
         if (observer_plan != ObserverPlan::INERT || long_form_changed)
@@ -1314,9 +1346,9 @@ async fn wait_long_form_seek_change(rx: &mut Option<tokio::sync::watch::Receiver
 fn sync_long_form_seek_and_publish(
     handles: &runtime::RuntimeHandles,
     app: &mut App,
+    before: Option<player::SyncedLongFormSeekStatus>,
     publisher: Option<&mut remote::publish::Publisher>,
 ) {
-    let before = app.playback.long_form_seek_runtime;
     handles.sync_long_form_seek_status(app);
     if before != app.playback.long_form_seek_runtime
         && let Some(publisher) = publisher

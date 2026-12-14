@@ -374,6 +374,10 @@ pub(crate) fn has_custom_http_or_tls_args(
                 name.as_str(),
                 "http-proxy"
                     | "http-header-fields"
+                    | "http-header-fields-add"
+                    | "http-header-fields-append"
+                    | "http-header-fields-set"
+                    | "http-header-fields-pre"
                     | "cookies"
                     | "cookies-file"
                     | "referrer"

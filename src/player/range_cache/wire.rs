@@ -78,9 +78,13 @@ pub(super) async fn write_slice_with_timeout(
 /// Resolves when the downstream client closes or resets the TCP connection.
 pub(super) async fn wait_downstream_closed(stream: &TcpStream) {
     let mut byte = [0u8; 1];
-    match stream.peek(&mut byte).await {
-        Ok(0) | Err(_) => {}
-        Ok(_) => std::future::pending::<()>().await,
+    loop {
+        match stream.peek(&mut byte).await {
+            Ok(0) => return,
+            Ok(_) => std::future::pending::<()>().await,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
     }
 }
 
