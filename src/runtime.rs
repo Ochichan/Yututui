@@ -407,6 +407,7 @@ impl From<RuntimeEvent> for Msg {
                 crate::player::PlayerEvent::Chapters(chapters) => {
                     Msg::Player(PlayerMsg::Chapters(chapters))
                 }
+                crate::player::PlayerEvent::FileLoaded => Msg::Player(PlayerMsg::FileLoaded),
                 crate::player::PlayerEvent::AudioDeviceList(devices) => {
                     Msg::Player(PlayerMsg::AudioDeviceList(devices))
                 }

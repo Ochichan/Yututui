@@ -398,6 +398,9 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
         &emit,
         &mut state,
     );
+    let (loaded_generation, loaded_event) = recv_file_event(&mut rx);
+    assert_eq!(loaded_generation, 9);
+    assert!(matches!(loaded_event, PlayerEvent::FileLoaded));
     dispatch_incoming(r#"{"event":"playback-restart"}"#, &emit, &mut state);
     let exact = pop_next_actor_command(&mut state, &mut VecDeque::new())
         .expect("correlated recovery releases exact seek");
@@ -693,4 +696,102 @@ fn merged_seek_to_zero_releases_pause_on_the_correlated_position_reply() {
         }
         assert!(rx.try_recv().is_err());
     }
+}
+
+#[test]
+fn modern_file_loaded_without_entry_id_emits_after_loadfile_correlation() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        issued_file_generation: 3,
+        ..DispatchState::default()
+    };
+    assert!(remember_pending_load(&mut state, 40, 3, "loadfile"));
+
+    // Modern mpv sends `start-file` with `playlist_entry_id`, then `file-loaded` without one,
+    // before the `loadfile` command reply arrives.
+    dispatch_incoming(
+        r#"{"event":"start-file","playlist_entry_id":9}"#,
+        &emit,
+        &mut state,
+    );
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut state);
+    assert!(state.uncorrelated_file_loaded);
+    assert!(rx.try_recv().is_err());
+
+    dispatch_incoming(
+        r#"{"error":"success","request_id":40,"data":{"playlist_entry_id":9}}"#,
+        &emit,
+        &mut state,
+    );
+    assert_eq!(state.file_loaded_generation, Some(3));
+    assert!(!state.uncorrelated_file_loaded);
+    assert!(matches!(
+        recv_file_event(&mut rx),
+        (3, PlayerEvent::FileLoaded)
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn legacy_replacement_discards_stale_uncorrelated_file_loaded() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        issued_file_generation: 2,
+        ..DispatchState::default()
+    };
+    state.legacy_loads.push_back(LegacyLoad {
+        generation: 1,
+        url: "https://media.example/old".to_owned(),
+        replied: false,
+    });
+    state.legacy_loads.push_back(LegacyLoad {
+        generation: 2,
+        url: "https://media.example/new".to_owned(),
+        replied: false,
+    });
+    assert!(remember_pending_load(&mut state, 70, 1, "loadfile"));
+    assert!(remember_pending_load(
+        &mut state,
+        71,
+        1,
+        "loadfile identity"
+    ));
+    assert!(remember_pending_load(&mut state, 72, 2, "loadfile"));
+    assert!(remember_pending_load(
+        &mut state,
+        73,
+        2,
+        "loadfile identity"
+    ));
+
+    // Gen 1 starts and fires file-loaded before its loadfile reply arrives.
+    dispatch_incoming(r#"{"event":"start-file"}"#, &emit, &mut state);
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut state);
+    assert!(state.uncorrelated_file_loaded);
+
+    // Gen 1 loadfile reply and identity reply arrive while newer Gen 2 is pending -> must clear stale flags.
+    dispatch_incoming(r#"{"error":"success","request_id":70}"#, &emit, &mut state);
+    dispatch_incoming(
+        r#"{"error":"success","request_id":71,"data":[{"filename":"https://media.example/old","current":true,"playing":true}]}"#,
+        &emit,
+        &mut state,
+    );
+    assert!(!state.uncorrelated_file_loaded);
+    assert!(!state.uncorrelated_load_restart);
+
+    // Gen 2 correlates via reply + identity before its own file-loaded -> must NOT emit fake FileLoaded.
+    dispatch_incoming(r#"{"error":"success","request_id":72}"#, &emit, &mut state);
+    dispatch_incoming(
+        r#"{"error":"success","request_id":73,"data":[{"filename":"https://media.example/new","current":true,"playing":true}]}"#,
+        &emit,
+        &mut state,
+    );
+    assert_eq!(state.active_file_generation, Some(2));
+    assert_eq!(state.file_loaded_generation, None);
+    assert!(rx.try_recv().is_err());
+
+    // Stray idle file-loaded with no active entry must never arm uncorrelated_file_loaded.
+    let mut idle = DispatchState::default();
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut idle);
+    assert!(!idle.uncorrelated_file_loaded);
 }

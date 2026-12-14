@@ -105,3 +105,37 @@ fn stop_cache_emergency_retires_actor_without_replaying_queue_current() {
     assert_eq!(app.playback.time_pos(), None);
     assert_eq!(app.prefetch.loaded_video_id, None);
 }
+
+#[test]
+fn healed_reload_ending_playback_commits_without_panic_and_records_explicit_failure() {
+    let mut app = App::new(100);
+    let bad = Song::from_search("PL1234567890123456", "Broken", "Artist", "3:00", None);
+    app.queue.set(vec![bad], 0);
+    app.playback.request_quality.begin_request(false);
+    app.heal.pending_video_id = Some("PL1234567890123456".to_owned());
+    app.heal.pending_is_load_retry = true;
+    app.heal.cookies_rejected_unshown = true;
+
+    let mut cmds = app.reload_healed_track("PL1234567890123456".to_owned());
+    assert!(
+        cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::PlayerControl(PlayerControl::Intent(intent))
+                if matches!(intent.commands.as_slice(), [.., PlayerCmd::Stop])
+        )),
+        "unplayable healed track must plan TrackTransitionKind::End"
+    );
+    admit_player_transition(&mut app, &mut cmds);
+
+    assert_eq!(app.heal.pending_video_id, None);
+    assert!(!app.heal.pending_is_load_retry);
+    assert!(
+        app.heal.cookies_rejected_unshown,
+        "failed healed reload must not consume the cookie rejection notice"
+    );
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.user_cancelled, 0);
+    assert!(app.playback.check_playback_quality_invariants());
+}

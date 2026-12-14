@@ -56,6 +56,7 @@ pub(in crate::daemon) fn engine_with_queue(ids: &[&str]) -> DaemonEngine {
             duration: None,
             speed: 1.0,
             ab_loop: yututui_core::ab_loop::AbLoopState::Off,
+            request_quality: Default::default(),
         },
         crossfade: crossfade::DaemonCrossfade::new(crate::crossfade::LocalCrossfade::Off),
         // Explicit missing path avoids copying real user cookies into the test data dir.

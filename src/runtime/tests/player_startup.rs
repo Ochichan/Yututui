@@ -450,3 +450,152 @@ async fn recovery_restore_batch_reaches_player_before_deferred_user_intent() {
             if (position - 15.0).abs() < f64::EPSILON
     ));
 }
+
+#[tokio::test]
+async fn transport_restore_admission_failure_and_shutdown_settle_request_quality() {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let player = PlayerHandle::test_handle(tx);
+    let mut app = App::new(50);
+    app.playback.request_quality.begin_request(false);
+    let mut pending = PendingPlayerIntents::default();
+
+    // Closed player handle -> restore delivery fails -> explicit_failure settles active request.
+    drop(rx);
+    let restore = vec![PlayerCmd::load(
+        "https://example.invalid/recovered",
+        crate::player::MediaSourceContext::OnDemand,
+    )];
+    let _ = admit_ready_player_work(&player, &mut app, restore, &mut pending);
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.midtrack_recoveries, 0);
+    assert!(app.playback.check_playback_quality_invariants());
+
+    // Clean shutdown cancels an in-flight playback request cleanly.
+    let mut app_shutdown = App::new(50);
+    app_shutdown.playback.request_quality.begin_request(false);
+    let mut lifecycle = RuntimePlayerLifecycle::<(), ()>::StartingInitial;
+    let _ = begin_player_shutdown_state(&mut lifecycle, &mut pending, &mut app_shutdown);
+    let c = app_shutdown.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.user_cancelled, 1);
+    assert!(app_shutdown.playback.check_playback_quality_invariants());
+}
+
+#[tokio::test]
+async fn rejected_prefetch_retry_and_source_recovery_settle_explicit_failure_only_when_current() {
+    let take_intent = |cmds: Vec<Cmd>| -> PlayerIntent {
+        cmds.into_iter()
+            .find_map(|cmd| match cmd {
+                Cmd::PlayerControl(PlayerControl::Intent(intent)) => Some(*intent),
+                _ => None,
+            })
+            .expect("expected player intent")
+    };
+
+    // 1. Current PrefetchWatchRetry rejected -> explicit_failure settles active request.
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let player = PlayerHandle::test_handle(tx);
+    let mut app = App::new(50);
+    app.queue
+        .set(vec![song("first000001"), song("second00001")], 0);
+    let _ = app.update(Msg::Streaming(crate::app::StreamingMsg::Resolved {
+        video_id: "first000001".to_owned(),
+        stream_url: "https://media.example/first".to_owned(),
+        self_heal: false,
+    }));
+    let load_cmds = app.update(Msg::Media(crate::media::MediaCommand::Play));
+    let _ = admit_player_intent(&player, &mut app, take_intent(load_cmds));
+    while rx.try_recv().is_ok() {}
+
+    let retry_intent =
+        take_intent(app.update(crate::app::PlayerMsg::Error("loading failed".to_owned())));
+    assert!(matches!(
+        retry_intent.commit,
+        PlayerCommit::PrefetchWatchRetry(_)
+    ));
+    assert!(settle_player_intent(&mut app, retry_intent, Err(DeliveryError::Closed)).is_empty());
+    let c = app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.user_cancelled, 0);
+    assert!(app.playback.check_playback_quality_invariants());
+
+    // 2. Stale PrefetchWatchRetry rejected after track change must not fail the newer request.
+    let mut stale_app = App::new(50);
+    stale_app
+        .queue
+        .set(vec![song("first000001"), song("second00001")], 0);
+    let _ = stale_app.update(Msg::Streaming(crate::app::StreamingMsg::Resolved {
+        video_id: "first000001".to_owned(),
+        stream_url: "https://media.example/first".to_owned(),
+        self_heal: false,
+    }));
+    let load_cmds = stale_app.update(Msg::Media(crate::media::MediaCommand::Play));
+    let _ = admit_player_intent(&player, &mut stale_app, take_intent(load_cmds));
+    while rx.try_recv().is_ok() {}
+
+    let stale_retry =
+        take_intent(stale_app.update(crate::app::PlayerMsg::Error("loading failed".to_owned())));
+    assert!(matches!(
+        stale_retry.commit,
+        PlayerCommit::PrefetchWatchRetry(_)
+    ));
+    let next_cmds = stale_app.update(Msg::Media(crate::media::MediaCommand::Next));
+    let _ = admit_player_intent(&player, &mut stale_app, take_intent(next_cmds));
+    while rx.try_recv().is_ok() {}
+    // Stale admission goes through `admit_player_intent` -> `settle_player_intent(Err(Busy))`.
+    assert!(admit_player_intent(&player, &mut stale_app, stale_retry).is_empty());
+    let c = stale_app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 2);
+    assert_eq!(c.user_cancelled, 1);
+    assert_eq!(c.explicit_failure, 0);
+    assert!(stale_app.playback.check_playback_quality_invariants());
+
+    // 3. Current SourceRecovery rejected settles active request; stale SourceRecovery does not.
+    let mut rec_app = App::new(50);
+    rec_app
+        .queue
+        .set(vec![song("first000001"), song("second00001")], 0);
+    let load_cmds = rec_app.update(Msg::Media(crate::media::MediaCommand::Play));
+    let _ = admit_player_intent(&player, &mut rec_app, take_intent(load_cmds));
+    while rx.try_recv().is_ok() {}
+    rec_app.playback.paused = true;
+    rec_app.playback.seed_time_pos(Some(12.0));
+
+    let rec_intent = take_intent(rec_app.update(crate::app::PlayerMsg::Error(
+        crate::player::recovery::GENERIC_LOADING_FAILURE.to_owned(),
+    )));
+    assert!(matches!(rec_intent.commit, PlayerCommit::SourceRecovery(_)));
+    assert!(settle_player_intent(&mut rec_app, rec_intent, Err(DeliveryError::Closed)).is_empty());
+    let c = rec_app.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 1);
+    assert_eq!(c.explicit_failure, 1);
+    assert_eq!(c.user_cancelled, 0);
+    assert!(rec_app.playback.check_playback_quality_invariants());
+
+    // Stale SourceRecovery rejected after advancing to track 2 must not fail track 2.
+    let mut stale_rec = App::new(50);
+    stale_rec
+        .queue
+        .set(vec![song("first000001"), song("second00001")], 0);
+    let load_cmds = stale_rec.update(Msg::Media(crate::media::MediaCommand::Play));
+    let _ = admit_player_intent(&player, &mut stale_rec, take_intent(load_cmds));
+    while rx.try_recv().is_ok() {}
+    stale_rec.playback.paused = true;
+    stale_rec.playback.seed_time_pos(Some(12.0));
+
+    let stale_rec_intent = take_intent(stale_rec.update(crate::app::PlayerMsg::Error(
+        crate::player::recovery::GENERIC_LOADING_FAILURE.to_owned(),
+    )));
+    let next_cmds = stale_rec.update(Msg::Media(crate::media::MediaCommand::Next));
+    let _ = admit_player_intent(&player, &mut stale_rec, take_intent(next_cmds));
+    while rx.try_recv().is_ok() {}
+    assert!(admit_player_intent(&player, &mut stale_rec, stale_rec_intent).is_empty());
+    let c = stale_rec.playback.playback_quality_counters();
+    assert_eq!(c.user_requests, 2);
+    assert_eq!(c.user_cancelled, 1);
+    assert_eq!(c.explicit_failure, 0);
+    assert!(stale_rec.playback.check_playback_quality_invariants());
+}

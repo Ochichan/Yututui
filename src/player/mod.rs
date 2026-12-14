@@ -362,6 +362,7 @@ pub enum PlayerEvent {
     AudioCodec(Option<String>),
     FileFormat(Option<String>),
     Chapters(Vec<Chapter>),
+    FileLoaded,
     AudioDeviceList(Vec<AudioDevice>),
     AudioDeviceRefreshFailed(String),
     AudioDeviceChanged(Option<String>),
