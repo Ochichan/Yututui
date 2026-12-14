@@ -40,13 +40,13 @@ fn reset_file_state(state: &mut DispatchState) {
 
 fn reset_file_observations(state: &mut DispatchState) {
     super::diagnostics::paused_for_cache(state.active_file_generation, false);
-    state.seek_landing = None;
     state.last_sent_time_sec = None;
     state.last_sent_cache_sec = None;
     state.duration_known = false;
     state.eof_emitted = false;
     state.legacy_pending_end_generation = None;
     state.last_confirmed_time = 0.0;
+    state.seek_landing = None;
     state.media_seekable = None;
     state.file_loaded_generation = None;
     state.playback_ready_generation = None;
@@ -224,7 +224,12 @@ fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) 
 }
 
 // Forward null once after a real value so reducers drop stale cache time.
-fn observe_cache_time(emit: &EventSink, state: &mut DispatchState, name: &str, value: Option<f64>) {
+fn observe_cache_time(
+    emit: &EventSink,
+    state: &mut DispatchState,
+    name: &str,
+    value: Option<f64>,
+) {
     match value {
         Some(t) => {
             let t = crate::playback_policy::norm_position(t);
@@ -752,11 +757,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                 );
             }
             "chapter-list" => {
-                emit_file_event(
-                    emit,
-                    state,
-                    PlayerEvent::Chapters(chapters::parse_chapter_list(&value)),
-                );
+                emit_file_event(emit, state, PlayerEvent::Chapters(chapters::parse_chapter_list(&value)));
             }
             property if audio_output::dispatch_property(property, &value, emit) => {}
             "playlist" => {
