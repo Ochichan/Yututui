@@ -16,6 +16,14 @@ use super::{
 };
 use crate::local::model::AudioFormat;
 
+const EMPTY_SLOT: u32 = u32::MAX;
+
+#[inline]
+fn slot_index_u32(index: usize, label: &str) -> u32 {
+    assert!(index < EMPTY_SLOT as usize, "{label} exceeds u32::MAX - 1");
+    index as u32
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct TrackIdTable {
     hasher: RandomState,
@@ -33,11 +41,11 @@ impl TrackIdTable {
         }
         let cap = source_rows.len().saturating_mul(2).next_power_of_two();
         let mask = cap - 1;
-        let mut buckets = vec![u32::MAX; cap];
+        let mut buckets = vec![EMPTY_SLOT; cap];
         for (slot, &row) in source_rows.iter().enumerate() {
-            let slot_u32 = u32::try_from(slot).expect("local track count exceeds u32::MAX");
+            let slot_u32 = slot_index_u32(slot, "local track count");
             let mut idx = (hasher.hash_one(&tracks[row].id) as usize) & mask;
-            while buckets[idx] != u32::MAX {
+            while buckets[idx] != EMPTY_SLOT {
                 idx = (idx + 1) & mask;
             }
             buckets[idx] = slot_u32;
@@ -61,7 +69,7 @@ impl TrackIdTable {
         let mut idx = (self.hasher.hash_one(id) as usize) & mask;
         loop {
             let entry = self.buckets[idx];
-            if entry == u32::MAX {
+            if entry == EMPTY_SLOT {
                 return None;
             }
             let slot = entry as usize;
@@ -113,7 +121,7 @@ impl<'a> BuildInterner<'a> {
             self.by_raw.insert(raw, id);
             return id;
         }
-        let id = u32::try_from(self.entries.len()).expect("interned string count exceeds u32::MAX");
+        let id = slot_index_u32(self.entries.len(), "interned string count");
         let mask = TermMask::from_str(&norm);
         self.entries.push((Arc::clone(&norm), mask));
         self.by_norm.insert(norm, id);
@@ -355,14 +363,14 @@ fn dedup_track_rows(tracks: &[LocalTrack]) -> (Vec<usize>, bool) {
     let cap = tracks.len().saturating_mul(2).next_power_of_two();
     let mask = cap - 1;
     let hasher = RandomState::new();
-    let mut buckets = vec![u32::MAX; cap];
+    let mut buckets = vec![EMPTY_SLOT; cap];
     let mut unique_count = 0usize;
     for (row, track) in tracks.iter().enumerate() {
-        let row_u32 = u32::try_from(row).expect("local track count exceeds u32::MAX");
+        let row_u32 = slot_index_u32(row, "local track count");
         let mut idx = (hasher.hash_one(&track.id) as usize) & mask;
         loop {
             let entry = buckets[idx];
-            if entry == u32::MAX {
+            if entry == EMPTY_SLOT {
                 buckets[idx] = row_u32;
                 unique_count += 1;
                 break;
@@ -379,7 +387,7 @@ fn dedup_track_rows(tracks: &[LocalTrack]) -> (Vec<usize>, bool) {
     }
     let mut rows = Vec::with_capacity(unique_count);
     for entry in buckets {
-        if entry != u32::MAX {
+        if entry != EMPTY_SLOT {
             rows.push(entry as usize);
         }
     }
@@ -690,7 +698,7 @@ fn build_artists<'a>(
     track_docs: &[SearchDocument],
     interner: &mut BuildInterner<'a>,
 ) -> Vec<SearchDocument> {
-    let mut slot_by_id = vec![u32::MAX; interner.len()];
+    let mut slot_by_id = vec![EMPTY_SLOT; interner.len()];
     let mut groups: Vec<(u32, CollectionBuilder)> = Vec::with_capacity(source_rows.len() / 16);
     let mut seen_ids: Vec<u32> = Vec::with_capacity(8);
     let has_duplicates = dup_slots.is_some();
@@ -703,11 +711,11 @@ fn build_artists<'a>(
             seen_ids.push(id);
             let idx = id as usize;
             if idx >= slot_by_id.len() {
-                slot_by_id.resize(idx + 1, u32::MAX);
+                slot_by_id.resize(idx + 1, EMPTY_SLOT);
             }
             let group_idx = slot_by_id[idx];
-            let group = if group_idx == u32::MAX {
-                let next = groups.len() as u32;
+            let group = if group_idx == EMPTY_SLOT {
+                let next = slot_index_u32(groups.len(), "artist group count");
                 slot_by_id[idx] = next;
                 groups.push((id, CollectionBuilder::default()));
                 &mut groups[next as usize].1
@@ -793,7 +801,7 @@ fn build_genres<'a>(
     track_docs: &[SearchDocument],
     interner: &mut BuildInterner<'a>,
 ) -> Vec<SearchDocument> {
-    let mut slot_by_id = vec![u32::MAX; interner.len()];
+    let mut slot_by_id = vec![EMPTY_SLOT; interner.len()];
     let mut groups: Vec<(u32, CollectionBuilder)> = Vec::new();
     let has_duplicates = dup_slots.is_some();
     let mut visit = |track: &'a LocalTrack, slot: usize, interner: &mut BuildInterner<'a>| {
@@ -805,11 +813,11 @@ fn build_genres<'a>(
             let id = interner.intern_exact(genre);
             let idx = id as usize;
             if idx >= slot_by_id.len() {
-                slot_by_id.resize(idx + 1, u32::MAX);
+                slot_by_id.resize(idx + 1, EMPTY_SLOT);
             }
             let group_idx = slot_by_id[idx];
-            let group = if group_idx == u32::MAX {
-                let next = groups.len() as u32;
+            let group = if group_idx == EMPTY_SLOT {
+                let next = slot_index_u32(groups.len(), "genre group count");
                 slot_by_id[idx] = next;
                 groups.push((id, CollectionBuilder::default()));
                 &mut groups[next as usize].1
@@ -871,6 +879,12 @@ fn build_genres<'a>(
         .collect()
 }
 
+struct FolderGroup<'a> {
+    first_row: usize,
+    path: &'a Path,
+    members: Vec<usize>,
+}
+
 fn build_folders<'a>(
     tracks: &'a [LocalTrack],
     source_rows: &[usize],
@@ -878,32 +892,52 @@ fn build_folders<'a>(
     track_data: &[TrackSearchData],
     track_docs: &[SearchDocument],
 ) -> Vec<SearchDocument> {
-    let mut groups: HashMap<&'a Path, Vec<usize>> = HashMap::with_capacity(source_rows.len() / 8);
+    let mut groups: HashMap<&'a Path, FolderGroup<'a>> =
+        HashMap::with_capacity(source_rows.len() / 8);
     if let Some(slots) = dup_slots {
-        for (track, &slot) in tracks.iter().zip(slots) {
+        for (row, (track, &slot)) in tracks.iter().zip(slots).enumerate() {
             if let Some(parent) = track.path.parent() {
-                groups.entry(parent).or_default().push(slot);
+                groups
+                    .entry(parent)
+                    .or_insert_with(|| FolderGroup {
+                        first_row: row,
+                        path: parent,
+                        members: Vec::new(),
+                    })
+                    .members
+                    .push(slot);
             }
         }
     } else {
         for (slot, &row) in source_rows.iter().enumerate() {
             if let Some(parent) = tracks[row].path.parent() {
-                groups.entry(parent).or_default().push(slot);
+                let group = groups.entry(parent).or_insert_with(|| FolderGroup {
+                    first_row: row,
+                    path: parent,
+                    members: Vec::new(),
+                });
+                // Preserve input-order lexical representation for component-equal paths.
+                if row < group.first_row {
+                    group.first_row = row;
+                    group.path = parent;
+                }
+                group.members.push(slot);
             }
         }
     }
 
-    let mut entries: Vec<_> = groups.into_iter().collect();
-    entries.sort_unstable_by_key(|(left, _)| *left);
+    let mut entries: Vec<FolderGroup<'a>> = groups.into_values().collect();
+    entries.sort_unstable_by_key(|group| group.path);
     let has_duplicates = dup_slots.is_some();
     let empty = empty_arc_str();
     entries
         .into_iter()
-        .map(|(path, ids)| {
+        .map(|group| {
+            let path = group.path;
             let ids = if has_duplicates {
-                ordered_members(ids)
+                ordered_members(group.members)
             } else {
-                ids
+                group.members
             };
             let (year, recent) = document_stats(&ids, track_data);
             let count = ids.len();

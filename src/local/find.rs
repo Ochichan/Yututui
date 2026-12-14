@@ -368,6 +368,7 @@ enum DocumentHit {
     },
 }
 
+#[cfg(test)]
 impl Clone for DocumentHit {
     fn clone(&self) -> Self {
         match self {
@@ -453,7 +454,8 @@ impl DocumentHit {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 struct SearchDocument {
     hit: DocumentHit,
     label_sort: Arc<str>,
@@ -469,11 +471,12 @@ struct SearchDocument {
 pub struct LocalFindCorpus {
     revision: LocalFindCorpusRevision,
     library: Arc<LibraryDocuments>,
-    playlists: Vec<SearchDocument>,
-    playlist_rows: BTreeMap<LocalFindHitId, usize>,
+    playlists: Arc<Vec<SearchDocument>>,
+    playlist_rows: Arc<BTreeMap<LocalFindHitId, usize>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 struct LibraryDocuments {
     index: Arc<LocalIndex>,
     options: LocalFindCorpusOptions,
@@ -606,8 +609,8 @@ impl LocalFindCorpus {
         Self {
             revision,
             library,
-            playlists,
-            playlist_rows,
+            playlists: Arc::new(playlists),
+            playlist_rows: Arc::new(playlist_rows),
         }
     }
 
@@ -806,7 +809,9 @@ struct PlaylistResolver<'a> {
 }
 
 fn push_unique_id<'a>(bucket: &mut Vec<&'a LocalTrackId>, id: &'a LocalTrackId) {
-    if !bucket.contains(&id) {
+    // `resolve_unique_slice` treats any `len >= 2` identically as `Ambiguous`,
+    // so capping at 2 distinct IDs avoids O(k^2) growth on shared keys.
+    if bucket.len() < 2 && !bucket.contains(&id) {
         bucket.push(id);
     }
 }
@@ -907,7 +912,13 @@ impl<'a> PlaylistResolver<'a> {
             if let Some(ids) = self.by_stable_key.get(key) {
                 for &id in ids {
                     push_unique_id(&mut stable_candidates, id);
+                    if stable_candidates.len() >= 2 {
+                        break;
+                    }
                 }
+            }
+            if stable_candidates.len() >= 2 {
+                break;
             }
         }
         if let Some(resolution) = resolve_unique_slice(
@@ -978,6 +989,9 @@ impl<'a> PlaylistResolver<'a> {
             })
         {
             push_unique_id(&mut matched, &track.id);
+            if matched.len() >= 2 {
+                break;
+            }
         }
         matched
     }

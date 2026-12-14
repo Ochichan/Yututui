@@ -780,7 +780,7 @@ fn substring_filter_preserves_every_group_and_match_reason() {
         .chain(&mut library.artists)
         .chain(&mut library.genres)
         .chain(&mut library.folders)
-        .chain(&mut unfiltered.playlists)
+        .chain(Arc::make_mut(&mut unfiltered.playlists))
     {
         doc.mask = TermMask::SATURATED;
     }
@@ -891,6 +891,102 @@ fn performance_tracks(count: usize) -> Vec<LocalTrack> {
             track
         })
         .collect()
+}
+
+#[test]
+fn folders_preserve_input_order_for_component_equal_parent_paths() {
+    let mut later_canonical = track("/music/./rock/02.flac", "Zebra", &["Zed"]);
+    later_canonical.album = Some("Zed Album".to_owned());
+    let mut earlier_canonical = track("/music/rock/01.flac", "Alpha", &["Abe"]);
+    earlier_canonical.album = Some("Abe Album".to_owned());
+
+    // Input order has `/music/./rock` first even though canonical track order puts `earlier_canonical` first.
+    let corpus = LocalFindCorpus::build(
+        &[later_canonical, earlier_canonical],
+        &[],
+        Default::default(),
+        &Default::default(),
+    );
+    let snapshot = corpus.search(
+        &LocalFindQuery::parse("rock").unwrap(),
+        LocalFindScope::Folders,
+        LocalFindSort::Title,
+        1,
+    );
+    let folder = snapshot.groups[0].hits.first().expect("folder hit");
+    assert_eq!(
+        folder.id,
+        LocalFindHitId::Folder(PathBuf::from("/music/./rock"))
+    );
+    assert_eq!(folder.secondary, "/music/./rock");
+    assert_eq!(folder.total_track_count, 2);
+    let lexical_snapshot = corpus.search(
+        &LocalFindQuery::parse("path:./rock").unwrap(),
+        LocalFindScope::Folders,
+        LocalFindSort::Title,
+        2,
+    );
+    assert_eq!(lexical_snapshot.total_hits, 1);
+    assert_eq!(
+        lexical_snapshot.groups[0].hits[0].secondary,
+        "/music/./rock"
+    );
+}
+
+#[test]
+fn playlist_resolver_caps_ambiguous_buckets_without_losing_resolution() {
+    let mut t1 = track("/music/s1.flac", "Same", &["Artist"]);
+    let mut t2 = track("/music/s2.flac", "Same", &["Artist"]);
+    let mut t3 = track("/music/s3.flac", "Same", &["Artist"]);
+    for t in [&mut t1, &mut t2, &mut t3] {
+        t.linked_video_id = Some("shared-vid".to_owned());
+        t.isrc = Some("US-SHARED-0001".to_owned());
+    }
+    let mut unique = track("/music/unique.flac", "Unique", &["Artist"]);
+    unique.linked_video_id = Some("unique-vid".to_owned());
+    unique.origin_key = Some("unique-vid".to_owned());
+    unique.isrc = Some("US-UNIQUE-0001".to_owned());
+    let unique_id = unique.id.clone();
+
+    let tracks = vec![t1, t2, t3, unique];
+    let playlist = LocalFindPlaylistInput {
+        id: "pl-ambig".to_owned(),
+        name: "Ambiguous Buckets".to_owned(),
+        entries: vec![
+            LocalFindPlaylistEntryInput {
+                stable_keys: vec!["shared-vid".to_owned()],
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
+                isrc: Some("us-shared-0001".to_owned()),
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
+                title: "Same".to_owned(),
+                artists: vec!["Artist".to_owned()],
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
+                stable_keys: vec!["unique-vid".to_owned()],
+                ..Default::default()
+            },
+            LocalFindPlaylistEntryInput {
+                isrc: Some("us-unique-0001".to_owned()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let corpus = LocalFindCorpus::build(
+        &tracks,
+        &[playlist],
+        Default::default(),
+        &Default::default(),
+    );
+    let resolved = corpus
+        .mix_for_hit(&LocalFindHitId::Playlist("pl-ambig".to_owned()))
+        .expect("playlist hit");
+    assert_eq!(resolved, vec![unique_id]);
 }
 
 #[test]
