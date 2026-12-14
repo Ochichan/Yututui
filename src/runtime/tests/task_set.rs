@@ -210,6 +210,33 @@ async fn blocking_terminal_completion_retries_saturation_without_losing_payload(
     assert_eq!(tasks.shutdown(WAIT).await, BackgroundShutdown::Drained);
 }
 
+#[test]
+fn superseded_terminal_result_leaves_a_full_lane_without_waiting_for_space() {
+    let tasks = RuntimeTaskSet::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    tx.try_send(terminal_event("filler")).unwrap();
+    let emitter = tasks.emitter(RuntimeSender::with_deferred_capacity(tx, 0));
+    let (retry_tx, retry_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let attempts = std::cell::Cell::new(0);
+        emitter.emit_terminal_blocking_until(terminal_event("obsolete"), || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 2 {
+                let _ = retry_tx.send(());
+                return true;
+            }
+            false
+        })
+    });
+    let retried = retry_rx.recv_timeout(WAIT);
+    assert!(
+        matches!(rx.try_recv(), Ok(RuntimeEvent::App(Msg::YtdlpHealResult { video_id, .. })) if video_id == "filler")
+    );
+    assert!(!worker.join().unwrap());
+    retried.unwrap();
+    assert!(rx.try_recv().is_err());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn async_terminal_completion_retries_without_blocking_owner_drain() {
     let mut tasks = RuntimeTaskSet::new();

@@ -381,10 +381,8 @@ pub enum LocalCmd {
     },
     BuildFindCorpus {
         generation: u64,
-        index: Arc<crate::local::LocalIndex>,
+        build: crate::local::find::LocalFindBuild,
         playlists: Arc<Playlists>,
-        revision: crate::local::find::LocalFindCorpusRevision,
-        options: crate::local::find::LocalFindCorpusOptions,
     },
     EvaluateFind {
         request_id: u64,
