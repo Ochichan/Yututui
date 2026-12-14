@@ -1400,6 +1400,28 @@ fn queried_property_event(
     }
 }
 
+async fn active_file_sample<R: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<R>,
+    first: Value,
+    retry_id: u64,
+    deadline: Instant,
+) -> Result<Value, String> {
+    if !first.is_object() || first.get("file-cache-bytes").is_some() {
+        return narrow_demuxer_cache_state(first);
+    }
+    // mpv may expose cache-on-disk before the first packet reaches its file.
+    let delay = Duration::from_millis(250);
+    if deadline.saturating_duration_since(Instant::now()) <= delay {
+        return Err("no time left for an initial file-cache sample".to_string());
+    }
+    sleep(delay).await;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let sample = query_mpv_property(reader, retry_id, "demuxer-cache-state", true, remaining)
+        .await?
+        .ok_or_else(|| "missing file-cache sample after retry".to_string())?;
+    narrow_demuxer_cache_state(sample)
+}
+
 async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
     let mut reader = BufReader::new(stream);
     let mut sequence = 0u64;
@@ -1436,6 +1458,7 @@ async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
                 ));
             }
             if cache_on_disk.and_then(|value| value.as_bool()) == Some(true) {
+                let deadline = Instant::now() + CACHE_QUERY_INTERVAL;
                 let state = query_mpv_property(
                     &mut reader,
                     91_002,
@@ -1447,7 +1470,7 @@ async fn poll_cache_telemetry(stream: Stream, tx: mpsc::Sender<IpcMessage>) {
                 .ok_or_else(|| "required demuxer-cache-state query returned no data".to_string())?;
                 events.push(queried_property_event(
                     "demuxer-cache-state",
-                    narrow_demuxer_cache_state(state)?,
+                    active_file_sample(&mut reader, state, 91_003, deadline).await?,
                     "active_cache_poll",
                     sequence,
                 ));
@@ -1505,6 +1528,7 @@ async fn capture_pre_seek_cache_snapshot(
     drain_pending_mpv(rx, telemetry, out)?;
     let stream = connect_mpv(endpoint, wait).await?;
     let mut reader = BufReader::new(stream);
+    let deadline = Instant::now() + wait;
     let state = query_mpv_property(&mut reader, 92_000, "demuxer-cache-state", true, wait)
         .await?
         .ok_or_else(|| "pre-seek demuxer-cache-state query returned no data".to_string())?;
@@ -1517,7 +1541,12 @@ async fn capture_pre_seek_cache_snapshot(
         None
     };
     let mut events = Vec::new();
-    if let Some(snapshot) = pre_seek_disk_snapshot(state, disk_enabled)? {
+    let snapshot = if disk_enabled == Some(true) {
+        Some(active_file_sample(&mut reader, state, 92_003, deadline).await?)
+    } else {
+        pre_seek_disk_snapshot(state, disk_enabled)?
+    };
+    if let Some(snapshot) = snapshot {
         events.push(queried_property_event(
             "demuxer-cache-state",
             snapshot,
@@ -2409,6 +2438,29 @@ mod tests {
         ])
         .expect_err("multiple exact candidates must not be selected by iteration order");
         assert_eq!(ambiguity, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn active_cache_requires_real_bytes_after_one_bounded_retry() {
+        for data in [json!({"file-cache-bytes": 12}), json!({})] {
+            let (stream, mut peer) = tokio::io::duplex(1024);
+            let reply = json!({"data":data, "request_id":91_003, "error":"success"});
+            peer.write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            let result = active_file_sample(
+                &mut BufReader::new(stream),
+                json!({}),
+                91_003,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+            if data.get("file-cache-bytes").is_some() {
+                assert_eq!(result.unwrap(), data);
+            } else {
+                assert!(result.unwrap_err().contains("omitted file-cache-bytes"));
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
