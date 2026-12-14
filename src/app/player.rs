@@ -4,6 +4,10 @@ use yututui_core::chapters::{self, ChapterDirection, ChapterJumpRefusal};
 
 pub enum PlayerMsg {
     TimePos(f64),
+    SeekLanded {
+        prior_epoch: u64,
+        seconds: f64,
+    },
     Duration(Option<f64>),
     Paused(bool),
     Seekable(Option<bool>),
@@ -91,6 +95,7 @@ impl App {
                 PlayerCmd::SeekAbsolute {
                     seconds,
                     precision: crate::player::SeekPrecision::InteractiveFast,
+                    prior_epoch: None,
                 },
                 PlayerCommit::Seek {
                     optimistic_position: Some(seconds),
@@ -633,7 +638,7 @@ impl App {
                 };
                 self.player_intent(
                     "seek_relative",
-                    PlayerCmd::SeekRelative(delta),
+                    PlayerCmd::SeekRelative(delta, None),
                     PlayerCommit::Seek {
                         optimistic_position: None,
                     },

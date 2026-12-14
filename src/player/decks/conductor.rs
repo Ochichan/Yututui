@@ -333,7 +333,7 @@ impl Conductor {
                 let _ = self.cancel_pending_overlap().await;
                 self.forward_lead(cmd).await
             }
-            PlayerCmd::SeekRelative(_) | PlayerCmd::SeekAbsolute { .. } => {
+            PlayerCmd::SeekRelative(_, _) | PlayerCmd::SeekAbsolute { .. } => {
                 if !self.abort_current_fade().await {
                     return false;
                 }

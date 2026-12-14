@@ -40,6 +40,7 @@ fn reset_file_state(state: &mut DispatchState) {
 
 fn reset_file_observations(state: &mut DispatchState) {
     super::diagnostics::paused_for_cache(state.active_file_generation, false);
+    state.seek_landing = None;
     state.last_sent_time_sec = None;
     state.last_sent_cache_sec = None;
     state.duration_known = false;
@@ -223,12 +224,7 @@ fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) 
 }
 
 // Forward null once after a real value so reducers drop stale cache time.
-fn observe_cache_time(
-    emit: &EventSink,
-    state: &mut DispatchState,
-    name: &str,
-    value: Option<f64>,
-) {
+fn observe_cache_time(emit: &EventSink, state: &mut DispatchState, name: &str, value: Option<f64>) {
     match value {
         Some(t) => {
             let t = crate::playback_policy::norm_position(t);
@@ -756,7 +752,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                 );
             }
             "chapter-list" => {
-                emit_file_event(emit, state, PlayerEvent::Chapters(chapters::parse_chapter_list(&value)));
+                emit_file_event(
+                    emit,
+                    state,
+                    PlayerEvent::Chapters(chapters::parse_chapter_list(&value)),
+                );
             }
             property if audio_output::dispatch_property(property, &value, emit) => {}
             "playlist" => {
@@ -948,6 +948,28 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             data,
         } => {
             let accepted = error == "success" || error.is_empty();
+            if let Some(landing) = state
+                .seek_landing
+                .take_if(|landing| landing.request_id == Some(request_id))
+            {
+                if accepted
+                    && state.active_file_generation == Some(landing.file_generation)
+                    && state.issued_file_generation == landing.file_generation
+                    && let Some(seconds) = data.as_ref().and_then(serde_json::Value::as_f64)
+                    && seconds.is_finite()
+                    && seconds >= 0.0
+                {
+                    emit_file_event(
+                        emit,
+                        state,
+                        PlayerEvent::SeekLanded {
+                            prior_epoch: landing.prior_epoch,
+                            seconds,
+                        },
+                    );
+                }
+                return;
+            }
             state.seek_observation = Some(SeekObservation::CommandReply {
                 request_id,
                 accepted,

@@ -408,6 +408,7 @@ where
     let mut seek_baseline_ms: Option<u64> = None;
     let mut last_player_video: Option<String> = None;
     let mut last_player_epoch: Option<u64> = None;
+    let mut awaiting_seek_epoch = false;
     let mut last_player_elapsed: Option<u64> = None;
     let mut line_buf = Vec::with_capacity(2048);
 
@@ -439,6 +440,7 @@ where
                         return true;
                     }
                     if is_seek {
+                        awaiting_seek_epoch = true;
                         status_refresh_id = None;
                         seek_baseline_ms = last_player_elapsed;
                         seek_refresh_stage = Some(0);
@@ -502,7 +504,13 @@ where
                             let video = model.track.as_ref().map(|t| t.video_id.clone());
                             // Standalone relative seeks can bump `position_epoch` before mpv reports
                             // the landed position; schedule bounded authoritative Status retries.
-                            if video != last_player_video {
+                            let epoch_changed = last_player_epoch != Some(model.position_epoch);
+                            if epoch_changed || video != last_player_video {
+                                awaiting_seek_epoch = false;
+                            }
+                            if video != last_player_video
+                                || (model.seek_landed && model.elapsed_ms.is_some() && !awaiting_seek_epoch)
+                            {
                                 status_refresh_id = None;
                                 seek_refresh_stage = None;
                                 seek_refresh_at = None;

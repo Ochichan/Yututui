@@ -14,10 +14,11 @@ enum SeekPurpose {
 impl SeekPurpose {
     fn for_command(command: &PlayerCmd) -> Option<Self> {
         match command {
-            PlayerCmd::SeekRelative(_) => Some(Self::CompletionBarrier),
+            PlayerCmd::SeekRelative(_, _) => Some(Self::CompletionBarrier),
             PlayerCmd::SeekAbsolute {
                 seconds,
                 precision: super::SeekPrecision::InteractiveFast,
+                ..
             } => Some(Self::Interactive {
                 target_secs: *seconds,
             }),
@@ -31,7 +32,15 @@ impl SeekPurpose {
 }
 
 #[derive(Debug)]
+struct SeekLanding {
+    file_generation: u64,
+    prior_epoch: u64,
+    request_id: Option<u64>,
+}
+
+#[derive(Debug)]
 struct SeekFlight {
+    prior_epoch: Option<u64>,
     sequence: u64,
     request_id: u64,
     file_generation: u64,
@@ -59,6 +68,7 @@ impl SeekFlight {
         let dispatch_started_ms = matches!(purpose, SeekPurpose::Interactive { .. })
             .then(super::diagnostics::interactive_dispatched);
         Self {
+            prior_epoch: None,
             sequence,
             request_id,
             file_generation,
@@ -204,6 +214,20 @@ fn finish_seek_flight(emit: &EventSink, state: &mut DispatchState, completed: Se
                 super::diagnostics::SourceRecoveryOutcome::ResumeRejected,
             );
         }
+    }
+    // The observed time-pos can precede playback-restart, or never change while paused.
+    // Ask once after the boundary instead of treating the requested position as a landing.
+    if let Some(prior_epoch) = completed.prior_epoch
+        && !completed.superseded
+        && completed.cache_success_proven()
+        && state.active_file_generation == Some(completed.file_generation)
+        && state.issued_file_generation == completed.file_generation
+    {
+        state.seek_landing = Some(SeekLanding {
+            file_generation: completed.file_generation,
+            prior_epoch,
+            request_id: None,
+        });
     }
     if let Some(target_secs) = completed.interactive_target()
         && completed.cache_success_proven()

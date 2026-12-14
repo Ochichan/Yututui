@@ -179,6 +179,11 @@ pub(crate) fn admit_player_intent(
         );
         return settle_player_intent(app, intent, Err(DeliveryError::Busy));
     }
+    if matches!(intent.commit, crate::app::PlayerCommit::Seek { .. }) {
+        for command in &mut intent.commands {
+            command.tag_seek(app.playback.position_epoch());
+        }
+    }
     let commands = std::mem::take(&mut intent.commands);
     let result = player.send_batch(commands);
     settle_player_intent(app, intent, result)

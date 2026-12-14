@@ -54,6 +54,9 @@ pub(super) fn accept_actor_command(
     backlog: &mut VecDeque<PlayerCmd>,
     seek_flight: &mut Option<SeekFlight>,
 ) {
+    if cmd.invalidates_file_generation() || SeekPurpose::for_command(&cmd).is_some() {
+        state.seek_landing = None;
+    }
     if cmd.invalidates_file_generation() {
         revoke_all_playback_routes(state);
     }

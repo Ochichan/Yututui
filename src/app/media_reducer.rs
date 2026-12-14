@@ -132,7 +132,7 @@ impl App {
                 }
                 self.player_intent(
                     "seek_relative",
-                    PlayerCmd::SeekRelative(secs),
+                    PlayerCmd::SeekRelative(secs, None),
                     PlayerCommit::Seek {
                         optimistic_position: Some(target),
                     },

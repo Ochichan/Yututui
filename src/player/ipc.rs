@@ -80,6 +80,7 @@ struct DispatchState {
     numeric_perf: Option<NumericPerfWindow>,
     audio_output: audio_output::State,
     seek_observation: Option<SeekObservation>,
+    seek_landing: Option<SeekLanding>,
     cache: Option<CacheRuntime>,
     cache_actions: VecDeque<CacheAction>,
     cache_status: Option<Arc<std::sync::Mutex<SharedLongFormSeekStatus>>>,
@@ -160,6 +161,7 @@ impl Default for DispatchState {
             numeric_perf: None,
             audio_output: audio_output::State::default(),
             seek_observation: None,
+            seek_landing: None,
             cache: None,
             cache_actions: VecDeque::new(),
             cache_status: None,
@@ -560,6 +562,24 @@ pub(super) async fn run_actor(input: ActorInput) {
                 );
             }
         }
+        if let Some(landing) = state.seek_landing.as_mut()
+            && landing.request_id.is_none()
+        {
+            request_id = request_id.wrapping_add(1);
+            landing.request_id = Some(request_id);
+            if let Err(error) =
+                write_json(&conn, &proto::cmd_get_property("time-pos", request_id)).await
+            {
+                break transport_exit_or_shutdown(
+                    &cmd_rx,
+                    &intentional_close,
+                    ActorExit::Write {
+                        operation: "seek position",
+                        error,
+                    },
+                );
+            }
+        }
         let dispatch_check_at = Instant::now();
         let next_command_ready = state
             .resume
@@ -579,6 +599,16 @@ pub(super) async fn run_actor(input: ActorInput) {
             && let Some(cmd) = pop_next_actor_command(&mut state, &mut command_backlog)
         {
             let seek_purpose = SeekPurpose::for_command(&cmd);
+            let prior_epoch = match &cmd {
+                PlayerCmd::SeekRelative(_, epoch)
+                | PlayerCmd::SeekAbsolute {
+                    prior_epoch: epoch, ..
+                } => *epoch,
+                _ => None,
+            };
+            if seek_purpose.is_some() {
+                state.seek_landing = None;
+            }
             interactive_burst_gate.dispatched(&cmd, Instant::now());
             if matches!(cmd, PlayerCmd::Stop)
                 && let Some(action) = state
@@ -612,13 +642,15 @@ pub(super) async fn run_actor(input: ActorInput) {
                         seek_sequence = seek_sequence.wrapping_add(1);
                         let flight_generation = state.issued_file_generation;
                         begin_resume_seek_observation(&mut state, flight_generation, request_id);
-                        seek_flight = Some(SeekFlight::new(
+                        let mut flight = SeekFlight::new(
                             seek_sequence,
                             request_id,
                             flight_generation,
                             purpose,
                             state.media_seekable == Some(false),
-                        ));
+                        );
+                        flight.prior_epoch = prior_epoch;
+                        seek_flight = Some(flight);
                         tracing::trace!(
                             sequence = seek_sequence,
                             request_id,
@@ -888,6 +920,7 @@ async fn dispatch_command(
     if let PlayerCmd::SeekAbsolute {
         seconds,
         precision: super::SeekPrecision::InteractiveFast,
+        ..
     } = &cmd
     {
         let action = state
@@ -947,12 +980,14 @@ async fn dispatch_command(
             "cycle pause".to_owned(),
             None,
         ),
-        PlayerCmd::SeekRelative(secs) => (
+        PlayerCmd::SeekRelative(secs, _) => (
             proto::cmd_seek_relative(secs, command_request_id),
             "seek".to_owned(),
             None,
         ),
-        PlayerCmd::SeekAbsolute { seconds, precision } => (
+        PlayerCmd::SeekAbsolute {
+            seconds, precision, ..
+        } => (
             proto::cmd_seek_absolute(seconds, precision, command_request_id),
             "seek".to_owned(),
             None,

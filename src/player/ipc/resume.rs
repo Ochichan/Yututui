@@ -419,7 +419,7 @@ impl ResumeCoordinator {
                     true
                 })
             }
-            PlayerCmd::SeekAbsolute { .. } | PlayerCmd::SeekRelative(_) => {
+            PlayerCmd::SeekAbsolute { .. } | PlayerCmd::SeekRelative(_, _) => {
                 let queued_target = commands.iter().find_map(|queued| match queued {
                     PlayerCmd::SeekAbsolute { seconds, .. } => Some(*seconds),
                     _ => None,
@@ -436,7 +436,7 @@ impl ResumeCoordinator {
                     PlayerCmd::SeekAbsolute { seconds, .. } => {
                         crate::playback_policy::norm_position(*seconds)
                     }
-                    PlayerCmd::SeekRelative(delta) => {
+                    PlayerCmd::SeekRelative(delta, _) => {
                         crate::playback_policy::norm_position(current_target + delta)
                     }
                     _ => unreachable!("post-load seek match is exhaustive"),
@@ -726,7 +726,7 @@ pub(super) fn merge_pending_request(request: &mut LoadWithResume, command: &Play
             request.position_secs = crate::playback_policy::norm_position(*seconds);
             true
         }
-        PlayerCmd::SeekRelative(delta) => {
+        PlayerCmd::SeekRelative(delta, _) => {
             request.position_secs =
                 crate::playback_policy::norm_position(request.position_secs + delta);
             true

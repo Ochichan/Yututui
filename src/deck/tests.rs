@@ -53,6 +53,7 @@ fn sample_player(track: Option<TrackModel>, paused: bool) -> PlayerModel {
         elapsed_ms: Some(62_000),
         duration_ms: Some(240_000),
         position_epoch: 1,
+        seek_landed: false,
         shuffle: false,
         repeat: Repeat::Off,
         streaming: true,
@@ -740,8 +741,14 @@ async fn newer_deck_seek_discards_late_status_and_error_before_the_next_snapshot
     exercise_seek_refresh(ProbeCase::NewSeek).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn confirmed_subsecond_landing_stops_status_probes() {
+    exercise_seek_refresh(ProbeCase::Landed).await;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ProbeCase {
+    Landed,
     Retry,
     EpochChange,
     NewSeek,
@@ -815,6 +822,30 @@ async fn exercise_seek_refresh(case: ProbeCase) {
         b2.push(b'\n');
         write_half.write_all(&b2).await.unwrap();
         write_half.flush().await.unwrap();
+
+        if case == ProbeCase::Landed {
+            initial.seek_landed = true;
+            initial.elapsed_ms = Some(60_375);
+            initial.paused = true;
+            let push = ServerFrame::Event {
+                seq: 3,
+                topic: Topic::Player,
+                event: PushEvent::PlayerSnapshot {
+                    model: Box::new(initial),
+                },
+            };
+            let mut bytes = serde_json::to_vec(&push).unwrap();
+            bytes.push(b'\n');
+            write_half.write_all(&bytes).await.unwrap();
+            line.clear();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(600), reader.read_line(&mut line))
+                    .await
+                    .is_err(),
+                "confirmed seek unexpectedly sent {line}"
+            );
+            return;
+        }
 
         // First Status probe at 350ms still returns pre-landing position (60_400).
         line.clear();
@@ -915,8 +946,20 @@ async fn exercise_seek_refresh(case: ProbeCase) {
     let _ = event_rx.recv().await; // Push 1
     let _ = event_rx.recv().await; // Push 2 (epoch bump)
 
+    if case == ProbeCase::Landed {
+        assert!(matches!(event_rx.recv().await,
+            Some(DeckClientEvent::Push(PushEvent::PlayerSnapshot { model }))
+                if model.position_epoch == 2 && model.elapsed_ms == Some(60_375) && model.seek_landed
+        ));
+        tokio::time::advance(Duration::from_millis(610)).await;
+        server_task.await.unwrap();
+        drop(control_tx);
+        let _ = session_task.await.unwrap();
+        return;
+    }
     tokio::time::advance(Duration::from_millis(360)).await;
     match case {
+        ProbeCase::Landed => unreachable!(),
         ProbeCase::EpochChange => assert!(matches!(
             event_rx.recv().await,
             Some(DeckClientEvent::Push(PushEvent::PlayerSnapshot { model })) if model.position_epoch == 3

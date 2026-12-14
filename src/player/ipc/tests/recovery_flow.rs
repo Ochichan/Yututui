@@ -248,7 +248,7 @@ fn issued_recovery_merges_seek_and_play_pause_until_file_loaded() {
 
     for command in [
         PlayerCmd::interactive_seek(120.0),
-        PlayerCmd::SeekRelative(30.0),
+        PlayerCmd::SeekRelative(30.0, None),
         PlayerCmd::CyclePause,
         PlayerCmd::SetProperty {
             name: "pause".to_owned(),
@@ -282,8 +282,7 @@ fn issued_recovery_merges_seek_and_play_pause_until_file_loaded() {
         state.resume.pop_command(),
         Some(PlayerCmd::SeekAbsolute {
             seconds,
-            precision: super::super::super::SeekPrecision::Exact,
-        }) if (seconds - 150.0).abs() < f64::EPSILON
+            precision: super::super::super::SeekPrecision::Exact, .. }) if (seconds - 150.0).abs() < f64::EPSILON
     ));
     assert!(matches!(
         state.resume.pop_command(),
@@ -328,7 +327,7 @@ fn released_recovery_merges_desired_transport_before_and_during_exact_flight() {
             let mut validation = None;
             let mut backlog = VecDeque::new();
 
-            for command in [PlayerCmd::SeekRelative(30.0), PlayerCmd::CyclePause] {
+            for command in [PlayerCmd::SeekRelative(30.0, None), PlayerCmd::CyclePause] {
                 accept_actor_command(
                     &mut state,
                     command,
@@ -347,8 +346,7 @@ fn released_recovery_merges_desired_transport_before_and_during_exact_flight() {
                 state.resume.front_command(),
                 Some(PlayerCmd::SeekAbsolute {
                     seconds,
-                    precision: super::super::super::SeekPrecision::Exact,
-                }) if (*seconds - 930.0).abs() < f64::EPSILON
+                    precision: super::super::super::SeekPrecision::Exact, .. }) if (*seconds - 930.0).abs() < f64::EPSILON
             ));
             assert!(matches!(
                 state.resume.back_command(),

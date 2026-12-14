@@ -136,12 +136,13 @@ impl super::DaemonEngine {
     pub(super) fn send_active_player_command(
         &self,
         command: &'static str,
-        player_command: PlayerCmd,
+        mut player_command: PlayerCmd,
     ) -> Result<(), EngineError> {
         let player = self
             .player
             .as_ref()
             .ok_or_else(|| EngineError::Player(format!("player {command} is unavailable")))?;
+        player_command.tag_seek(self.playback.position_epoch());
         require_player_delivery(command, player.handle.send(player_command))
     }
 

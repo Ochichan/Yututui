@@ -176,6 +176,18 @@ impl App {
 
     fn handle_player(&mut self, pm: PlayerMsg) -> Vec<Cmd> {
         match pm {
+            PlayerMsg::SeekLanded {
+                prior_epoch,
+                seconds,
+            } => {
+                if self
+                    .playback
+                    .clock
+                    .confirm_seek(prior_epoch, seconds, Instant::now())
+                {
+                    self.dirty = true;
+                }
+            }
             PlayerMsg::TimePos(t) => {
                 let t = crate::playback_policy::norm_position(t);
                 self.playback

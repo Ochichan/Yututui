@@ -183,23 +183,46 @@ async fn mpv_drop_terminates_media_process_group_descendants() {
 #[test]
 fn pending_seek_coalescing_preserves_arrival_semantics() {
     let mut pending = PlayerPending::default();
-    assert!(!pending.push(PlayerCmd::SeekRelative(2.0)).unwrap());
-    assert!(pending.push(PlayerCmd::SeekRelative(3.5)).unwrap());
+    assert!(!pending.push(PlayerCmd::SeekRelative(2.0, None)).unwrap());
+    assert!(pending.push(PlayerCmd::SeekRelative(3.5, None)).unwrap());
     assert!(pending.push(PlayerCmd::interactive_seek(12.0)).unwrap());
-    assert!(!pending.push(PlayerCmd::SeekRelative(4.0)).unwrap());
+    assert!(!pending.push(PlayerCmd::SeekRelative(4.0, None)).unwrap());
 
     assert!(matches!(
         pending.cmds.pop_front(),
         Some(PlayerCmd::SeekAbsolute {
             seconds: secs,
-            precision: SeekPrecision::InteractiveFast,
-        }) if (secs - 12.0).abs() < f64::EPSILON
+            precision: SeekPrecision::InteractiveFast, .. }) if (secs - 12.0).abs() < f64::EPSILON
     ));
     assert!(matches!(
         pending.cmds.pop_front(),
-        Some(PlayerCmd::SeekRelative(secs)) if (secs - 4.0).abs() < f64::EPSILON
+        Some(PlayerCmd::SeekRelative(secs, _)) if (secs - 4.0).abs() < f64::EPSILON
     ));
     assert!(pending.cmds.is_empty());
+}
+
+#[test]
+fn coalesced_seeks_report_only_the_newest_owner_epoch() {
+    let mut pending = PlayerPending::default();
+    pending.push(PlayerCmd::SeekRelative(1.0, Some(2))).unwrap();
+    pending
+        .push(PlayerCmd::SeekRelative(0.25, Some(3)))
+        .unwrap();
+    assert!(matches!(
+        pending.cmds.front(),
+        Some(PlayerCmd::SeekRelative(1.25, Some(3)))
+    ));
+    for epoch in [4, 5] {
+        let mut command = PlayerCmd::interactive_seek(20.0);
+        command.tag_seek(epoch);
+        assert!(pending.push(command).unwrap());
+        assert!(
+            matches!(pending.cmds.front(), Some(PlayerCmd::SeekAbsolute {
+            prior_epoch: Some(actual), ..
+        }) if *actual == epoch)
+        );
+    }
+    assert_eq!(pending.cmds.len(), 1);
 }
 
 #[test]

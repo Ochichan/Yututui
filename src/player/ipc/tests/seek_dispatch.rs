@@ -365,8 +365,7 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
         exact,
         PlayerCmd::SeekAbsolute {
             seconds,
-            precision: super::super::super::SeekPrecision::Exact,
-        } if (seconds - 3_600.25).abs() < f64::EPSILON
+            precision: super::super::super::SeekPrecision::Exact, .. } if (seconds - 3_600.25).abs() < f64::EPSILON
     ));
 
     let mut flight = Some(SeekFlight::new(
@@ -517,4 +516,66 @@ fn paused_recovery_exact_holds_under_target_position_until_bounded_failure() {
     );
     assert!(rx.try_recv().is_err());
     assert!(resume_position_terminal_deadline(&state).is_some());
+}
+
+#[test]
+fn only_a_current_successful_seek_reads_and_forwards_its_landing_once() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        active_file_generation: Some(7),
+        issued_file_generation: 7,
+        last_sent_time_sec: Some(60),
+        paused: true,
+        ..Default::default()
+    };
+    let flight = || {
+        let mut flight = SeekFlight::new(10, 20, 7, SeekPurpose::CompletionBarrier, false);
+        flight.prior_epoch = Some(11);
+        assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(7)));
+        assert!(flight.observe(
+            SeekObservation::CommandReply {
+                request_id: 20,
+                accepted: true
+            },
+            Some(7)
+        ));
+        flight
+    };
+    let mut stale = flight();
+    stale.mark_superseded();
+    finish_seek_flight(&emit, &mut state, stale);
+    assert!(state.seek_landing.is_none());
+    let mut rejected = flight();
+    rejected.reply_accepted = false;
+    finish_seek_flight(&emit, &mut state, rejected);
+    assert!(state.seek_landing.is_none());
+    for (id, generation, data) in [(21, 8, "60.5"), (22, 7, "null"), (23, 7, "60.375")] {
+        state.active_file_generation = Some(7);
+        finish_seek_flight(&emit, &mut state, flight());
+        state.seek_landing.as_mut().unwrap().request_id = Some(id);
+        state.active_file_generation = Some(generation);
+        dispatch_incoming(
+            r#"{"request_id":999,"error":"success","data":41.0}"#,
+            &emit,
+            &mut state,
+        );
+        assert!(state.seek_landing.is_some());
+        let reply = format!(r#"{{"request_id":{id},"error":"success","data":{data}}}"#);
+        dispatch_incoming(&reply, &emit, &mut state);
+        dispatch_incoming(&reply, &emit, &mut state);
+        assert!(state.seek_landing.is_none());
+        if id == 23 {
+            assert!(matches!(
+                recv_file_event(&mut rx),
+                (
+                    7,
+                    PlayerEvent::SeekLanded {
+                        prior_epoch: 11,
+                        seconds: 60.375
+                    }
+                )
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+    }
 }

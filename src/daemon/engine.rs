@@ -484,6 +484,15 @@ impl DaemonEngine {
             }
         }
         match event.into_unscoped() {
+            PlayerEvent::SeekLanded {
+                prior_epoch,
+                seconds,
+            } => {
+                self.playback
+                    .clock
+                    .confirm_seek(prior_epoch, seconds, Instant::now());
+                Vec::new()
+            }
             PlayerEvent::TimePos(t) => {
                 let t = crate::playback_policy::norm_position(t);
                 self.playback
@@ -735,6 +744,7 @@ impl DaemonEngine {
             duration_ms: cur
                 .and(self.playback.duration)
                 .map(|duration| (duration.max(0.0) * 1000.0) as u64),
+            seek_landed: self.playback.clock.seek_landed(),
             position_epoch: self.playback.position_epoch(),
             streaming: self.streaming_active(),
             radio_mode: self.last_mode == LastMode::Radio,
@@ -1076,7 +1086,7 @@ impl DaemonEngine {
             target = target.min(d);
         }
         if let Err(error) =
-            self.send_active_player_command("seek_relative", PlayerCmd::SeekRelative(seconds))
+            self.send_active_player_command("seek_relative", PlayerCmd::SeekRelative(seconds, None))
         {
             return self.reject_player_command(error);
         }

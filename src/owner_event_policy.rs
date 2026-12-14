@@ -64,6 +64,7 @@ pub(crate) fn player_event_policy(event: &crate::player::PlayerEvent) -> EventPo
         },
         crate::player::PlayerEvent::AudioDeviceRefreshFailed(_)
         | crate::player::PlayerEvent::AudioDeviceSelectionResult { .. }
+        | crate::player::PlayerEvent::SeekLanded { .. }
         | crate::player::PlayerEvent::Eof
         | crate::player::PlayerEvent::Error(_)
         | crate::player::PlayerEvent::TransportClosed(_)

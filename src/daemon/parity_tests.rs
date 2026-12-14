@@ -286,6 +286,7 @@ async fn accepted_seek_uses_fast_precision_and_one_epoch_in_both_owners() {
         crate::player::PlayerCmd::SeekAbsolute {
             seconds: 90.0,
             precision: crate::player::SeekPrecision::InteractiveFast,
+            ..
         }
     ));
     admit_app_player_intents(&mut app, app_commands);
@@ -302,7 +303,8 @@ async fn accepted_seek_uses_fast_precision_and_one_epoch_in_both_owners() {
         Ok(crate::player::PlayerCmd::SeekAbsolute {
             seconds: 90.0,
             precision: crate::player::SeekPrecision::InteractiveFast,
-        })
+            prior_epoch: Some(epoch),
+        }) if epoch == engine_epoch
     ));
 
     assert_eq!(app.playback.time_pos(), Some(90.0));
@@ -311,6 +313,30 @@ async fn accepted_seek_uses_fast_precision_and_one_epoch_in_both_owners() {
     assert_eq!(app.playback.position_epoch(), app_epoch + 1);
     assert_eq!(engine_position_epoch, engine_epoch + 1);
     assert_parity("accepted fast seek", &app, &engine);
+    for (offset, seconds, expected) in [(1, 20.0, 90.0), (0, 90.375, 90.375), (0, 42.0, 90.375)] {
+        app.update(Msg::Player(crate::app::PlayerMsg::SeekLanded {
+            prior_epoch: app_epoch.wrapping_sub(offset),
+            seconds,
+        }));
+        engine
+            .handle_player_event(crate::player::PlayerEvent::SeekLanded {
+                prior_epoch: engine_epoch.wrapping_sub(offset),
+                seconds,
+            })
+            .await;
+        assert_eq!(app.playback.time_pos(), Some(expected));
+        assert_eq!(
+            engine.seek_parity_projection(),
+            (Some(expected), engine_epoch + 1)
+        );
+        assert_eq!(app.playback.position_epoch(), app_epoch + 1);
+        for model in [
+            publish::player_model(&app.core_view()),
+            publish::player_model(&engine.core_view()),
+        ] {
+            assert_eq!(model.seek_landed, offset == 0);
+        }
+    }
 }
 
 #[tokio::test]

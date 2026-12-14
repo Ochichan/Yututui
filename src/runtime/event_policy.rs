@@ -205,7 +205,8 @@ pub(super) fn player_msg_policy(msg: &PlayerMsg) -> EventPolicy {
         PlayerMsg::AudioDeviceSelectionResult { .. } => EventPolicy::MustDeliver {
             lane: Lane::Control,
         },
-        PlayerMsg::Eof
+        PlayerMsg::SeekLanded { .. }
+        | PlayerMsg::Eof
         | PlayerMsg::Error(_)
         | PlayerMsg::TransportClosed(_)
         | PlayerMsg::CacheEmergency { .. }

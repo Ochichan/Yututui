@@ -93,6 +93,41 @@ fn settings_revs(lines: &[SessionLine]) -> Vec<u64> {
 }
 
 #[test]
+fn seek_landing_pushes_one_correction_while_ordinary_progress_stays_quiet() {
+    let (hub, session, mut rx) = test_register(SessionTuning::default());
+    let mut publisher = Publisher::new(hub);
+    let mut queue = Queue::default();
+    queue.set(vec![song("playing")], 0);
+    let mut current = view(&queue);
+    current.elapsed_ms = Some(60_000);
+    publisher.observe(&current);
+    admit(&session, None);
+    assert!(publisher.handle_subscribe(&current, &session, None, 1, &[Topic::Player]));
+    let initial = drain(&mut rx);
+    let SessionLine::Event { payload, .. } = &initial[0] else {
+        panic!("missing snapshot")
+    };
+    assert!(!String::from_utf8_lossy(payload).contains("seek_landed"));
+    current.elapsed_ms = Some(60_375);
+    publisher.observe(&current);
+    assert!(drain(&mut rx).is_empty());
+    current.seek_landed = true;
+    publisher.observe(&current);
+    current.elapsed_ms = Some(61_000);
+    publisher.observe(&current);
+    let events = drain(&mut rx);
+    let [SessionLine::Event { payload, .. }] = events.as_slice() else {
+        panic!("expected exactly one landing");
+    };
+    let PushEvent::PlayerSnapshot { model } = serde_json::from_slice(payload).unwrap() else {
+        panic!("expected a player snapshot");
+    };
+    assert!(model.seek_landed);
+    assert_eq!(model.position_epoch, current.position_epoch);
+    assert_eq!(model.elapsed_ms, Some(60_375));
+}
+
+#[test]
 fn delayed_subscribe_is_page_gated_and_new_page_gets_a_fresh_snapshot() {
     let (hub, session, mut rx) = test_register(SessionTuning::default());
     let mut publisher = Publisher::new(hub);

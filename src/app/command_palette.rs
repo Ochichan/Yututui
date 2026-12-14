@@ -453,6 +453,7 @@ impl App {
                     PlayerCmd::SeekAbsolute {
                         seconds: start_secs,
                         precision: crate::player::SeekPrecision::InteractiveFast,
+                        prior_epoch: None,
                     },
                     PlayerCommit::Seek {
                         optimistic_position: Some(start_secs),
