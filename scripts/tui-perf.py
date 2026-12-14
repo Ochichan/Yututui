@@ -11504,16 +11504,32 @@ def validate_control_operations(
                 ["start-file", "file-loaded"],
             )
         elif operation_name == "range_probe" and completion_source == "seek_timeout":
+            generation = detail.get("file_generation")
             if (scenario.get("fault_profile") not in RANGE_FAULTS.values()
                     or completed_ns - started_ns < 5_000_000_000
                     or detail.get("outcome") != "unconfirmed"
                     or detail.get("action_kind") != operation_name
-                    or not detail.get("file_generation")
+                    or not isinstance(generation, str) or not generation
                     or "observed_target_s" in detail):
                 raise ValueError(f"{path}: invalid unconfirmed Range probe")
-            actual_seek_targets_ms.append(
-                normalized_seek_target_ms(detail.get("target_s"), "probe target", path)
-            )
+            target = finite_non_negative_number(detail.get("target_s"), "probe target", path)
+            actual_seek_targets_ms.append(normalized_seek_target_ms(target, "probe target", path))
+            # Mirror wait_for_seek in stream order, using only events consumed before timeout.
+            restarted = False
+            for observation in records[:stream_index]:
+                payload = observation.get("event")
+                if observation.get("kind") != "mpv_event" or not isinstance(payload, dict):
+                    continue
+                elapsed = non_negative_integer(observation.get("elapsed_ns"), "probe event", path)
+                if not started_ns <= elapsed <= completed_ns:
+                    continue
+                if payload.get("event") == "playback-restart":
+                    restarted = True
+                elif (restarted and payload.get("event") == "property-change"
+                      and payload.get("name") == "time-pos"
+                      and scenario_finite_number(payload.get("data"))
+                      and abs(payload["data"] - target) <= 2.0):
+                    raise ValueError(f"{path}: completed Range probe reported as a timeout")
         elif operation_name in {"seek", "cold_seek", "warm_seek", "seek_burst", "range_probe"}:
             require_artifact_value(
                 path,
@@ -12070,12 +12086,31 @@ def control_operations_self_test() -> None:
         operation("probe_ready", 0, 20_000_000, "mpv_event", "property-change", "time-pos", {}),
     ]
     validate_control_operations(path, [*probe_start, unconfirmed], 12_000_000_000, probe_scenario)
+    restart = event(7_000_000_000, "playback-restart")
+    landing = event(8_000_000_000, "property-change", "time-pos", 2998.0)
+    for incomplete in (
+        [event(5_999_999_999, "playback-restart"), landing],
+        [event(6_500_000_000, "property-change", "time-pos", 3000.0), restart],
+        [restart, event(8_000_000_000, "property-change", "time-pos", 3002.001)],
+    ):
+        validate_control_operations(
+            path, [*probe_start, *incomplete, unconfirmed], 12_000_000_000, probe_scenario
+        )
+    try:
+        validate_control_operations(
+            path, [*probe_start, restart, landing, unconfirmed], 12_000_000_000, probe_scenario
+        )
+    except ValueError as error:
+        assert "completed Range probe" in str(error)
+    else:
+        raise AssertionError("accepted a timeout after a completed Range probe")
     with tempfile.TemporaryDirectory() as temporary:
         probe_file = Path(temporary) / "probe.ndjson"
         probe_file.write_text(json.dumps(unconfirmed) + "\n", encoding="utf-8")
         assert metrics_from_file(probe_file) == {"operation.range_probe.unconfirmed": 1}
     for invalid in (
         {**unconfirmed, "operation": "cold_seek"},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": 123}},
         {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
         {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
     ):
