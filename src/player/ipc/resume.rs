@@ -582,7 +582,7 @@ impl ResumeCoordinator {
         }
     }
 
-    pub(super) fn clear_dispatch_for_generation(&mut self, file_generation: u64) {
+    fn clear_dispatch_for_generation(&mut self, file_generation: u64) {
         if self.dispatch_generation() == Some(file_generation) {
             self.stage = ResumeStage::Idle;
         }
@@ -714,14 +714,19 @@ impl ResumeCoordinator {
         )
     }
 
-    pub(super) fn take_telemetry_for_generation(
+    pub(super) fn reject_seek_observation(
         &mut self,
         file_generation: u64,
+        request_id: u64,
     ) -> Option<ResumePurpose> {
-        self.telemetry
-            .take()
-            .filter(|telemetry| telemetry.file_generation == file_generation)
-            .map(|telemetry| telemetry.purpose)
+        let rejected = self.telemetry.take_if(|telemetry| {
+            telemetry.file_generation == file_generation
+                && matches!(telemetry.phase, ResumeTelemetryPhase::AwaitingSeekReply {
+                    request_id: expected, ..
+                } if expected == request_id)
+        })?;
+        self.clear_dispatch_for_generation(file_generation);
+        Some(rejected.purpose)
     }
 
     pub(super) fn source_recovery_matches(&self, file_generation: u64) -> bool {

@@ -199,21 +199,23 @@ fn take_settled_seek_flight(flight: &mut Option<SeekFlight>, now: Instant) -> Op
         })
 }
 
+fn reject_resume_flight(state: &mut DispatchState, flight: &SeekFlight) {
+    if let Some(purpose) = state
+        .resume
+        .reject_seek_observation(flight.file_generation, flight.request_id)
+    {
+        record_resume_purpose(
+            purpose,
+            super::diagnostics::SourceRecoveryOutcome::ResumeRejected,
+        );
+    }
+}
+
 fn finish_seek_flight(emit: &EventSink, state: &mut DispatchState, completed: SeekFlight) {
     if completed.reply_accepted {
         complete_resume_telemetry(emit, state, completed.file_generation, completed.request_id);
-    } else if let Some(purpose) = state
-        .resume
-        .take_telemetry_for_generation(completed.file_generation)
-    {
-        state
-            .resume
-            .clear_dispatch_for_generation(completed.file_generation);
-        if purpose.is_source_recovery() {
-            super::diagnostics::source_recovery_outcome(
-                super::diagnostics::SourceRecoveryOutcome::ResumeRejected,
-            );
-        }
+    } else {
+        reject_resume_flight(state, &completed);
     }
     // The observed time-pos can precede playback-restart, or never change while paused.
     // Ask once after the boundary instead of treating the requested position as a landing.

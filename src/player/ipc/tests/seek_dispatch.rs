@@ -83,6 +83,46 @@ fn rejected_recovery_exact_clears_quarantine_and_owned_pause() {
 }
 
 #[test]
+fn seek_timeout_retires_only_the_matching_resume_flight() {
+    let (emit, _events) = event_sink(8);
+    let (_tx, commands) = tokio::sync::mpsc::channel(1);
+    let closing = Arc::new(AtomicBool::new(false));
+    for (generation, id, accepted, retired) in [
+        (8, 304, false, false),
+        (9, 303, false, false),
+        (9, 304, false, true),
+        (9, 304, true, true),
+    ] {
+        let mut state = DispatchState::default();
+        install_resume_telemetry(&mut state, 9, &recovery_request(120.0, true));
+        begin_resume_seek_observation(&mut state, 9, 304);
+        let mut flight = SeekFlight::new(1, id, generation, SeekPurpose::CompletionBarrier, false);
+        if accepted {
+            assert!(!flight.observe(
+                SeekObservation::CommandReply {
+                    request_id: id,
+                    accepted
+                },
+                Some(generation),
+            ));
+        }
+        let mut pending = Some(flight);
+        assert!(matches!(
+            actor_handlers::handle_seek_timeout(
+                &commands,
+                &emit,
+                &closing,
+                &mut state,
+                &mut pending
+            ),
+            Err(ActorExit::SeekCausalityLost)
+        ));
+        assert!(pending.is_none());
+        assert_eq!(state.resume.source_recovery_matches(9), !retired);
+    }
+}
+
+#[test]
 fn rejected_ordinary_seek_recycles_instead_of_leaving_optimistic_position() {
     let emit: EventSink = std::sync::Arc::new(|_| {});
     let command = PlayerCmd::interactive_seek(900.0);

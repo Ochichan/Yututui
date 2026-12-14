@@ -295,7 +295,8 @@ fn issued_recovery_merges_seek_and_play_pause_until_file_loaded() {
 fn released_recovery_merges_desired_transport_before_and_during_exact_flight() {
     let emit: EventSink = Arc::new(|_| {});
     for saved_paused in [false, true] {
-        for exact_in_flight in [false, true] {
+        for old_reply in [None, Some(true), Some(false)] {
+            let exact_in_flight = old_reply.is_some();
             let request = recovery_request(900.0, saved_paused);
             let mut state = DispatchState {
                 admitted_file_generation: 8,
@@ -356,18 +357,24 @@ fn released_recovery_merges_desired_transport_before_and_during_exact_flight() {
             ));
             assert!(state.resume.telemetry_is_prepared_for(8, 930.0));
 
-            if exact_in_flight {
+            if let Some(accepted) = old_reply {
                 let mut old_exact = flight.take().expect("old exact remains in flight");
-                assert!(!old_exact.observe(
+                let complete = old_exact.observe(
                     SeekObservation::CommandReply {
                         request_id: 44,
-                        accepted: true,
+                        accepted,
                     },
                     Some(8),
-                ));
-                assert!(old_exact.observe(SeekObservation::PlaybackRestart, Some(8)));
+                );
+                assert_eq!(complete, !accepted);
+                if accepted {
+                    assert!(old_exact.observe(SeekObservation::PlaybackRestart, Some(8)));
+                }
                 finish_seek_flight(&emit, &mut state, old_exact);
                 assert!(state.resume.telemetry_is_prepared_for(8, 930.0));
+                assert!(matches!(state.resume.back_command(),
+                    Some(PlayerCmd::SetProperty { name, value })
+                        if name == "pause" && value == &serde_json::Value::Bool(!saved_paused)));
             }
 
             accept_actor_command(
