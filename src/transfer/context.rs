@@ -94,6 +94,8 @@ mod tests {
     async fn file_export_skips_clients_and_local_matching_uses_anonymous_search() {
         let mut cfg = without_cookie();
         cfg.spotify.market = Some("KR".into());
+        cfg.search.source = crate::search_source::SearchSource::SoundCloud;
+        cfg.search.audius_app_name = Some("  transfer-test  ".into());
         for dest in [
             TransferDest::File {
                 path: "out.csv".into(),
