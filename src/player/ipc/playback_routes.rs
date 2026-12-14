@@ -12,6 +12,7 @@ fn finish_load_validation_parts(
             url,
             route_lease,
             resolved_from_watch,
+            range_cache_allowed,
         } => {
             let wait_for_cache_reset = prepare_load_replacement(state);
             Some(PendingLoadBoundary::Validated(Box::new(ValidatedLoad {
@@ -20,6 +21,7 @@ fn finish_load_validation_parts(
                 url,
                 route_lease,
                 resolved_from_watch,
+                range_cache_allowed,
                 resume,
                 source_context,
                 wait_for_cache_reset,
@@ -106,18 +108,22 @@ async fn begin_or_dispatch_command(
         let sync_outcome = match &destination {
             crate::playback_target::PlaybackDestination::LocalFile(path) => Some(
                 crate::playback_target::normalize_local_path_for_mpv(path)
-                    .map(|url| (url, None)),
+                    .map(|url| (url, None, false)),
             ),
+            crate::playback_target::PlaybackDestination::YtdlpPage(target) => {
+                crate::playback_target::try_validate_playback_target_sync(target)
+                    .map(|res| res.map(|url| (url, None, false)))
+            }
             crate::playback_target::PlaybackDestination::Direct(target) => {
                 if let Some(cached) = stream_resolver.peek_cached_watch_url(target) {
                     crate::playback_target::try_validate_playback_target_sync(&cached).map(|res| {
-                        res.map(|url| (url.clone(), Some((target.clone(), url))))
+                        res.map(|url| (url.clone(), Some((target.clone(), url)), true))
                     })
                 } else if stream_resolver.can_resolve_watch_url(target) {
                     None
                 } else {
                     crate::playback_target::try_validate_playback_target_sync(target)
-                        .map(|res| res.map(|url| (url, None)))
+                        .map(|res| res.map(|url| (url, None, true)))
                 }
             }
             crate::playback_target::PlaybackDestination::Credentialed(_) => None,
@@ -127,11 +133,14 @@ async fn begin_or_dispatch_command(
                 LoadValidationOutcome::Superseded
             } else {
                 match sync_result {
-                    Ok((url, resolved_from_watch)) => LoadValidationOutcome::Validated {
-                        url,
-                        route_lease: None,
-                        resolved_from_watch,
-                    },
+                    Ok((url, resolved_from_watch, range_cache_allowed)) => {
+                        LoadValidationOutcome::Validated {
+                            url,
+                            route_lease: None,
+                            resolved_from_watch,
+                            range_cache_allowed,
+                        }
+                    }
                     Err(error) => {
                         LoadValidationOutcome::Rejected(error.handoff_reason().to_owned())
                     }
@@ -240,8 +249,15 @@ async fn validate_load_until_superseded(
         match destination {
             crate::playback_target::PlaybackDestination::LocalFile(path) => {
                 crate::playback_target::normalize_local_path_for_mpv(&path)
-                    .map(|url| (url, None, None))
+                    .map(|url| (url, None, None, false))
                     .map_err(|error| error.handoff_reason())
+            }
+            crate::playback_target::PlaybackDestination::YtdlpPage(target) => {
+                let validated =
+                    crate::playback_target::validate_playback_target_for_handoff(&target)
+                        .await
+                        .map_err(|error| error.handoff_reason())?;
+                Ok((validated, None, None, false))
             }
             crate::playback_target::PlaybackDestination::Direct(target) => {
                 let validated =
@@ -254,16 +270,16 @@ async fn validate_load_until_superseded(
                     && let Some(Ok(clean)) =
                         crate::playback_target::try_validate_playback_target_sync(&resolved)
                 {
-                    return Ok((clean.clone(), None, Some((validated, clean))));
+                    return Ok((clean.clone(), None, Some((validated, clean)), true));
                 }
-                Ok((validated, None, None))
+                Ok((validated, None, None, true))
             }
             crate::playback_target::PlaybackDestination::Credentialed(target) => route_provider
                 .open_route(target, file_generation)
                 .await
                 .map(|route| {
                     let (url, lease) = route.into_parts();
-                    (url.into_string(), Some(lease), None)
+                    (url.into_string(), Some(lease), None, false)
                 })
                 .map_err(|error| error.reason()),
         }
@@ -286,11 +302,12 @@ async fn validate_load_until_superseded(
                     return LoadValidationOutcome::Superseded;
                 }
                 return match result {
-                    Ok((url, route_lease, resolved_from_watch)) => {
+                    Ok((url, route_lease, resolved_from_watch, range_cache_allowed)) => {
                         LoadValidationOutcome::Validated {
                             url,
                             route_lease,
                             resolved_from_watch,
+                            range_cache_allowed,
                         }
                     }
                     Err(reason) => LoadValidationOutcome::Rejected(reason.to_owned()),
@@ -336,12 +353,62 @@ fn tracked_stream_for_load(
     })
 }
 
+async fn ensure_range_cache(
+    state: &mut DispatchState,
+) -> Option<super::range_cache::RangeCacheHandle> {
+    if let Some((handle, _)) = state.range_cache.as_ref() {
+        return Some(handle.clone());
+    }
+    match super::range_cache::start(super::range_cache::RangeCacheConfig::default()).await {
+        Ok((handle, guard)) => {
+            state.range_cache = Some((handle.clone(), guard));
+            Some(handle)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "http range block cache unavailable; falling back to direct URL");
+            None
+        }
+    }
+}
+
+async fn maybe_wrap_load_with_range_cache(state: &mut DispatchState, load: &mut ValidatedLoad) {
+    let range_cache_enabled = !state.range_cache_bypassed_by_mpv_args
+        && load.range_cache_allowed
+        && state.cache.as_ref().is_some_and(|cache| {
+            cache.status().requested != crate::config::LongFormSeekOptimization::Off
+        });
+    if load.route_lease.is_none()
+        && super::range_cache::is_eligible_for_range_cache(
+            &load.url,
+            load.source_context,
+            range_cache_enabled,
+        )
+        && let Some(proxy) = ensure_range_cache(state).await
+    {
+        match proxy.mint_route(&load.url) {
+            Ok(routed) => {
+                let (loopback_url, lease) = routed.into_parts();
+                load.url = loopback_url.into_string();
+                load.route_lease = Some(lease);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    reason = error.reason(),
+                    "http range block cache route mint failed; falling back to direct URL"
+                );
+            }
+        }
+    }
+}
+
 async fn dispatch_validated_load(
     conn: &Stream,
     state: &mut DispatchState,
     request_id: &mut u64,
-    load: ValidatedLoad,
+    mut load: ValidatedLoad,
 ) -> io::Result<()> {
+    let tracked_upstream = tracked_stream_for_load(load.resolved_from_watch.take(), &load.url);
+    maybe_wrap_load_with_range_cache(state, &mut load).await;
     if let Some(lease) = load.route_lease {
         let installed = state
             .route_revocations
@@ -380,7 +447,7 @@ async fn dispatch_validated_load(
         .media_source_contexts
         .insert(load.file_generation, load.source_context);
     // Track direct HTTPS URLs with empty watch URL so mid-track errors evict prefetched cache entries.
-    if let Some(pair) = tracked_stream_for_load(load.resolved_from_watch, &load.url) {
+    if let Some(pair) = tracked_upstream {
         if state.resolved_watch_urls.len() >= ENTRY_GENERATION_CAPACITY {
             let oldest = state
                 .resolved_watch_urls

@@ -38,6 +38,8 @@ impl std::fmt::Debug for CredentialedPlaybackRef {
 #[derive(Clone, Eq, PartialEq)]
 pub enum PlaybackDestination {
     Direct(String),
+    /// Webpage URL resolved by mpv's `ytdl_hook` (e.g. SoundCloud), never wrapped by HTTP range cache.
+    YtdlpPage(String),
     LocalFile(PathBuf),
     Credentialed(CredentialedPlaybackRef),
 }
@@ -47,13 +49,17 @@ impl PlaybackDestination {
         Self::Direct(target.into())
     }
 
+    pub fn ytdlp_page(target: impl Into<String>) -> Self {
+        Self::YtdlpPage(target.into())
+    }
+
     pub fn local_file(path: impl Into<PathBuf>) -> Self {
         Self::LocalFile(path.into())
     }
 
     pub fn direct_target(&self) -> Option<&str> {
         match self {
-            Self::Direct(target) => Some(target),
+            Self::Direct(target) | Self::YtdlpPage(target) => Some(target),
             Self::LocalFile(path) => path.to_str(),
             Self::Credentialed(_) => None,
         }
@@ -61,7 +67,7 @@ impl PlaybackDestination {
 
     pub fn credentialed_target(&self) -> Option<&CredentialedPlaybackRef> {
         match self {
-            Self::Direct(_) | Self::LocalFile(_) => None,
+            Self::Direct(_) | Self::YtdlpPage(_) | Self::LocalFile(_) => None,
             Self::Credentialed(target) => Some(target),
         }
     }
@@ -82,7 +88,7 @@ impl PlaybackDestination {
                 }
                 Url::parse(target).is_err().then_some(target)
             }
-            Self::Credentialed(_) => None,
+            Self::YtdlpPage(_) | Self::Credentialed(_) => None,
         }
     }
 }
@@ -120,6 +126,7 @@ impl std::fmt::Debug for PlaybackDestination {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Direct(_) => formatter.write_str("Direct(<redacted>)"),
+            Self::YtdlpPage(_) => formatter.write_str("YtdlpPage(<redacted>)"),
             Self::LocalFile(_) => formatter.write_str("LocalFile(<redacted>)"),
             Self::Credentialed(target) => {
                 formatter.debug_tuple("Credentialed").field(target).finish()
@@ -565,6 +572,15 @@ pub async fn validate_playable_url_destination(
     }
     validate_url_destination(&url).await?;
     follow_redirects(url).await.map(|url| url.to_string())
+}
+
+/// Validates one redirect hop's URL syntax and DNS/public-IP destination without issuing
+/// a secondary HTTP probe client.
+pub(crate) async fn validate_single_hop_destination(raw: &str) -> Result<Url, PlayableUrlError> {
+    let clean = validate_playable_url(SearchSource::All, raw)?;
+    let url = Url::parse(&clean).map_err(|e| PlayableUrlError::Invalid(e.to_string()))?;
+    validate_url_destination(&url).await?;
+    Ok(url)
 }
 
 pub fn try_validate_playback_target_sync(raw: &str) -> Option<Result<String, PlayableUrlError>> {
