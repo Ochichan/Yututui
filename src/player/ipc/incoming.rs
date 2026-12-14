@@ -168,19 +168,15 @@ fn complete_resume_telemetry(
     file_generation: u64,
     request_id: u64,
 ) {
-    if let resume::TelemetryCompletion::Completed { position, purpose } =
+    if let resume::TelemetryCompletion::Completed(confirmation) =
         state.resume.complete_seek_observation(
             file_generation,
             request_id,
             Instant::now() + RESUME_POSITION_TERMINAL_TIMEOUT,
         )
     {
-        if purpose.is_source_recovery() {
-            super::diagnostics::source_recovery_outcome(
-                super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-            );
-        }
-        forward_time_pos(emit, state, position);
+        confirmation.record();
+        forward_time_pos(emit, state, confirmation.position);
     }
 }
 
@@ -202,13 +198,7 @@ fn accept_resume_position(state: &mut DispatchState, position: f64) -> bool {
         RESUME_TELEMETRY_FLOOR_TOLERANCE_SECS,
     ) {
         resume::PositionDisposition::Hold => return false,
-        resume::PositionDisposition::Completed(purpose) => {
-            if purpose.is_source_recovery() {
-                super::diagnostics::source_recovery_outcome(
-                    super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-                );
-            }
-        }
+        resume::PositionDisposition::Completed(confirmation) => confirmation.record(),
         resume::PositionDisposition::Forward => {}
     }
     true

@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use super::super::diagnostics::SourceRecoveryOutcome;
 use super::super::recovery::LoadWithResume;
 use super::PlayerCmd;
 
@@ -114,9 +115,11 @@ pub(super) enum ResumeTelemetryPhase {
     Prepared,
     AwaitingSeekReply {
         request_id: u64,
+        dispatched_at: Instant,
         buffered_near_target: Option<f64>,
     },
     AwaitingPosition {
+        dispatched_at: Instant,
         deadline: Instant,
     },
 }
@@ -177,16 +180,44 @@ pub(super) enum ResumeCancellation {
 pub(super) enum TelemetryCompletion {
     Ignored,
     AwaitingPosition,
-    Completed {
-        position: f64,
-        purpose: ResumePurpose,
-    },
+    Completed(ResumeConfirmation),
 }
 
 pub(super) enum PositionDisposition {
     Forward,
     Hold,
-    Completed(ResumePurpose),
+    Completed(ResumeConfirmation),
+}
+
+// A matching position and completed seek can arrive in either order, even while paused.
+// They confirm the restore target, not subsequent playback or audio output.
+pub(super) struct ResumeConfirmation {
+    pub(super) position: f64,
+    target_secs: f64,
+    purpose: ResumePurpose,
+    dispatched_at: Instant,
+}
+
+impl ResumeConfirmation {
+    fn outcome_at(&self, now: Instant) -> Option<SourceRecoveryOutcome> {
+        self.purpose
+            .is_source_recovery()
+            .then(|| SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms: u64::try_from(
+                    now.saturating_duration_since(self.dispatched_at)
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX),
+                position_error_ms: ((self.position - self.target_secs).abs() * 1000.0).round()
+                    as u64,
+            })
+    }
+
+    pub(super) fn record(&self) {
+        if let Some(outcome) = self.outcome_at(Instant::now()) {
+            super::super::diagnostics::source_recovery_outcome(outcome);
+        }
+    }
 }
 
 impl ResumeCoordinator {
@@ -565,6 +596,7 @@ impl ResumeCoordinator {
         {
             telemetry.phase = ResumeTelemetryPhase::AwaitingSeekReply {
                 request_id,
+                dispatched_at: Instant::now(),
                 buffered_near_target: None,
             };
         }
@@ -585,6 +617,7 @@ impl ResumeCoordinator {
         };
         let ResumeTelemetryPhase::AwaitingSeekReply {
             request_id: expected_request_id,
+            dispatched_at,
             buffered_near_target,
         } = &mut telemetry.phase
         else {
@@ -594,11 +627,19 @@ impl ResumeCoordinator {
             return TelemetryCompletion::Ignored;
         }
         if let Some(position) = buffered_near_target.take() {
-            let purpose = telemetry.purpose;
+            let confirmation = ResumeConfirmation {
+                position,
+                target_secs: telemetry.target_secs,
+                purpose: telemetry.purpose,
+                dispatched_at: *dispatched_at,
+            };
             self.telemetry = None;
-            TelemetryCompletion::Completed { position, purpose }
+            TelemetryCompletion::Completed(confirmation)
         } else {
-            telemetry.phase = ResumeTelemetryPhase::AwaitingPosition { deadline };
+            telemetry.phase = ResumeTelemetryPhase::AwaitingPosition {
+                deadline,
+                dispatched_at: *dispatched_at,
+            };
             TelemetryCompletion::AwaitingPosition
         }
     }
@@ -633,17 +674,22 @@ impl ResumeCoordinator {
             ResumeTelemetryPhase::AwaitingPosition { .. } if !near_target => {
                 PositionDisposition::Hold
             }
-            ResumeTelemetryPhase::AwaitingPosition { .. } => {
-                let purpose = telemetry.purpose;
+            ResumeTelemetryPhase::AwaitingPosition { dispatched_at, .. } => {
+                let confirmation = ResumeConfirmation {
+                    position,
+                    target_secs: telemetry.target_secs,
+                    purpose: telemetry.purpose,
+                    dispatched_at: *dispatched_at,
+                };
                 self.telemetry = None;
-                PositionDisposition::Completed(purpose)
+                PositionDisposition::Completed(confirmation)
             }
         }
     }
 
     pub(super) fn terminal_deadline(&self) -> Option<Instant> {
         match self.telemetry.as_ref().map(|telemetry| &telemetry.phase) {
-            Some(ResumeTelemetryPhase::AwaitingPosition { deadline }) => Some(*deadline),
+            Some(ResumeTelemetryPhase::AwaitingPosition { deadline, .. }) => Some(*deadline),
             Some(
                 ResumeTelemetryPhase::Prepared | ResumeTelemetryPhase::AwaitingSeekReply { .. },
             )
@@ -832,6 +878,88 @@ mod tests {
             crate::player::MediaSourceContext::OnDemand,
             ticket,
         )
+    }
+
+    #[test]
+    fn recovery_confirmation_uses_the_final_target_and_both_event_orders_once() {
+        use std::time::Duration;
+
+        for (buffered, position) in [(true, 47.125), (false, 46.875)] {
+            let mut resume = ResumeCoordinator::default();
+            resume.install(8, source_recovery_request(42.0));
+            assert!(resume.merge_pending_command(&PlayerCmd::SeekRelative(5.0, Some(1))));
+            resume.begin_seek_observation(8, 19);
+            let ResumeTelemetryPhase::AwaitingSeekReply { dispatched_at, .. } =
+                resume.telemetry.as_ref().unwrap().phase
+            else {
+                panic!("missing seek observation");
+            };
+            let deadline = dispatched_at + Duration::from_secs(1);
+            assert!(matches!(
+                resume.observe_position(Some(7), 47.0, 0.25),
+                PositionDisposition::Forward
+            ));
+            assert!(matches!(
+                resume.complete_seek_observation(8, 18, deadline),
+                TelemetryCompletion::Ignored
+            ));
+            let confirmation = if buffered {
+                assert!(matches!(
+                    resume.observe_position(Some(8), position, 0.25),
+                    PositionDisposition::Hold
+                ));
+                let TelemetryCompletion::Completed(confirmed) =
+                    resume.complete_seek_observation(8, 19, deadline)
+                else {
+                    panic!("buffered position should settle the seek");
+                };
+                confirmed
+            } else {
+                assert!(matches!(
+                    resume.complete_seek_observation(8, 19, deadline),
+                    TelemetryCompletion::AwaitingPosition
+                ));
+                assert!(matches!(
+                    resume.observe_position(Some(8), 42.0, 0.25),
+                    PositionDisposition::Hold
+                ));
+                let PositionDisposition::Completed(confirmed) =
+                    resume.observe_position(Some(8), position, 0.25)
+                else {
+                    panic!("correlated position should settle the seek");
+                };
+                confirmed
+            };
+            assert_eq!(
+                confirmation.outcome_at(dispatched_at + Duration::from_millis(83)),
+                Some(SourceRecoveryOutcome::ResumeDispatched {
+                    confirmation_ms: 83,
+                    position_error_ms: 125,
+                })
+            );
+            assert!(matches!(
+                resume.observe_position(Some(8), position, 0.25),
+                PositionDisposition::Forward
+            ));
+            assert!(matches!(
+                resume.complete_seek_observation(8, 19, deadline),
+                TelemetryCompletion::Ignored
+            ));
+        }
+    }
+
+    #[test]
+    fn emergency_restore_does_not_count_as_source_recovery() {
+        let mut resume = ResumeCoordinator::default();
+        resume.install(8, request());
+        resume.begin_seek_observation(8, 19);
+        resume.complete_seek_observation(8, 19, Instant::now());
+        let PositionDisposition::Completed(confirmed) =
+            resume.observe_position(Some(8), 42.0, 0.25)
+        else {
+            panic!("expected a completed restore");
+        };
+        assert_eq!(confirmed.outcome_at(Instant::now()), None);
     }
 
     #[test]
