@@ -367,7 +367,7 @@ pub enum LocalCmd {
     ScanRoots {
         roots: Vec<crate::local::LocalScanRoot>,
         index_path: Option<PathBuf>,
-        previous: crate::local::LocalIndex,
+        previous: Arc<crate::local::LocalIndex>,
     },
     ReviewImport {
         op_id: u64,
@@ -381,10 +381,8 @@ pub enum LocalCmd {
     },
     BuildFindCorpus {
         generation: u64,
-        tracks: Vec<crate::local::LocalTrack>,
-        playlists: Vec<crate::local::find::LocalFindPlaylistInput>,
-        revision: crate::local::find::LocalFindCorpusRevision,
-        options: crate::local::find::LocalFindCorpusOptions,
+        build: crate::local::find::LocalFindBuild,
+        playlists: Arc<Playlists>,
     },
     EvaluateFind {
         request_id: u64,

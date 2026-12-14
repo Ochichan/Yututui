@@ -137,11 +137,9 @@ impl RuntimeHandles {
             }
             crate::app::LocalCmd::BuildFindCorpus {
                 generation,
-                tracks,
+                build,
                 playlists,
-                revision,
-                options,
-            } => self.dispatch_local_find_build(generation, tracks, playlists, revision, options),
+            } => self.dispatch_local_find_build(generation, build, playlists),
             crate::app::LocalCmd::EvaluateFind {
                 request_id,
                 generation,

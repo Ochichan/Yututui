@@ -995,7 +995,8 @@ fn local_app(count: usize) -> App {
         tracks: local_tracks(count),
         updated_at: 1_700_000_000,
         ..LocalIndex::default()
-    };
+    }
+    .into();
     app.local_mode.index.loaded = true;
     app.local_mode.ui.section = LocalSection::Tracks;
     app
