@@ -67,8 +67,17 @@ struct QueryState {
     pending: Option<FindQuery>,
 }
 
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+enum QueryCheckpoint {
+    Poll(u64),
+    Idle,
+}
+
 #[derive(Default)]
 pub(super) struct FindQueries {
+    #[cfg(test)]
+    checkpoint: Option<Box<dyn Fn(QueryCheckpoint) + Send + Sync>>,
     epoch: AtomicU64,
     state: Mutex<QueryState>,
 }
@@ -94,7 +103,13 @@ impl FindQueries {
         let emitter = tasks.emitter(tx.clone());
         state.running = tasks.spawn_blocking("local_find_query", move || {
             while let Some((job, epoch)) = queries.take_next() {
-                let cancelled = || queries.epoch.load(Ordering::Acquire) != epoch;
+                let cancelled = || {
+                    #[cfg(test)]
+                    if let Some(checkpoint) = &queries.checkpoint {
+                        checkpoint(QueryCheckpoint::Poll(job.request_id));
+                    }
+                    queries.epoch.load(Ordering::Acquire) != epoch
+                };
                 let Some(snapshot) = job.corpus.search_cancellable(
                     &job.query,
                     job.scope,
@@ -112,6 +127,10 @@ impl FindQueries {
                     })),
                     cancelled,
                 );
+            }
+            #[cfg(test)]
+            if let Some(checkpoint) = &queries.checkpoint {
+                checkpoint(QueryCheckpoint::Idle);
             }
         });
         if !state.running {
@@ -260,6 +279,71 @@ mod tests {
                 ..Default::default()
             }),
         )
+    }
+
+    #[tokio::test]
+    async fn active_cancellation_and_idle_handoff_preserve_the_newest_query() {
+        use crate::local::find::{LocalFindCorpus, LocalFindQuery, LocalFindScope, LocalFindSort};
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        const WAIT: Duration = Duration::from_secs(10);
+        let (at_boundary, boundary) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        let polls = AtomicU64::new(0);
+        let went_idle = AtomicBool::new(false);
+        let queries = Arc::new(FindQueries {
+            checkpoint: Some(Box::new(move |point| {
+                let stop = match point {
+                    QueryCheckpoint::Poll(1) => polls.fetch_add(1, Ordering::Relaxed) == 2,
+                    QueryCheckpoint::Poll(_) => false,
+                    QueryCheckpoint::Idle => !went_idle.swap(true, Ordering::Relaxed),
+                };
+                if stop {
+                    at_boundary.send(point).unwrap();
+                    wait.lock().unwrap().recv_timeout(WAIT).unwrap();
+                }
+            })),
+            ..Default::default()
+        });
+        let mut tasks = RuntimeTaskSet::new();
+        let (tx, mut rx) = crate::runtime::channel(crate::util::backpressure::OWNER_EVENT_QUEUE);
+        let (index, _) = fixture(128, 0);
+        let corpus = Arc::new(LocalFindCorpus::from_tracks(index.tracks()));
+        let job = |request_id| FindQuery {
+            request_id,
+            generation: 7,
+            corpus: Arc::clone(&corpus),
+            query: LocalFindQuery::parse("song").unwrap(),
+            scope: LocalFindScope::Tracks,
+            sort: LocalFindSort::Title,
+        };
+        queries.submit(&mut tasks, &tx, job(1));
+        assert_eq!(
+            boundary.recv_timeout(WAIT).unwrap(),
+            QueryCheckpoint::Poll(1)
+        );
+        queries.cancel();
+        queries.submit(&mut tasks, &tx, job(2));
+        queries.submit(&mut tasks, &tx, job(3));
+        release.send(()).unwrap();
+
+        // The original worker has cleared running but its task has not returned.
+        assert_eq!(boundary.recv_timeout(WAIT).unwrap(), QueryCheckpoint::Idle);
+        queries.submit(&mut tasks, &tx, job(4));
+        for expected in [3, 4] {
+            let event = tokio::time::timeout(WAIT, rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(event, RuntimeEvent::App(Msg::Local(
+                crate::app::LocalMsg::FindResultsReady { request_id, snapshot, .. }
+            )) if request_id == expected && snapshot.generation == expected && snapshot.total_hits == 128));
+        }
+        release.send(()).unwrap();
+        assert!(tasks.finalize().await.is_empty());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
