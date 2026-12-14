@@ -194,3 +194,45 @@ fn rebase_cancelled_recovery(
     }
     publish_cache_status(state);
 }
+
+#[test]
+fn cache_wait_before_identity_survives_same_file_rebase_and_pause() {
+    let emit: EventSink = std::sync::Arc::new(|_| {});
+    let mut state = DispatchState {
+        issued_file_generation: 8,
+        paused: false,
+        ..Default::default()
+    };
+    assert!(remember_pending_load(&mut state, 18, 8, "loadfile"));
+    for line in [
+        r#"{"event":"start-file","playlist_entry_id":81}"#,
+        r#"{"event":"property-change","name":"paused-for-cache","data":true}"#,
+        r#"{"event":"file-loaded","playlist_entry_id":81}"#,
+        r#"{"event":"playback-restart"}"#,
+    ] {
+        dispatch_incoming(line, &emit, &mut state);
+        assert!(!state.cache_stall.is_open());
+    }
+    dispatch_incoming(
+        r#"{"error":"success","request_id":18,"data":{"playlist_entry_id":81}}"#,
+        &emit,
+        &mut state,
+    );
+    assert!(state.cache_stall.is_open());
+    rebase_cancelled_recovery(&mut state, 9, crate::player::MediaSourceContext::OnDemand);
+    dispatch_incoming(
+        r#"{"event":"property-change","name":"pause","data":true}"#,
+        &emit,
+        &mut state,
+    );
+    assert!(!state.cache_stall.is_open());
+    dispatch_incoming(
+        r#"{"event":"property-change","name":"pause","data":false}"#,
+        &emit,
+        &mut state,
+    );
+    assert!(state.cache_stall.is_open());
+    reset_file_state(&mut state);
+    assert!(!state.cache_stall.is_open());
+    assert!(!state.cache_stall.waiting);
+}

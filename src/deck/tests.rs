@@ -139,6 +139,35 @@ fn cli_args_default_to_auto_start_and_parse_flags() {
 }
 
 #[test]
+fn queue_delta_preserves_rows_and_invalidates_an_outdated_deck() {
+    let mut state = DeckState::new(ThemeConfig::default(), false, false);
+    let now = Instant::now();
+    let a = sample_track("a", "A", "Artist");
+    let b = sample_track("b", "B", "Artist");
+    let origin = QueueModel {
+        rev: 4,
+        items: vec![a.clone(), b, a.clone()],
+    };
+    let target = QueueModel {
+        rev: 6,
+        items: vec![a.clone(), a],
+    };
+    let delta = crate::remote::proto::QueueDelta::between(&origin, &target).unwrap();
+    state.apply_push_event(PushEvent::QueueSnapshot { model: origin }, now);
+    state.move_up_next(2);
+    state.apply_push_event(
+        PushEvent::QueueDelta {
+            delta: delta.clone(),
+        },
+        now,
+    );
+    assert_eq!(state.queue, Some(target));
+    assert!(state.up_next_cursor < 2);
+    state.apply_push_event(PushEvent::QueueDelta { delta }, now);
+    assert!(state.queue.is_none());
+}
+
+#[test]
 fn playhead_interpolates_while_playing_and_freezes_when_paused() {
     let t0 = Instant::now();
     let mut state = DeckState::new(ThemeConfig::default(), true, true);
@@ -346,6 +375,69 @@ fn card_strip_and_offline_sizes_render_without_panicking() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn stale_queue_delta_reconnects_even_with_no_command_capacity() {
+    let (client, mut server) = tokio::io::duplex(16 * 1024);
+    let (event_tx, mut events) = mpsc::channel(8);
+    let (commands, mut control_rx) = mpsc::channel(1);
+    let _reserved = commands.try_reserve().unwrap();
+    assert_eq!(commands.capacity(), 0);
+    let origin = QueueModel {
+        rev: 3,
+        items: vec![sample_track("a", "A", "Artist")],
+    };
+    let mut next = origin.clone();
+    next.rev = 4;
+    next.items.push(sample_track("b", "B", "Artist"));
+    let delta = crate::remote::proto::QueueDelta::between(&origin, &next).unwrap();
+    let ack = HelloAck {
+        ok: true,
+        version: PROTOCOL_VERSION,
+        session_id: 1,
+        capabilities: vec!["events-v8".to_owned()],
+        owner_mode: InstanceMode::Daemon,
+        reason: None,
+    };
+    let mut wire = serde_json::to_vec(&ack).unwrap();
+    for frame in [
+        ServerFrame::Event {
+            seq: 1,
+            topic: Topic::Queue,
+            event: PushEvent::QueueSnapshot { model: next },
+        },
+        ServerFrame::Reply {
+            id: 1,
+            resp: RemoteResponse::ok("subscribed".to_owned()),
+        },
+        ServerFrame::Event {
+            seq: 2,
+            topic: Topic::Queue,
+            event: PushEvent::QueueDelta { delta },
+        },
+    ] {
+        wire.push(b'\n');
+        serde_json::to_writer(&mut wire, &frame).unwrap();
+    }
+    wire.push(b'\n');
+    server.write_all(&wire).await.unwrap();
+    let reconnect = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_duplex_session(client, "test".into(), &mut control_rx, &event_tx),
+    )
+    .await
+    .expect("a gap cannot wait for a user command or another event");
+    assert!(reconnect);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(DeckClientEvent::Online { .. })
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Ok(DeckClientEvent::Push(PushEvent::QueueSnapshot { .. }))
+    ));
+    assert!(events.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn duplex_session_subscribes_receives_snapshots_and_forwards_commands() {
     let (client_stream, server_stream) = tokio::io::duplex(16 * 1024);
@@ -363,6 +455,7 @@ async fn duplex_session_subscribes_receives_snapshots_and_forwards_commands() {
         let hello: HelloRequest = serde_json::from_str(&line).unwrap();
         assert_eq!(hello.token, "secret-token");
         assert_eq!(hello.hello.client, "ytt-deck");
+        assert!(hello.hello.queue_deltas);
 
         let ack = HelloAck {
             ok: true,

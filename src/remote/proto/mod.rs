@@ -13,6 +13,7 @@ mod freeze;
 mod model;
 mod model_player;
 mod model_settings;
+mod queue_delta;
 mod session;
 
 pub(crate) use command::RequestRetryClass;
@@ -29,6 +30,7 @@ pub use model_settings::{
     SettingsModelV8, StorageSettingsModel, StreamingSettingsModel, ThemePresetModel,
     ThemeSettingsModel, UiSettingsModel,
 };
+pub use queue_delta::QueueDelta;
 pub use session::{
     ClientFrame, ClientOp, HelloAck, HelloBody, HelloRequest, PushEvent, ServerFrame, Topic,
 };

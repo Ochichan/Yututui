@@ -31,6 +31,16 @@ pub(crate) struct OpenSubsonicMarkerAckRequest {
 }
 
 impl OpenSubsonicMarkerAckRequest {
+    #[cfg(test)]
+    pub(crate) fn commit_source_ack_for_test(self, event_id: &str) {
+        assert_eq!(self.event_id, event_id);
+        assert!(matches!(
+            self.stage,
+            OpenSubsonicMarkerAckStage::SourceAcknowledged
+        ));
+        self.mark_durable();
+    }
+
     pub(super) fn retry(self) {
         self.durability.store(MARKER_ACK_IDLE, Ordering::Release);
     }

@@ -184,6 +184,12 @@ impl DeckState {
                 self.queue = Some(model);
                 self.clamp_up_next_cursor();
             }
+            PushEvent::QueueDelta { delta } => {
+                if !self.queue.as_mut().is_some_and(|queue| delta.apply(queue)) {
+                    self.queue = None;
+                }
+                self.clamp_up_next_cursor();
+            }
             PushEvent::LyricsSnapshot { video_id, lines } => {
                 self.lyrics_video_id = video_id;
                 self.lyrics = lines;

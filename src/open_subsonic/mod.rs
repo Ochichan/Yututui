@@ -14,6 +14,7 @@ pub mod model;
 pub mod native_history;
 pub mod origin;
 mod outbound_recovery;
+pub(crate) mod owner_reports;
 mod playlist_create_recovery;
 pub mod private_store;
 pub mod profile;

@@ -310,6 +310,7 @@ where
         version: PROTOCOL_VERSION,
         token: config.token,
         hello: HelloBody {
+            queue_deltas: false,
             client: "ytt-cli-watch".to_string(),
             min_version: PROTOCOL_VERSION,
         },

@@ -42,6 +42,7 @@ pub(crate) const MPV_IPC_MAX_LINE: usize = 1024 * 1024;
 struct DispatchState {
     last_sent_time_sec: Option<i64>,
     last_sent_cache_sec: Option<i64>,
+    cache_stall: super::diagnostics::StallTracker,
     // Latch that forwards only the first duration=null after a real value as Duration(None).
     duration_known: bool,
     pending: HashMap<u64, PendingCommand>,
@@ -130,6 +131,7 @@ impl Default for DispatchState {
         Self {
             last_sent_time_sec: None,
             last_sent_cache_sec: None,
+            cache_stall: Default::default(),
             duration_known: false,
             pending: HashMap::new(),
             admitted_file_generation: 0,
@@ -808,6 +810,7 @@ pub(super) async fn run_actor(input: ActorInput) {
     if let Some(validation) = validating_load.take() {
         validation.task.abort();
     }
+    state.cache_stall.reset();
     log_numeric_perf(&mut state, true);
 
     let barrier_error = exit.barrier_reason();
@@ -951,6 +954,7 @@ async fn dispatch_command(
             unreachable!("audio-output commands are routed above")
         }
         PlayerCmd::Stop => {
+            state.cache_stall.reset();
             revoke_all_playback_routes(state);
             state.resolved_watch_urls.clear();
             state.legacy_loads.clear();

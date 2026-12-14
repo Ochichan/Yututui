@@ -216,7 +216,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Test tray helper
-        run: "cargo test --features desktop -- desktop::"
+        run: "cargo test --features desktop -- desktop:: daemon::parity_tests::ab_loop::"
 
   windows-compile:
     name: Windows compile and test gate
@@ -274,6 +274,12 @@ jobs:
       - name: Test application terminal lifecycle on a controlling PTY
         run: cargo test --test terminal_startup_signal -- --test-threads=1
 
+      - name: Test queue panel rendering
+        run: node --test scripts/test-panel-queue.mjs
+
+      - name: Test desktop state and A-B loop projection
+        run: "cargo test --features desktop --lib -- desktop:: daemon::parity_tests::ab_loop::"
+
       - name: Test workspace
         run: cargo test --workspace
 
@@ -310,4 +316,4 @@ jobs:
         run: cargo test --workspace
 
       - name: Test tray helper
-        run: "cargo test --features desktop -- desktop::"
+        run: "cargo test --features desktop -- desktop:: daemon::parity_tests::ab_loop::"

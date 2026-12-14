@@ -158,6 +158,7 @@ pub(super) fn hello(version: u8, min_version: u8, token: &str) -> HelloRequest {
         version,
         token: token.to_string(),
         hello: HelloBody {
+            queue_deltas: false,
             client: "test".to_string(),
             min_version,
         },
@@ -621,6 +622,118 @@ async fn publisher_shutdown_wakes_the_accept_owner_to_completion() {
         .expect("publisher shutdown must wake a pending accept")
         .expect("accept owner must not panic");
     assert!(hub.is_shutting_down());
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(ep);
+}
+
+#[tokio::test]
+async fn opted_in_queue_stream_matches_legacy_socket_with_less_than_one_fifth_the_bytes() {
+    use crate::remote::proto::{PushEvent, QueueModel};
+
+    async fn read_queue(
+        reader: &mut BufReader<tokio::io::ReadHalf<Stream>>,
+        expected_seq: u64,
+        base: &mut Option<QueueModel>,
+        expect_patch: bool,
+    ) -> usize {
+        let mut line = String::new();
+        let count = ttimeout(T, reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let ServerFrame::Event {
+            seq,
+            topic: Topic::Queue,
+            event,
+        } = serde_json::from_str(&line).unwrap()
+        else {
+            panic!("expected queue event")
+        };
+        assert_eq!(seq, expected_seq);
+        match event {
+            PushEvent::QueueSnapshot { model } if !expect_patch => *base = Some(model),
+            PushEvent::QueueDelta { delta } if expect_patch => {
+                assert!(delta.apply(base.as_mut().unwrap()))
+            }
+            _ => panic!("unexpected queue event"),
+        }
+        count
+    }
+
+    let ep = start_server("delta-queue", test_hub());
+    let mut clients = Vec::new();
+    for enabled in [false, true] {
+        let (read, mut write) = tokio::io::split(connect(&ep).await);
+        let mut reader = BufReader::new(read);
+        let mut request = hello(PROTOCOL_VERSION, PROTOCOL_VERSION, "secret");
+        request.hello.queue_deltas = enabled;
+        write_json(&mut write, &request).await;
+        assert!(read_json_line::<_, HelloAck>(&mut reader).await.ok);
+        write_json(
+            &mut write,
+            &ClientFrame {
+                id: 1,
+                request_id: None,
+                page_id: None,
+                op: ClientOp::Subscribe {
+                    topics: vec![Topic::Queue],
+                },
+            },
+        )
+        .await;
+        let mut model = None;
+        let bytes = read_queue(&mut reader, 1, &mut model, false).await;
+        assert!(matches!(read_json_line::<_,ServerFrame>(&mut reader).await,
+            ServerFrame::Reply {id:1,resp} if resp.ok));
+        clients.push((reader, write, model, bytes));
+    }
+    assert_eq!(clients[0].2, clients[1].2);
+    for id in 2..=21 {
+        write_json(
+            &mut clients[0].1,
+            &ClientFrame {
+                id,
+                request_id: None,
+                page_id: None,
+                op: ClientOp::Command(RemoteCommand::QueueRemove { position: 3 }),
+            },
+        )
+        .await;
+        assert!(
+            matches!(read_json_line::<_,ServerFrame>(&mut clients[0].0).await,
+            ServerFrame::Reply {id:received,resp} if received==id && resp.ok)
+        );
+        for (i, (reader, _, model, bytes)) in clients.iter_mut().enumerate() {
+            *bytes += read_queue(reader, id, model, i == 1).await;
+        }
+        assert_eq!(clients[0].2, clients[1].2);
+    }
+    assert_eq!(clients[0].2.as_ref().unwrap().items.len(), 45);
+    eprintln!(
+        "queue event bytes legacy={} opted_in={}",
+        clients[0].3, clients[1].3
+    );
+    assert!(clients[1].3 * 5 < clients[0].3);
+
+    // Page transitions must seed a full baseline even if the queue did not change.
+    let (reader, writer, base, _) = &mut clients[1];
+    write_json(
+        writer,
+        &ClientFrame {
+            id: 22,
+            request_id: None,
+            page_id: Some("renew".into()),
+            op: ClientOp::Subscribe {
+                topics: vec![Topic::Queue],
+            },
+        },
+    )
+    .await;
+    *base = None;
+    read_queue(reader, 22, base, false).await;
+    assert!(matches!(read_json_line::<_, ServerFrame>(reader).await,
+        ServerFrame::Reply {id:22, resp} if resp.ok));
+    assert_eq!(clients[0].2, clients[1].2);
     #[cfg(unix)]
     let _ = std::fs::remove_file(ep);
 }

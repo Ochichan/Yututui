@@ -360,6 +360,7 @@ where
         version: PROTOCOL_VERSION,
         token,
         hello: HelloBody {
+            queue_deltas: true,
             client: "ytt-deck".to_owned(),
             min_version: PROTOCOL_VERSION,
         },
@@ -406,6 +407,7 @@ where
     let subscribe_deadline = tokio::time::sleep(IO_TIMEOUT);
     tokio::pin!(subscribe_deadline);
     let mut initial_events: Vec<PushEvent> = Vec::new();
+    let mut queue_version = None;
     let mut ping_timer = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pending_ping: Option<u64> = None;
@@ -506,7 +508,21 @@ where
                     return true;
                 };
                 match frame {
-                    ServerFrame::Event { event, .. } => {
+                    ServerFrame::Event { topic, event, .. } => {
+                        // Reconnect from the socket task itself, even when the command lane is full.
+                        match &event {
+                            PushEvent::QueueSnapshot { model } if topic == Topic::Queue => {
+                                queue_version = Some((model.rev, model.items.len()));
+                            }
+                            PushEvent::QueueDelta { delta } if topic == Topic::Queue => {
+                                queue_version = queue_version.and_then(|base| delta.advance(base));
+                                if queue_version.is_none() {
+                                    return true;
+                                }
+                            }
+                            PushEvent::QueueSnapshot { .. } | PushEvent::QueueDelta { .. } => return true,
+                            _ => {}
+                        }
                         let shutting_down = matches!(event, PushEvent::ShuttingDown);
                         if let PushEvent::PlayerSnapshot { model } = &event {
                             let video = model.track.as_ref().map(|t| t.video_id.clone());
