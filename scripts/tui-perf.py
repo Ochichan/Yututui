@@ -2884,6 +2884,11 @@ def long_form_diagnostics() -> dict[str, Any]:
     bounded = profiles["long_form_bounded"]
     if bounded["range_response_delay_ms"] != 0:
         raise ValueError("the original WAV control must have zero Range delay")
+    # Allow for the previous cache's stable-disable window, load and next activation.
+    # Keep the same spacing across modes and retain the dispatch lateness limit.
+    for mode in ("off", "auto", "on"):
+        template = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+        template["sample_s"] = 10 * (len(template["actions"]) + 1) - template["warmup_s"]
     for delay in (0, 150, 350, 750):
         traffic = "long_form_bounded"
         if delay:
@@ -2998,6 +3003,7 @@ def scenario_validation_self_test() -> None:
             case = find_scenario(expanded, name)
             mode = case["requested_cache_mode"]
             control = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+            assert case["warmup_s"] + case["sample_s"] == 460
             for field in ("actions", "metrics", "cache_mode_roles", "cache_limits"):
                 assert case[field] == control[field]
             profile = expanded["traffic_profiles"][case["traffic_profile"]]
@@ -11465,7 +11471,7 @@ def validate_control_operations(
                     or finite_non_negative_number(
                         completion_event_payload.get("data"), "probe playback position", path
                     ) <= 0):
-                raise ValueError(f"{path}: missing initial playback position for Range probe")
+                raise ValueError(f"{path}: missing initial playback position for long-form probe")
         elif operation_name == "recovery":
             require_artifact_value(
                 path,
@@ -11482,8 +11488,8 @@ def validate_control_operations(
             generation = detail.get("file_generation")
             if not isinstance(generation, str) or not generation:
                 raise ValueError(f"{path}: recovery has no new file-generation tag")
-            lifecycle = [
-                event_record["event"].get("event")
+            boundaries = [
+                event_record["event"]
                 for event_record in records[:stream_index]
                 if event_record.get("kind") == "mpv_event"
                 and isinstance(event_record.get("event"), dict)
@@ -11495,8 +11501,34 @@ def validate_control_operations(
                 )
                 <= completed_ns
                 and event_record["event"].get("event")
-                in {"start-file", "file-loaded"}
+                in {"start-file", "end-file", "file-loaded"}
             ]
+            if (boundaries and boundaries[0].get("event") == "end-file"
+                    and boundaries[0].get("reason") == "stop"):
+                boundaries.pop(0)
+            lifecycle = [boundary["event"] for boundary in boundaries]
+            # A one-entry M3U redirects the playlist entry to the media entry.
+            if lifecycle == ["start-file", "end-file", "start-file", "file-loaded"]:
+                playlist, redirect, media, _loaded = boundaries
+                source_id = non_negative_integer(
+                    playlist.get("playlist_entry_id"), "playlist entry ID", path
+                )
+                media_id = non_negative_integer(
+                    media.get("playlist_entry_id"), "media entry ID", path
+                )
+                redirect_source = non_negative_integer(
+                    redirect.get("playlist_entry_id"), "redirect source", path
+                )
+                destination = non_negative_integer(
+                    redirect.get("playlist_insert_id"), "redirect destination", path
+                )
+                count = non_negative_integer(
+                    redirect.get("playlist_insert_num_entries"), "redirect length", path
+                )
+                if (source_id == media_id or redirect.get("reason") != "redirect"
+                        or redirect_source != source_id or destination != media_id or count != 1):
+                    raise ValueError(f"{path}: invalid single-entry recovery redirect")
+                lifecycle = lifecycle[2:]
             require_artifact_value(
                 path,
                 f"operation {index} recovery lifecycle",
@@ -11826,12 +11858,11 @@ def validate_control_operations(
     }.get(expected_load)
     if expected_load_operation is None:
         raise ValueError(f"{path}: controller load policy is invalid")
-    expected_operations = [expected_load_operation]
     typed_actions = scenario.get("actions")
-    if (isinstance(typed_actions, list) and len(typed_actions) == 1
-            and typed_actions[0]["kind"] == "range_probe"):
+    if (expected_load == "resume-session" and isinstance(typed_actions, list) and typed_actions
+            and typed_actions[0]["kind"] in {"range_probe", "cold_seek"}):
         expected_load_operation = "probe_ready"
-        expected_operations = [expected_load_operation]
+    expected_operations = [expected_load_operation]
     if isinstance(typed_actions, list) and typed_actions:
         expected_operations.extend(str(action["kind"]) for action in typed_actions)
     else:
@@ -11845,7 +11876,31 @@ def validate_control_operations(
 
     expected_seek_targets_ms: list[int] = []
     if isinstance(typed_actions, list) and typed_actions:
-        for action in typed_actions:
+        if any(action["kind"] in {"cold_seek", "warm_seek"} for action in typed_actions):
+            # An extra load resets the cache even if the command tags still match.
+            recovery_windows = [
+                (start, end, operation_entries[index - 1][0], operation_entries[index][0])
+                for index, (start, end, name, _) in enumerate(operation_windows)
+                if name == "recovery"
+            ]
+            for stream_index, observation in enumerate(records):
+                payload = observation.get("event")
+                if (observation.get("kind") != "mpv_event" or not isinstance(payload, dict)
+                        or payload.get("event") not in {"start-file", "file-loaded"}):
+                    continue
+                elapsed = non_negative_integer(observation.get("elapsed_ns"), "file boundary", path)
+                if stream_index < operation_entries[0][0] and elapsed <= operation_windows[0][1]:
+                    continue
+                if not any(
+                    start <= elapsed <= end and previous < stream_index < current
+                    for start, end, previous, current in recovery_windows
+                ):
+                    raise ValueError(f"{path}: unscheduled file load during seek measurement")
+        for index, action in enumerate(typed_actions, start=1):
+            require_artifact_value(
+                path, f"operation {index} file generation",
+                operation_windows[index][3].get("file_generation"), action["file_generation"],
+            )
             if action["kind"] in {"cold_seek", "warm_seek", "range_probe"}:
                 expected_seek_targets_ms.append(
                     normalized_seek_target_ms(
@@ -12086,6 +12141,36 @@ def control_operations_self_test() -> None:
         operation("probe_ready", 0, 20_000_000, "mpv_event", "property-change", "time-pos", {}),
     ]
     validate_control_operations(path, [*probe_start, unconfirmed], 12_000_000_000, probe_scenario)
+    cold = {"kind": "cold_seek", "file_generation": "media-01", "target_s": 15}
+    cold_case = {**probe_scenario, "actions": [cold], "seeks_s": [15],
+                 "fault_profile": "none", "sample_s": 0.06}
+    cold_op = {**records[4], "operation": "cold_seek",
+               "detail": {**records[4]["detail"], "action_kind": "cold_seek",
+                          "file_generation": "media-01"}}
+    validate_control_operations(
+        path, [*probe_start, *records[2:4], cold_op], 60_000_000, cold_case
+    )
+    for extra in (
+        [event(24_000_000, "start-file"), event(25_000_000, "file-loaded")],
+        [event(31_000_000, "file-loaded")],
+        [event(15_000_000, "start-file")],
+    ):
+        try:
+            validate_control_operations(
+                path, [*probe_start, *extra, *records[2:4], cold_op], 60_000_000, cold_case
+            )
+        except ValueError as error:
+            assert "unscheduled file load" in str(error)
+        else:
+            raise AssertionError("accepted an unscheduled cache reset")
+    try:
+        validate_control_operations(
+            path, [*records[:4], cold_op], 60_000_000, cold_case
+        )
+    except ValueError as error:
+        assert "operation order" in str(error)
+    else:
+        raise AssertionError("accepted a load without initial probe playback evidence")
     restart = event(7_000_000_000, "playback-restart")
     landing = event(8_000_000_000, "property-change", "time-pos", 2998.0)
     for incomplete in (
@@ -12111,6 +12196,7 @@ def control_operations_self_test() -> None:
     for invalid in (
         {**unconfirmed, "operation": "cold_seek"},
         {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": 123}},
+        {**unconfirmed, "detail": {**unconfirmed["detail"], "file_generation": "media-02"}},
         {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
         {**unconfirmed, "detail": {**unconfirmed["detail"], "observed_target_s": 3000}},
     ):
@@ -12157,6 +12243,30 @@ def control_operations_self_test() -> None:
     validate_control_operations(
         path, recovery_records, 1_000_000_000, recovery_scenario
     )
+    redirected = [
+        *recovery_records[:2],
+        event(505_000_000, "end-file"),
+        event(510_000_000, "start-file"),
+        event(511_000_000, "end-file"),
+        event(512_000_000, "start-file"),
+        *recovery_records[3:],
+    ]
+    redirected[2]["event"].update(reason="stop", playlist_entry_id=2)
+    redirected[3]["event"].update(playlist_entry_id=3)
+    redirected[4]["event"].update(reason="redirect", playlist_entry_id=3,
+                                   playlist_insert_id=4, playlist_insert_num_entries=1)
+    redirected[5]["event"].update(playlist_entry_id=4)
+    validate_control_operations(path, redirected, 1_000_000_000, recovery_scenario)
+    for change in ({"reason": "error"}, {"playlist_entry_id": 2},
+                   {"playlist_insert_id": 5}, {"playlist_insert_num_entries": 2}):
+        tampered = json.loads(json.dumps(redirected))
+        tampered[4]["event"].update(change)
+        try:
+            validate_control_operations(path, tampered, 1_000_000_000, recovery_scenario)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted a mismatched recovery redirect {change}")
     missing_file_loaded = json.loads(json.dumps(recovery_records))
     missing_file_loaded.pop(3)
     try:
