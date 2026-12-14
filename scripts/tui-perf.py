@@ -2884,6 +2884,11 @@ def long_form_diagnostics() -> dict[str, Any]:
     bounded = profiles["long_form_bounded"]
     if bounded["range_response_delay_ms"] != 0:
         raise ValueError("the original WAV control must have zero Range delay")
+    # Allow for the previous cache's stable-disable window and the next media load.
+    # Keep the same spacing across modes and retain the dispatch lateness limit.
+    for mode in ("off", "auto", "on"):
+        template = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+        template["sample_s"] = 8 * (len(template["actions"]) + 1) - template["warmup_s"]
     for delay in (0, 150, 350, 750):
         traffic = "long_form_bounded"
         if delay:
@@ -2998,6 +3003,7 @@ def scenario_validation_self_test() -> None:
             case = find_scenario(expanded, name)
             mode = case["requested_cache_mode"]
             control = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+            assert case["warmup_s"] + case["sample_s"] == 368
             for field in ("actions", "metrics", "cache_mode_roles", "cache_limits"):
                 assert case[field] == control[field]
             profile = expanded["traffic_profiles"][case["traffic_profile"]]
