@@ -152,11 +152,11 @@ impl LocalFindCorpus {
 
     pub(super) fn documents(&self, scope: LocalFindScope) -> &[SearchDocument] {
         match scope {
-            LocalFindScope::All | LocalFindScope::Tracks => &self.tracks,
-            LocalFindScope::Albums => &self.albums,
-            LocalFindScope::Artists => &self.artists,
-            LocalFindScope::Genres => &self.genres,
-            LocalFindScope::Folders => &self.folders,
+            LocalFindScope::All | LocalFindScope::Tracks => &self.library.tracks,
+            LocalFindScope::Albums => &self.library.albums,
+            LocalFindScope::Artists => &self.library.artists,
+            LocalFindScope::Genres => &self.library.genres,
+            LocalFindScope::Folders => &self.library.folders,
             LocalFindScope::Playlists => &self.playlists,
         }
     }
@@ -189,7 +189,7 @@ impl LocalFindCorpus {
         for (term, mask) in query.terms.iter().zip(masks) {
             if !document_term_matches(document, term)
                 && !self.any_track(&document.members, should_cancel, |track, slot| {
-                    self.tracks[slot].mask.contains(mask) && track_term_matches(track, term)
+                    self.library.tracks[slot].mask.contains(mask) && track_term_matches(track, term)
                 })?
             {
                 return Some(false);
@@ -264,7 +264,7 @@ impl LocalFindCorpus {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
-            if predicate(&self.track_data[slot], slot) {
+            if predicate(&self.library.track_data[slot], slot) {
                 return Some(true);
             }
         }
@@ -325,7 +325,7 @@ impl LocalFindCorpus {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
-            let track = &self.track_data[slot];
+            let track = &self.library.track_data[slot];
             for title in track.fields.values(LocalFindField::Title) {
                 best = min_rank(best, terms_relevance(title, terms, phrase));
             }
@@ -355,7 +355,8 @@ impl LocalFindCorpus {
             return Some(true);
         }
         self.any_track(&document.members, should_cancel, |track, slot| {
-            self.tracks[slot].mask.contains(mask) && track.fields.major_values().any(matches)
+            self.library.tracks[slot].mask.contains(mask)
+                && track.fields.major_values().any(matches)
         })
     }
 }

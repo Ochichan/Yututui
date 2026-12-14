@@ -352,7 +352,15 @@ impl SearchDocument {
 #[derive(Debug, Clone)]
 pub struct LocalFindCorpus {
     revision: LocalFindCorpusRevision,
+    library: Arc<LibraryDocuments>,
+    playlists: Vec<SearchDocument>,
+    playlist_rows: BTreeMap<LocalFindHitId, usize>,
+}
+
+#[derive(Debug, Clone)]
+struct LibraryDocuments {
     index: Arc<LocalIndex>,
+    options: LocalFindCorpusOptions,
     source_rows: Vec<usize>,
     order: BTreeMap<LocalTrackId, usize>,
     tracks: Vec<SearchDocument>,
@@ -360,9 +368,60 @@ pub struct LocalFindCorpus {
     artists: Vec<SearchDocument>,
     genres: Vec<SearchDocument>,
     folders: Vec<SearchDocument>,
-    playlists: Vec<SearchDocument>,
     track_data: Vec<TrackSearchData>,
     collections: BTreeMap<LocalFindHitId, (LocalFindScope, usize)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalFindBuild {
+    pub(crate) index: Arc<LocalIndex>,
+    pub(crate) revision: LocalFindCorpusRevision,
+    pub(crate) options: LocalFindCorpusOptions,
+    reuse: Option<Arc<LibraryDocuments>>,
+}
+
+impl LocalFindBuild {
+    pub(crate) fn new(
+        index: Arc<LocalIndex>,
+        revision: LocalFindCorpusRevision,
+        options: LocalFindCorpusOptions,
+        previous: Option<&LocalFindCorpus>,
+    ) -> Self {
+        let reuse = previous
+            .filter(|old| {
+                Arc::ptr_eq(&index, &old.library.index)
+                    && old.library.options == options
+                    && old.revision.index == revision.index
+                    && old.revision.downloads == revision.downloads
+                    && old.revision.options == revision.options
+            })
+            .map(|old| Arc::clone(&old.library));
+        Self {
+            index,
+            revision,
+            options,
+            reuse,
+        }
+    }
+
+    pub(crate) fn finish(self, playlists: &[LocalFindPlaylistInput]) -> LocalFindCorpus {
+        if let Some(library) = self.reuse {
+            LocalFindCorpus::with_playlists(library, playlists, self.revision)
+        } else {
+            LocalFindCorpus::build_from_index(self.index, playlists, self.revision, &self.options)
+        }
+    }
+}
+
+impl SearchDocument {
+    fn index_members(&mut self, tracks: &[Self]) {
+        self.mask = TermMask::from_values(
+            [self.label_sort.as_ref(), self.secondary_sort.as_ref()].into_iter(),
+        );
+        for &slot in &self.members {
+            self.mask.include(&tracks[slot].mask);
+        }
+    }
 }
 
 impl LocalFindCorpus {
@@ -459,42 +518,22 @@ impl LocalFindCorpus {
         let mut genres = build_genres(tracks, &track_data, &slots);
         let mut folders = build_folders(tracks, &track_data, &slots);
         drop(slots);
-        let mut playlist_docs = if playlists.is_empty() {
-            Vec::new()
-        } else {
-            let resolver = PlaylistResolver::new(tracks);
-            playlists
-                .iter()
-                .map(|playlist| playlist_document(resolver.resolve(playlist), &track_data, &order))
-                .collect()
-        };
-
         let mut collections = BTreeMap::new();
         for (scope, documents) in [
             (LocalFindScope::Albums, &mut albums),
             (LocalFindScope::Artists, &mut artists),
             (LocalFindScope::Genres, &mut genres),
             (LocalFindScope::Folders, &mut folders),
-            (LocalFindScope::Playlists, &mut playlist_docs),
         ] {
             for (index, document) in documents.iter_mut().enumerate() {
-                document.mask = TermMask::from_values(
-                    [
-                        document.label_sort.as_ref(),
-                        document.secondary_sort.as_ref(),
-                    ]
-                    .into_iter(),
-                );
-                for &slot in &document.members {
-                    document.mask.include(&track_docs[slot].mask);
-                }
+                document.index_members(&track_docs);
                 collections.insert(document.id.clone(), (scope, index));
             }
         }
 
-        Self {
-            revision,
+        let library = Arc::new(LibraryDocuments {
             index,
+            options: options.clone(),
             source_rows,
             order,
             tracks: track_docs,
@@ -502,9 +541,34 @@ impl LocalFindCorpus {
             artists,
             genres,
             folders,
-            playlists: playlist_docs,
             track_data,
             collections,
+        });
+        Self::with_playlists(library, playlists, revision)
+    }
+
+    fn with_playlists(
+        library: Arc<LibraryDocuments>,
+        inputs: &[LocalFindPlaylistInput],
+        revision: LocalFindCorpusRevision,
+    ) -> Self {
+        let mut playlists = Vec::with_capacity(inputs.len());
+        let mut playlist_rows = BTreeMap::new();
+        if !inputs.is_empty() {
+            let resolver = PlaylistResolver::new(library.index.tracks());
+            for input in inputs {
+                let mut document =
+                    playlist_document(resolver.resolve(input), &library.track_data, &library.order);
+                document.index_members(&library.tracks);
+                playlist_rows.insert(document.id.clone(), playlists.len());
+                playlists.push(document);
+            }
+        }
+        Self {
+            revision,
+            library,
+            playlists,
+            playlist_rows,
         }
     }
 
@@ -513,24 +577,28 @@ impl LocalFindCorpus {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty()
+        self.library.tracks.is_empty()
     }
 
     pub fn track_count(&self) -> usize {
-        self.tracks.len()
+        self.library.tracks.len()
     }
 
     pub fn local_track(&self, id: &LocalTrackId) -> Option<&LocalTrack> {
-        self.order
+        self.library
+            .order
             .get(id)
-            .map(|&slot| &self.index.tracks[self.source_rows[slot]])
+            .map(|&slot| &self.library.index.tracks[self.library.source_rows[slot]])
     }
 
     fn members(&self, hit: &LocalFindHitId) -> Option<&[usize]> {
         if let LocalFindHitId::Track(id) = hit {
-            return self.order.get(id).map(std::slice::from_ref);
+            return self.library.order.get(id).map(std::slice::from_ref);
         }
-        let &(scope, index) = self.collections.get(hit)?;
+        if matches!(hit, LocalFindHitId::Playlist(_)) {
+            return Some(&self.playlists[*self.playlist_rows.get(hit)?].members);
+        }
+        let &(scope, index) = self.library.collections.get(hit)?;
         Some(&self.documents(scope)[index].members)
     }
 
@@ -539,7 +607,11 @@ impl LocalFindCorpus {
         members
             .into_iter()
             .filter(|slot| seen.insert(*slot))
-            .map(|slot| self.index.tracks[self.source_rows[slot]].id.clone())
+            .map(|slot| {
+                self.library.index.tracks[self.library.source_rows[slot]]
+                    .id
+                    .clone()
+            })
             .collect()
     }
 
@@ -953,6 +1025,7 @@ fn playlist_document(
 #[derive(Default)]
 struct PlaylistResolver<'a> {
     tracks: &'a [LocalTrack],
+    by_title: std::cell::OnceCell<std::collections::HashMap<String, Vec<&'a LocalTrack>>>,
     ids: BTreeSet<LocalTrackId>,
     by_path: BTreeMap<PathBuf, BTreeSet<LocalTrackId>>,
     by_stable_key: BTreeMap<String, BTreeSet<LocalTrackId>>,
@@ -1091,9 +1164,20 @@ impl<'a> PlaylistResolver<'a> {
             return BTreeSet::new();
         }
         let album = normalize_optional(entry.album.as_deref());
-        self.tracks
-            .iter()
-            .filter(|track| normalize_text(&track.display_title()) == title)
+        let titles = self.by_title.get_or_init(|| {
+            let mut titles = std::collections::HashMap::<_, Vec<_>>::new();
+            for track in self.tracks {
+                titles
+                    .entry(normalize_text(&track.display_title()))
+                    .or_default()
+                    .push(track);
+            }
+            titles
+        });
+        titles
+            .get(&title)
+            .into_iter()
+            .flatten()
             .filter(|track| {
                 let track_artists = normalized_nonempty(track.artist.iter().map(String::as_str));
                 artists.iter().any(|artist| track_artists.contains(artist))

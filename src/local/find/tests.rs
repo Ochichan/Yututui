@@ -84,10 +84,10 @@ fn duplicate_ids_keep_all_collection_memberships_on_the_last_track() {
     assert_eq!(corpus.track_count(), 2);
     assert_eq!(corpus.local_track(&id).unwrap().title, "New");
     for (docs, labels) in [
-        (&corpus.albums, ["Before", "After"]),
-        (&corpus.artists, ["Older", "Newest"]),
-        (&corpus.genres, ["Jazz", "Rock"]),
-        (&corpus.folders, ["old", "new"]),
+        (&corpus.library.albums, ["Before", "After"]),
+        (&corpus.library.artists, ["Older", "Newest"]),
+        (&corpus.library.genres, ["Jazz", "Rock"]),
+        (&corpus.library.folders, ["old", "new"]),
     ] {
         for label in labels {
             let doc = docs.iter().find(|doc| doc.label == label).unwrap();
@@ -359,6 +359,158 @@ fn collection_mix_expands_and_deduplicates_stable_track_ids() {
 }
 
 #[test]
+fn playlist_refresh_reuses_only_the_same_library_and_replaces_membership() {
+    let index = Arc::new(LocalIndex {
+        tracks: fixture(),
+        ..Default::default()
+    });
+    let playlist = |id: &str, slot: usize| LocalFindPlaylistInput {
+        id: id.into(),
+        name: id.into(),
+        entries: vec![
+            LocalFindPlaylistEntryInput {
+                local_track_id: Some(index.tracks[slot].id.clone()),
+                ..Default::default()
+            };
+            2
+        ],
+    };
+    let original = LocalFindCorpus::build_from_index(
+        Arc::clone(&index),
+        &[playlist("old", 0)],
+        Default::default(),
+        &Default::default(),
+    );
+    let revision = LocalFindCorpusRevision {
+        playlists: 1,
+        ..Default::default()
+    };
+    let updated = LocalFindBuild::new(
+        Arc::clone(&index),
+        revision,
+        Default::default(),
+        Some(&original),
+    )
+    .finish(&[playlist("new", 1)]);
+    assert!(Arc::ptr_eq(&original.library, &updated.library));
+    let old = LocalFindHitId::Playlist("old".into());
+    let new = LocalFindHitId::Playlist("new".into());
+    assert_eq!(
+        original.mix_for_hit(&old).unwrap(),
+        std::slice::from_ref(&index.tracks[0].id)
+    );
+    assert!(updated.mix_for_hit(&old).is_none());
+    assert!(original.mix_for_hit(&new).is_none());
+    assert_eq!(updated.members(&new).unwrap().len(), 2);
+    assert_eq!(
+        updated.mix_for_hit(&new).unwrap(),
+        std::slice::from_ref(&index.tracks[1].id)
+    );
+    let stale = search_tracks(&original, "palette");
+    assert!(updated.mix_for_snapshot(&stale).is_none());
+    let cold = LocalFindCorpus::build_from_index(
+        Arc::clone(&index),
+        &[playlist("new", 1)],
+        revision,
+        &Default::default(),
+    );
+    for raw in ["old", "new", "t:jam", "아이유"] {
+        let query = LocalFindQuery::parse(raw).unwrap();
+        for scope in [LocalFindScope::All, LocalFindScope::Playlists] {
+            let run = |corpus: &LocalFindCorpus| {
+                corpus.search(&query, scope, LocalFindSort::Relevance, 2)
+            };
+            assert_eq!(run(&updated), run(&cold));
+        }
+    }
+    for changed in [
+        LocalFindCorpusRevision {
+            index: 1,
+            ..revision
+        },
+        LocalFindCorpusRevision {
+            downloads: 1,
+            ..revision
+        },
+        LocalFindCorpusRevision {
+            options: 1,
+            ..revision
+        },
+    ] {
+        assert!(
+            LocalFindBuild::new(
+                Arc::clone(&index),
+                changed,
+                Default::default(),
+                Some(&original)
+            )
+            .reuse
+            .is_none()
+        );
+    }
+    let options = LocalFindCorpusOptions {
+        downloaded_roots: vec!["/downloads".into()],
+    };
+    assert!(
+        LocalFindBuild::new(Arc::clone(&index), revision, options, Some(&original))
+            .reuse
+            .is_none()
+    );
+    assert!(
+        LocalFindBuild::new(
+            Arc::new((*index).clone()),
+            revision,
+            Default::default(),
+            Some(&original)
+        )
+        .reuse
+        .is_none()
+    );
+}
+
+#[test]
+fn metadata_lookup_is_lazy_and_keeps_all_normalized_title_candidates() {
+    let mut tracks = fixture();
+    let mut other = track("/other.flac", "Palette", &["아이유"]);
+    other.album = Some("Other".into());
+    tracks.push(other);
+    let resolver = PlaylistResolver::new(&tracks);
+    let mut entry = LocalFindPlaylistEntryInput {
+        readable_local_path: Some(tracks[0].path.clone()),
+        title: "  PALETTE ".into(),
+        artists: vec!["아이유".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        resolver.resolve_entry(&entry),
+        LocalFindPlaylistEntryResolution::Resolved {
+            matched_by: LocalFindPlaylistMatch::LocalPath,
+            ..
+        }
+    ));
+    assert!(resolver.by_title.get().is_none());
+    entry.readable_local_path = None;
+    assert_eq!(
+        resolver.resolve_entry(&entry),
+        LocalFindPlaylistEntryResolution::Ambiguous
+    );
+    entry.album = Some("other".into());
+    entry.duration_ms = Some(182_000);
+    assert_eq!(
+        resolver.resolve_entry(&entry),
+        LocalFindPlaylistEntryResolution::Resolved {
+            track_id: tracks[3].id.clone(),
+            matched_by: LocalFindPlaylistMatch::Metadata,
+        }
+    );
+    entry.duration_ms = Some(182_001);
+    assert_eq!(
+        resolver.resolve_entry(&entry),
+        LocalFindPlaylistEntryResolution::Unresolved
+    );
+}
+
+#[test]
 fn playlist_resolution_uses_priority_and_rejects_ambiguity() {
     let mut tracks = fixture();
     tracks[0].linked_video_id = Some("stable-video".to_owned());
@@ -481,13 +633,14 @@ fn substring_filter_preserves_every_group_and_match_reason() {
         &Default::default(),
     );
     let mut unfiltered = corpus.clone();
-    for doc in unfiltered
+    let library = Arc::make_mut(&mut unfiltered.library);
+    for doc in library
         .tracks
         .iter_mut()
-        .chain(&mut unfiltered.albums)
-        .chain(&mut unfiltered.artists)
-        .chain(&mut unfiltered.genres)
-        .chain(&mut unfiltered.folders)
+        .chain(&mut library.albums)
+        .chain(&mut library.artists)
+        .chain(&mut library.genres)
+        .chain(&mut library.folders)
         .chain(&mut unfiltered.playlists)
     {
         doc.mask = TermMask::SATURATED;
