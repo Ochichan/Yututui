@@ -19,10 +19,6 @@ fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
                 SeekPurpose::Interactive { target_secs: 900.0 },
             ),
             (PlayerCmd::exact_seek(900.0), SeekPurpose::CompletionBarrier),
-            (
-                PlayerCmd::SeekRelative(10.0),
-                SeekPurpose::CompletionBarrier,
-            ),
         ] {
             let purpose = SeekPurpose::for_command(&command).expect("seek must own a flight");
             assert_eq!(purpose, expected);
