@@ -108,7 +108,7 @@ impl LocalFindCorpus {
                 }
                 if *result_scope == LocalFindScope::Playlists
                     && scope != LocalFindScope::Playlists
-                    && document.hit.locally_playable_count == 0
+                    && document.hit.locally_playable_count() == 0
                 {
                     continue;
                 }
@@ -142,14 +142,16 @@ impl LocalFindCorpus {
                 if ranked_tracks {
                     matches.sort_unstable_by_key(|m| (m.relevance, m.title_rank));
                 } else {
-                    matches.sort_by(|left, right| compare_matches(left, right, sort));
+                    let tracks = self.library.index.tracks();
+                    matches.sort_by(|left, right| compare_matches(left, right, sort, tracks));
                 }
+                let tracks = self.library.index.tracks();
                 let mut hits = Vec::with_capacity(matches.len());
                 for (index, matched) in matches.into_iter().enumerate() {
                     if index.is_multiple_of(64) && should_cancel() {
                         return None;
                     }
-                    let mut hit = Arc::clone(&matched.document.hit);
+                    let mut hit = matched.document.hit.materialize(tracks);
                     if matched.match_reason.is_some() {
                         Arc::make_mut(&mut hit).match_reason = matched.match_reason;
                     }
@@ -202,16 +204,17 @@ impl LocalFindCorpus {
     ) -> Option<bool> {
         for (term, mask) in query.terms.iter().zip(masks) {
             if !document_term_matches(document, term)
-                && !self.any_track(&document.members, should_cancel, |track, slot| {
-                    self.library.tracks[slot].mask.contains(mask) && track_term_matches(track, term)
+                && !self.any_track(document.members.as_slice(), should_cancel, |track, slot| {
+                    self.library.tracks[slot].mask.contains(mask)
+                        && track_term_matches(track, self.track_path(slot), term)
                 })?
             {
                 return Some(false);
             }
         }
         for range in &query.years {
-            if !document.hit.year.is_some_and(|year| range.contains(year))
-                && !self.any_track(&document.members, should_cancel, |track, _| {
+            if !document.hit.year().is_some_and(|year| range.contains(year))
+                && !self.any_track(document.members.as_slice(), should_cancel, |track, _| {
                     track.year.is_some_and(|year| range.contains(year))
                 })?
             {
@@ -219,14 +222,14 @@ impl LocalFindCorpus {
             }
         }
         for predicate in &query.predicates {
-            if !self.any_track(&document.members, should_cancel, |track, _| {
+            if !self.any_track(document.members.as_slice(), should_cancel, |track, _| {
                 track.matches_predicate(*predicate)
             })? {
                 return Some(false);
             }
         }
         for missing in &query.missing {
-            if !self.any_track(&document.members, should_cancel, |track, _| {
+            if !self.any_track(document.members.as_slice(), should_cancel, |track, _| {
                 track.is_missing(*missing)
             })? {
                 return Some(false);
@@ -259,13 +262,20 @@ impl LocalFindCorpus {
         if name_matches {
             return DocumentMatch::Yes(Some(LocalFindMatchReason::PlaylistName));
         }
-        match self.any_track(&document.members, should_cancel, |track, _| {
-            track_matches_query(track, query)
+        match self.any_track(document.members.as_slice(), should_cancel, |track, slot| {
+            track_matches_query(track, self.track_path(slot), query)
         }) {
             Some(true) => DocumentMatch::Yes(Some(LocalFindMatchReason::ResolvedLocalTrack)),
             Some(false) => DocumentMatch::No,
             None => DocumentMatch::Cancelled,
         }
+    }
+
+    fn track_path(&self, slot: usize) -> &str {
+        let track = &self.library.track_data[slot];
+        track
+            .fields
+            .path_str(&self.library.index.tracks[self.library.source_rows[slot]])
     }
 
     fn any_track(
@@ -335,14 +345,15 @@ impl LocalFindCorpus {
         should_cancel: &impl Fn() -> bool,
     ) -> Option<u8> {
         let mut best = None;
-        for (index, &slot) in document.members.iter().enumerate() {
+        for (index, &slot) in document.members.as_slice().iter().enumerate() {
             if index.is_multiple_of(64) && should_cancel() {
                 return None;
             }
             let track = &self.library.track_data[slot];
-            for title in track.fields.values(LocalFindField::Title) {
-                best = min_rank(best, terms_relevance(title, terms, phrase));
-            }
+            best = min_rank(
+                best,
+                terms_relevance(track.fields.title.as_ref(), terms, phrase),
+            );
             if best == Some(0) {
                 break;
             }
@@ -368,7 +379,7 @@ impl LocalFindCorpus {
         if matches(&document.label_sort) || matches(&document.secondary_sort) {
             return Some(true);
         }
-        self.any_track(&document.members, should_cancel, |track, slot| {
+        self.any_track(document.members.as_slice(), should_cancel, |track, slot| {
             self.library.tracks[slot].mask.contains(mask)
                 && track.fields.major_values().any(matches)
         })
@@ -429,16 +440,26 @@ fn terms_relevance(value: &str, terms: &[&str], phrase: &str) -> Option<u8> {
     }
 }
 
-fn track_term_matches(track: &TrackSearchData, term: &LocalFindTerm) -> bool {
+fn track_term_matches(track: &TrackSearchData, track_path: &str, term: &LocalFindTerm) -> bool {
     match term.field {
-        LocalFindField::Any => track
-            .fields
-            .all_values()
-            .any(|value| value.contains(&term.value)),
+        LocalFindField::Any => {
+            track
+                .fields
+                .major_values()
+                .any(|value| value.contains(&term.value))
+                || track_path.contains(&term.value)
+                || track
+                    .fields
+                    .format
+                    .as_deref()
+                    .is_some_and(|value| value.contains(&term.value))
+        }
+        LocalFindField::Path => track_path.contains(&term.value),
         LocalFindField::Format => track
             .fields
-            .values(LocalFindField::Format)
-            .any(|value| value == term.value),
+            .format
+            .as_deref()
+            .is_some_and(|value| value == term.value),
         field => track
             .fields
             .values(field)
@@ -449,26 +470,29 @@ fn track_term_matches(track: &TrackSearchData, term: &LocalFindTerm) -> bool {
 fn document_term_matches(document: &SearchDocument, term: &LocalFindTerm) -> bool {
     use LocalFindField as Field;
     use LocalFindHitId as Hit;
-    match (&document.hit.id, term.field) {
+    match (&document.hit, term.field) {
         (_, Field::Any) => {
             document.label_sort.contains(&term.value)
                 || document.secondary_sort.contains(&term.value)
         }
-        (Hit::Album(_), Field::Album)
-        | (Hit::Artist(_), Field::TrackArtist | Field::AlbumArtist)
-        | (Hit::Genre(_), Field::Genre) => document.label_sort.contains(&term.value),
-        (Hit::Album(_), Field::AlbumArtist) | (Hit::Folder(_), Field::Path) => {
-            document.secondary_sort.contains(&term.value)
-        }
-        _ => false,
+        (DocumentHit::Ready(hit), field) => match (&hit.id, field) {
+            (Hit::Album(_), Field::Album)
+            | (Hit::Artist(_), Field::TrackArtist | Field::AlbumArtist)
+            | (Hit::Genre(_), Field::Genre) => document.label_sort.contains(&term.value),
+            (Hit::Album(_), Field::AlbumArtist) | (Hit::Folder(_), Field::Path) => {
+                document.secondary_sort.contains(&term.value)
+            }
+            _ => false,
+        },
+        (DocumentHit::LazyTrack { .. }, _) => false,
     }
 }
 
-fn track_matches_query(track: &TrackSearchData, query: &LocalFindQuery) -> bool {
+fn track_matches_query(track: &TrackSearchData, track_path: &str, query: &LocalFindQuery) -> bool {
     query
         .terms
         .iter()
-        .all(|term| track_term_matches(track, term))
+        .all(|term| track_term_matches(track, track_path, term))
         && query
             .years
             .iter()
@@ -506,6 +530,7 @@ fn compare_matches(
     left: &MatchedDocument<'_>,
     right: &MatchedDocument<'_>,
     sort: LocalFindSort,
+    tracks: &[LocalTrack],
 ) -> Ordering {
     let left_doc = left.document;
     let right_doc = right.document;
@@ -514,10 +539,10 @@ fn compare_matches(
         LocalFindSort::Title => Ordering::Equal,
         LocalFindSort::Artist => empty_last(&left_doc.artist_sort, &right_doc.artist_sort),
         LocalFindSort::Album => empty_last(&left_doc.album_sort, &right_doc.album_sort),
-        LocalFindSort::Year => option_desc(left_doc.hit.year, right_doc.hit.year),
+        LocalFindSort::Year => option_desc(left_doc.hit.year(), right_doc.hit.year()),
         LocalFindSort::Recent => right_doc.recent.cmp(&left_doc.recent),
     };
-    primary.then_with(|| left_doc.compare_title(right_doc))
+    primary.then_with(|| left_doc.compare_title(right_doc, tracks))
 }
 
 fn empty_last(left: &str, right: &str) -> Ordering {
@@ -545,23 +570,82 @@ pub(super) struct TermMask([u64; 8]);
 impl TermMask {
     #[cfg(test)]
     pub(super) const SATURATED: Self = Self([u64::MAX; 8]);
+    pub(super) const FORMAT_AAC: Self = Self::from_bytes(b"aac");
+    pub(super) const FORMAT_FLAC: Self = Self::from_bytes(b"flac");
+    pub(super) const FORMAT_M4A: Self = Self::from_bytes(b"m4a");
+    pub(super) const FORMAT_MP3: Self = Self::from_bytes(b"mp3");
+    pub(super) const FORMAT_OGG: Self = Self::from_bytes(b"ogg");
+    pub(super) const FORMAT_OPUS: Self = Self::from_bytes(b"opus");
+    pub(super) const FORMAT_WAV: Self = Self::from_bytes(b"wav");
+    pub(super) const FORMAT_WMA: Self = Self::from_bytes(b"wma");
+
+    pub(super) const fn from_bytes(bytes: &[u8]) -> Self {
+        let mut mask = [0u64; 8];
+        let len = bytes.len();
+        if len > 0 {
+            let b0 = bytes[0];
+            mask[((b0 >> 6) & 1) as usize] |= 1u64 << (b0 & 63);
+        }
+        if len > 1 {
+            let mut prev2 = bytes[0];
+            let mut prev1 = bytes[1];
+            mask[((prev1 >> 6) & 1) as usize] |= 1u64 << (prev1 & 63);
+            let h2 = prev2.wrapping_mul(31) ^ prev1;
+            mask[2 + ((h2 >> 6) & 1) as usize] |= 1u64 << (h2 & 63);
+            let mut i = 2;
+            while i < len {
+                let b = bytes[i];
+                mask[((b >> 6) & 1) as usize] |= 1u64 << (b & 63);
+                let p = prev1.wrapping_mul(31) ^ b;
+                mask[2 + ((p >> 6) & 1) as usize] |= 1u64 << (p & 63);
+                let t = prev2.wrapping_mul(17) ^ p;
+                mask[4 + (t >> 6) as usize] |= 1u64 << (t & 63);
+                prev2 = prev1;
+                prev1 = b;
+                i += 1;
+            }
+        }
+        Self(mask)
+    }
+
+    pub(super) fn from_str(value: &str) -> Self {
+        let mut mask = Self::default();
+        mask.push_str(value);
+        mask
+    }
+
+    pub(super) fn push_str(&mut self, value: &str) {
+        // Reserve 128 bits each for bytes and pairs, and 256 for triples.
+        let bytes = value.as_bytes();
+        let len = bytes.len();
+        if len == 0 {
+            return;
+        }
+        let b0 = bytes[0];
+        self.0[usize::from((b0 >> 6) & 1)] |= 1 << (b0 & 63);
+        if len == 1 {
+            return;
+        }
+        let mut prev2 = b0;
+        let mut prev1 = bytes[1];
+        self.0[usize::from((prev1 >> 6) & 1)] |= 1 << (prev1 & 63);
+        let h2 = prev2.wrapping_mul(31) ^ prev1;
+        self.0[2 + usize::from((h2 >> 6) & 1)] |= 1 << (h2 & 63);
+        for &b in &bytes[2..] {
+            self.0[usize::from((b >> 6) & 1)] |= 1 << (b & 63);
+            let p = prev1.wrapping_mul(31) ^ b;
+            self.0[2 + usize::from((p >> 6) & 1)] |= 1 << (p & 63);
+            let t = prev2.wrapping_mul(17) ^ p;
+            self.0[4 + usize::from(t >> 6)] |= 1 << (t & 63);
+            prev2 = prev1;
+            prev1 = b;
+        }
+    }
 
     pub(super) fn from_values<'a>(values: impl Iterator<Item = &'a str>) -> Self {
         let mut mask = Self::default();
         for value in values {
-            // Reserve 128 bits each for bytes and pairs, and 256 for triples.
-            let bytes = value.as_bytes();
-            for &b in bytes {
-                mask.0[usize::from((b >> 6) & 1)] |= 1 << (b & 63);
-            }
-            for pair in bytes.windows(2) {
-                let h = pair[0].wrapping_mul(31) ^ pair[1];
-                mask.0[2 + usize::from((h >> 6) & 1)] |= 1 << (h & 63);
-            }
-            for triple in bytes.windows(3) {
-                let h = triple[0].wrapping_mul(17) ^ triple[1].wrapping_mul(31) ^ triple[2];
-                mask.0[4 + usize::from(h >> 6)] |= 1 << (h & 63);
-            }
+            mask.push_str(value);
         }
         mask
     }
@@ -574,5 +658,10 @@ impl TermMask {
 
     fn contains(&self, query: &Self) -> bool {
         self.0.iter().zip(query.0).all(|(a, b)| a & b == b)
+    }
+
+    #[cfg(test)]
+    pub(super) fn words(&self) -> [u64; 8] {
+        self.0
     }
 }
