@@ -2930,7 +2930,10 @@ def long_form_diagnostics() -> dict[str, Any]:
             "setting_leaf_overrides": off["setting_leaf_overrides"],
             "seeks_s": [3000],
             "actions": [{"kind": "range_probe", "file_generation": "media-01", "target_s": 3000}],
-            "metrics": {k: v for k, v in network["metrics"].items() if k.startswith("buffering_")},
+            "metrics": {
+                **{k: v for k, v in network["metrics"].items() if k.startswith("buffering_")},
+                "operation.range_probe.unconfirmed": {"comparison": "no_increase", "max_delta": 0},
+            },
         })
         families["F"]["diagnostic_scenarios"].append(name)
     families["F"]["missing_capabilities"] = [
@@ -9308,7 +9311,16 @@ def http_pacing_self_test() -> None:
                     if row["request_id"] == 3 and "headers_sent_monotonic_ns" in row else row
                     for row in records
                 ]
-                expect_rejected(f"{fault}-early", forged, manifest, traffic)
+                if offset_ns < 0:
+                    # Even a profile with no delay must respect causal order.
+                    zero = {"range_response_delay_ms": 0}
+                    forged = [
+                        {**row, "response_delay_ms": 0} if "response_delay_ms" in row else row
+                        for row in forged
+                    ]
+                    expect_rejected(f"{fault}-reversed", forged, {**manifest, **zero}, {**traffic, **zero})
+                else:
+                    expect_rejected(f"{fault}-early", forged, manifest, traffic)
 
         live_log = root / "live-handler.ndjson"
         live_server = FixtureServer(
@@ -10027,6 +10039,11 @@ def metrics_from_file(path: Path) -> dict[str, Any]:
                 ):
                     raise ValueError(f"{path}: operation has invalid raw timestamps")
                 name = str(record.get("operation"))
+                if name == "range_probe":
+                    metrics["operation.range_probe.unconfirmed"] = int(
+                        record.get("completion_source") == "seek_timeout"
+                    )
+                    continue
                 latency_ms = (completed_ns - started_ns) / 1_000_000.0
                 operations.setdefault(name, []).append(latency_ms)
                 detail = record.get("detail")
@@ -12036,6 +12053,10 @@ def control_operations_self_test() -> None:
          "target_s": 3000, "outcome": "unconfirmed"},
     )
     validate_control_operations(path, [*records[:2], unconfirmed], 12_000_000_000, probe_scenario)
+    with tempfile.TemporaryDirectory() as temporary:
+        probe_file = Path(temporary) / "probe.ndjson"
+        probe_file.write_text(json.dumps(unconfirmed) + "\n", encoding="utf-8")
+        assert metrics_from_file(probe_file) == {"operation.range_probe.unconfirmed": 1}
     for invalid in (
         {**unconfirmed, "operation": "cold_seek"},
         {**unconfirmed, "operation_completed_ns": 6_100_000_000, "latency_ms": 100},
