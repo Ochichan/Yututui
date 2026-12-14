@@ -20,13 +20,29 @@ function fixture() {
   const context = {
     els: {
       queueSummary: {},
-      queueList: { set innerHTML(value) { writes.push(value); } },
+      queueList: {
+        set innerHTML(value) {
+          writes.push(value);
+          current.clear();
+          const highlighted = /class="queue-item current"[^>]*>\s*<button [^>]*id="(queue-play-\d+)"/g;
+          for (const row of value.matchAll(highlighted)) {
+            current.add(row[1]);
+          }
+        },
+      },
     },
     document: {
       getElementById(id) {
         return {
           closest() {
-            return { classList: { toggle(_, on) { if (on) current.add(id); else current.delete(id); } } };
+            const classList = {
+              toggle(name, on) {
+                assert.equal(name, "current");
+                if (on) current.add(id);
+                else current.delete(id);
+              },
+            };
+            return { classList };
           },
           querySelector() { return {}; },
           setAttribute() {},
@@ -67,7 +83,9 @@ for (const [field, value] of [["title", "노래"], ["artist", "歌手"], ["durat
 
 test("unchanged rows and cursor movement preserve the list", () => {
   const { update, rows, writes, current } = fixture();
+  assert.deepEqual([...current], ["queue-play-0"]);
   update(rows.map(item => ({ ...item })));
+  assert.deepEqual([...current], ["queue-play-0"]);
   update(rows.map(item => ({ ...item, current: !item.current })));
   assert.equal(writes.length, 1);
   assert.deepEqual([...current], ["queue-play-1"]);
