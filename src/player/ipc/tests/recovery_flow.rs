@@ -255,6 +255,12 @@ fn issued_recovery_merges_seek_and_play_pause_until_file_loaded() {
             value: serde_json::Value::Bool(true),
         },
     ] {
+        if matches!(command, PlayerCmd::SeekRelative(..)) {
+            assert_eq!(
+                SeekPurpose::for_command(&command),
+                Some(SeekPurpose::CompletionBarrier)
+            );
+        }
         accept_actor_command(
             &mut state,
             command,
