@@ -2,7 +2,7 @@
 """Dependency-free orchestration/reporting helpers for the ytt TUI perf matrix.
 
 The Rust examples own native process and render measurements. This script owns the portable
-parts: deterministic silence fixtures, a Range-capable constrained HTTP server, scenario-file
+parts: deterministic audio fixtures, a Range-capable constrained HTTP server, scenario-file
 validation, paired fixed-seed bootstrap statistics, and merged JSON/Markdown reports.
 """
 
@@ -45,6 +45,7 @@ SCHEMA = "ytt.tui-perf.report.v1"
 SCENARIO_SCHEMA = "ytt.tui-perf.scenarios.v2"
 RESOURCE_TELEMETRY_SCHEMA = "ytt.tui-perf.resources.v2"
 FIXTURE_SCHEMA = "ytt.tui-perf.fixture.v2"
+AAC_SWEEP_GENERATION = "controlled-ffmpeg-seeded-noise-v1"
 DEFAULT_SCENARIOS = Path(__file__).with_name("tui-perf-scenarios.json")
 RATIO_INFINITY = 1e300
 CPU_ACCOUNTING_METHOD = "time_weighted_counter_deltas_clamped_to_measure_window"
@@ -2851,8 +2852,95 @@ def validate_scenarios(document: dict[str, Any]) -> None:
             )
 
 
+def long_form_diagnostics() -> dict[str, Any]:
+    # Materialize a complete scenario file so both launchers hash the exact same inputs.
+    document, _ = load_scenarios(DEFAULT_SCENARIOS)
+    families = document["performance_matrix"]["families"]
+    if any(families[key]["status"] != "diagnostic_only_fail_closed" for key in ("A", "B")):
+        raise ValueError("the sweep requires diagnostic-only A and B families")
+    profiles = document["traffic_profiles"]
+    # AAC encodes an hour of silence in about 1 MiB, smaller than the back cache.
+    document["fixture_profiles"]["aac-1h"]["generation"] = AAC_SWEEP_GENERATION
+    bounded = profiles["long_form_bounded"]
+    if bounded["range_response_delay_ms"] != 0:
+        raise ValueError("the original WAV control must have zero Range delay")
+    for delay in (0, 150, 350, 750):
+        traffic = "long_form_bounded"
+        if delay:
+            traffic = f"long_form_bounded_{delay}ms"
+            if traffic in profiles:
+                raise ValueError(f"duplicate diagnostic traffic profile {traffic}")
+            profiles[traffic] = {**bounded, "range_response_delay_ms": delay}
+        for codec in ("wav", "aac", "opus"):
+            if codec == "wav" and not delay:
+                continue
+            for mode in ("off", "auto", "on"):
+                template = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+                name = f"long_form_{codec}_{delay}ms_{mode}"
+                document["scenarios"].append({
+                    **template,
+                    "id": name,
+                    "description": f"{codec.upper()} 1h, {delay} ms Range delay, {mode} cache",
+                    "fixture_profile": f"{codec}-1h",
+                    "traffic_profile": traffic,
+                })
+                for family in ("A", "B"):
+                    families[family]["diagnostic_scenarios"].append(name)
+    families["A"]["missing_capabilities"] = [
+        "complete paired runs across formats and delays have not been verified",
+        "constrained absolute gates, network efficiency and generation clustering are incomplete",
+    ]
+    families["A"]["fail_closed_reason"] = (
+        "The bounded fixture sweep is diagnostic until all A gates have evidence."
+    )
+    validate_scenarios(document)
+    return document
+
+
+def command_long_form_diagnostics(_args: argparse.Namespace) -> int:
+    print(json.dumps(long_form_diagnostics(), indent=2, sort_keys=True))
+    return 0
+
+
 def scenario_validation_self_test() -> None:
     document, _digest = load_scenarios(DEFAULT_SCENARIOS)
+
+    expanded = long_form_diagnostics()
+    aac_case = find_scenario(expanded, "long_form_aac_150ms_auto")
+    aac = {"profile": "aac-1h", **expanded["fixture_profiles"]["aac-1h"]}
+    assert aac["generation"] == AAC_SWEEP_GENERATION
+    validate_fixture_profile(DEFAULT_SCENARIOS, aac, expanded, aac_case)
+    stale = {"profile": "aac-1h", **document["fixture_profiles"]["aac-1h"]}
+    try:
+        validate_fixture_profile(DEFAULT_SCENARIOS, stale, expanded, aac_case)
+    except ValueError as error:
+        assert "generation" in str(error)
+    else:
+        raise AssertionError("the AAC sweep accepted a silent fixture")
+    families = expanded["performance_matrix"]["families"]
+    for family in ("A", "B"):
+        assert not families[family]["ship_evidence_eligible"]
+        names = families[family]["diagnostic_scenarios"]
+        assert len(names) == len(set(names)) == 36
+        cells = set()
+        for name in names:
+            case = find_scenario(expanded, name)
+            mode = case["requested_cache_mode"]
+            control = find_scenario(document, f"long_form_cold_warm_burst_{mode}")
+            for field in ("actions", "metrics", "cache_mode_roles", "cache_limits"):
+                assert case[field] == control[field]
+            profile = expanded["traffic_profiles"][case["traffic_profile"]]
+            delay = profile["range_response_delay_ms"]
+            assert {**profile, "range_response_delay_ms": 0} == (
+                document["traffic_profiles"]["long_form_bounded"]
+            )
+            cells.add((case["fixture_profile"], delay, mode))
+        assert cells == {
+            (fixture, delay, mode)
+            for fixture in ("wav-1h", "aac-1h", "opus-1h")
+            for delay in (0, 150, 350, 750)
+            for mode in ("off", "auto", "on")
+        }
 
     def first_metric(scenario_document: dict[str, Any]) -> dict[str, Any]:
         return next(iter(scenario_document["scenarios"][0]["metrics"].values()))
@@ -7179,6 +7267,17 @@ if [[ \"$waf_argument\" != \"-\" ]]; then"""
     assert "sanitized_runtime_environment(binary)" in probe
 
 
+def validate_fixture_profile(
+    path: Path, manifest: dict[str, Any], document: dict[str, Any], scenario: dict[str, Any]
+) -> None:
+    name = scenario["fixture_profile"]
+    profile = document["fixture_profiles"][name]
+    require_artifact_value(path, "fixture profile", manifest.get("profile"), name)
+    for field in ("generation", "codec", "container", "duration_s", "bitrate_bps",
+                  "sample_rate_hz", "channels"):
+        require_artifact_value(path, f"fixture {field}", manifest.get(field), profile[field])
+
+
 def command_fixture(args: argparse.Namespace) -> int:
     profile_name = args.profile
     profile: dict[str, Any] | None = None
@@ -7243,6 +7342,12 @@ def command_fixture(args: argparse.Namespace) -> int:
         if codec_args is None:
             raise ValueError(f"unsupported compressed fixture codec {codec!r}")
         channel_layout = "mono" if channels == 1 else "stereo"
+        source = f"anullsrc=r={sample_rate}:cl={channel_layout}"
+        if generation == AAC_SWEEP_GENERATION:
+            source = (
+                f"anoisesrc=r={sample_rate}:amplitude=0.001:seed=20260711,"
+                f"aformat=channel_layouts={channel_layout}"
+            )
         command = [
             str(Path(ffmpeg).resolve()),
             "-nostdin",
@@ -7252,7 +7357,7 @@ def command_fixture(args: argparse.Namespace) -> int:
             "-f",
             "lavfi",
             "-i",
-            f"anullsrc=r={sample_rate}:cl={channel_layout}",
+            source,
             "-t",
             format(seconds, ".9g"),
             "-map_metadata",
@@ -7419,6 +7524,9 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         super().__init__(address, handler)
         self.fixture_file = file
         self.fixture_sha256 = sha256_file(file)
+        self.content_type = {
+            ".wav": "audio/wav", ".webm": "audio/webm", ".m4a": "audio/mp4",
+        }.get(file.suffix.lower(), "application/octet-stream")
         self.run_id = run_id
         self.shutdown_token = shutdown_token
         self.request_log = request_log.resolve()
@@ -7601,9 +7709,9 @@ class RangeFixtureHandler(http.server.BaseHTTPRequestHandler):
         })
         self.send_response(status)
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Type", server.content_type)
         self.send_header("Content-Length", str(length))
-        self.send_header("ETag", '"ytt-perf-silence-v1"')
+        self.send_header("ETag", f'"{server.fixture_sha256}"')
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -8976,7 +9084,7 @@ def http_pacing_self_test() -> None:
             exercised_fault_profile,
         )
 
-        fixture = root / "fixture.bin"
+        fixture = root / "fixture.m4a"
         fixture.write_bytes(b"\0" * fixture_bytes)
         server = FixtureServer(
             ("127.0.0.1", 0),
@@ -9037,6 +9145,8 @@ def http_pacing_self_test() -> None:
             connection.request("GET", "/fixture.wav")
             response = connection.getresponse()
             body = response.read()
+            assert response.getheader("Content-Type") == "audio/mp4"
+            assert response.getheader("ETag") == f'"{sha256_file(fixture)}"'
             if response.status != 200 or len(body) != fixture_bytes:
                 raise AssertionError("live HTTP fixture did not return the complete fixture")
         finally:
@@ -16693,6 +16803,7 @@ def command_compare(args: argparse.Namespace) -> int:
             fixture_manifest.get("schema"),
             FIXTURE_SCHEMA,
         )
+        validate_fixture_profile(fixture_manifest_path, fixture_manifest, document, scenario)
         fixture_path = Path(str(fixture_manifest.get("path", "")))
         if not fixture_path.is_file():
             raise ValueError(f"{fixture_manifest_path}: fixture no longer exists: {fixture_path}")
@@ -16961,6 +17072,12 @@ def build_parser() -> argparse.ArgumentParser:
     matrix_status.add_argument("--require-ship-evidence", action="store_true")
     matrix_status.set_defaults(handler=command_matrix_status)
 
+    diagnostics = sub.add_parser(
+        "long-form-diagnostics",
+        help="print a scenario JSON file for the bounded WAV/AAC/Opus Range sweep",
+    )
+    diagnostics.set_defaults(handler=command_long_form_diagnostics)
+
     scenario = sub.add_parser("scenario", help="print one scenario or a dotted scalar field")
     scenario.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS)
     scenario.add_argument("--id", required=True)
@@ -17124,7 +17241,7 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup.add_argument("--timeout-secs", type=float, default=10.0)
     cleanup.set_defaults(handler=command_cleanup)
 
-    fixture = sub.add_parser("fixture", help="create deterministic PCM WAV silence")
+    fixture = sub.add_parser("fixture", help="create a deterministic WAV, AAC or Opus fixture")
     fixture.add_argument("--output", type=Path, required=True)
     fixture.add_argument("--manifest", type=Path)
     fixture.add_argument("--seconds", type=float, default=900.0)
