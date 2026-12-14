@@ -575,6 +575,9 @@ impl Song {
                     item_id: item.item_id().as_str().to_owned(),
                 },
             )),
+            Some(PlayableRef::YtdlpUrl { .. }) => self
+                .playback_target_checked()
+                .map(PlaybackDestination::YtdlpPage),
             _ => self
                 .playback_target_checked()
                 .map(PlaybackDestination::Direct),

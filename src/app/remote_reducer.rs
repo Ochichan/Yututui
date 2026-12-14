@@ -519,7 +519,8 @@ impl App {
         settings.speed_tenths = (self.playback.speed * 10.0).round() as u16;
         settings.seek_seconds = self.audio.seek_seconds.round() as u16;
         settings.normalize = self.audio.normalize;
-        settings.long_form_seek = self.playback.long_form_seek_runtime.map(|runtime| {
+        settings.long_form_seek = self.playback.long_form_seek_runtime.map(|synced| {
+            let runtime = synced.runtime;
             crate::remote::proto::LongFormSeekRuntimeSnapshot {
                 effective: crate::remote::publish::long_form_seek_effective(
                     runtime.status.effective,
@@ -641,7 +642,7 @@ impl App {
             long_form_seek_status: self
                 .playback
                 .long_form_seek_runtime
-                .map(|runtime| runtime.status),
+                .map(|synced| synced.projected),
             library: &self.library,
             signals: &self.signals,
             artwork: cur.and_then(|song| {
@@ -909,23 +910,35 @@ mod tests {
     #[test]
     fn status_reports_standalone_long_form_seek_runtime_snapshot() {
         use crate::config::LongFormSeekOptimization;
-        use crate::player::LongFormSeekRuntimeStatus;
         use crate::player::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
+        use crate::player::{LongFormSeekRuntimeStatus, SyncedLongFormSeekStatus};
         use crate::remote::proto::{LongFormSeekEffective, LongFormSeekReason};
 
         let mut app = two_track_app();
-        app.playback.long_form_seek_runtime = Some(LongFormSeekRuntimeStatus {
-            status: CacheStatus {
-                requested: LongFormSeekOptimization::Auto,
-                effective: CacheEffectiveState::DiskActive,
-                reason: CacheReason::AutoUncachedSeek,
-                file_generation: Some(2),
-                policy_revision: 3,
-                file_cache_bytes: 1024,
-                peak_file_cache_bytes: 2048,
+        let runtime_status = CacheStatus {
+            requested: LongFormSeekOptimization::Auto,
+            effective: CacheEffectiveState::DiskActive,
+            reason: CacheReason::AutoUncachedSeek,
+            file_generation: Some(2),
+            policy_revision: 3,
+            file_cache_bytes: 1024,
+            peak_file_cache_bytes: 2048,
+        };
+        let projected_status = CacheStatus {
+            effective: CacheEffectiveState::Probing,
+            reason: CacheReason::AwaitingMediaFacts,
+            file_generation: Some(3),
+            file_cache_bytes: 0,
+            peak_file_cache_bytes: 0,
+            ..runtime_status
+        };
+        app.playback.long_form_seek_runtime = Some(SyncedLongFormSeekStatus {
+            projected: projected_status,
+            runtime: LongFormSeekRuntimeStatus {
+                status: runtime_status,
+                last_failure: Some(CacheReason::ProbeFailed),
+                last_cleanup_ms: Some(120),
             },
-            last_failure: Some(CacheReason::ProbeFailed),
-            last_cleanup_ms: Some(120),
         });
 
         let (resp, _) = app.apply_remote(RemoteCommand::Status);
@@ -939,9 +952,10 @@ mod tests {
         assert_eq!(runtime.reason, LongFormSeekReason::AutoUncachedSeek);
         assert_eq!(runtime.last_failure, Some(LongFormSeekReason::ProbeFailed));
         assert_eq!(runtime.last_cleanup_ms, Some(120));
+        // `core_view()` exposes generation-projected status, matching DaemonEngine.
         assert_eq!(
             app.core_view().long_form_seek_status.map(|s| s.effective),
-            Some(CacheEffectiveState::DiskActive)
+            Some(CacheEffectiveState::Probing)
         );
     }
 }

@@ -274,7 +274,11 @@ fn deterministic_fixture(len: usize, seed: u8) -> Vec<u8> {
 }
 
 fn test_client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .build()
+        .unwrap()
 }
 
 fn test_config(max_bytes: usize) -> RangeCacheConfig {
@@ -593,6 +597,252 @@ async fn suffix_range_and_head_requests_work_from_cache_without_extra_origin_fet
 
     guard.shutdown().await;
     origin_task.abort();
+}
+
+#[tokio::test]
+async fn unused_route_ttl_expiry_never_deadlocks_mint_or_find_route() {
+    let mut cfg = test_config(DEFAULT_MAX_BYTES);
+    cfg.unused_route_ttl = Duration::from_millis(20);
+    let (proxy, guard) = start(cfg).await.unwrap();
+
+    // Expired route swept during find_route must return 404 without deadlocking.
+    let routed1 = proxy.mint_route("http://127.0.0.1:9/expired1").unwrap();
+    let (url1, _lease1) = routed1.into_parts();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let client = test_client();
+    let resp = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.get(url1.into_string()).send(),
+    )
+    .await
+    .expect("find_route must not deadlock on expired route")
+    .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // Expired route swept during mint_route must succeed without deadlocking.
+    let _routed2 = proxy.mint_route("http://127.0.0.1:9/expired2").unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let _routed3 = proxy
+        .mint_route("http://127.0.0.1:9/fresh")
+        .expect("mint_route must not deadlock sweeping expired routes");
+
+    guard.shutdown().await;
+}
+
+#[tokio::test]
+async fn weak_etag_passthrough_fallback_reissues_exact_client_range_without_truncation() {
+    // 768 KiB fixture > 512 KiB probe_range so truncation on full GET or offset mismatch is obvious.
+    let fixture = deterministic_fixture(768 * 1024, 0x73);
+    let origin = MockOriginState::new(fixture.clone(), Some("W/\"weak-etag\""));
+    let (origin_port, origin_task) = spawn_mock_origin(origin).await;
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let client = test_client();
+
+    // Case 1: Full GET (no Range) must receive all 768 KiB (200 OK), never a 512 KiB 206 probe slice.
+    let r1 = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/weak-full.opus"))
+        .unwrap();
+    let (url1, _l1) = r1.into_parts();
+    let resp1 = client.get(url1.into_string()).send().await.unwrap();
+    assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp1.bytes().await.unwrap().as_ref(), fixture.as_slice());
+
+    // Case 2: Unaligned mid-file open-ended Range must start at exact client offset 100000 and reach EOF.
+    let r2 = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/weak-range.opus"))
+        .unwrap();
+    let (url2, _l2) = r2.into_parts();
+    let resp2 = client
+        .get(url2.into_string())
+        .header(reqwest::header::RANGE, "bytes=100000-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resp2.bytes().await.unwrap().as_ref(), &fixture[100_000..]);
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn cdn_capped_partial_206_and_compressed_and_redirect_origins_behave_safely() {
+    let fixture = deterministic_fixture(384 * 1024, 0x3b);
+    let fixture_for_server = fixture.clone();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let origin_port = listener.local_addr().unwrap().port();
+    let origin_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let data = fixture_for_server.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let path = first.split_ascii_whitespace().nth(1).unwrap_or("/");
+                let range_line = req
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .and_then(|line| line.split_once(':'))
+                    .map(|(_, v)| v.trim().to_owned());
+
+                if path == "/redirect" {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{origin_port}/capped\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                if path == "/gzip" {
+                    let payload = b"FAKE-GZIP-PAYLOAD-BYTES";
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Encoding: gzip\r\nContent-Range: bytes 0-{}/{}\r\nETag: \"gz\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len() - 1,
+                        payload.len(),
+                        payload.len(),
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(payload).await;
+                    return;
+                }
+                if path == "/oversized-cr" {
+                    let resp = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-999999999/1000000000\r\nETag: \"big\"\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                // `/capped`: caps every 206 response to at most 128 KiB (2 blocks < 512 KiB coalesce window).
+                let total = data.len() as u64;
+                if let Some(raw) = range_line
+                    && let Ok(ParsedRangeHeader::ByteRange(r)) = parse_http_range_header(&raw)
+                    && let Some((start, end)) = r.resolve(total)
+                {
+                    let capped_end = end.min(start.saturating_add(128 * 1024 - 1));
+                    let slice = &data[start as usize..=capped_end as usize];
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nETag: \"cap\"\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{capped_end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(slice).await;
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"cap\"\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&data).await;
+                }
+            });
+        }
+    });
+
+    let (proxy, guard) = start(test_config(DEFAULT_MAX_BYTES)).await.unwrap();
+    let client = test_client();
+
+    // 1. 302 redirect -> 128 KiB capped 206 origin: full 384 KiB stream must succeed without 502!
+    let r_cap = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/redirect"))
+        .unwrap();
+    let (url_cap, _l_cap) = r_cap.into_parts();
+    let url_cap = url_cap.into_string();
+    let resp = client
+        .get(&url_cap)
+        .header("X-Long-Client-Header", "a".repeat(512))
+        .header(reqwest::header::RANGE, "BYTES=0-393215")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), fixture.as_slice());
+
+    // Exact cache_hit_bytes accounting on small 1 KiB cached read: must record 1024, not 65536.
+    let before_hits = proxy.stats_snapshot().cache_hit_bytes;
+    let small = client
+        .get(&url_cap)
+        .header(reqwest::header::RANGE, "bytes=100-1123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(small.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(small.bytes().await.unwrap().as_ref(), &fixture[100..=1123]);
+    assert_eq!(proxy.stats_snapshot().cache_hit_bytes - before_hits, 1024);
+
+    // 2. Content-Encoding: gzip must never be cached and must preserve Content-Encoding header.
+    let r_gz = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/gzip"))
+        .unwrap();
+    let (url_gz, _l_gz) = r_gz.into_parts();
+    let gz_resp = client.get(url_gz.into_string()).send().await.unwrap();
+    assert_eq!(
+        gz_resp
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    assert_eq!(
+        gz_resp.bytes().await.unwrap().as_ref(),
+        b"FAKE-GZIP-PAYLOAD-BYTES"
+    );
+
+    // 3. Oversized Content-Range on probe must fail open cleanly without allocating 1 GiB.
+    let r_big = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/oversized-cr"))
+        .unwrap();
+    let (url_big, _l_big) = r_big.into_parts();
+    let big_resp = client.get(url_big.into_string()).send().await.unwrap();
+    assert_eq!(big_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(big_resp.bytes().await.unwrap().as_ref(), b"abcd");
+
+    guard.shutdown().await;
+    origin_task.abort();
+}
+
+#[tokio::test]
+async fn eligibility_and_config_guards_reject_ytdlp_manifests_and_zero_block_size() {
+    let mut bad = test_config(DEFAULT_MAX_BYTES);
+    bad.block_size = 0;
+    assert!(start(bad).await.is_err());
+
+    assert!(!is_eligible_for_range_cache(
+        "https://soundcloud.com/artist/track",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/123",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "https://cdn.example.com/audio/stream.m3u8",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(!is_eligible_for_range_cache(
+        "https://cdn.example.com/audio/stream.mpd",
+        MediaSourceContext::OnDemand,
+        true
+    ));
+    assert!(crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--http-proxy=http://127.0.0.1:8080".to_owned()],
+        None,
+    ));
+    assert!(!crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--ao=null".to_owned(), "--volume=0".to_owned()],
+        Some("--mute=yes"),
+    ));
 }
 
 #[tokio::test]

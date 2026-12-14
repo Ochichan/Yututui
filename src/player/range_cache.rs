@@ -1,11 +1,11 @@
 //! Bounded in-memory HTTP Range block cache proxy for seekable on-demand streams.
 //!
-//! Caches fixed-size byte blocks (default 64 KiB, bounded to 32 MiB LRU) behind a
-//! loopback-only sealed route lease. Coalesces contiguous uncached reads into
-//! bounded upstream Range fetches, validates HTTP validators (`ETag` / `Last-Modified`
-//! and `Content-Range` total length) on every refill, fails open to passthrough when
-//! upstream ignores Range or uses weak validators, and drops cached bytes immediately
-//! on route revocation.
+//! Caches fixed-size byte blocks (default 64 KiB, bounded to 32 MiB LRU per active route,
+//! capped at 64 concurrent routes) behind a loopback-only sealed route lease. Coalesces
+//! contiguous uncached reads into bounded upstream Range fetches, validates HTTP validators
+//! (`ETag` / `Last-Modified` and `Content-Range` total length) on every refill, fails open
+//! to passthrough when upstream ignores Range, compresses responses, or uses weak validators,
+//! and drops cached bytes immediately on route revocation.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
@@ -21,11 +21,13 @@ use super::MediaSourceContext;
 pub(crate) mod server;
 #[cfg(test)]
 mod tests;
+mod upstream;
 mod wire;
 
 pub(crate) use server::{RangeCacheGuard, RangeCacheHandle, start};
 
 pub const DEFAULT_BLOCK_SIZE: usize = 64 * 1024;
+/// Per-route LRU byte cap (at most `MAX_ACTIVE_ROUTES` concurrent routes exist at once).
 pub const DEFAULT_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_COALESCE_BLOCKS: usize = 8;
 
@@ -190,14 +192,29 @@ pub(crate) struct ParsedContentRange {
     pub(crate) total: u64,
 }
 
-pub(crate) fn parse_http_range(value: &str) -> Result<HttpByteRange, (u16, &'static str)> {
-    let range = value
-        .strip_prefix("bytes=")
-        .filter(|value| !value.contains(','))
-        .ok_or((416, "Range Not Satisfiable"))?;
-    let (start, end) = range
-        .split_once('-')
-        .ok_or((416, "Range Not Satisfiable"))?;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParsedRangeHeader {
+    ByteRange(HttpByteRange),
+    MultiRange,
+    UnsupportedUnit,
+}
+
+pub(crate) fn parse_http_range_header(
+    value: &str,
+) -> Result<ParsedRangeHeader, (u16, &'static str)> {
+    let trimmed = value.trim();
+    let Some((unit, spec)) = trimmed.split_once('=') else {
+        return Ok(ParsedRangeHeader::UnsupportedUnit);
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        // RFC 9110 §14.2: unknown range units are ignored rather than rejected.
+        return Ok(ParsedRangeHeader::UnsupportedUnit);
+    }
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return Ok(ParsedRangeHeader::MultiRange);
+    }
+    let (start, end) = spec.split_once('-').ok_or((416, "Range Not Satisfiable"))?;
     let start = (!start.is_empty())
         .then(|| start.parse::<u64>())
         .transpose()
@@ -212,7 +229,17 @@ pub(crate) fn parse_http_range(value: &str) -> Result<HttpByteRange, (u16, &'sta
     {
         return Err((416, "Range Not Satisfiable"));
     }
-    Ok(HttpByteRange { start, end })
+    Ok(ParsedRangeHeader::ByteRange(HttpByteRange { start, end }))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_http_range(value: &str) -> Result<HttpByteRange, (u16, &'static str)> {
+    match parse_http_range_header(value)? {
+        ParsedRangeHeader::ByteRange(range) => Ok(range),
+        ParsedRangeHeader::MultiRange | ParsedRangeHeader::UnsupportedUnit => {
+            Err((416, "Range Not Satisfiable"))
+        }
+    }
 }
 
 pub(crate) fn parse_content_range_header(headers: &HeaderMap) -> Option<ParsedContentRange> {
@@ -230,6 +257,25 @@ pub(crate) fn parse_content_range_str(raw: &str) -> Option<ParsedContentRange> {
     (start <= end && end < total).then_some(ParsedContentRange { start, end, total })
 }
 
+pub(crate) fn is_valid_content_range_header(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if parse_content_range_str(trimmed).is_some() {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("bytes */") {
+        return rest.parse::<u64>().is_ok();
+    }
+    if let Some(bounds) = trimmed
+        .strip_prefix("bytes ")
+        .and_then(|rest| rest.strip_suffix("/*"))
+        && let Some((start_str, end_str)) = bounds.split_once('-')
+        && let (Ok(start), Ok(end)) = (start_str.parse::<u64>(), end_str.parse::<u64>())
+    {
+        return start <= end;
+    }
+    false
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StreamValidator {
     StrongEtag(String),
@@ -238,15 +284,17 @@ pub(crate) enum StreamValidator {
 }
 
 impl StreamValidator {
-    /// Rejects weak ETags (`W/...`) because RFC 9110 forbids byte-range splicing across weak validators.
+    /// Rejects weak or unquoted ETags because RFC 9110 forbids byte-range splicing across weak validators.
     pub(crate) fn from_headers(headers: &HeaderMap) -> Result<Self, ()> {
         if let Some(etag) = headers.get(ETAG) {
             let raw = etag.to_str().map_err(|_| ())?.trim();
-            if raw.is_empty()
+            if raw.len() < 2
                 || raw.len() > MAX_SAFE_HEADER_BYTES
                 || raw.bytes().any(|b| b.is_ascii_control())
                 || raw.starts_with("W/")
                 || raw.starts_with("w/")
+                || !raw.starts_with('"')
+                || !raw.ends_with('"')
             {
                 return Err(());
             }
@@ -405,7 +453,8 @@ impl BlockLruCache {
 }
 
 /// Only on-demand direct HTTP(S) media streams qualify; live radio, local files, unresolved
-/// YouTube watch pages (handed to `ytdl_hook`), and already-proxied loopback routes are skipped.
+/// webpage targets handed to `ytdl_hook` (YouTube/SoundCloud), HLS/DASH manifests, and
+/// already-proxied loopback routes are skipped.
 pub(crate) fn is_eligible_for_range_cache(
     url: &str,
     source_context: MediaSourceContext,
@@ -430,8 +479,30 @@ pub(crate) fn is_eligible_for_range_cache(
     if normalized == "youtu.be"
         || normalized == "youtube.com"
         || normalized.ends_with(".youtube.com")
+        || normalized == "soundcloud.com"
+        || normalized.ends_with(".soundcloud.com")
+        || normalized == "manifest.googlevideo.com"
+        || normalized.ends_with(".manifest.googlevideo.com")
     {
         return false;
+    }
+    let path_lower = parsed.path().to_ascii_lowercase();
+    if path_lower.contains("/api/manifest/")
+        || path_lower.ends_with(".m3u8")
+        || path_lower.ends_with(".mpd")
+        || path_lower.ends_with(".m3u")
+        || path_lower.ends_with(".pls")
+        || path_lower.ends_with(".f4m")
+        || path_lower.ends_with(".ism")
+        || path_lower.ends_with(".ism/manifest")
+    {
+        return false;
+    }
+    if let Some(query) = parsed.query() {
+        let query_lower = query.to_ascii_lowercase();
+        if query_lower.contains("mpegurl") || query_lower.contains("dash+xml") {
+            return false;
+        }
     }
     if matches!(normalized.as_str(), "127.0.0.1" | "::1" | "[::1]")
         && parsed.path().starts_with("/stream/")

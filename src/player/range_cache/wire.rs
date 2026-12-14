@@ -1,17 +1,19 @@
 use std::io;
 use std::time::Duration;
 
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 use crate::playback_target::PlaybackRouteError;
 
-use super::{HttpByteRange, MAX_SAFE_HEADER_BYTES, parse_http_range};
+use super::MAX_SAFE_HEADER_BYTES;
 
 const MAX_REQUEST_HEADER_BYTES: usize = 16 * 1024;
+const MAX_REQUEST_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_REQUEST_HEADERS: usize = 64;
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const TOKEN_BYTES: usize = 32;
 const TOKEN_HEX_BYTES: usize = TOKEN_BYTES * 2;
 
@@ -24,7 +26,7 @@ pub(super) enum RequestMethod {
 pub(super) struct ParsedRequest {
     pub(super) method: RequestMethod,
     pub(super) token: String,
-    pub(super) range: Option<HttpByteRange>,
+    pub(super) raw_range: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -37,7 +39,9 @@ pub(super) async fn write_cached_headers(
     total: u64,
     content_len: u64,
     content_type: Option<&str>,
-) -> io::Result<()> {
+    revoked_rx: &mut watch::Receiver<bool>,
+    idle_timeout: Duration,
+) -> Result<(), ()> {
     let mut header = format!(
         "HTTP/1.1 {code} {reason}\r\nConnection: close\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\n"
     );
@@ -50,7 +54,7 @@ pub(super) async fn write_cached_headers(
         header.push_str("\r\n");
     }
     header.push_str("\r\n");
-    stream.write_all(header.as_bytes()).await
+    write_slice_with_timeout(stream, header.as_bytes(), revoked_rx, idle_timeout).await
 }
 
 pub(super) async fn write_slice_with_timeout(
@@ -59,12 +63,24 @@ pub(super) async fn write_slice_with_timeout(
     revoked_rx: &mut watch::Receiver<bool>,
     idle_timeout: Duration,
 ) -> Result<(), ()> {
+    if *revoked_rx.borrow_and_update() {
+        return Err(());
+    }
     let idle = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle);
     tokio::select! {
         _ = revoked_rx.changed() => Err(()),
         _ = &mut idle => Err(()),
         result = stream.write_all(slice) => result.map_err(|_| ()),
+    }
+}
+
+/// Resolves when the downstream client closes or resets the TCP connection.
+pub(super) async fn wait_downstream_closed(stream: &TcpStream) {
+    let mut byte = [0u8; 1];
+    match stream.peek(&mut byte).await {
+        Ok(0) | Err(_) => {}
+        Ok(_) => std::future::pending::<()>().await,
     }
 }
 
@@ -123,14 +139,14 @@ pub(super) async fn read_request(
         .ok_or((404, "Not Found"))?
         .to_owned();
     let mut host_seen = false;
-    let mut range = None;
+    let mut raw_range = None;
     let mut header_count = 0usize;
     for line in lines {
         if line.is_empty() {
             break;
         }
         header_count += 1;
-        if header_count > MAX_REQUEST_HEADERS || line.len() > MAX_SAFE_HEADER_BYTES {
+        if header_count > MAX_REQUEST_HEADERS || line.len() > MAX_REQUEST_HEADER_LINE_BYTES {
             return Err((431, "Request Header Fields Too Large"));
         }
         let (name, value) = line.split_once(':').ok_or((400, "Bad Request"))?;
@@ -141,10 +157,10 @@ pub(super) async fn read_request(
             }
             host_seen = true;
         } else if name.eq_ignore_ascii_case("range") {
-            if range.is_some() {
+            if raw_range.is_some() {
                 return Err((400, "Bad Request"));
             }
-            range = Some(parse_http_range(value)?);
+            raw_range = Some(value.to_owned());
         }
     }
     if !host_seen {
@@ -153,7 +169,7 @@ pub(super) async fn read_request(
     Ok(ParsedRequest {
         method,
         token,
-        range,
+        raw_range,
     })
 }
 
@@ -170,6 +186,15 @@ pub(super) fn safe_header(
     let value = headers.get(name)?.to_str().ok()?;
     (value.len() <= MAX_SAFE_HEADER_BYTES && !value.bytes().any(|b| b.is_ascii_control()))
         .then(|| value.to_owned())
+}
+
+pub(super) fn has_non_identity_content_encoding(headers: &reqwest::header::HeaderMap) -> bool {
+    headers.get_all(CONTENT_ENCODING).iter().any(|value| {
+        value.to_str().map_or(true, |raw| {
+            let trimmed = raw.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("identity")
+        })
+    })
 }
 
 pub(super) fn structured_error_content_type(headers: &reqwest::header::HeaderMap) -> bool {
@@ -194,8 +219,12 @@ pub(super) async fn write_empty_response(
 ) -> io::Result<()> {
     let response =
         format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    stream.write_all(response.as_bytes()).await?;
-    stream.shutdown().await
+    let _ = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, async {
+        stream.write_all(response.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+    Ok(())
 }
 
 pub(super) fn random_token() -> Result<String, PlaybackRouteError> {

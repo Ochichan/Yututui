@@ -736,6 +736,7 @@ pub async fn run(
     let mut pending_worker_events = BufferedWorkerEvents::default();
     let mut pending_shutdown_events: VecDeque<RuntimeEvent> = VecDeque::new();
     let mut deferred_local_msg: Option<Msg> = None;
+    let mut long_form_seek_rx: Option<tokio::sync::watch::Receiver<u64>> = None;
     let mut owner_error = None;
     let mut reducer_turn_unrendered = app.dirty;
 
@@ -900,6 +901,8 @@ pub async fn run(
                             ytdlp_pin_changed = true;
                         } else if app_allows_idle_mpv_retire(&app, &handles) {
                             handles.retire_idle_player(&app);
+                            long_form_seek_rx = None;
+                            sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
                             ytdlp_pin_changed = true;
                         }
                     }
@@ -945,6 +948,8 @@ pub async fn run(
                         break 'owner;
                     }
                     handles.handle_player_ready(result, &mut app);
+                    long_form_seek_rx = handles.long_form_seek_watch();
+                    sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
                     reducer_turn_unrendered = true;
                     if app.dirty {
                         draw_or_break!('owner);
@@ -1016,7 +1021,16 @@ pub async fn run(
                     idle_mpv_retire_at = None;
                     if app_allows_idle_mpv_retire(&app, &handles) {
                         handles.retire_idle_player(&app);
+                        long_form_seek_rx = None;
+                        sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
                     }
+                    continue;
+                },
+                changed = wait_long_form_seek_change(&mut long_form_seek_rx), if long_form_seek_rx.is_some() => {
+                    if !changed {
+                        long_form_seek_rx = None;
+                    }
+                    sync_long_form_seek_and_publish(&handles, &mut app, publisher.as_mut());
                     continue;
                 },
             }
@@ -1288,6 +1302,28 @@ pub async fn run(
         worker_rx: &mut worker_rx,
     };
     complete_owner_teardown(&mut teardown, owner_error).await
+}
+
+async fn wait_long_form_seek_change(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) -> bool {
+    match rx.as_mut() {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+fn sync_long_form_seek_and_publish(
+    handles: &runtime::RuntimeHandles,
+    app: &mut App,
+    publisher: Option<&mut remote::publish::Publisher>,
+) {
+    let before = app.playback.long_form_seek_runtime;
+    handles.sync_long_form_seek_status(app);
+    if before != app.playback.long_form_seek_runtime
+        && let Some(publisher) = publisher
+        && publisher.should_observe(true)
+    {
+        publisher.observe(&app.core_view());
+    }
 }
 
 #[cfg(test)]
