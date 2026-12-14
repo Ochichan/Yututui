@@ -37,7 +37,7 @@ def scenarios():
             sys.exit(f"Duplicate or malformed playback row {key}")
         seen.add(key)
         checks = cells[-1]
-        if (key == "PB-12" and checks == "Windows smoke") or (
+        if (key == "PB-12" and checks == "Native daemon smoke") or (
             key in fixes and checks == "-"
         ):
             continue
@@ -72,7 +72,7 @@ def main():
     if missing:
         sys.exit("Missing or skipped regression tests\n" + "\n".join(missing))
     print(f"{len(names)} playback regression tests passed")
-    print("PB-12 requires scripts/windows-daemon-smoke.ps1 on Windows")
+    print("PB-12 runs separately via scripts/unix-daemon-smoke.sh or scripts/windows-daemon-smoke.ps1")
 
 
 if __name__ == "__main__":
