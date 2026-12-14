@@ -152,10 +152,13 @@ impl App {
         };
         vec![Cmd::Local(LocalCmd::BuildFindCorpus {
             generation,
-            index,
+            build: crate::local::find::LocalFindBuild::new(
+                index,
+                revision,
+                options,
+                self.local_mode.find.corpus.as_deref(),
+            ),
             playlists: Arc::clone(&self.playlists),
-            revision,
-            options,
         })]
     }
 

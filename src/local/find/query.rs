@@ -419,11 +419,43 @@ fn tokenize_query(input: &str) -> Result<Vec<String>, LocalFindParseError> {
     Ok(tokens)
 }
 
+pub(super) fn empty_arc_str() -> std::sync::Arc<str> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<str>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::from("")))
+}
+
+pub(super) fn is_normalized_ascii(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+}
+
 pub(super) fn normalize_text(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
     text.nfkc().flat_map(char::to_lowercase).collect()
+}
+
+pub(super) fn normalize_to_arc(text: &str) -> std::sync::Arc<str> {
+    if text.is_empty() {
+        return empty_arc_str();
+    }
+    if text.is_ascii() {
+        if is_normalized_ascii(text) {
+            return std::sync::Arc::from(text);
+        }
+        if text.len() <= 256 {
+            let mut buf = [0u8; 256];
+            for (dst, &src) in buf[..text.len()].iter_mut().zip(text.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let lowered =
+                std::str::from_utf8(&buf[..text.len()]).expect("lowercased ASCII stays UTF-8");
+            return std::sync::Arc::from(lowered);
+        }
+        return std::sync::Arc::from(text.to_ascii_lowercase());
+    }
+    std::sync::Arc::from(normalize_text(text))
 }
 
 fn normalize_command(text: &str) -> String {

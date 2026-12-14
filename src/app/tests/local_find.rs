@@ -647,13 +647,14 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
     let (generation, index, revision, options) = match commands.as_slice() {
         [
             Cmd::Local(LocalCmd::BuildFindCorpus {
-                generation,
-                index,
-                playlists: _,
-                revision,
-                options,
+                generation, build, ..
             }),
-        ] => (*generation, Arc::clone(index), *revision, options.clone()),
+        ] => (
+            *generation,
+            Arc::clone(&build.index),
+            build.revision,
+            build.options.clone(),
+        ),
         _ => panic!("empty-index Find should build from the downloaded snapshot"),
     };
     let tracks = index.tracks();
@@ -717,9 +718,8 @@ fn empty_index_searches_downloaded_snapshot_and_rebuilds_on_its_revision() {
         rebuild.as_slice(),
         [Cmd::Local(LocalCmd::BuildFindCorpus {
             generation,
-            revision: LocalFindCorpusRevision { downloads: 8, .. },
-            ..
-        })] if *generation == next_generation
+            build, ..
+        })] if *generation == next_generation && build.revision.downloads == 8
     ));
 }
 
@@ -729,20 +729,17 @@ fn find_build_shares_one_revision_and_keeps_the_original_tracks_alive() {
     let commands = app.update(Msg::Key(ctrl(KeyCode::Char('f'))));
     let [
         Cmd::Local(LocalCmd::BuildFindCorpus {
-            index,
-            playlists,
-            options,
-            revision,
-            ..
+            build, playlists, ..
         }),
     ] = commands.as_slice()
     else {
         panic!("opening Local Find must request a corpus");
     };
+    let index = &build.index;
     assert!(Arc::ptr_eq(index, &app.local_mode.index.index));
     assert!(Arc::ptr_eq(playlists, &app.playlists));
     let original = &index.tracks[0];
-    let corpus = LocalFindCorpus::build_from_index(Arc::clone(index), &[], *revision, options);
+    let corpus = build.clone().finish(&[]);
     assert!(std::ptr::eq(
         corpus.local_track(&original.id).unwrap(),
         original
@@ -764,8 +761,8 @@ fn active_find_proactively_rebuilds_for_playlist_and_option_revisions() {
     let playlist_rebuild = app.update(Msg::Resize);
     assert!(matches!(
         playlist_rebuild.as_slice(),
-        [Cmd::Local(LocalCmd::BuildFindCorpus { revision, .. })]
-            if revision.playlists == app.playlists.revision()
+        [Cmd::Local(LocalCmd::BuildFindCorpus { build, .. })]
+            if build.revision.playlists == app.playlists.revision()
     ));
 
     let generation = app.local_mode.find.corpus_generation;
