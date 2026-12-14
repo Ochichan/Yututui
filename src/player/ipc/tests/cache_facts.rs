@@ -62,3 +62,33 @@ fn finite_seekable_live_context_stays_ram_only_after_fact_replay() {
     );
     assert!(state.cache_actions.is_empty());
 }
+
+#[test]
+fn stall_demand_starts_only_after_both_load_boundaries_in_either_order() {
+    for restart_first in [false, true] {
+        let mut state = DispatchState {
+            active_file_generation: Some(8),
+            issued_file_generation: 8,
+            paused: false,
+            ..DispatchState::default()
+        };
+        assert_eq!(playing_generation(&state), None);
+        if restart_first {
+            observe_playback_restart(&mut state);
+            assert_eq!(playing_generation(&state), None);
+            mark_file_loaded(&mut state, 8);
+        } else {
+            mark_file_loaded(&mut state, 8);
+            assert_eq!(playing_generation(&state), None);
+            observe_playback_restart(&mut state);
+        }
+        assert_eq!(playing_generation(&state), Some(8));
+        state.paused = true;
+        assert_eq!(playing_generation(&state), None);
+        state.paused = false;
+        state.issued_file_generation = 9;
+        assert_eq!(playing_generation(&state), None);
+        state.active_file_generation = None;
+        assert_eq!(playing_generation(&state), None);
+    }
+}

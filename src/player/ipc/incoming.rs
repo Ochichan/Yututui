@@ -39,7 +39,7 @@ fn reset_file_state(state: &mut DispatchState) {
 }
 
 fn reset_file_observations(state: &mut DispatchState) {
-    super::diagnostics::paused_for_cache(state.active_file_generation, false);
+    state.cache_stall.cache_pause(state.active_file_generation, false, false);
     state.last_sent_time_sec = None;
     state.last_sent_cache_sec = None;
     state.duration_known = false;
@@ -433,11 +433,21 @@ fn remember_pending_redirect(
     }
 }
 
+// A stall requires an unpaused, correlated file that reached playback readiness.
+fn playing_generation(state: &DispatchState) -> Option<u64> {
+    let active = state.active_file_generation?;
+    (!state.paused
+        && active == state.issued_file_generation
+        && state.playback_ready_generation == Some(active))
+    .then_some(active)
+}
+
 fn mark_file_loaded(state: &mut DispatchState, generation: u64) {
     state.file_loaded_generation = Some(generation);
     if state.pending_load_restart_generation == Some(generation) {
         state.pending_load_restart_generation = None;
         state.playback_ready_generation = Some(generation);
+        state.cache_stall.update(playing_generation(state).is_some());
     }
 }
 
@@ -447,6 +457,7 @@ fn observe_playback_restart(state: &mut DispatchState) {
             state.seek_observation = Some(SeekObservation::PlaybackRestart);
         } else if state.file_loaded_generation == Some(generation) {
             state.playback_ready_generation = Some(generation);
+            state.cache_stall.update(playing_generation(state).is_some());
         } else {
             state.pending_load_restart_generation = Some(generation);
         }
@@ -466,6 +477,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         mark_file_loaded(state, generation);
         state.uncorrelated_file_loaded = false;
     }
+    state.cache_stall.update(playing_generation(state).is_some());
     if generation_changed && generation == state.issued_file_generation {
         // Default missing context to Live so malformed correlation never enables disk cache.
         let source_context = state
@@ -581,6 +593,7 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
         if newer_direct_load_is_pending {
             // A newer replacement is queued; discard stale quarantined events and keep waiting.
             state.active_file_generation = None;
+            state.cache_stall.reset();
             state.quarantined_file_events.clear();
             state.legacy_redirect_generation = None;
             return;
@@ -682,6 +695,7 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             "pause" => {
                 if let Some(p) = value.as_bool() {
                     state.paused = p;
+                    state.cache_stall.update(playing_generation(state).is_some());
                     if let Some(cache) = state.cache.as_mut() {
                         cache.observe_transport(state.last_confirmed_time, p);
                     }
@@ -695,7 +709,11 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             }
             "paused-for-cache" => {
                 if let Some(paused) = value.as_bool() {
-                    super::diagnostics::paused_for_cache(state.active_file_generation, paused);
+                    state.cache_stall.cache_pause(
+                        state.active_file_generation,
+                        paused,
+                        playing_generation(state).is_some(),
+                    );
                     emit_file_event(emit, state, PlayerEvent::Buffering(paused));
                 }
             }
