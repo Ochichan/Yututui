@@ -1,4 +1,4 @@
-use crate::local::find::{LocalFindPlaylistEntryInput, LocalFindPlaylistInput};
+use crate::local::find::{LocalFindBuild, LocalFindPlaylistEntryInput, LocalFindPlaylistInput};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,19 +12,15 @@ impl RuntimeHandles {
     pub(super) fn dispatch_local_find_build(
         &mut self,
         generation: u64,
-        index: Arc<crate::local::LocalIndex>,
+        build: LocalFindBuild,
         playlists: Arc<crate::playlists::Playlists>,
-        revision: crate::local::find::LocalFindCorpusRevision,
-        options: crate::local::find::LocalFindCorpusOptions,
     ) {
         self.cancel_local_find_queries();
         self.background_tasks.spawn_find_build(
             self.worker_tx.clone(),
             generation,
-            index,
+            build,
             playlists,
-            revision,
-            options,
         );
     }
 
@@ -154,17 +150,13 @@ impl RuntimeTaskSet {
         &mut self,
         sender: RuntimeSender,
         generation: u64,
-        index: Arc<crate::local::LocalIndex>,
+        build: LocalFindBuild,
         playlists: Arc<crate::playlists::Playlists>,
-        revision: crate::local::find::LocalFindCorpusRevision,
-        options: crate::local::find::LocalFindCorpusOptions,
     ) {
         let emitter = self.emitter(sender);
         self.spawn_blocking("local_find_build", move || {
-            let inputs = local_find_playlist_inputs(playlists, index.tracks());
-            let corpus = crate::local::find::LocalFindCorpus::build_from_index(
-                index, &inputs, revision, &options,
-            );
+            let inputs = local_find_playlist_inputs(playlists, build.index.tracks());
+            let corpus = build.finish(&inputs);
             drop(inputs);
             emitter.emit_terminal_blocking(RuntimeEvent::App(Msg::Local(
                 crate::app::LocalMsg::FindCorpusReady {
@@ -183,10 +175,10 @@ fn local_find_playlist_inputs(
     if playlists.list().is_empty() {
         return Vec::new();
     }
-    let by_path: std::collections::BTreeMap<_, _> = tracks
-        .iter()
-        .map(|track| (track.path.as_path(), &track.id))
-        .collect();
+    let mut by_path = std::collections::HashMap::with_capacity(tracks.len());
+    for track in tracks {
+        by_path.insert(track.path.as_path(), &track.id);
+    }
     playlists
         .list()
         .iter()
@@ -437,10 +429,8 @@ mod tests {
         tasks.spawn_find_build(
             tx,
             7,
-            Arc::clone(&index),
+            LocalFindBuild::new(Arc::clone(&index), revision, Default::default(), None),
             Arc::clone(&playlists),
-            revision,
-            Default::default(),
         );
         let dispatched = start.elapsed();
         let Some(RuntimeEvent::App(Msg::Local(crate::app::LocalMsg::FindCorpusReady {
