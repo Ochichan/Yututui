@@ -41,6 +41,42 @@ fn daemon_settings_snapshot_maps_live_player_long_form_seek_status() {
     );
 }
 
+#[test]
+fn standalone_tui_settings_snapshot_maps_live_player_long_form_seek_status() {
+    use crate::config::LongFormSeekOptimization;
+    use crate::player::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
+
+    let queue = Queue::default();
+    let mut config = crate::config::Config::default();
+    config.audio.mpv.long_form_seek_optimization = LongFormSeekOptimization::Auto;
+    let mut tui = view(&queue);
+    tui.owner_mode = InstanceMode::StandaloneTui;
+    tui.config = Box::leak(Box::new(config));
+    tui.long_form_seek_status = Some(CacheStatus {
+        requested: LongFormSeekOptimization::Auto,
+        effective: CacheEffectiveState::DiskActive,
+        reason: CacheReason::AutoUncachedSeek,
+        file_generation: Some(3),
+        policy_revision: 5,
+        file_cache_bytes: 128,
+        peak_file_cache_bytes: 256,
+    });
+
+    let settings = settings_model(&tui, 4);
+    assert_eq!(
+        settings.audio.long_form_seek_optimization,
+        Some(LongFormSeekOptimization::Auto)
+    );
+    assert_eq!(
+        settings.audio.long_form_seek_effective,
+        Some(super::super::proto::LongFormSeekEffective::DiskActive)
+    );
+    assert_eq!(
+        settings.audio.long_form_seek_reason,
+        Some(super::super::proto::LongFormSeekReason::AutoUncachedSeek)
+    );
+}
+
 fn song(id: &str) -> Song {
     Song::remote(id, format!("t-{id}"), "a", "3:45")
 }

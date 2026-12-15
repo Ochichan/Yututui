@@ -13,6 +13,7 @@ pub mod mpv;
 mod mpv_probe_cache;
 pub(crate) mod pending;
 pub mod proto;
+pub(crate) mod range_cache;
 pub mod recovery;
 pub mod video;
 
@@ -435,9 +436,16 @@ pub(crate) struct LongFormSeekRuntimeStatus {
     pub last_cleanup_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SyncedLongFormSeekStatus {
+    pub projected: long_form_seek::CacheStatus,
+    pub runtime: LongFormSeekRuntimeStatus,
+}
+
 pub(crate) struct SharedLongFormSeekStatus {
     runtime: LongFormSeekRuntimeStatus,
     history: Arc<Mutex<LongFormSeekHistory>>,
+    changed_tx: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -478,6 +486,7 @@ impl SharedLongFormSeekStatus {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (history.last_failure, history.last_cleanup_ms)
         };
+        let (changed_tx, _) = tokio::sync::watch::channel(0u64);
         Self {
             runtime: LongFormSeekRuntimeStatus {
                 status,
@@ -485,7 +494,12 @@ impl SharedLongFormSeekStatus {
                 last_cleanup_ms,
             },
             history,
+            changed_tx,
         }
+    }
+
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed_tx.subscribe()
     }
 
     fn update(&mut self, status: long_form_seek::CacheStatus) {
@@ -516,6 +530,8 @@ impl SharedLongFormSeekStatus {
             last_failure: history.last_failure,
             last_cleanup_ms: history.last_cleanup_ms,
         };
+        let next = self.changed_tx.borrow().wrapping_add(1);
+        let _ = self.changed_tx.send(next);
     }
 }
 
@@ -833,6 +849,20 @@ impl PlayerHandle {
             .runtime
     }
 
+    pub(crate) fn synced_long_form_seek_status(&self) -> SyncedLongFormSeekStatus {
+        SyncedLongFormSeekStatus {
+            projected: self.long_form_seek_status(),
+            runtime: self.long_form_seek_runtime_status(),
+        }
+    }
+
+    pub(crate) fn long_form_seek_watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.long_form_seek_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .subscribe()
+    }
+
     pub fn event_is_current(&self, event: &PlayerEvent) -> bool {
         event
             .file_generation()
@@ -1148,6 +1178,10 @@ where
     } else {
         crate::innertube::stream_resolver_handle()
     };
+    let range_cache_bypassed_by_mpv_args = cache_support::has_custom_http_or_tls_args(
+        &audio.mpv.extra_args,
+        environment_args.as_deref(),
+    );
     tokio::spawn(ipc::run_actor(ipc::ActorInput {
         conn,
         cmd_rx: lead_rx,
@@ -1159,6 +1193,7 @@ where
         stream_resolver,
         cache_runtime,
         cache_status: Arc::clone(&long_form_seek_status),
+        range_cache_bypassed_by_mpv_args,
     }));
     tokio::spawn(decks::run_conductor(decks::ConductorInput {
         cmd_rx: owner_rx,

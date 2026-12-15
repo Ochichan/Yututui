@@ -965,6 +965,7 @@ async fn spawn_extra(input: ExtraSpawnInput<'_>) -> Result<ExtraDeck, OverlapBlo
         stream_resolver: crate::playback_target::DirectStreamResolverHandle::disabled(),
         cache_runtime,
         cache_status,
+        range_cache_bypassed_by_mpv_args: true,
     }));
     Ok(ExtraDeck {
         tx,

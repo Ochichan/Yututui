@@ -224,6 +224,7 @@ pub struct Playback {
     pub chapters_track: Option<String>,
     pub loaded: Option<crate::player::PlaybackLoad>,
     pub overlap_fired: bool,
+    pub(crate) long_form_seek_runtime: Option<crate::player::SyncedLongFormSeekStatus>,
     pub(crate) request_quality: crate::player::diagnostics::request_quality::RequestQualityMonitor,
 }
 

@@ -538,7 +538,11 @@ pub(crate) fn settings_model(view: &CoreView<'_>, rev: u64) -> super::proto::Set
         || c.gemini_api_key
             .as_deref()
             .is_some_and(|key| !key.trim().is_empty());
-    let long_form_seek = (view.owner_mode == InstanceMode::Daemon).then(|| {
+    let long_form_seek = matches!(
+        view.owner_mode,
+        InstanceMode::Daemon | InstanceMode::StandaloneTui
+    )
+    .then(|| {
         let requested = c.audio.mpv.long_form_seek_optimization;
         let (effective, reason) = view.long_form_seek_status.map_or(
             (LongFormSeekEffective::NoMedia, LongFormSeekReason::NoMedia),
