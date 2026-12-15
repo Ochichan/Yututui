@@ -3,6 +3,7 @@ pub(crate) mod artifact_identity;
 pub(crate) mod artifact_move;
 pub mod checkpoint;
 pub mod cli;
+mod context;
 pub mod csv;
 mod download_cli;
 pub mod download_plan;

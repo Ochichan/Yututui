@@ -652,74 +652,20 @@ async fn run_one_job(
     }
 }
 
-async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
-    let needs_spotify = matches!(
-        spec.source,
-        TransferSource::SpotifyPlaylist { .. } | TransferSource::SpotifyLiked
-    ) || matches!(
-        spec.dest,
-        TransferDest::SpotifyNewPlaylist { .. } | TransferDest::SpotifyMirrorPlaylist { .. }
-    );
-    let needs_ytm = matches!(spec.source, TransferSource::YtmPlaylist { .. })
-        || matches!(
-            spec.dest,
-            TransferDest::YtmNewPlaylist { .. }
-                | TransferDest::YtmExistingPlaylist { .. }
-                | TransferDest::YtmLikes
-                | TransferDest::LocalPlaylist { .. }
-        );
-    let spotify = if needs_spotify {
-        Some(
-            SpotifyClient::from_saved(cfg.spotify.client_id.as_deref())
-                .map_err(|e| e.to_string())?,
-        )
-    } else {
-        None
-    };
-    let ytm = if needs_ytm {
-        match cfg.effective_cookie() {
-            Some(cookie) => Some(
-                crate::api::ytmusic::YtMusicApi::from_cookie(&cookie)
-                    .await
-                    .map_err(|e| {
-                        crate::util::sanitize::sanitize_error_text(format!(
-                            "YouTube Music auth failed: {e:#}"
-                        ))
-                    })?,
-            ),
-            // LocalPlaylist search can run anonymously via yt-dlp fallback; account reads/writes require a cookie.
-            None => {
-                let account_op = matches!(spec.source, TransferSource::YtmPlaylist { .. })
-                    || matches!(
-                        spec.dest,
-                        TransferDest::YtmNewPlaylist { .. }
-                            | TransferDest::YtmExistingPlaylist { .. }
-                            | TransferDest::YtmLikes
-                    );
-                if account_op {
-                    return Err(
-                        "this needs a YouTube Music cookie — set one in Settings › General"
-                            .to_owned(),
-                    );
-                }
-                Some(crate::api::ytmusic::YtMusicApi::Anonymous)
-            }
-        }
-    } else {
-        None
-    };
-    Ok(JobCtx {
-        ytm,
-        spotify,
-        search_config: cfg.effective_search(),
-        market: cfg.spotify.market.clone(),
-    })
+pub(super) async fn build_ctx(spec: &JobSpec, cfg: &Config) -> Result<JobCtx, String> {
+    super::context::build(
+        spec,
+        cfg,
+        "this needs a YouTube Music cookie — set one in Settings › General",
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transfer::FileFormat;
+    use crate::transfer::context::file_spec;
 
     struct RecoveryLatchReset;
 
@@ -757,34 +703,6 @@ mod tests {
     impl Drop for DropSignal {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
-    fn file_spec(dest: TransferDest) -> JobSpec {
-        JobSpec {
-            source: TransferSource::File {
-                path: "input.csv".into(),
-            },
-            dest,
-            media_kind: crate::transfer::ImportMediaKind::Track,
-            dry_run: false,
-            min_score: 0.80,
-            take_best: false,
-            auto_accept_ambiguous_min_score: None,
-            match_policy: crate::transfer::MatchPolicy::Strict,
-            allow_user_videos: false,
-            cache_mode: crate::transfer::TransferCacheMode::Use,
-            rematch: false,
-        }
-    }
-
-    fn config_without_cookie() -> Config {
-        Config {
-            cookie: None,
-            cookies_file: Some(
-                std::env::temp_dir().join(format!("yututui-missing-cookie-{}", std::process::id())),
-            ),
-            ..Config::default()
         }
     }
 
@@ -1132,49 +1050,5 @@ mod tests {
             handle.send(TransferCmd::ListSpotifyPlaylists),
             Ok(DeliveryReceipt::Enqueued)
         );
-    }
-
-    #[tokio::test]
-    async fn build_ctx_avoids_clients_for_plain_file_export() {
-        let spec = file_spec(TransferDest::File {
-            path: "out.csv".into(),
-            format: FileFormat::Csv,
-        });
-        let cfg = config_without_cookie();
-
-        let ctx = build_ctx(&spec, &cfg).await.unwrap();
-
-        assert!(ctx.ytm.is_none());
-        assert!(ctx.spotify.is_none());
-        assert_eq!(ctx.search_config, cfg.effective_search());
-    }
-
-    #[tokio::test]
-    async fn build_ctx_uses_anonymous_ytm_for_local_playlist_matching_without_cookie() {
-        let spec = file_spec(TransferDest::LocalPlaylist {
-            name: Some("Imported".to_owned()),
-        });
-        let cfg = config_without_cookie();
-
-        let ctx = build_ctx(&spec, &cfg).await.unwrap();
-
-        assert!(matches!(
-            ctx.ytm,
-            Some(crate::api::ytmusic::YtMusicApi::Anonymous)
-        ));
-        assert!(ctx.spotify.is_none());
-    }
-
-    #[tokio::test]
-    async fn build_ctx_requires_cookie_for_account_writes() {
-        let spec = file_spec(TransferDest::YtmLikes);
-        let cfg = config_without_cookie();
-
-        let err = match build_ctx(&spec, &cfg).await {
-            Ok(_) => panic!("account write without a cookie should fail"),
-            Err(err) => err,
-        };
-
-        assert!(err.contains("YouTube Music cookie"));
     }
 }

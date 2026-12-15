@@ -1164,6 +1164,9 @@ mod tests {
 
     #[test]
     fn actor_coalescing_rolls_forward_evicted_local_snapshot_before_sync() {
+        // Parallel tests share two blocking I/O permits. Bound hangs without timing disk latency.
+        const IO_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
         let fixture = shutdown_fixture();
         let (current_commit, candidate) = pending_local_commit_and_remote_candidate(&fixture);
         let expected_current = current_commit.state().clone();
@@ -1199,15 +1202,17 @@ mod tests {
                         .save_tracked(crate::persist::Snapshot::PersonalSync(writer.clone()))
                         .unwrap();
                     assert!(handle.has_pending_for_test(crate::persist::StoreKind::PersonalState));
+                    let started = std::time::Instant::now();
                     assert_eq!(
-                        handle
-                            .flush_target(target, std::time::Duration::from_secs(2))
-                            .await,
-                        crate::persist::TargetFlushOutcome::CommittedExact
+                        handle.flush_target(target, IO_GUARD).await,
+                        crate::persist::TargetFlushOutcome::CommittedExact,
+                        "target flush took {:?}, writer committed = {}",
+                        started.elapsed(),
+                        writer.committed(),
                     );
                     assert!(writer.committed());
                     handle.seal_with_snapshots([]).unwrap();
-                    assert!(handle.flush(std::time::Duration::from_secs(2)).await);
+                    assert!(handle.flush(IO_GUARD).await);
                 });
         });
 
