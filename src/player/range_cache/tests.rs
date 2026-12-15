@@ -498,6 +498,10 @@ async fn route_revocation_releases_cached_memory_and_blocks_post_close_origin_fe
     assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
     let _ = resp.bytes().await.unwrap();
     assert!(proxy.active_cached_bytes() > 0);
+    let route_inspector = proxy
+        .inspect_route(&proxy_url)
+        .expect("active route must be inspectable");
+    assert!(route_inspector.cached_bytes() > 0);
 
     // Revoke route (Stop / track switch).
     lease.revoke();
@@ -505,6 +509,11 @@ async fn route_revocation_releases_cached_memory_and_blocks_post_close_origin_fe
         proxy.active_cached_bytes(),
         0,
         "revoking a route must immediately drop cached memory"
+    );
+    assert_eq!(
+        route_inspector.cached_bytes(),
+        0,
+        "revoking a route must clear the detached route's own block cache"
     );
 
     let origin_requests_before = origin.request_count.load(Ordering::Relaxed);
@@ -682,14 +691,21 @@ async fn cdn_capped_partial_206_and_compressed_and_redirect_origins_behave_safel
             };
             let data = fixture_for_server.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let Ok(n) = socket.read(&mut buf).await else {
-                    return;
-                };
-                if n == 0 {
-                    return;
+                let mut raw = Vec::with_capacity(512);
+                let mut chunk = [0u8; 512];
+                loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 16 * 1024 {
+                        break;
+                    }
                 }
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = String::from_utf8_lossy(&raw);
                 let first = req.lines().next().unwrap_or("");
                 let path = first.split_ascii_whitespace().nth(1).unwrap_or("/");
                 let range_line = req
@@ -869,9 +885,13 @@ async fn serve_range_cache_fixture_for_external_mpv_bench() {
     }
     let stats = proxy.stats_snapshot();
     let cached_before_revoke = proxy.active_cached_bytes();
+    let route_inspector = proxy.inspect_route(&proxy_url);
     lease.revoke();
     let cached_after_revoke = proxy.active_cached_bytes();
     assert_eq!(cached_after_revoke, 0);
+    if let Some(inspector) = route_inspector {
+        assert_eq!(inspector.cached_bytes(), 0);
+    }
     let summary = format!(
         "{{\"origin_bytes\":{},\"served_bytes\":{},\"cache_hit_bytes\":{},\"upstream_requests\":{},\"cache_hits\":{},\"cache_misses\":{},\"evictions\":{},\"validator_invalidations\":{},\"passthrough_routes\":{},\"cached_before_revoke\":{},\"cached_after_revoke\":{}}}\n",
         stats.origin_bytes,
@@ -888,4 +908,188 @@ async fn serve_range_cache_fixture_for_external_mpv_bench() {
     );
     std::fs::write(dir.join("stats.json"), &summary).unwrap();
     guard.shutdown().await;
+}
+
+#[tokio::test]
+async fn extensionless_manifest_redirects_to_origin_and_final_url_scopes_etag() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let resource_a = vec![b'A'; 256 * 1024];
+    let resource_b = vec![b'B'; 256 * 1024];
+    let flip = Arc::new(AtomicUsize::new(0));
+    let flip_for_server = Arc::clone(&flip);
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let origin_port = listener.local_addr().unwrap().port();
+    let origin_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let a = resource_a.clone();
+            let b = resource_b.clone();
+            let flip = Arc::clone(&flip_for_server);
+            tokio::spawn(async move {
+                let mut raw = Vec::with_capacity(512);
+                let mut chunk = [0u8; 512];
+                loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") || raw.len() >= 16 * 1024 {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw);
+                let first = req.lines().next().unwrap_or("");
+                let path = first.split_ascii_whitespace().nth(1).unwrap_or("/");
+                if path == "/extensionless-hls" {
+                    let body = b"#EXTM3U\n#EXTINF:6.0,\nsegment1.ts\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                    return;
+                }
+                if path == "/redirect-target" {
+                    let target = if flip.fetch_add(1, Ordering::SeqCst) == 0 {
+                        "/res-a"
+                    } else {
+                        "/res-b"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{origin_port}{target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                let data = if path == "/res-a" { &a } else { &b };
+                let range_line = req
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .and_then(|line| line.split_once(':'))
+                    .map(|(_, v)| v.trim().to_owned());
+                let (start, end) = match range_line
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix("bytes="))
+                    .and_then(|r| r.split_once('-'))
+                {
+                    Some((s, e)) => (
+                        s.parse::<usize>().unwrap_or(0),
+                        e.parse::<usize>()
+                            .unwrap_or(data.len() - 1)
+                            .min(data.len() - 1),
+                    ),
+                    None => (0, data.len() - 1),
+                };
+                let slice = &data[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"v1\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len(),
+                    slice.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(slice).await;
+            });
+        }
+    });
+
+    let mut cfg = test_config(DEFAULT_MAX_BYTES);
+    cfg.block_size = 64 * 1024;
+    cfg.max_coalesce_blocks = 1;
+    let (proxy, guard) = start(cfg).await.unwrap();
+    let client = test_client();
+
+    let no_redirect_client = reqwest::Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Extensionless HLS manifest returns 307 to the upstream URL so relative segments resolve upstream.
+    let manifest_origin = format!("http://127.0.0.1:{origin_port}/extensionless-hls");
+    let manifest_route = proxy.mint_route(&manifest_origin).unwrap();
+    let (manifest_proxy_url, _lease1) = manifest_route.into_parts();
+    let manifest_proxy_url = manifest_proxy_url.into_string();
+    let resp = no_redirect_client
+        .get(manifest_proxy_url.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some(manifest_origin.as_str())
+    );
+    let followed = client
+        .get(manifest_proxy_url.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(followed.status(), reqwest::StatusCode::OK);
+    assert_eq!(followed.url().as_str(), manifest_origin.as_str());
+
+    // 2. Redirect target switching from /res-a to /res-b with identical length and ETag `"v1"`
+    //    must invalidate the cached route rather than mixing bytes across resources.
+    let redir_route = proxy
+        .mint_route(&format!("http://127.0.0.1:{origin_port}/redirect-target"))
+        .unwrap();
+    let (redir_proxy_url, _lease2) = redir_route.into_parts();
+    let redir_proxy_url = redir_proxy_url.into_string();
+    let first = client
+        .get(redir_proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=0-65535")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let body1 = first.bytes().await.unwrap();
+    assert!(body1.iter().all(|&byte| byte == b'A'));
+
+    // Next uncached block hits /res-b (same length + same ETag `"v1"`, different final URL).
+    let second = client
+        .get(redir_proxy_url.as_str())
+        .header(reqwest::header::RANGE, "bytes=65536-131071")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let body2 = second.bytes().await.unwrap();
+    assert!(body2.iter().all(|&byte| byte == b'B'));
+    assert!(
+        proxy.stats_snapshot().validator_invalidations >= 1,
+        "changing final redirect resource URL must invalidate cache even with matching ETag"
+    );
+
+    // Also verify config-loading flags trigger range-cache bypass while --no-config does not.
+    assert!(crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--include=/tmp/media.conf".to_owned()],
+        None,
+    ));
+    assert!(crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--config-dir=/tmp/mpv".to_owned()],
+        None,
+    ));
+    assert!(crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--stream-lavf-o=headers=X-Auth:1".to_owned()],
+        None,
+    ));
+    assert!(!crate::player::cache_support::has_custom_http_or_tls_args(
+        &["--no-config".to_owned()],
+        None,
+    ));
+
+    guard.shutdown().await;
+    origin_task.abort();
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -12,13 +13,62 @@ use tokio::sync::watch;
 
 use super::server::{FetchError, ProxyInner, RouteInner};
 use super::wire::{
-    RequestMethod, safe_header, wait_downstream_closed, write_cached_headers,
-    write_slice_with_timeout,
+    RequestMethod, is_manifest_content_type, safe_header, wait_downstream_closed,
+    write_cached_headers, write_slice_with_timeout, write_temporary_redirect,
 };
 use super::{ParsedContentRange, is_valid_content_range_header};
 
 const MAX_REDIRECTS: usize = 5;
 const INITIAL_BODY_CAP_BYTES: usize = 64 * 1024;
+
+/// Connect-time DNS resolver that enforces the public-destination IP policy on every upstream
+/// connection and redirect hop, closing DNS-rebinding TOCTOU windows.
+pub(super) struct PublicDestinationResolver;
+
+impl reqwest::dns::Resolve for PublicDestinationResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let resolved = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            let mut addrs = Vec::new();
+            for addr in resolved {
+                if crate::playback_target::is_blocked_playable_ip(addr.ip()) {
+                    return Err(Box::new(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "blocked non-public upstream IP",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                addrs.push(addr);
+            }
+            if addrs.is_empty() {
+                return Err(Box::new(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "upstream host resolved to no addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn literal_ip_is_blocked(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let trimmed = host.trim_end_matches('.');
+    let ip_str = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    ip_str
+        .parse::<IpAddr>()
+        .is_ok_and(crate::playback_target::is_blocked_playable_ip)
+}
 
 pub(super) async fn send_upstream_request(
     inner: &ProxyInner,
@@ -33,6 +83,9 @@ pub(super) async fn send_upstream_request(
         return Err(FetchError::Revoked);
     }
     let mut url = route.upstream_url().clone();
+    if !inner.config().allow_loopback_upstream && literal_ip_is_blocked(&url) {
+        return Err(FetchError::Gateway);
+    }
     for _ in 0..=MAX_REDIRECTS {
         if *revoked_rx.borrow_and_update() {
             return Err(FetchError::Revoked);
@@ -181,6 +234,11 @@ pub(super) async fn forward_upstream_response(
     body_idle_timeout: Duration,
 ) -> io::Result<()> {
     let status = upstream.status();
+    if status.is_success() && is_manifest_content_type(upstream.headers()) {
+        let target = upstream.url().as_str().to_owned();
+        drop(upstream);
+        return write_temporary_redirect(downstream, &target).await;
+    }
     let code = status.as_u16();
     let reason = status.canonical_reason().unwrap_or("Unknown");
     let omit_body = method == RequestMethod::Head || matches!(code, 204 | 304 | 416);

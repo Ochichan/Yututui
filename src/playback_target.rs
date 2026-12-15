@@ -725,7 +725,7 @@ where
     }
 }
 
-fn is_blocked_playable_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_blocked_playable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_blocked_ipv4(ip),
         IpAddr::V6(ip) => is_blocked_ipv6(ip),

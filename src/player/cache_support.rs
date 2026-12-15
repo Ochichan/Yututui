@@ -369,7 +369,7 @@ pub(crate) fn has_custom_http_or_tls_args(
         .map(String::as_str)
         .chain(env_tokens.iter().map(String::as_str))
         .filter_map(normalize_option)
-        .any(|(name, _)| {
+        .any(|(name, value)| {
             matches!(
                 name.as_str(),
                 "http-proxy"
@@ -391,7 +391,9 @@ pub(crate) fn has_custom_http_or_tls_args(
                     | "tls-ca-file"
                     | "tls-cert-file"
                     | "tls-key-file"
-            )
+                    | "include"
+                    | "config-dir"
+            ) || (name == "config" && !is_false(value.as_deref()))
         })
 }
 

@@ -216,6 +216,37 @@ pub(super) fn structured_error_content_type(headers: &reqwest::header::HeaderMap
         || matches!(ct.as_str(), "text/xml" | "text/html")
 }
 
+pub(super) fn is_manifest_content_type(headers: &reqwest::header::HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    ct.contains("mpegurl")
+        || ct.contains("dash+xml")
+        || matches!(ct.as_str(), "audio/x-scpls" | "application/pls+xml")
+}
+
+pub(super) async fn write_temporary_redirect(
+    mut stream: TcpStream,
+    location: &str,
+) -> io::Result<()> {
+    if location.is_empty() || location.bytes().any(|b| b.is_ascii_control()) {
+        return write_empty_response(stream, 502, "Bad Gateway").await;
+    }
+    let response = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, async {
+        stream.write_all(response.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+    Ok(())
+}
+
 pub(super) async fn write_empty_response(
     mut stream: TcpStream,
     status: u16,

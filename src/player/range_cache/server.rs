@@ -19,13 +19,13 @@ use crate::playback_target::{
 #[cfg(test)]
 use super::RangeCacheStatsSnapshot;
 use super::upstream::{
-    forward_upstream_response, read_exact_upstream_body, send_upstream_request,
-    write_direct_partial_body,
+    PublicDestinationResolver, forward_upstream_response, read_exact_upstream_body,
+    send_upstream_request, write_direct_partial_body,
 };
 use super::wire::{
-    RequestMethod, has_non_identity_content_encoding, random_token, read_request, safe_header,
-    structured_error_content_type, wait_downstream_closed, write_cached_headers,
-    write_empty_response, write_slice_with_timeout,
+    RequestMethod, has_non_identity_content_encoding, is_manifest_content_type, random_token,
+    read_request, safe_header, structured_error_content_type, wait_downstream_closed,
+    write_cached_headers, write_empty_response, write_slice_with_timeout,
 };
 use super::{
     BlockLruCache, HttpByteRange, ParsedContentRange, ParsedRangeHeader, RangeCacheConfig,
@@ -44,6 +44,15 @@ struct StreamMeta {
     total_len: u64,
     validator: StreamValidator,
     content_type: Option<String>,
+    final_url: String,
+}
+
+impl StreamMeta {
+    fn matches(&self, other: &Self) -> bool {
+        self.total_len == other.total_len
+            && self.validator == other.validator
+            && self.final_url == other.final_url
+    }
 }
 
 enum RouteMode {
@@ -384,6 +393,27 @@ impl RangeCacheHandle {
     pub(crate) fn active_cached_bytes(&self) -> usize {
         self.inner.active_cached_bytes()
     }
+
+    #[cfg(test)]
+    pub(crate) fn inspect_route(&self, proxy_url: &str) -> Option<RouteInspector> {
+        let token = proxy_url.rsplit('/').next()?;
+        let routes = self
+            .inner
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        routes.get(token).cloned().map(RouteInspector)
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct RouteInspector(Arc<RouteInner>);
+
+#[cfg(test)]
+impl RouteInspector {
+    pub(crate) fn cached_bytes(&self) -> usize {
+        self.0.cached_bytes()
+    }
 }
 
 pub(crate) struct RangeCacheGuard {
@@ -429,6 +459,8 @@ pub(crate) async fn start(
         .connect_timeout(config.upstream_timeout);
     if config.allow_loopback_upstream {
         builder = builder.no_proxy();
+    } else {
+        builder = builder.dns_resolver(Arc::new(PublicDestinationResolver));
     }
     let client = builder
         .build()
@@ -747,11 +779,13 @@ async fn probe_and_serve(
                 .filter(|&len| len > 0)
             && let Ok(validator) = StreamValidator::from_headers(response.headers())
             && !structured_error_content_type(response.headers())
+            && !is_manifest_content_type(response.headers())
         {
             let meta = StreamMeta {
                 total_len,
                 validator,
                 content_type: safe_header(response.headers(), CONTENT_TYPE),
+                final_url: response.url().as_str().to_owned(),
             };
             let mut mode = route
                 .mode
@@ -827,6 +861,7 @@ async fn probe_and_serve(
     let status = response.status().as_u16();
     let cacheable_probe = (status == 206
         && !structured_error_content_type(response.headers())
+        && !is_manifest_content_type(response.headers())
         && !has_non_identity_content_encoding(response.headers()))
     .then(|| {
         let cr = parse_content_range_header(response.headers())?;
@@ -850,6 +885,7 @@ async fn probe_and_serve(
 
     if let Some((cr, validator, expected_len)) = cacheable_probe {
         let content_type = safe_header(response.headers(), CONTENT_TYPE);
+        let final_url = response.url().as_str().to_owned();
         let body = match read_exact_upstream_body(
             response,
             expected_len,
@@ -875,6 +911,7 @@ async fn probe_and_serve(
             total_len: cr.total,
             validator,
             content_type,
+            final_url,
         };
         let mut cache = BlockLruCache::new(inner.config.block_size, inner.config.max_bytes);
         let evictions = store_aligned_blocks(&mut cache, cr, &body);
@@ -923,7 +960,7 @@ async fn probe_and_serve(
         }
         route.record_passthrough();
         drop(lock_guard);
-        if status == 200 || probe_matches_client {
+        if status == 200 || probe_matches_client || is_manifest_content_type(response.headers()) {
             forward_upstream_response(
                 stream,
                 response,
@@ -1162,10 +1199,7 @@ async fn fetch_block(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &*mode {
-            RouteMode::Cached { meta, cache }
-                if meta.total_len == expected_meta.total_len
-                    && meta.validator == expected_meta.validator =>
-            {
+            RouteMode::Cached { meta, cache } if meta.matches(expected_meta) => {
                 let max_blocks = inner
                     .config
                     .max_coalesce_blocks
@@ -1216,7 +1250,9 @@ async fn fetch_block(
             BlockOutcome::Gateway
         };
     }
-    if has_non_identity_content_encoding(response.headers()) {
+    if has_non_identity_content_encoding(response.headers())
+        || is_manifest_content_type(response.headers())
+    {
         invalidate_route_cache(route, true);
         return if before_headers {
             BlockOutcome::Invalidated
@@ -1242,6 +1278,7 @@ async fn fetch_block(
         .min(expected_meta.total_len - 1);
     if cr.total != expected_meta.total_len
         || observed_validator != expected_meta.validator
+        || response.url().as_str() != expected_meta.final_url
         || cr.start != fetch_start
         || cr.end > fetch_end
     {
@@ -1286,7 +1323,7 @@ async fn fetch_block(
     let RouteMode::Cached { meta, cache } = &mut *mode else {
         return BlockOutcome::Invalidated;
     };
-    if meta.total_len != expected_meta.total_len || meta.validator != expected_meta.validator {
+    if !meta.matches(expected_meta) {
         return BlockOutcome::Invalidated;
     }
     let evictions = store_aligned_blocks(cache, cr, &body);
@@ -1319,7 +1356,7 @@ fn try_get_cached_block(
     let RouteMode::Cached { meta, cache } = &mut *mode else {
         return None;
     };
-    if meta.total_len != expected_meta.total_len || meta.validator != expected_meta.validator {
+    if !meta.matches(expected_meta) {
         return None;
     }
     cache.get(block_idx)
