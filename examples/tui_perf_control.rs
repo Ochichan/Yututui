@@ -2024,13 +2024,21 @@ async fn wait_for_seek(
     let mut restart = None;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        let Ok(message) = timeout(remaining, rx.recv()).await else {
-            return Ok(None);
+        let message = match rx.try_recv() {
+            Ok(message) => message,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                return Err("mpv IPC observer closed unexpectedly".to_string());
+            }
+            Err(mpsc::error::TryRecvError::Empty) => {
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                let Ok(message) = timeout(remaining, rx.recv()).await else {
+                    return Ok(None);
+                };
+                message.ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?
+            }
         };
-        let message = message.ok_or_else(|| "mpv IPC observer closed unexpectedly".to_string())?;
         let event = match message {
             IpcMessage::Event(event) => event,
             terminal => return Err(ipc_terminal_error(terminal)),
