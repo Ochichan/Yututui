@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
-
 use super::*;
 use crate::local::find::{
     LocalFindCommand, LocalFindCorpusOptions, LocalFindCorpusRevision, LocalFindHit,
-    LocalFindHitId, LocalFindPlaylistEntryInput, LocalFindPlaylistInput, LocalFindQuery,
-    LocalFindScope, LocalFindSort,
+    LocalFindHitId, LocalFindQuery, LocalFindScope, LocalFindSort,
 };
 use crate::util::query::{MAX_SEARCH_QUERY_BYTES, try_insert_query_char};
 
@@ -142,86 +139,27 @@ impl App {
         self.local_mode.find.searching = !self.local_mode.find.query.trim().is_empty();
         self.dirty = true;
 
-        let tracks = if self.local_mode.index.index.is_empty() {
-            self.local_find_downloaded_fallback()
+        let index = if self.local_mode.index.index.is_empty() {
+            Arc::new(crate::local::LocalIndex {
+                tracks: self.local_find_downloaded_fallback(),
+                ..Default::default()
+            })
         } else {
-            self.local_mode.index.index.tracks().to_vec()
+            Arc::clone(&self.local_mode.index.index)
         };
-        let playlists = self.local_find_playlist_inputs(&tracks);
         let options = LocalFindCorpusOptions {
             downloaded_roots: vec![self.config.effective_download_dir()],
         };
         vec![Cmd::Local(LocalCmd::BuildFindCorpus {
             generation,
-            tracks,
-            playlists,
-            revision,
-            options,
+            build: crate::local::find::LocalFindBuild::new(
+                index,
+                revision,
+                options,
+                self.local_mode.find.corpus.as_deref(),
+            ),
+            playlists: Arc::clone(&self.playlists),
         })]
-    }
-
-    fn local_find_playlist_inputs(
-        &self,
-        tracks: &[crate::local::LocalTrack],
-    ) -> Vec<LocalFindPlaylistInput> {
-        let by_path: BTreeMap<_, _> = tracks
-            .iter()
-            .map(|track| (track.path.clone(), track.id.clone()))
-            .collect();
-        self.playlists
-            .list()
-            .iter()
-            .map(|playlist| LocalFindPlaylistInput {
-                id: playlist.id.clone(),
-                name: playlist.name.clone(),
-                entries: playlist
-                    .songs
-                    .iter()
-                    .map(|song| {
-                        let local_track_id = song
-                            .local_path
-                            .as_ref()
-                            .and_then(|path| by_path.get(path))
-                            .cloned();
-                        let readable_local_path = song
-                            .local_path
-                            .as_ref()
-                            .filter(|path| by_path.contains_key(*path))
-                            .cloned();
-                        let stable_keys = [
-                            Some(song.video_id.as_str()),
-                            song.yt_video_id.as_deref(),
-                            song.origin_key.as_deref(),
-                            song.origin_url.as_deref(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .filter(|key| !key.trim().is_empty())
-                        .map(str::to_owned)
-                        .collect();
-                        let artists = if song.artists.is_empty() {
-                            if song.artist.trim().is_empty() {
-                                Vec::new()
-                            } else {
-                                vec![song.artist.clone()]
-                            }
-                        } else {
-                            song.artists.clone()
-                        };
-                        LocalFindPlaylistEntryInput {
-                            local_track_id,
-                            readable_local_path,
-                            stable_keys,
-                            isrc: song.isrc.clone(),
-                            title: song.title.clone(),
-                            artists,
-                            album: song.album.clone(),
-                            duration_ms: song.duration_secs.map(u64::from).map(|secs| secs * 1_000),
-                        }
-                    })
-                    .collect(),
-            })
-            .collect()
     }
 
     /// Metadata-only fallback before the scanner index exists; must not stat or read files.

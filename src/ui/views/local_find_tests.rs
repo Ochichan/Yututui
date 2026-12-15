@@ -26,7 +26,7 @@ fn result_app() -> App {
         sort: LocalFindSort::Relevance,
         groups: vec![LocalFindGroup {
             scope: LocalFindScope::Tracks,
-            hits: vec![LocalFindHit {
+            hits: vec![std::sync::Arc::new(LocalFindHit {
                 id: LocalFindHitId::Track(track.id),
                 label: "Blue Moon".to_owned(),
                 secondary: "Example Artist".to_owned(),
@@ -34,7 +34,7 @@ fn result_app() -> App {
                 locally_playable_count: 1,
                 total_track_count: 1,
                 match_reason: None,
-            }],
+            })],
         }],
         total_hits: 1,
     });

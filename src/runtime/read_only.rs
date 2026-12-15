@@ -1,4 +1,4 @@
-use crate::app::{AiMsg, App, Cmd, DataCmd, DownloadCmd, Msg};
+use crate::app::{AiMsg, App, Cmd, DataCmd, DownloadCmd, LocalCmd, LocalMsg, Msg};
 
 pub(super) fn durable_mutation_component(cmd: &Cmd) -> Option<&'static str> {
     match cmd {
@@ -15,7 +15,12 @@ pub(super) fn durable_mutation_component(cmd: &Cmd) -> Option<&'static str> {
         }
         Cmd::Persist(crate::app::PersistCmd::TransferPlaylistCommit(_)) => Some("transfer state"),
         Cmd::Persist(_) => Some("persistence"),
-        Cmd::Local(crate::app::LocalCmd::LoadIndex { .. }) => None,
+        Cmd::Local(
+            LocalCmd::LoadIndex { .. }
+            | LocalCmd::BuildFindCorpus { .. }
+            | LocalCmd::EvaluateFind { .. }
+            | LocalCmd::CancelFindEvaluations,
+        ) => None,
         Cmd::Local(_) => Some("local import/index"),
         Cmd::FetchArtwork { .. } => Some("artwork cache"),
         Cmd::Download(
@@ -76,6 +81,9 @@ pub(super) fn durable_mutation_component(cmd: &Cmd) -> Option<&'static str> {
 pub(super) fn reject_mutation(app: &mut App, cmd: &Cmd, component: &str, reason: &str) -> Vec<Cmd> {
     tracing::warn!(component, %reason, "durable mutation rejected in read-only process");
     let follow_ups = match cmd {
+        Cmd::Local(LocalCmd::ScanRoots { .. }) => app.update(Msg::Local(LocalMsg::ScanFailed {
+            error: reason.to_owned(),
+        })),
         Cmd::FetchArtwork { .. } => {
             app.art.loading = false;
             Vec::new()
@@ -208,6 +216,93 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+
+    #[test]
+    fn read_only_local_startup_settles_a_rejected_empty_index_scan() {
+        use crate::session::{LastMode, SessionCache};
+
+        let mut app = App::new(100);
+        app.config.download_dir = Some("/tmp/ytt-read-only-startup".into());
+        let commands = app.restore_startup_session(&SessionCache::from_last_mode(LastMode::Local));
+        assert!(matches!(
+            commands.as_slice(),
+            [Cmd::Local(LocalCmd::LoadIndex { .. })]
+        ));
+        assert_eq!(durable_mutation_component(&commands[0]), None);
+        let scan = app.update(Msg::Local(LocalMsg::IndexLoaded {
+            index_path: None,
+            index: crate::local::LocalIndex::default(),
+            warnings: Vec::new(),
+        }));
+        assert!(matches!(
+            scan.as_slice(),
+            [Cmd::Local(LocalCmd::ScanRoots { .. })]
+        ));
+        assert!(app.local_mode.index.scanning);
+        let component = durable_mutation_component(&scan[0]).expect("scans can save the index");
+        assert!(reject_mutation(&mut app, &scan[0], component, "test writer lease").is_empty());
+        assert!(!app.local_mode.index.scanning);
+        assert!(!app.local_mode.index.loading);
+        assert!(app.local_mode.index.progress.is_none());
+        assert_eq!(app.local_mode.index.errors[0].message, "test writer lease");
+    }
+
+    #[test]
+    fn read_only_local_startup_allows_searching_a_populated_index() {
+        use crate::session::{LastMode, SessionCache};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new(100);
+        let _ = app.restore_startup_session(&SessionCache::from_last_mode(LastMode::Local));
+        let mut index = crate::local::LocalIndex::default();
+        index.set_tracks(vec![crate::local::LocalTrack::untagged(
+            "/tmp/Indexed.flac".into(),
+            7,
+            8,
+        )]);
+        assert!(
+            app.update(Msg::Local(LocalMsg::IndexLoaded {
+                index_path: None,
+                index,
+                warnings: Vec::new(),
+            }))
+            .is_empty()
+        );
+        let commands = app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::CONTROL,
+        )));
+        let [
+            Cmd::Local(LocalCmd::BuildFindCorpus {
+                generation, build, ..
+            }),
+        ] = commands.as_slice()
+        else {
+            panic!("expected a local search build");
+        };
+        assert_eq!(durable_mutation_component(&commands[0]), None);
+        let corpus = std::sync::Arc::new(build.clone().finish(&[]));
+        assert!(
+            app.update(Msg::Local(LocalMsg::FindCorpusReady {
+                generation: *generation,
+                corpus,
+            }))
+            .is_empty()
+        );
+        let query = app.update(Msg::Key(KeyEvent::new(
+            KeyCode::Char('i'),
+            KeyModifiers::NONE,
+        )));
+        assert!(matches!(
+            query.as_slice(),
+            [Cmd::Local(LocalCmd::EvaluateFind { .. })]
+        ));
+        assert_eq!(durable_mutation_component(&query[0]), None);
+        assert_eq!(
+            durable_mutation_component(&Cmd::Local(LocalCmd::CancelFindEvaluations)),
+            None
+        );
+    }
 
     #[test]
     fn read_only_secondary_settles_manual_sync_reply_without_worker_start() {

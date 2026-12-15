@@ -48,7 +48,8 @@ fn local_rows_cache_reuses_arc_and_invalidates_for_revision_query_locale_and_fix
     app.local_mode.ui.filter_query.clear();
     let before_direct_fixture_edit = app.local_visible_rows();
     let updated_at = app.local_mode.index.index.updated_at;
-    app.local_mode.index.index.tracks[1].title = "Fixture changed".to_owned();
+    std::sync::Arc::make_mut(&mut app.local_mode.index.index).tracks[1].title =
+        "Fixture changed".to_owned();
     assert_eq!(app.local_mode.index.index.updated_at, updated_at);
     let after_direct_fixture_edit = app.local_visible_rows();
     assert!(!std::sync::Arc::ptr_eq(
@@ -68,7 +69,7 @@ fn local_rows_cache_reuses_arc_and_invalidates_for_revision_query_locale_and_fix
     app.local_mode.ui.drill.clear();
 
     let before_production_revision = app.local_visible_rows();
-    let same_index = app.local_mode.index.index.clone();
+    let same_index = (*app.local_mode.index.index).clone();
     app.update(Msg::Local(LocalMsg::ScanFinished {
         index_path: None,
         result: crate::local::LocalScanResult {
