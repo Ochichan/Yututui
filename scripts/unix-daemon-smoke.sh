@@ -123,6 +123,7 @@ else
   cache_dir="$XDG_CACHE_HOME/yututui"
 fi
 mkdir -p "$data_dir" "$config_dir" "$cache_dir"
+export YTM_DATA_DIR="$data_dir" YTM_CONFIG_DIR="$config_dir" YTM_CACHE_DIR="$cache_dir"
 
 wav_one="$work_root/unix-smoke-one.wav"
 wav_two="$work_root/unix-smoke-two.wav"
@@ -144,7 +145,8 @@ cat >"$config_dir/config.json" <<'JSON'
   "gapless": false,
   "speed": 1.0,
   "seek_seconds": 5,
-  "repeat": "off"
+  "repeat": "off",
+  "tools": { "ytdlp_managed": false }
 }
 JSON
 
@@ -258,9 +260,17 @@ status_stopped() {
 
 "$ytt" daemon start >/dev/null
 wait_until "idle daemon status" "$smoke_wait_seconds" status_idle
+# Leave time for deferred startup. The playback log persists even if mpv exits.
+sleep 1
+status_idle || { echo "daemon did not stay idle before resume" >&2; exit 1; }
+if [[ -e "$work_root/mpv.log" ]]; then
+  echo "idle daemon started mpv before resume" >&2
+  exit 1
+fi
 
 "$ytt" daemon start --resume >/dev/null
 wait_until "resumed daemon playback" "$smoke_wait_seconds" status_title_is "Unix Smoke One"
+wait_until "mpv log after resume" "$smoke_wait_seconds" test -f "$work_root/mpv.log"
 
 "$ytt" -r pp >/dev/null
 wait_until "remote pause" "$smoke_wait_seconds" status_title_paused_is "Unix Smoke One" true
