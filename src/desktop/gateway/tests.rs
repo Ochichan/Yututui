@@ -27,7 +27,8 @@ async fn serve_hello(listener: Listener, ack: HelloAck) {
     let mut reader = BufReader::new(&conn);
     let mut hello_line = String::new();
     reader.read_line(&mut hello_line).await.unwrap();
-    assert!(hello_line.contains("\"hello\""));
+    let hello: crate::remote::proto::HelloRequest = serde_json::from_str(&hello_line).unwrap();
+    assert!(hello.hello.queue_deltas);
     let mut w = &conn;
     let mut buf = serde_json::to_vec(&ack).unwrap();
     buf.push(b'\n');
@@ -206,4 +207,41 @@ async fn forward_req_records_the_reply_correlation() {
             req: true,
         })
     );
+}
+
+#[test]
+fn queue_updates_expand_for_native_and_page_clients_and_reject_gaps() {
+    use crate::remote::proto::{QueueDelta, QueueModel};
+    let track = serde_json::from_value(serde_json::json!({
+        "video_id":"v1", "title":"A", "artist":"B", "source":"youtube"
+    }))
+    .unwrap();
+    let origin = QueueModel {
+        rev: 11,
+        items: vec![track],
+    };
+    let target = QueueModel {
+        rev: 15,
+        items: vec![origin.items[0].clone(); 2],
+    };
+    let delta = PushEvent::QueueDelta {
+        delta: QueueDelta::between(&origin, &target).unwrap(),
+    };
+    let mut base = None;
+    assert!(expand_queue_event(Topic::Queue, delta.clone(), &mut base).is_none());
+    let snapshot = PushEvent::QueueSnapshot { model: origin };
+    assert_eq!(
+        expand_queue_event(Topic::Queue, snapshot.clone(), &mut base),
+        Some(snapshot)
+    );
+    assert!(expand_queue_event(Topic::Player, delta.clone(), &mut base).is_none());
+    let expanded = expand_queue_event(Topic::Queue, delta.clone(), &mut base).unwrap();
+    assert_eq!(
+        expanded,
+        PushEvent::QueueSnapshot {
+            model: target.clone()
+        }
+    );
+    assert!(expand_queue_event(Topic::Queue, delta, &mut base).is_none());
+    assert_eq!(base, Some(target));
 }

@@ -16,6 +16,9 @@ pub struct PlayerModel {
     pub elapsed_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub position_epoch: u64,
+    /// mpv confirmed this epoch's seek and supplied a post-seek position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seek_landed: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub streaming: bool,
@@ -103,6 +106,7 @@ mod tests {
             elapsed_ms: None,
             duration_ms: None,
             position_epoch: 9,
+            seek_landed: false,
             shuffle: false,
             repeat: Repeat::One,
             streaming: true,

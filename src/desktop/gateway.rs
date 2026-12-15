@@ -544,6 +544,7 @@ async fn connect_and_hello(instance: InstanceFile) -> Result<(Stream, HelloAck),
         version: PROTOCOL_VERSION,
         token: instance.token,
         hello: HelloBody {
+            queue_deltas: true,
             client: "yututray".to_string(),
             min_version: PROTOCOL_VERSION,
         },
@@ -618,6 +619,7 @@ async fn run_session<F: Fn(GatewayEvent)>(
 
     let mut desired_subscriptions = subscription_rx.borrow_and_update().clone();
     let mut applied_subscriptions = SubscriptionState::default();
+    let mut queue_base = None;
     let sub = ClientFrame {
         id: next_id,
         request_id: None,
@@ -764,6 +766,9 @@ async fn run_session<F: Fn(GatewayEvent)>(
                         if !accept_next_sequence(&mut last_sequence, seq) {
                             break 'session "sequence_gap".to_string();
                         }
+                        let Some(event) = expand_queue_event(topic, event, &mut queue_base) else {
+                            break 'session "queue_revision_gap".to_string();
+                        };
                         let shutting_down = matches!(event, PushEvent::ShuttingDown);
                         let envelope = event_envelope(topic, &event);
                         emit(GatewayEvent::Push {
@@ -786,6 +791,30 @@ async fn run_session<F: Fn(GatewayEvent)>(
     online.store(false, Ordering::Release);
     reject_pending(&mut pending, &reason, emit);
     reason
+}
+
+// Both the native tray and the page bridge consume complete queue snapshots.
+fn expand_queue_event(
+    topic: Topic,
+    event: PushEvent,
+    base: &mut Option<crate::remote::proto::QueueModel>,
+) -> Option<PushEvent> {
+    match event {
+        PushEvent::QueueSnapshot { ref model } if topic == Topic::Queue => {
+            *base = Some(model.clone());
+            Some(event)
+        }
+        PushEvent::QueueDelta { delta } => {
+            let queue = base.as_mut()?;
+            if topic != Topic::Queue || !delta.apply(queue) {
+                return None;
+            }
+            Some(PushEvent::QueueSnapshot {
+                model: queue.clone(),
+            })
+        }
+        _ => Some(event),
+    }
 }
 
 fn accept_next_sequence(last_sequence: &mut u64, received: u64) -> bool {

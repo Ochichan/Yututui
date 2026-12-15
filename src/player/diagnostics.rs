@@ -5,6 +5,10 @@ use std::time::Instant;
 use super::long_form_seek::{CacheEffectiveState, CacheReason, CacheStatus};
 use crate::config::LongFormSeekOptimization;
 
+pub(crate) mod request_quality;
+mod stalls;
+pub(crate) use stalls::StallTracker;
+
 const SUMMARY_INTERVAL_MS: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,7 +19,10 @@ pub(crate) enum SourceRecoveryOutcome {
     Superseded,
     LoadRejected,
     ResumeRejected,
-    ResumeDispatched,
+    ResumeDispatched {
+        confirmation_ms: u64,
+        position_error_ms: u64,
+    },
 }
 
 impl SourceRecoveryOutcome {
@@ -27,7 +34,7 @@ impl SourceRecoveryOutcome {
             Self::Superseded => "superseded",
             Self::LoadRejected => "load_rejected",
             Self::ResumeRejected => "resume_rejected",
-            Self::ResumeDispatched => "resume_dispatched",
+            Self::ResumeDispatched { .. } => "resume_dispatched",
         }
     }
 }
@@ -46,6 +53,10 @@ struct Snapshot {
     stale_restarts: u64,
     paused_for_cache_count: u64,
     paused_for_cache_total_ms: u64,
+    playback_stall_count: u64,
+    playback_stall_total_ms: u64,
+    playback_stall_max_ms: u64,
+    playback_stall_open_ms: Option<u64>,
     auto_candidates: u64,
     auto_rejections: BTreeMap<&'static str, u64>,
     disk_activation_attempts: u64,
@@ -60,6 +71,11 @@ struct Snapshot {
     source_recovery_attempts: u64,
     source_recovery_causes: BTreeMap<&'static str, u64>,
     source_recovery_outcomes: BTreeMap<&'static str, u64>,
+    resume_confirmation_total_ms: u64,
+    resume_confirmation_max_ms: u64,
+    resume_position_error_total_ms: u64,
+    resume_position_error_max_ms: u64,
+    request_quality: yututui_core::playback_outcome::PlaybackQualityCounters,
 }
 
 #[derive(Default)]
@@ -68,6 +84,7 @@ struct State {
     dirty: bool,
     last_summary_ms: u64,
     paused_for_cache: Option<(Option<u64>, u64)>,
+    open_stalls: BTreeMap<u64, u64>,
     last_cache_status: Option<CacheStatus>,
     auto_generation: Option<u64>,
     auto_candidate_generation: Option<u64>,
@@ -178,12 +195,6 @@ impl ProductionDiagnostics {
         });
     }
 
-    fn paused_for_cache(&self, generation: Option<u64>, paused: bool) {
-        self.update(|state, now_ms| {
-            record_paused_for_cache(state, generation, paused, now_ms);
-        });
-    }
-
     fn cache_status(&self, status: CacheStatus) -> bool {
         let mut transition = false;
         self.update(|state, now_ms| {
@@ -203,7 +214,23 @@ impl ProductionDiagnostics {
 
     fn source_recovery_outcome(&self, outcome: SourceRecoveryOutcome) {
         self.update(|state, _| {
-            bump_map(&mut state.snapshot.source_recovery_outcomes, outcome.id());
+            let snapshot = &mut state.snapshot;
+            bump_map(&mut snapshot.source_recovery_outcomes, outcome.id());
+            if let SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms,
+                position_error_ms,
+            } = outcome
+            {
+                bump(&mut snapshot.resume_confirmation_total_ms, confirmation_ms);
+                snapshot.resume_confirmation_max_ms =
+                    snapshot.resume_confirmation_max_ms.max(confirmation_ms);
+                bump(
+                    &mut snapshot.resume_position_error_total_ms,
+                    position_error_ms,
+                );
+                snapshot.resume_position_error_max_ms =
+                    snapshot.resume_position_error_max_ms.max(position_error_ms);
+            }
             state.dirty = true;
         });
         tracing::info!(
@@ -269,10 +296,6 @@ pub(crate) fn interactive_dispatched() -> u64 {
 
 pub(crate) fn seek_restart(dispatch_started_ms: u64, stale: bool) {
     global().seek_restart(dispatch_started_ms, stale);
-}
-
-pub(crate) fn paused_for_cache(generation: Option<u64>, paused: bool) {
-    global().paused_for_cache(generation, paused);
 }
 
 pub(crate) fn cache_status(status: CacheStatus) -> bool {
@@ -456,14 +479,14 @@ fn latch_reason(reason: CacheReason) -> bool {
 }
 
 fn take_summary(state: &mut State, now_ms: u64, force: bool) -> Option<Snapshot> {
-    if !state.dirty
+    if (!state.dirty && state.open_stalls.is_empty())
         || (!force && now_ms.saturating_sub(state.last_summary_ms) < SUMMARY_INTERVAL_MS)
     {
         return None;
     }
     state.last_summary_ms = now_ms;
     state.dirty = false;
-    Some(state.snapshot.clone())
+    Some(stalls::project(state, now_ms))
 }
 
 fn log_summary(snapshot: &Snapshot) {
@@ -480,6 +503,10 @@ fn log_summary(snapshot: &Snapshot) {
         stale_restarts = snapshot.stale_restarts,
         paused_for_cache_count = snapshot.paused_for_cache_count,
         paused_for_cache_total_ms = snapshot.paused_for_cache_total_ms,
+        playback_stall_count = snapshot.playback_stall_count,
+        playback_stall_total_ms = snapshot.playback_stall_total_ms,
+        playback_stall_max_ms = snapshot.playback_stall_max_ms,
+        playback_stall_open_ms = ?snapshot.playback_stall_open_ms,
         auto_candidates = snapshot.auto_candidates,
         auto_rejections = ?snapshot.auto_rejections,
         disk_activation_attempts = snapshot.disk_activation_attempts,
@@ -494,8 +521,13 @@ fn log_summary(snapshot: &Snapshot) {
         source_recovery_attempts = snapshot.source_recovery_attempts,
         source_recovery_causes = ?snapshot.source_recovery_causes,
         source_recovery_outcomes = ?snapshot.source_recovery_outcomes,
+        resume_confirmation_total_ms = snapshot.resume_confirmation_total_ms,
+        resume_confirmation_max_ms = snapshot.resume_confirmation_max_ms,
+        resume_position_error_total_ms = snapshot.resume_position_error_total_ms,
+        resume_position_error_max_ms = snapshot.resume_position_error_max_ms,
         "long-form seek diagnostic summary"
     );
+    request_quality::log_summary(&snapshot.request_quality);
 }
 
 fn bump(value: &mut u64, delta: u64) {
@@ -536,6 +568,25 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot
             .clone()
+    }
+
+    #[test]
+    fn resume_measurements_count_only_confirmations_with_their_outcomes() {
+        let diagnostics = ProductionDiagnostics::default();
+        for (confirmation_ms, position_error_ms) in [(80, 12), (30, 45)] {
+            diagnostics.source_recovery_outcome(SourceRecoveryOutcome::ResumeDispatched {
+                confirmation_ms,
+                position_error_ms,
+            });
+        }
+        diagnostics.source_recovery_outcome(SourceRecoveryOutcome::ResumeRejected);
+        let totals = snapshot(&diagnostics);
+        assert_eq!(totals.source_recovery_outcomes["resume_dispatched"], 2);
+        assert_eq!(totals.source_recovery_outcomes["resume_rejected"], 1);
+        assert_eq!(totals.resume_confirmation_total_ms, 110);
+        assert_eq!(totals.resume_confirmation_max_ms, 80);
+        assert_eq!(totals.resume_position_error_total_ms, 57);
+        assert_eq!(totals.resume_position_error_max_ms, 45);
     }
 
     #[test]

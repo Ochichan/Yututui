@@ -399,7 +399,7 @@ impl App {
             } => {
                 let pending_rescan = self.local_mode.index.pending_rescan.take();
                 self.local_mode.index.index_path = index_path;
-                self.local_mode.index.index = index;
+                self.local_mode.index.index = Arc::new(index);
                 self.local_mode.index.revision = self.local_mode.index.revision.wrapping_add(1);
                 self.local_mode.index.loaded = true;
                 self.local_mode.index.loading = false;
@@ -438,7 +438,7 @@ impl App {
             LocalMsg::ScanFinished { index_path, result } => {
                 let pending_rescan = self.local_mode.index.pending_rescan.take();
                 self.local_mode.index.index_path = index_path;
-                self.local_mode.index.index = result.index;
+                self.local_mode.index.index = Arc::new(result.index);
                 self.local_mode.index.revision = self.local_mode.index.revision.wrapping_add(1);
                 self.local_mode.index.loaded = true;
                 self.local_mode.index.loading = false;
@@ -595,9 +595,9 @@ impl App {
         };
         self.dirty = true;
         let previous = if full {
-            crate::local::LocalIndex::default()
+            Arc::default()
         } else {
-            self.local_mode.index.index.clone()
+            Arc::clone(&self.local_mode.index.index)
         };
         let index_path = self
             .local_mode

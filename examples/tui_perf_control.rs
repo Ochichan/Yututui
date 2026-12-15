@@ -935,6 +935,7 @@ async fn capture_long_form_seek_status(
         version: yututui::remote::proto::PROTOCOL_VERSION,
         token: instance.token.clone(),
         hello: HelloBody {
+            queue_deltas: false,
             client: "tui-perf-control".to_string(),
             min_version: yututui::remote::proto::PROTOCOL_VERSION,
         },
@@ -1829,6 +1830,7 @@ async fn perform_seek_burst(
             version: yututui::remote::proto::PROTOCOL_VERSION,
             token: instance.token.clone(),
             hello: HelloBody {
+                queue_deltas: false,
                 client: "tui-perf-burst".to_string(),
                 min_version: yututui::remote::proto::PROTOCOL_VERSION,
             },

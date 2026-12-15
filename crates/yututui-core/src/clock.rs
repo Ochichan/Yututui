@@ -23,9 +23,37 @@ pub struct PositionClock {
     time_pos: Option<f64>,
     time_pos_at: Option<Instant>,
     epoch: u64,
+    seek: SeekState,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum SeekState {
+    #[default]
+    Idle,
+    Pending,
+    Landed,
 }
 
 impl PositionClock {
+    pub fn seek_landed(&self) -> bool {
+        self.seek == SeekState::Landed
+    }
+
+    /// A correction belongs to the seek admitted immediately after the captured epoch.
+    pub fn confirm_seek(&mut self, prior_epoch: u64, seconds: f64, now: Instant) -> bool {
+        if self.seek != SeekState::Pending
+            || self.epoch != prior_epoch.wrapping_add(1)
+            || !seconds.is_finite()
+            || seconds < 0.0
+        {
+            return false;
+        }
+        self.seek = SeekState::Landed;
+        self.time_pos = Some(seconds);
+        self.time_pos_at = Some(now);
+        true
+    }
+
     pub fn time_pos(&self) -> Option<f64> {
         self.time_pos
     }
@@ -77,10 +105,16 @@ impl PositionClock {
         self.time_pos = time_pos;
         self.time_pos_at = time_pos_at;
         self.epoch = epoch;
+        self.seek = SeekState::Idle;
     }
 
     // Sole `epoch` increment; every position discontinuity goes through this method.
-    fn bump(&mut self, _reason: Discontinuity) {
+    fn bump(&mut self, reason: Discontinuity) {
+        self.seek = if reason == Discontinuity::Seek {
+            SeekState::Pending
+        } else {
+            SeekState::Idle
+        };
         self.epoch = self.epoch.wrapping_add(1);
     }
 }
@@ -90,6 +124,26 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn seek_correction_is_single_use_and_never_creates_a_second_epoch() {
+        let mut clock = PositionClock::default();
+        let now = Instant::now();
+        clock.set_raw(Some(1.0), None, u64::MAX);
+        clock.mark_discontinuity(Discontinuity::Seek);
+        assert!(!clock.confirm_seek(u64::MAX, f64::NAN, now));
+        assert!(clock.confirm_seek(u64::MAX, 1.25, now));
+        assert_eq!((clock.time_pos(), clock.epoch()), (Some(1.25), 0));
+        assert!(!clock.confirm_seek(u64::MAX, 2.0, now));
+        clock.mark_discontinuity(Discontinuity::Seek);
+        clock.mark_discontinuity(Discontinuity::Seek);
+        assert!(!clock.seek_landed());
+        assert!(!clock.confirm_seek(0, 4.0, now));
+        assert!(clock.confirm_seek(1, 3.0, now));
+        clock.mark_discontinuity(Discontinuity::Stop);
+        assert!(!clock.confirm_seek(2, 7.0, now));
+        assert!(!clock.seek_landed());
+    }
 
     fn active_loop() -> AbLoopState {
         AbLoopState::Active {

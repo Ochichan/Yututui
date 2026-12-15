@@ -206,6 +206,7 @@ struct DaemonPlayback {
     duration: Option<f64>,
     speed: f64,
     ab_loop: yututui_core::ab_loop::AbLoopState,
+    request_quality: crate::player::diagnostics::request_quality::RequestQualityMonitor,
 }
 
 impl DaemonPlayback {
@@ -333,6 +334,7 @@ impl DaemonEngine {
                 duration: None,
                 speed: config.effective_speed(),
                 ab_loop: yututui_core::ab_loop::AbLoopState::Off,
+                request_quality: Default::default(),
             },
             crossfade: crossfade::DaemonCrossfade::new(config.effective_local_crossfade()),
             streaming: crate::playback_policy::streaming_enabled_with_repeat(
@@ -451,6 +453,18 @@ impl DaemonEngine {
         (self.playback.time_pos(), self.playback.position_epoch())
     }
 
+    #[cfg(test)]
+    pub(crate) fn playback_quality_counters(
+        &self,
+    ) -> yututui_core::playback_outcome::PlaybackQualityCounters {
+        self.playback.request_quality.counters()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_playback_quality_invariants(&self) -> bool {
+        self.playback.request_quality.check_invariants()
+    }
+
     pub fn api_cookie(&self) -> Option<String> {
         self.config.effective_cookie()
     }
@@ -484,11 +498,29 @@ impl DaemonEngine {
             }
         }
         match event.into_unscoped() {
+            PlayerEvent::SeekLanded {
+                prior_epoch,
+                seconds,
+            } => {
+                if self
+                    .playback
+                    .clock
+                    .confirm_seek(prior_epoch, seconds, Instant::now())
+                {
+                    self.playback
+                        .request_quality
+                        .record_paused_restore_confirmed(seconds, self.playback.paused);
+                }
+                Vec::new()
+            }
             PlayerEvent::TimePos(t) => {
                 let t = crate::playback_policy::norm_position(t);
                 self.playback
                     .clock
                     .observe_progress(t, Instant::now(), self.playback.ab_loop);
+                self.playback
+                    .request_quality
+                    .record_progress(t, self.playback.paused);
                 if t > 0.0 {
                     self.consecutive_play_errors = 0;
                     if let Some(song) = self.queue.current() {
@@ -515,6 +547,7 @@ impl DaemonEngine {
                     self.playback.clock.rebase(Instant::now());
                 }
                 self.playback.paused = paused;
+                self.playback.request_quality.set_start_paused(paused);
                 self.observe_listening_paused(paused);
                 Vec::new()
             }
@@ -540,12 +573,21 @@ impl DaemonEngine {
                 self.chapters_track = self.loaded_video_id.clone();
                 Vec::new()
             }
+            PlayerEvent::FileLoaded => {
+                self.playback
+                    .request_quality
+                    .record_file_loaded(self.playback.paused);
+                Vec::new()
+            }
             PlayerEvent::AudioDeviceList(_)
             | PlayerEvent::AudioDeviceRefreshFailed(_)
             | PlayerEvent::AudioDeviceChanged(_)
             | PlayerEvent::CurrentAudioOutput(_)
             | PlayerEvent::AudioDeviceSelectionResult { .. } => Vec::new(),
             PlayerEvent::Eof => {
+                self.playback
+                    .request_quality
+                    .record_normal_eof(self.queue.peek_next().is_some());
                 self.complete_listening_track();
                 self.record_outgoing(true);
                 self.advance_after_end().await
@@ -735,6 +777,7 @@ impl DaemonEngine {
             duration_ms: cur
                 .and(self.playback.duration)
                 .map(|duration| (duration.max(0.0) * 1000.0) as u64),
+            seek_landed: self.playback.clock.seek_landed(),
             position_epoch: self.playback.position_epoch(),
             streaming: self.streaming_active(),
             radio_mode: self.last_mode == LastMode::Radio,
@@ -906,6 +949,9 @@ impl DaemonEngine {
         }
         self.source_recovery.supersede_transport();
         self.playback.paused = !self.playback.paused;
+        self.playback
+            .request_quality
+            .set_start_paused(self.playback.paused);
         RemoteResponse::status(self.status())
     }
 
@@ -1060,6 +1106,7 @@ impl DaemonEngine {
                 if !self.playback.paused && !self.queue.is_empty() {
                     let _ = self.send_player_command_if_active("sleep_fire", PlayerCmd::CyclePause);
                     self.playback.paused = true;
+                    self.playback.request_quality.set_start_paused(true);
                 }
                 true
             }
@@ -1076,7 +1123,7 @@ impl DaemonEngine {
             target = target.min(d);
         }
         if let Err(error) =
-            self.send_active_player_command("seek_relative", PlayerCmd::SeekRelative(seconds))
+            self.send_active_player_command("seek_relative", PlayerCmd::SeekRelative(seconds, None))
         {
             return self.reject_player_command(error);
         }
@@ -1300,12 +1347,14 @@ impl DaemonEngine {
             && self.queue.peek_next().is_some()
         {
             self.queue.next(false);
-            if let Err(e) = self.load_current().await {
+            if let Err(e) = self.load_current_after_error().await {
+                self.playback.request_quality.record_explicit_failure();
                 self.last_error = Some(e.to_string());
                 self.stop_playback();
             }
             self.maybe_autoplay_extend()
         } else {
+            self.playback.request_quality.record_explicit_failure();
             self.stop_playback();
             Vec::new()
         }
@@ -1328,7 +1377,8 @@ impl DaemonEngine {
         }
         if updated {
             self.player = None;
-            if let Err(e) = self.load_current().await {
+            if let Err(e) = self.load_current_internal_retry().await {
+                self.playback.request_quality.record_explicit_failure();
                 self.last_error = Some(e.to_string());
                 self.stop_playback();
             }
@@ -1346,12 +1396,35 @@ impl DaemonEngine {
         self.load_current_loaded()
     }
 
+    async fn load_current_after_error(&mut self) -> Result<(), EngineError> {
+        self.ensure_player().await?;
+        self.load_current_loaded_with_retry(
+            transport::LoadCurrentIntent::Ordinary,
+            crate::crossfade::AdvanceCause::Manual,
+            None,
+            false,
+            true,
+        )
+    }
+
+    pub(super) async fn load_current_internal_retry(&mut self) -> Result<(), EngineError> {
+        self.ensure_player().await?;
+        self.load_current_loaded_with_retry(
+            transport::LoadCurrentIntent::Ordinary,
+            crate::crossfade::AdvanceCause::Manual,
+            None,
+            true,
+            false,
+        )
+    }
+
     fn stop_playback(&mut self) {
         self.load_retry.pending = None;
         self.heal_pending = None;
         self.snapshot_listening_progress();
         self.clear_listening_track();
         self.source_recovery.supersede_transport();
+        self.playback.request_quality.record_user_cancel();
         if let Some(player) = self.player.take() {
             self.clear_ab_loop_on_stop(&player.handle);
             record_player_delivery("stop", player.handle.send(PlayerCmd::Stop));

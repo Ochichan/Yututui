@@ -195,10 +195,11 @@ pub enum PlayerCmd {
     LoadWithResume(recovery::LoadWithResume),
     Stop,
     CyclePause,
-    SeekRelative(f64),
+    SeekRelative(f64, Option<u64>),
     SeekAbsolute {
         seconds: f64,
         precision: SeekPrecision,
+        prior_epoch: Option<u64>,
     },
     SetLongFormSeekOptimization(crate::config::LongFormSeekOptimization),
     SetVolume(i64),
@@ -253,10 +254,23 @@ impl PlayerCmd {
         Self::Load(PlaybackLoad::from_destination(destination, source_context))
     }
 
+    pub(crate) fn tag_seek(&mut self, epoch: u64) {
+        match self {
+            Self::SeekAbsolute {
+                precision: SeekPrecision::InteractiveFast,
+                prior_epoch,
+                ..
+            }
+            | Self::SeekRelative(_, prior_epoch) => *prior_epoch = Some(epoch),
+            _ => {}
+        }
+    }
+
     pub fn interactive_seek(seconds: f64) -> Self {
         Self::SeekAbsolute {
             seconds,
             precision: SeekPrecision::InteractiveFast,
+            prior_epoch: None,
         }
     }
 
@@ -264,6 +278,7 @@ impl PlayerCmd {
         Self::SeekAbsolute {
             seconds,
             precision: SeekPrecision::Exact,
+            prior_epoch: None,
         }
     }
 
@@ -334,6 +349,10 @@ impl PlayerCmd {
 
 pub enum PlayerEvent {
     TimePos(f64),
+    SeekLanded {
+        prior_epoch: u64,
+        seconds: f64,
+    },
     Duration(Option<f64>),
     Paused(bool),
     Seekable(Option<bool>),
@@ -344,6 +363,7 @@ pub enum PlayerEvent {
     AudioCodec(Option<String>),
     FileFormat(Option<String>),
     Chapters(Vec<Chapter>),
+    FileLoaded,
     AudioDeviceList(Vec<AudioDevice>),
     AudioDeviceRefreshFailed(String),
     AudioDeviceChanged(Option<String>),

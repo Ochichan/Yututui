@@ -1,43 +1,139 @@
 use super::*;
 
 #[test]
-fn interactive_flight_requires_reply_and_one_same_generation_completion_boundary() {
-    let mut flight = SeekFlight::new(
-        7,
-        42,
-        3,
-        SeekPurpose::Interactive { target_secs: 900.0 },
-        false,
-    );
-    assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(2)));
-    assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(3)));
-    assert!(flight.observe(
-        SeekObservation::CommandReply {
-            request_id: 42,
-            accepted: true,
-        },
-        Some(3),
-    ));
+fn seek_completion_requires_its_own_reply_and_a_current_file_boundary() {
+    use SeekObservation::{CommandReply, PlaybackRestart, Seeking};
+    let accepted = CommandReply {
+        request_id: 42,
+        accepted: true,
+    };
+    let events = [accepted, PlaybackRestart, Seeking(true), Seeking(false)];
+    assert!(!SEEK_LIFECYCLE_DRAIN_GRACE.is_zero());
+
+    // Exercise all four-event histories, including duplicate notifications and missing edges.
+    for encoded in 0..4usize.pow(4) {
+        let history: [_; 4] = std::array::from_fn(|i| events[(encoded >> (2 * i)) & 3]);
+        for (command, expected) in [
+            (
+                PlayerCmd::interactive_seek(900.0),
+                SeekPurpose::Interactive { target_secs: 900.0 },
+            ),
+            (PlayerCmd::exact_seek(900.0), SeekPurpose::CompletionBarrier),
+        ] {
+            let purpose = SeekPurpose::for_command(&command).expect("seek must own a flight");
+            assert_eq!(purpose, expected);
+            let mut active = Some(SeekFlight::new(7, 42, 3, purpose, false));
+            let mut first_deadline = None;
+            for (index, &event) in history.iter().enumerate() {
+                let prefix = &history[..=index];
+                for (noise, generation) in [
+                    (
+                        CommandReply {
+                            request_id: 41,
+                            accepted: true,
+                        },
+                        Some(3),
+                    ),
+                    (
+                        CommandReply {
+                            request_id: 41,
+                            accepted: false,
+                        },
+                        Some(3),
+                    ),
+                    (PlaybackRestart, None),
+                    (PlaybackRestart, Some(2)),
+                    (Seeking(true), None),
+                    (Seeking(false), None),
+                    (Seeking(true), Some(2)),
+                    (Seeking(false), Some(2)),
+                ] {
+                    assert!(
+                        observe_seek_flight(&mut active, noise, generation).is_none(),
+                        "{prefix:?} noise {noise:?}"
+                    );
+                }
+                let reply = prefix.contains(&accepted);
+                let restart = prefix.contains(&PlaybackRestart);
+                let pair = prefix
+                    .iter()
+                    .position(|e| *e == Seeking(true))
+                    .zip(prefix.iter().rposition(|e| *e == Seeking(false)))
+                    .is_some_and(|(start, end)| start < end);
+                let before = Instant::now();
+                let done = observe_seek_flight(&mut active, event, Some(3));
+                let after = Instant::now();
+                assert_eq!(done.is_some(), reply && restart, "{prefix:?}");
+                let flight = done.as_ref().or(active.as_ref()).unwrap();
+                assert_eq!(
+                    flight.cache_success_proven(),
+                    reply && (restart || pair),
+                    "{prefix:?}"
+                );
+                if done.is_some() {
+                    assert!(active.is_none());
+                    break;
+                }
+                assert_eq!(
+                    flight.settle_deadline.is_some(),
+                    reply && pair,
+                    "{prefix:?}"
+                );
+                if let Some(at) = flight.settle_deadline {
+                    if let Some(first) = first_deadline {
+                        assert_eq!(at, first, "grace extended by {prefix:?}");
+                    } else {
+                        let bounds = before + SEEK_LIFECYCLE_DRAIN_GRACE
+                            ..=after + SEEK_LIFECYCLE_DRAIN_GRACE;
+                        assert!(bounds.contains(&at), "grace armed outside {prefix:?}");
+                        first_deadline = Some(at);
+                    }
+                    assert!(!flight.settled(at - Duration::from_nanos(1)));
+                    assert!(flight.settled(at));
+                }
+            }
+            if let Some(at) = active.as_ref().and_then(|f| f.settle_deadline) {
+                assert!(
+                    take_settled_seek_flight(&mut active, at - Duration::from_nanos(1)).is_none()
+                );
+                assert!(take_settled_seek_flight(&mut active, at).is_some());
+                assert!(take_settled_seek_flight(&mut active, at).is_none());
+            }
+        }
+    }
 }
 
 #[test]
-fn known_unseekable_ack_cannot_prove_an_interactive_off_cache_seek() {
-    let mut flight = SeekFlight::new(
-        4,
-        304,
-        12,
-        SeekPurpose::Interactive { target_secs: 900.0 },
-        true,
-    );
-    assert!(flight.observe(
-        SeekObservation::CommandReply {
-            request_id: 304,
-            accepted: true,
-        },
-        Some(12),
-    ));
-    assert_eq!(flight.interactive_target(), Some(900.0));
-    assert!(!flight.cache_success_proven());
+fn rejected_and_unseekable_replies_release_without_proving_cache_success() {
+    use SeekObservation::{PlaybackRestart, Seeking};
+
+    for (accepted, unseekable) in [(false, false), (false, true), (true, true)] {
+        for prelude in [
+            &[][..],
+            &[PlaybackRestart],
+            &[Seeking(true), Seeking(false)],
+        ] {
+            let mut flight = SeekFlight::new(
+                4,
+                304,
+                12,
+                SeekPurpose::Interactive { target_secs: 900.0 },
+                unseekable,
+            );
+            for &event in prelude {
+                assert!(!flight.observe(event, Some(12)));
+            }
+            assert!(flight.observe(
+                SeekObservation::CommandReply {
+                    request_id: 304,
+                    accepted
+                },
+                Some(12)
+            ));
+            assert_eq!(flight.interactive_target(), Some(900.0));
+            assert!(!flight.cache_success_proven());
+        }
+    }
 }
 
 #[test]
@@ -80,6 +176,46 @@ fn rejected_recovery_exact_clears_quarantine_and_owned_pause() {
     let (generation, event) = recv_file_event(&mut rx);
     assert_eq!(generation, 9);
     assert!(matches!(event, PlayerEvent::TimePos(10.0)));
+}
+
+#[test]
+fn seek_timeout_retires_only_the_matching_resume_flight() {
+    let (emit, _events) = event_sink(8);
+    let (_tx, commands) = tokio::sync::mpsc::channel(1);
+    let closing = Arc::new(AtomicBool::new(false));
+    for (generation, id, accepted, retired) in [
+        (8, 304, false, false),
+        (9, 303, false, false),
+        (9, 304, false, true),
+        (9, 304, true, true),
+    ] {
+        let mut state = DispatchState::default();
+        install_resume_telemetry(&mut state, 9, &recovery_request(120.0, true));
+        begin_resume_seek_observation(&mut state, 9, 304);
+        let mut flight = SeekFlight::new(1, id, generation, SeekPurpose::CompletionBarrier, false);
+        if accepted {
+            assert!(!flight.observe(
+                SeekObservation::CommandReply {
+                    request_id: id,
+                    accepted
+                },
+                Some(generation),
+            ));
+        }
+        let mut pending = Some(flight);
+        assert!(matches!(
+            actor_handlers::handle_seek_timeout(
+                &commands,
+                &emit,
+                &closing,
+                &mut state,
+                &mut pending
+            ),
+            Err(ActorExit::SeekCausalityLost)
+        ));
+        assert!(pending.is_none());
+        assert_eq!(state.resume.source_recovery_matches(9), !retired);
+    }
 }
 
 #[test]
@@ -191,35 +327,6 @@ fn exact_seek_resets_the_interactive_trailing_gate() {
     gate.observe_command(&next, started + Duration::from_millis(20));
 
     assert!(gate.command_ready(&next, started + Duration::from_millis(20)));
-}
-
-#[test]
-fn seeking_completion_holds_the_flight_during_the_late_restart_drain_grace() {
-    let mut flight = Some(SeekFlight::new(
-        4,
-        404,
-        12,
-        SeekPurpose::Interactive { target_secs: 90.0 },
-        false,
-    ));
-    assert!(
-        observe_seek_flight(
-            &mut flight,
-            SeekObservation::CommandReply {
-                request_id: 404,
-                accepted: true,
-            },
-            Some(12),
-        )
-        .is_none()
-    );
-    assert!(observe_seek_flight(&mut flight, SeekObservation::Seeking(true), Some(12)).is_none());
-    assert!(observe_seek_flight(&mut flight, SeekObservation::Seeking(false), Some(12)).is_none());
-    let settle_deadline = flight
-        .as_ref()
-        .and_then(|flight| flight.settle_deadline)
-        .expect("seeking completion arms drain grace");
-    assert!(take_settled_seek_flight(&mut flight, settle_deadline).is_some());
 }
 
 #[test]
@@ -358,6 +465,9 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
         &emit,
         &mut state,
     );
+    let (loaded_generation, loaded_event) = recv_file_event(&mut rx);
+    assert_eq!(loaded_generation, 9);
+    assert!(matches!(loaded_event, PlayerEvent::FileLoaded));
     dispatch_incoming(r#"{"event":"playback-restart"}"#, &emit, &mut state);
     let exact = pop_next_actor_command(&mut state, &mut VecDeque::new())
         .expect("correlated recovery releases exact seek");
@@ -365,8 +475,7 @@ fn dispatched_recovery_keeps_zero_quarantine_across_real_start_file_sequence() {
         exact,
         PlayerCmd::SeekAbsolute {
             seconds,
-            precision: super::super::super::SeekPrecision::Exact,
-        } if (seconds - 3_600.25).abs() < f64::EPSILON
+            precision: super::super::super::SeekPrecision::Exact, .. } if (seconds - 3_600.25).abs() < f64::EPSILON
     ));
 
     let mut flight = Some(SeekFlight::new(
@@ -517,4 +626,239 @@ fn paused_recovery_exact_holds_under_target_position_until_bounded_failure() {
     );
     assert!(rx.try_recv().is_err());
     assert!(resume_position_terminal_deadline(&state).is_some());
+}
+
+#[test]
+fn only_a_current_successful_seek_reads_and_forwards_its_landing_once() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        active_file_generation: Some(7),
+        issued_file_generation: 7,
+        last_sent_time_sec: Some(60),
+        paused: true,
+        ..Default::default()
+    };
+    let flight = || {
+        let mut flight = SeekFlight::new(10, 20, 7, SeekPurpose::CompletionBarrier, false);
+        flight.prior_epoch = Some(11);
+        assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(7)));
+        assert!(flight.observe(
+            SeekObservation::CommandReply {
+                request_id: 20,
+                accepted: true
+            },
+            Some(7)
+        ));
+        flight
+    };
+    let mut stale = flight();
+    stale.mark_superseded();
+    finish_seek_flight(&emit, &mut state, stale);
+    assert!(state.seek_landing.is_none());
+    let mut rejected = flight();
+    rejected.reply_accepted = false;
+    finish_seek_flight(&emit, &mut state, rejected);
+    assert!(state.seek_landing.is_none());
+    for (id, generation, data) in [(21, 8, "60.5"), (22, 7, "null"), (23, 7, "60.375")] {
+        state.active_file_generation = Some(7);
+        finish_seek_flight(&emit, &mut state, flight());
+        state.seek_landing.as_mut().unwrap().request_id = Some(id);
+        state.active_file_generation = Some(generation);
+        dispatch_incoming(
+            r#"{"request_id":999,"error":"success","data":41.0}"#,
+            &emit,
+            &mut state,
+        );
+        assert!(state.seek_landing.is_some());
+        let reply = format!(r#"{{"request_id":{id},"error":"success","data":{data}}}"#);
+        dispatch_incoming(&reply, &emit, &mut state);
+        dispatch_incoming(&reply, &emit, &mut state);
+        assert!(state.seek_landing.is_none());
+        if id == 23 {
+            assert!(matches!(
+                recv_file_event(&mut rx),
+                (
+                    7,
+                    PlayerEvent::SeekLanded {
+                        prior_epoch: 11,
+                        seconds: 60.375
+                    }
+                )
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn merged_seek_to_zero_releases_pause_on_the_correlated_position_reply() {
+    for (seconds, confirmed) in [(0.0, true), (42.0, false)] {
+        let (emit, mut rx) = event_sink(8);
+        let mut state = DispatchState {
+            active_file_generation: Some(7),
+            issued_file_generation: 7,
+            last_confirmed_time: 42.0,
+            paused: true,
+            ..Default::default()
+        };
+        let mut load = resume::ResumeLoad::from_request(Some(emergency_request(42.0, true)));
+        let mut seek = PlayerCmd::interactive_seek(0.0);
+        seek.tag_seek(5);
+        assert!(load.merge_transport(&seek).is_merged());
+        state.resume.install(7, load.into_request().unwrap());
+        state.resume.mark_file_loaded(Some(7), true, Some(7));
+        let Some(PlayerCmd::SeekAbsolute {
+            seconds: 0.0,
+            prior_epoch: Some(epoch),
+            ..
+        }) = state.resume.pop_command()
+        else {
+            panic!("expected a tagged zero seek")
+        };
+        assert_eq!(epoch, 5);
+        begin_resume_seek_observation(&mut state, 7, 20);
+        let mut flight = SeekFlight::new(10, 20, 7, SeekPurpose::CompletionBarrier, false);
+        flight.prior_epoch = Some(epoch);
+        assert!(!flight.observe(SeekObservation::PlaybackRestart, Some(7)));
+        assert!(flight.observe(
+            SeekObservation::CommandReply {
+                request_id: 20,
+                accepted: true
+            },
+            Some(7)
+        ));
+        finish_seek_flight(&emit, &mut state, flight);
+        let pause_ready = |state: &DispatchState| {
+            command_ready_for_dispatch(state, state.resume.front_command().unwrap())
+        };
+        assert!(!pause_ready(&state));
+        assert!(resume_position_terminal_deadline(&state).is_some());
+        state.seek_landing.as_mut().unwrap().request_id = Some(21);
+        dispatch_incoming(
+            &format!(r#"{{"request_id":21,"error":"success","data":{seconds}}}"#),
+            &emit,
+            &mut state,
+        );
+        assert_eq!(pause_ready(&state), confirmed);
+        assert_eq!(
+            resume_position_terminal_deadline(&state).is_none(),
+            confirmed
+        );
+        if confirmed {
+            assert_eq!(state.last_confirmed_time, 0.0);
+            assert!(matches!(
+                recv_file_event(&mut rx),
+                (
+                    7,
+                    PlayerEvent::SeekLanded {
+                        prior_epoch: 5,
+                        seconds: 0.0
+                    }
+                )
+            ));
+            assert!(
+                matches!(state.resume.pop_command(), Some(PlayerCmd::SetProperty { name, value })
+                if name == "pause" && value.as_bool() == Some(true))
+            );
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn modern_file_loaded_without_entry_id_emits_after_loadfile_correlation() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        issued_file_generation: 3,
+        ..DispatchState::default()
+    };
+    assert!(remember_pending_load(&mut state, 40, 3, "loadfile"));
+
+    // Modern mpv sends `start-file` with `playlist_entry_id`, then `file-loaded` without one,
+    // before the `loadfile` command reply arrives.
+    dispatch_incoming(
+        r#"{"event":"start-file","playlist_entry_id":9}"#,
+        &emit,
+        &mut state,
+    );
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut state);
+    assert!(state.uncorrelated_file_loaded);
+    assert!(rx.try_recv().is_err());
+
+    dispatch_incoming(
+        r#"{"error":"success","request_id":40,"data":{"playlist_entry_id":9}}"#,
+        &emit,
+        &mut state,
+    );
+    assert_eq!(state.file_loaded_generation, Some(3));
+    assert!(!state.uncorrelated_file_loaded);
+    assert!(matches!(
+        recv_file_event(&mut rx),
+        (3, PlayerEvent::FileLoaded)
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn legacy_replacement_discards_stale_uncorrelated_file_loaded() {
+    let (emit, mut rx) = event_sink(8);
+    let mut state = DispatchState {
+        issued_file_generation: 2,
+        ..DispatchState::default()
+    };
+    state.legacy_loads.push_back(LegacyLoad {
+        generation: 1,
+        url: "https://media.example/old".to_owned(),
+        replied: false,
+    });
+    state.legacy_loads.push_back(LegacyLoad {
+        generation: 2,
+        url: "https://media.example/new".to_owned(),
+        replied: false,
+    });
+    assert!(remember_pending_load(&mut state, 70, 1, "loadfile"));
+    assert!(remember_pending_load(
+        &mut state,
+        71,
+        1,
+        "loadfile identity"
+    ));
+    assert!(remember_pending_load(&mut state, 72, 2, "loadfile"));
+    assert!(remember_pending_load(
+        &mut state,
+        73,
+        2,
+        "loadfile identity"
+    ));
+
+    // Gen 1 starts and fires file-loaded before its loadfile reply arrives.
+    dispatch_incoming(r#"{"event":"start-file"}"#, &emit, &mut state);
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut state);
+    assert!(state.uncorrelated_file_loaded);
+
+    // Gen 1 loadfile reply and identity reply arrive while newer Gen 2 is pending -> must clear stale flags.
+    dispatch_incoming(r#"{"error":"success","request_id":70}"#, &emit, &mut state);
+    dispatch_incoming(
+        r#"{"error":"success","request_id":71,"data":[{"filename":"https://media.example/old","current":true,"playing":true}]}"#,
+        &emit,
+        &mut state,
+    );
+    assert!(!state.uncorrelated_file_loaded);
+    assert!(!state.uncorrelated_load_restart);
+
+    // Gen 2 correlates via reply + identity before its own file-loaded -> must NOT emit fake FileLoaded.
+    dispatch_incoming(r#"{"error":"success","request_id":72}"#, &emit, &mut state);
+    dispatch_incoming(
+        r#"{"error":"success","request_id":73,"data":[{"filename":"https://media.example/new","current":true,"playing":true}]}"#,
+        &emit,
+        &mut state,
+    );
+    assert_eq!(state.active_file_generation, Some(2));
+    assert_eq!(state.file_loaded_generation, None);
+    assert!(rx.try_recv().is_err());
+
+    // Stray idle file-loaded with no active entry must never arm uncorrelated_file_loaded.
+    let mut idle = DispatchState::default();
+    dispatch_incoming(r#"{"event":"file-loaded"}"#, &emit, &mut idle);
+    assert!(!idle.uncorrelated_file_loaded);
 }

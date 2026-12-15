@@ -1,5 +1,4 @@
 use ratatui_image::thread::ResizeResponse;
-use std::sync::atomic::AtomicU64;
 
 use crate::app::PersistCmd;
 use crate::app::{
@@ -377,6 +376,13 @@ impl From<RuntimeEvent> for Msg {
                 Msg::LyricsResult { video_id, lines }
             }
             RuntimeEvent::Player(event) => match event.into_unscoped() {
+                crate::player::PlayerEvent::SeekLanded {
+                    prior_epoch,
+                    seconds,
+                } => Msg::Player(PlayerMsg::SeekLanded {
+                    prior_epoch,
+                    seconds,
+                }),
                 crate::player::PlayerEvent::TimePos(t) => Msg::Player(PlayerMsg::TimePos(t)),
                 crate::player::PlayerEvent::Duration(d) => Msg::Player(PlayerMsg::Duration(d)),
                 crate::player::PlayerEvent::Paused(paused) => {
@@ -400,6 +406,7 @@ impl From<RuntimeEvent> for Msg {
                 crate::player::PlayerEvent::Chapters(chapters) => {
                     Msg::Player(PlayerMsg::Chapters(chapters))
                 }
+                crate::player::PlayerEvent::FileLoaded => Msg::Player(PlayerMsg::FileLoaded),
                 crate::player::PlayerEvent::AudioDeviceList(devices) => {
                     Msg::Player(PlayerMsg::AudioDeviceList(devices))
                 }
@@ -617,7 +624,7 @@ pub struct RuntimeHandles {
     atlas_handle: Option<crate::atlas::fetch::AtlasHandle>,
     persist: crate::persist::PersistHandle,
     background_tasks: RuntimeTaskSet,
-    local_find_query_epoch: std::sync::Arc<AtomicU64>,
+    local_find_queries: std::sync::Arc<local_find::FindQueries>,
     persistence_read_only: Option<std::sync::Arc<str>>,
     open_subsonic_routes: crate::playback_target::PlaybackRouteProviderSlot,
     /// Credential-owning proxy guard; never projected into reducer state.
@@ -701,7 +708,7 @@ impl RuntimeHandles {
             atlas_handle: None,
             persist,
             background_tasks: RuntimeTaskSet::new(),
-            local_find_query_epoch: std::sync::Arc::new(AtomicU64::new(0)),
+            local_find_queries: Default::default(),
             persistence_read_only: match crate::persist::persistence_access() {
                 crate::persist::PersistenceAccess::Writable => None,
                 crate::persist::PersistenceAccess::ReadOnly { reason } => Some(reason),

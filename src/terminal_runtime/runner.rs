@@ -442,7 +442,7 @@ pub async fn run(
     let persist = persist::spawn();
     persist::install_panic_flush(persist.pending());
     app.apply_config(&cfg);
-    app.restore_last_session_from_cache(&session_cache);
+    let session_commands = app.restore_startup_session(&session_cache);
     startup.mark("app_state_loaded");
 
     if shutdown.is_triggered() {
@@ -626,6 +626,9 @@ pub async fn run(
         player_ready_pending = true;
     } else {
         handles.enable_lazy_player();
+    }
+    for command in session_commands {
+        handles.dispatch(&mut app, command);
     }
     if let Some(data_root) = data_dir.clone() {
         let _ = handles.spawn_open_subsonic_reload(

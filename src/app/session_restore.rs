@@ -68,6 +68,17 @@ impl App {
         cache
     }
 
+    pub(crate) fn restore_startup_session(
+        &mut self,
+        cache: &crate::session::SessionCache,
+    ) -> Vec<Cmd> {
+        self.restore_last_session_from_cache(cache);
+        if cache.was_local_mode() {
+            return self.ensure_local_index_ready();
+        }
+        Vec::new()
+    }
+
     pub fn restore_last_session_from_cache(&mut self, cache: &crate::session::SessionCache) {
         // WhyGem is session-only; restored queues must not inherit rationale from prior queues.
         self.clear_why_gem();

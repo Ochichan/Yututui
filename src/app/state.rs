@@ -225,9 +225,22 @@ pub struct Playback {
     pub loaded: Option<crate::player::PlaybackLoad>,
     pub overlap_fired: bool,
     pub(crate) long_form_seek_runtime: Option<crate::player::SyncedLongFormSeekStatus>,
+    pub(crate) request_quality: crate::player::diagnostics::request_quality::RequestQualityMonitor,
 }
 
 impl Playback {
+    #[cfg(test)]
+    pub(crate) fn playback_quality_counters(
+        &self,
+    ) -> yututui_core::playback_outcome::PlaybackQualityCounters {
+        self.request_quality.counters()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_playback_quality_invariants(&self) -> bool {
+        self.request_quality.check_invariants()
+    }
+
     pub fn time_pos(&self) -> Option<f64> {
         self.clock.time_pos()
     }
@@ -590,7 +603,7 @@ pub struct LocalUi {
 
 #[derive(Default)]
 pub struct LocalIndexRuntime {
-    pub index: crate::local::LocalIndex,
+    pub index: Arc<crate::local::LocalIndex>,
     pub revision: u64,
     pub index_path: Option<PathBuf>,
     pub loaded: bool,

@@ -51,7 +51,8 @@ impl DaemonEvent {
             DaemonEvent::Player(event) => match event.unscoped() {
                 crate::player::PlayerEvent::TimePos(_)
                 | crate::player::PlayerEvent::CacheTime(_) => ObserverPlan::PROGRESS,
-                crate::player::PlayerEvent::AudioDeviceList(_)
+                crate::player::PlayerEvent::FileLoaded
+                | crate::player::PlayerEvent::AudioDeviceList(_)
                 | crate::player::PlayerEvent::AudioDeviceRefreshFailed(_)
                 | crate::player::PlayerEvent::AudioDeviceChanged(_)
                 | crate::player::PlayerEvent::CurrentAudioOutput(_)
@@ -169,6 +170,15 @@ mod tests {
 
         assert_eq!(
             DaemonEvent::Player(PlayerEvent::AudioDeviceList(Vec::new())).observer_plan(),
+            ObserverPlan::INERT
+        );
+        assert_eq!(
+            DaemonEvent::Player(PlayerEvent::FileLoaded).observer_plan(),
+            ObserverPlan::INERT
+        );
+        assert_eq!(
+            DaemonEvent::Player(PlayerEvent::file_scoped(1, PlayerEvent::FileLoaded))
+                .observer_plan(),
             ObserverPlan::INERT
         );
         assert_eq!(DaemonEvent::Signal.observer_plan(), ObserverPlan::INERT);

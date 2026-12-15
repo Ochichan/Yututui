@@ -1,4 +1,4 @@
-impl WindowsTrayApp {
+impl TrayApp {
     fn dispatch_desktop_event(
         &mut self,
         event: DesktopEvent,

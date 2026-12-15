@@ -100,7 +100,7 @@ fn supersedes_pending_resume(cmd: &PlayerCmd) -> bool {
             | PlayerCmd::LoadWithResume(_)
             | PlayerCmd::Stop
             | PlayerCmd::CyclePause
-            | PlayerCmd::SeekRelative(_)
+            | PlayerCmd::SeekRelative(_, _)
             | PlayerCmd::SeekAbsolute { .. }
     ) || matches!(cmd, PlayerCmd::SetProperty { name, .. } if name == "pause")
 }

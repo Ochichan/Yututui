@@ -55,12 +55,12 @@ fn update_status() -> crate::update::UpdateStatus {
 fn pending_player_cmds_coalesce_relative_seek_bursts_before_capacity() {
     let mut pending = PendingPlayerCmds::default();
     assert_eq!(
-        pending.push(PlayerCmd::SeekRelative(1.0)),
+        pending.push(PlayerCmd::SeekRelative(1.0, None)),
         Ok(DeliveryReceipt::Deferred)
     );
     for _ in 0..(PENDING_PLAYER_CMDS_MAX * 2) {
         assert!(matches!(
-            pending.push(PlayerCmd::SeekRelative(1.0)),
+            pending.push(PlayerCmd::SeekRelative(1.0, None)),
             Ok(DeliveryReceipt::Coalesced { .. })
         ));
     }
@@ -69,7 +69,7 @@ fn pending_player_cmds_coalesce_relative_seek_bursts_before_capacity() {
     let drained = pending.drain();
     assert!(matches!(
         drained.as_slice(),
-        [PlayerCmd::SeekRelative(value)]
+        [PlayerCmd::SeekRelative(value, _)]
             if (*value - (PENDING_PLAYER_CMDS_MAX * 2 + 1) as f64).abs() < f64::EPSILON
     ));
 }
