@@ -38,7 +38,9 @@ enum Sent {
 
 fn summarize(command: &PlayerCmd) -> Sent {
     match command {
-        PlayerCmd::SeekAbsolute { seconds, precision } => Sent::Seek(*seconds, *precision),
+        PlayerCmd::SeekAbsolute {
+            seconds, precision, ..
+        } => Sent::Seek(*seconds, *precision),
         _ => Sent::Other,
     }
 }

@@ -8,6 +8,7 @@ pub mod chapters;
 pub mod clock;
 pub mod crossfade;
 pub mod playback;
+pub mod playback_outcome;
 pub mod sleep_timer;
 pub mod sponsorblock;
 

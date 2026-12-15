@@ -32,6 +32,8 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const CONTROL_CHANNEL_CAPACITY: usize = 16;
 const SUBSCRIBE_ID: u64 = 1;
+// After subscription, odd IDs identify internal probes even after a newer seek retires them.
+const PROBE_BIT: u64 = 1;
 
 #[derive(Debug, Clone)]
 pub enum DeckClientEvent {
@@ -333,6 +335,14 @@ async fn connect_current_instance() -> Result<(Stream, String), ConnectFailure> 
     Ok((stream, instance.token))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SeekConfirmation {
+    Any,
+    Reply(u64),
+    NextSnapshotEpoch,
+    Epoch(u64),
+}
+
 /// Returns `true` to allow outer reconnection, or `false` on explicit shutdown / receiver close.
 pub(crate) async fn run_duplex_session<S>(
     stream: S,
@@ -388,6 +398,11 @@ where
     }
 
     let mut next_id = SUBSCRIBE_ID + 1;
+    let mut allocate_id = || {
+        let id = next_id;
+        next_id = next_id.wrapping_add(2).max(SUBSCRIBE_ID + 1);
+        id
+    };
     let mut subscribed = false;
     let subscribe_deadline = tokio::time::sleep(IO_TIMEOUT);
     tokio::pin!(subscribe_deadline);
@@ -403,6 +418,7 @@ where
     let mut seek_baseline_ms: Option<u64> = None;
     let mut last_player_video: Option<String> = None;
     let mut last_player_epoch: Option<u64> = None;
+    let mut confirmation = SeekConfirmation::Any;
     let mut last_player_elapsed: Option<u64> = None;
     let mut line_buf = Vec::with_capacity(2048);
 
@@ -423,8 +439,7 @@ where
                             | RemoteCommand::SeekForward
                             | RemoteCommand::SeekTo { .. }
                     );
-                    let id = next_id;
-                    next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                    let id = allocate_id();
                     let frame = ClientFrame {
                         id,
                         request_id: None,
@@ -435,6 +450,8 @@ where
                         return true;
                     }
                     if is_seek {
+                        confirmation = SeekConfirmation::Reply(id);
+                        status_refresh_id = None;
                         seek_baseline_ms = last_player_elapsed;
                         seek_refresh_stage = Some(0);
                         seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
@@ -449,8 +466,7 @@ where
             }
             _ = tokio::time::sleep_until(next_seek_refresh), if subscribed && seek_refresh_at.is_some() => {
                 seek_refresh_at = None;
-                let id = next_id;
-                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                let id = allocate_id() | PROBE_BIT;
                 let frame = ClientFrame {
                     id,
                     request_id: None,
@@ -466,8 +482,7 @@ where
                 if pending_ping.is_some() {
                     continue;
                 }
-                let id = next_id;
-                next_id = next_id.wrapping_add(1).max(SUBSCRIBE_ID + 1);
+                let id = allocate_id();
                 let frame = ClientFrame {
                     id,
                     request_id: None,
@@ -513,7 +528,27 @@ where
                             let video = model.track.as_ref().map(|t| t.video_id.clone());
                             // Standalone relative seeks can bump `position_epoch` before mpv reports
                             // the landed position; schedule bounded authoritative Status retries.
-                            if video != last_player_video {
+                            if let SeekConfirmation::Epoch(expected) = confirmation
+                                && model.owner_mode == InstanceMode::StandaloneTui
+                                && model.position_epoch != expected
+                                && super::state::refresh_is_current(
+                                    video.as_deref(), model.position_epoch, last_player_video.as_deref(), expected,
+                                )
+                            {
+                                confirmation = SeekConfirmation::Any;
+                            }
+                            if confirmation == SeekConfirmation::NextSnapshotEpoch
+                                && last_player_epoch != Some(model.position_epoch)
+                            {
+                                confirmation = SeekConfirmation::Any;
+                            }
+                            if video != last_player_video
+                                || (model.seek_landed && model.elapsed_ms.is_some()
+                                    && (confirmation == SeekConfirmation::Any
+                                        || confirmation == SeekConfirmation::Epoch(model.position_epoch)))
+                            {
+                                confirmation = SeekConfirmation::Any;
+                                status_refresh_id = None;
                                 seek_refresh_stage = None;
                                 seek_refresh_at = None;
                                 seek_baseline_ms = None;
@@ -521,6 +556,7 @@ where
                                 && video.is_some()
                                 && last_player_epoch.is_some_and(|prev| prev != model.position_epoch)
                             {
+                                status_refresh_id = None;
                                 seek_baseline_ms = model.elapsed_ms;
                                 seek_refresh_stage = Some(0);
                                 seek_refresh_at = Some(Instant::now() + SEEK_REFRESH_DELAYS[0]);
@@ -570,6 +606,16 @@ where
                             if resp.ok
                                 && let Some(status) = resp.status
                             {
+                                if !last_player_epoch.is_some_and(|epoch| {
+                                    super::state::refresh_is_current(
+                                        status.track_id.as_deref(),
+                                        status.position_epoch,
+                                        last_player_video.as_deref(),
+                                        epoch,
+                                    )
+                                }) {
+                                    continue;
+                                }
                                 let landed = match (seek_baseline_ms, status.elapsed_ms) {
                                     (Some(base), Some(cur)) => {
                                         cur.abs_diff(base) >= SEEK_LANDING_DELTA_MS
@@ -608,6 +654,18 @@ where
                                 }
                             }
                             continue;
+                        }
+                        if id & PROBE_BIT != 0 {
+                            continue;
+                        }
+                        if confirmation == SeekConfirmation::Reply(id) {
+                            // Relative seeks on standalone owners can return only a message.
+                            // The reply precedes the corresponding player snapshot.
+                            confirmation = match (resp.ok, &resp.status) {
+                                (true, Some(status)) => SeekConfirmation::Epoch(status.position_epoch),
+                                (true, None) => SeekConfirmation::NextSnapshotEpoch,
+                                (false, _) => SeekConfirmation::Any,
+                            };
                         }
                         if !resp.ok
                             && let Some(err) = resp.message.or(resp.reason)

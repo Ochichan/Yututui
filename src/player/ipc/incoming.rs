@@ -46,6 +46,7 @@ fn reset_file_observations(state: &mut DispatchState) {
     state.eof_emitted = false;
     state.legacy_pending_end_generation = None;
     state.last_confirmed_time = 0.0;
+    state.seek_landing = None;
     state.media_seekable = None;
     state.file_loaded_generation = None;
     state.playback_ready_generation = None;
@@ -167,19 +168,15 @@ fn complete_resume_telemetry(
     file_generation: u64,
     request_id: u64,
 ) {
-    if let resume::TelemetryCompletion::Completed { position, purpose } =
+    if let resume::TelemetryCompletion::Completed(confirmation) =
         state.resume.complete_seek_observation(
             file_generation,
             request_id,
             Instant::now() + RESUME_POSITION_TERMINAL_TIMEOUT,
         )
     {
-        if purpose.is_source_recovery() {
-            super::diagnostics::source_recovery_outcome(
-                super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-            );
-        }
-        forward_time_pos(emit, state, position);
+        confirmation.record();
+        forward_time_pos(emit, state, confirmation.position);
     }
 }
 
@@ -189,31 +186,35 @@ fn resume_position_terminal_deadline(state: &DispatchState) -> Option<Instant> {
 
 fn observe_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
     let position = crate::playback_policy::norm_position(position);
+    if accept_resume_position(state, position) {
+        forward_time_pos(emit, state, position);
+    }
+}
+
+fn accept_resume_position(state: &mut DispatchState, position: f64) -> bool {
     match state.resume.observe_position(
         state.active_file_generation,
         position,
         RESUME_TELEMETRY_FLOOR_TOLERANCE_SECS,
     ) {
-        resume::PositionDisposition::Hold => return,
-        resume::PositionDisposition::Completed(purpose) => {
-            if purpose.is_source_recovery() {
-                super::diagnostics::source_recovery_outcome(
-                    super::diagnostics::SourceRecoveryOutcome::ResumeDispatched,
-                );
-            }
-        }
+        resume::PositionDisposition::Hold => return false,
+        resume::PositionDisposition::Completed(confirmation) => confirmation.record(),
         resume::PositionDisposition::Forward => {}
     }
-    forward_time_pos(emit, state, position);
+    true
 }
 
 const RESUME_POSITION_TERMINAL_TIMEOUT: Duration = Duration::from_millis(250);
 
-fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
+fn record_confirmed_position(state: &mut DispatchState, position: f64) {
     state.last_confirmed_time = position;
     if let Some(cache) = state.cache.as_mut() {
         cache.observe_transport(position, state.paused);
     }
+}
+
+fn forward_time_pos(emit: &EventSink, state: &mut DispatchState, position: f64) {
+    record_confirmed_position(state, position);
     let second = position as i64;
     if state.last_sent_time_sec != Some(second) {
         state.last_sent_time_sec = Some(second);
@@ -442,12 +443,16 @@ fn playing_generation(state: &DispatchState) -> Option<u64> {
     .then_some(active)
 }
 
-fn mark_file_loaded(state: &mut DispatchState, generation: u64) {
+fn mark_file_loaded(emit: &EventSink, state: &mut DispatchState, generation: u64) {
+    let first_for_generation = state.file_loaded_generation != Some(generation);
     state.file_loaded_generation = Some(generation);
     if state.pending_load_restart_generation == Some(generation) {
         state.pending_load_restart_generation = None;
         state.playback_ready_generation = Some(generation);
         state.cache_stall.update(playing_generation(state).is_some());
+    }
+    if first_for_generation {
+        emit(PlayerEvent::file_scoped(generation, PlayerEvent::FileLoaded));
     }
 }
 
@@ -474,7 +479,7 @@ fn activate_correlated_entry(emit: &EventSink, state: &mut DispatchState, genera
         state.uncorrelated_load_restart = false;
     }
     if state.uncorrelated_file_loaded {
-        mark_file_loaded(state, generation);
+        mark_file_loaded(emit, state, generation);
         state.uncorrelated_file_loaded = false;
     }
     state.cache_stall.update(playing_generation(state).is_some());
@@ -595,6 +600,8 @@ fn correlate_legacy_playlist(emit: &EventSink, state: &mut DispatchState, filena
             state.active_file_generation = None;
             state.cache_stall.reset();
             state.quarantined_file_events.clear();
+            state.uncorrelated_file_loaded = false;
+            state.uncorrelated_load_restart = false;
             state.legacy_redirect_generation = None;
             return;
         }
@@ -839,14 +846,18 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
                         .then_some(state.active_file_generation)
                         .flatten()
                 });
+            let active_entry_matches = (playlist_entry_id.is_none()
+                && (state.active_playlist_entry_id.is_some() || state.legacy_start_waiting))
+                || (playlist_entry_id.is_some()
+                    && playlist_entry_id == state.active_playlist_entry_id);
             if let Some(generation) = event_generation {
-                mark_file_loaded(state, generation);
-            } else if playlist_entry_id == state.active_playlist_entry_id {
+                mark_file_loaded(emit, state, generation);
+            } else if active_entry_matches {
                 state.uncorrelated_file_loaded = true;
             }
             state.resume.mark_file_loaded(
                 event_generation,
-                playlist_entry_id == state.active_playlist_entry_id,
+                active_entry_matches,
                 state.active_file_generation,
             );
         }
@@ -966,6 +977,32 @@ fn dispatch_incoming(line: &str, emit: &EventSink, state: &mut DispatchState) {
             data,
         } => {
             let accepted = error == "success" || error.is_empty();
+            if let Some(landing) = state
+                .seek_landing
+                .take_if(|landing| landing.request_id == Some(request_id))
+            {
+                if accepted
+                    && state.active_file_generation == Some(landing.file_generation)
+                    && state.issued_file_generation == landing.file_generation
+                    && let Some(seconds) = data.as_ref().and_then(serde_json::Value::as_f64)
+                    && seconds.is_finite()
+                    && seconds >= 0.0
+                    && accept_resume_position(state, seconds)
+                {
+                    // A paused seek can land without a property change. Keep the owner epoch
+                    // on this observation so a newer seek can still reject it.
+                    record_confirmed_position(state, seconds);
+                    emit_file_event(
+                        emit,
+                        state,
+                        PlayerEvent::SeekLanded {
+                            prior_epoch: landing.prior_epoch,
+                            seconds,
+                        },
+                    );
+                }
+                return;
+            }
             state.seek_observation = Some(SeekObservation::CommandReply {
                 request_id,
                 accepted,

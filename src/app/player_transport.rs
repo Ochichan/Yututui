@@ -14,6 +14,7 @@ impl App {
             .is_some_and(|(loaded, song)| loaded == song.video_id);
         if !admitted_media_is_active {
             self.supersede_source_recovery();
+            self.playback.request_quality.record_explicit_failure();
             self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
             self.status.kind = StatusKind::Error;
             self.status.text = format!(
@@ -95,6 +96,7 @@ impl App {
                     %error,
                     "could not resume current track after cache safety recycle"
                 );
+                self.playback.request_quality.record_explicit_failure();
                 self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
                 cmds.push(Cmd::PlayerControl(PlayerControl::Restart { restore }));
                 return cmds;
@@ -167,6 +169,7 @@ impl App {
                     %error,
                     "could not reload current track after player transport failure"
                 );
+                self.playback.request_quality.record_explicit_failure();
                 self.status.text = format!(
                     "{}: {}",
                     t!(

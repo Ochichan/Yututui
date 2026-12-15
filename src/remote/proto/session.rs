@@ -312,6 +312,7 @@ mod tests {
                 elapsed_ms: Some(61_500),
                 duration_ms: Some(194_000),
                 position_epoch: 4,
+                seek_landed: false,
                 shuffle: true,
                 repeat: Repeat::All,
                 streaming: false,

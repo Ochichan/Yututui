@@ -132,7 +132,7 @@ impl App {
                 }
                 self.player_intent(
                     "seek_relative",
-                    PlayerCmd::SeekRelative(secs),
+                    PlayerCmd::SeekRelative(secs, None),
                     PlayerCommit::Seek {
                         optimistic_position: Some(target),
                     },
@@ -304,6 +304,9 @@ impl App {
         self.validate_recorder_transition(&recorder);
 
         let effects = self.commit_recorder_transition(recorder);
+        self.heal.pending_video_id = None;
+        self.heal.pending_is_load_retry = false;
+        self.playback.request_quality.record_user_cancel();
         self.playback.paused = true;
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
         self.playback.clock.jump(Discontinuity::Stop, None, None);

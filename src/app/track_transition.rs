@@ -44,6 +44,7 @@ pub(in crate::app) struct TrackPostCommit {
     pub(in crate::app) romanize_songs: Vec<Song>,
     pub(in crate::app) persist_playback_modes: bool,
     pub(in crate::app) clear_heal_video_id: Option<String>,
+    pub(in crate::app) error_skip: bool,
     pub(in crate::app) mode_switch: Option<super::mode_transition::ModeSwitchPlan>,
     pub(in crate::app) why_gem: Option<super::why_gem::WhyGemCommit>,
     pub(in crate::app) recommendation_queued: Option<why_gem::RecommendationQueuedCommit>,
@@ -174,6 +175,11 @@ impl App {
     }
 
     pub(crate) fn reject_track_transition(&mut self, plan: &TrackTransitionPlan) {
+        if (plan.post_commit.error_skip || plan.post_commit.clear_heal_video_id.is_some())
+            && self.track_transition_is_current(plan)
+        {
+            self.playback.request_quality.record_explicit_failure();
+        }
         if plan
             .post_commit
             .recommendation_queued
@@ -202,8 +208,27 @@ impl App {
     }
 
     /// Advances without recording an outgoing signal; playback errors are not dislikes.
+    #[cfg(test)]
     pub(in crate::app) fn advance(&mut self, auto: bool) -> Vec<Cmd> {
         self.prepare_track_transition(TrackMove::Next { auto }, None, TrackPostCommit::default())
+    }
+
+    pub(in crate::app) fn advance_after_error(&mut self) -> Vec<Cmd> {
+        let cmds = self.prepare_track_transition(
+            TrackMove::Next { auto: false },
+            None,
+            TrackPostCommit {
+                error_skip: true,
+                ..TrackPostCommit::default()
+            },
+        );
+        if !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, Cmd::PlayerControl(PlayerControl::Intent(_))))
+        {
+            self.playback.request_quality.record_explicit_failure();
+        }
+        cmds
     }
 
     pub(in crate::app) fn advance_with_outgoing(&mut self, auto: bool, full: bool) -> Vec<Cmd> {
@@ -590,6 +615,7 @@ impl App {
             self.commit_mode_switch_before_track(plan);
         }
 
+        let mut completed_heal = false;
         match kind {
             TrackTransitionKind::Load { cursor, load } => {
                 let target_cursor = cursor.target(expected_cursor);
@@ -605,7 +631,28 @@ impl App {
                     );
                 }
                 self.log_skipped_candidates(&skipped);
-                effects.extend(self.commit_prepared_track_load(*load, listening_reason));
+                let healed_video_id = post_commit.clear_heal_video_id.take();
+                let is_internal_retry = healed_video_id.is_some() && skipped.is_empty();
+                if post_commit.error_skip || (healed_video_id.is_some() && !skipped.is_empty()) {
+                    self.playback.request_quality.record_unexpected_skip();
+                }
+                let start_paused = matches!(video_follow_up, Some(VideoFollowUp::Continue { .. }));
+                effects.extend(self.commit_prepared_track_load(
+                    *load,
+                    listening_reason,
+                    is_internal_retry,
+                    start_paused,
+                ));
+                if let Some(video_id) = healed_video_id {
+                    debug_assert_eq!(
+                        self.heal.pending_video_id.as_deref(),
+                        Some(video_id.as_str())
+                    );
+                    completed_heal = is_internal_retry;
+                }
+                // Any committed load settles or supersedes in-flight heals so late resolver replies cannot restart old tracks.
+                self.heal.pending_video_id = None;
+                self.heal.pending_is_load_retry = false;
             }
             TrackTransitionKind::End { target_cursor } => {
                 if let Some(plan) = mutation.take() {
@@ -619,6 +666,10 @@ impl App {
                     );
                 }
                 self.log_skipped_candidates(&skipped);
+                let had_heal = post_commit.clear_heal_video_id.take().is_some();
+                if post_commit.error_skip || had_heal {
+                    self.playback.request_quality.record_explicit_failure();
+                }
                 effects.extend(self.commit_playback_cleared());
                 if !skipped.is_empty() {
                     self.status.kind = StatusKind::Error;
@@ -633,11 +684,6 @@ impl App {
                     effects.extend(self.maybe_autoplay_extend());
                 }
             }
-        }
-
-        // Ordinary loads supersede in-flight heals so late resolver replies cannot restart old tracks.
-        if post_commit.clear_heal_video_id.is_none() {
-            self.heal.pending_video_id = None;
         }
 
         self.commit_why_gem_post_commit(&mut post_commit);
@@ -667,14 +713,6 @@ impl App {
         }
         if !post_commit.romanize_songs.is_empty() {
             effects.extend(self.request_romanization_for_songs(&post_commit.romanize_songs));
-        }
-        let completed_heal = post_commit.clear_heal_video_id.is_some();
-        if let Some(video_id) = post_commit.clear_heal_video_id.take() {
-            debug_assert_eq!(
-                self.heal.pending_video_id.as_deref(),
-                Some(video_id.as_str())
-            );
-            self.heal.pending_video_id = None;
         }
         if let Some(plan) = post_commit.mode_switch.take() {
             effects.extend(self.commit_mode_switch_after_track(plan));

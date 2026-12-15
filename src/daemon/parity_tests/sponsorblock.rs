@@ -6,7 +6,7 @@ use super::harness::{PositionEpochs, admit_app_player_intents, assert_parity, he
 fn exact_seek_to(command: &PlayerCmd, expected: f64) -> bool {
     matches!(
         command,
-        PlayerCmd::SeekAbsolute { seconds, precision: SeekPrecision::Exact }
+        PlayerCmd::SeekAbsolute { seconds, precision: SeekPrecision::Exact, .. }
             if (*seconds - expected).abs() < f64::EPSILON
     )
 }

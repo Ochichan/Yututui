@@ -109,8 +109,7 @@ fn chapter_jump_via_palette_seeks_and_bumps_position_epoch() {
             cmd,
             PlayerCmd::SeekAbsolute {
                 seconds,
-                precision: SeekPrecision::InteractiveFast,
-            } if (*seconds - 1845.0).abs() < 1e-6
+                precision: SeekPrecision::InteractiveFast, .. } if (*seconds - 1845.0).abs() < 1e-6
         )
     }));
     admit_player_transition(&mut app, &mut cmds);

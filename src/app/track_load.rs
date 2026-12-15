@@ -54,6 +54,8 @@ impl App {
         &mut self,
         load: PreparedTrackLoad,
         listening_reason: crate::listening::ListeningLoadReason,
+        is_internal_retry: bool,
+        start_paused: bool,
     ) -> Vec<Cmd> {
         self.playback.loaded = Some(load.as_playback_load());
         self.playback.ab_loop = yututui_core::ab_loop::AbLoopState::Off;
@@ -83,6 +85,13 @@ impl App {
         );
 
         self.begin_source_logical_item();
+        if is_internal_retry {
+            self.playback
+                .request_quality
+                .record_internal_retry(false, start_paused);
+        } else {
+            self.playback.request_quality.begin_request(start_paused);
+        }
         self.reset_progress();
         if let Some(warning) = self.recorder.health_warning.as_ref() {
             // Keep persistent recorder recovery/backpressure error across ordinary status refreshes.
@@ -153,6 +162,9 @@ impl App {
         let effects = self.snapshot_listening_progress();
         self.clear_listening_track();
         self.supersede_source_recovery();
+        self.heal.pending_video_id = None;
+        self.heal.pending_is_load_retry = false;
+        self.playback.request_quality.record_user_cancel();
         self.playback
             .clock
             .jump(Discontinuity::PlaybackCleared, None, None);

@@ -376,6 +376,13 @@ impl From<RuntimeEvent> for Msg {
                 Msg::LyricsResult { video_id, lines }
             }
             RuntimeEvent::Player(event) => match event.into_unscoped() {
+                crate::player::PlayerEvent::SeekLanded {
+                    prior_epoch,
+                    seconds,
+                } => Msg::Player(PlayerMsg::SeekLanded {
+                    prior_epoch,
+                    seconds,
+                }),
                 crate::player::PlayerEvent::TimePos(t) => Msg::Player(PlayerMsg::TimePos(t)),
                 crate::player::PlayerEvent::Duration(d) => Msg::Player(PlayerMsg::Duration(d)),
                 crate::player::PlayerEvent::Paused(paused) => {
@@ -399,6 +406,7 @@ impl From<RuntimeEvent> for Msg {
                 crate::player::PlayerEvent::Chapters(chapters) => {
                     Msg::Player(PlayerMsg::Chapters(chapters))
                 }
+                crate::player::PlayerEvent::FileLoaded => Msg::Player(PlayerMsg::FileLoaded),
                 crate::player::PlayerEvent::AudioDeviceList(devices) => {
                     Msg::Player(PlayerMsg::AudioDeviceList(devices))
                 }

@@ -566,6 +566,7 @@ mod tests {
             elapsed_ms: Some(1_000),
             duration_ms: Some(65_000),
             position_epoch: 1,
+            seek_landed: false,
             shuffle: false,
             repeat: crate::queue::Repeat::Off,
             streaming: false,

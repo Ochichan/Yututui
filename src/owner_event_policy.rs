@@ -64,6 +64,8 @@ pub(crate) fn player_event_policy(event: &crate::player::PlayerEvent) -> EventPo
         },
         crate::player::PlayerEvent::AudioDeviceRefreshFailed(_)
         | crate::player::PlayerEvent::AudioDeviceSelectionResult { .. }
+        | crate::player::PlayerEvent::SeekLanded { .. }
+        | crate::player::PlayerEvent::FileLoaded
         | crate::player::PlayerEvent::Eof
         | crate::player::PlayerEvent::Error(_)
         | crate::player::PlayerEvent::TransportClosed(_)
@@ -161,5 +163,28 @@ pub(crate) fn transfer_event_policy(event: &crate::transfer::actor::TransferEven
         | crate::transfer::actor::TransferEvent::JobFailed { .. } => EventPolicy::MustDeliver {
             lane: Lane::WorkResult,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_loaded_is_must_deliver_on_control_lane() {
+        assert_eq!(
+            player_event_policy(&crate::player::PlayerEvent::FileLoaded),
+            EventPolicy::MustDeliver {
+                lane: Lane::Control,
+            }
+        );
+        let scoped =
+            crate::player::PlayerEvent::file_scoped(4, crate::player::PlayerEvent::FileLoaded);
+        assert_eq!(
+            player_event_policy(scoped.unscoped()),
+            EventPolicy::MustDeliver {
+                lane: Lane::Control,
+            }
+        );
     }
 }

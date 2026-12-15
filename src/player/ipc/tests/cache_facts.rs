@@ -65,6 +65,7 @@ fn finite_seekable_live_context_stays_ram_only_after_fact_replay() {
 
 #[test]
 fn stall_demand_starts_only_after_both_load_boundaries_in_either_order() {
+    let emit: EventSink = Arc::new(|_| {});
     for restart_first in [false, true] {
         let mut state = DispatchState {
             active_file_generation: Some(8),
@@ -76,9 +77,9 @@ fn stall_demand_starts_only_after_both_load_boundaries_in_either_order() {
         if restart_first {
             observe_playback_restart(&mut state);
             assert_eq!(playing_generation(&state), None);
-            mark_file_loaded(&mut state, 8);
+            mark_file_loaded(&emit, &mut state, 8);
         } else {
-            mark_file_loaded(&mut state, 8);
+            mark_file_loaded(&emit, &mut state, 8);
             assert_eq!(playing_generation(&state), None);
             observe_playback_restart(&mut state);
         }

@@ -606,6 +606,7 @@ impl App {
             duration_ms: cur
                 .and(self.playback.duration)
                 .map(|duration| (duration.max(0.0) * 1000.0) as u64),
+            seek_landed: self.playback.clock.seek_landed(),
             position_epoch: self.playback.position_epoch(),
             streaming: self.streaming_active(),
             radio_mode: self.radio_dedicated_mode,
@@ -837,8 +838,7 @@ mod tests {
             cmd.player_command(),
             Some(PlayerCmd::SeekAbsolute {
                 seconds: pos,
-                precision: crate::player::SeekPrecision::InteractiveFast,
-            }) if (*pos - 90.0).abs() < 1e-9
+                precision: crate::player::SeekPrecision::InteractiveFast, .. }) if (*pos - 90.0).abs() < 1e-9
         )));
         assert_eq!(app.playback.time_pos(), Some(1.0));
         assert_eq!(app.playback.position_epoch(), epoch);
@@ -855,8 +855,7 @@ mod tests {
             cmd.player_command(),
             Some(PlayerCmd::SeekAbsolute {
                 seconds: pos,
-                precision: crate::player::SeekPrecision::InteractiveFast,
-            }) if (*pos - 180.0).abs() < 1e-9
+                precision: crate::player::SeekPrecision::InteractiveFast, .. }) if (*pos - 180.0).abs() < 1e-9
         )));
         assert_eq!(app.playback.time_pos(), Some(90.0));
         assert_eq!(app.playback.position_epoch(), epoch + 1);

@@ -21,6 +21,7 @@ pub struct CoreView<'a> {
     pub elapsed_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub position_epoch: u64,
+    pub seek_landed: bool,
     pub streaming: bool,
     pub radio_mode: bool,
     pub stream_now_playing: Option<Cow<'a, str>>,
@@ -90,6 +91,7 @@ struct PlayerFingerprint {
     volume: i64,
     speed_tenths: u16,
     position_epoch: u64,
+    seek_landed: bool,
     duration_ms: Option<u64>,
     shuffle: bool,
     repeat: crate::queue::Repeat,
@@ -118,6 +120,7 @@ impl PlayerFingerprint {
             volume: view.volume,
             speed_tenths: view.speed_tenths,
             position_epoch: view.position_epoch,
+            seek_landed: view.seek_landed,
             duration_ms: view.duration_ms,
             shuffle: view.queue.shuffle,
             repeat: view.queue.repeat,
@@ -152,6 +155,7 @@ impl PlayerFingerprint {
             && self.volume == view.volume
             && self.speed_tenths == view.speed_tenths
             && self.position_epoch == view.position_epoch
+            && self.seek_landed == view.seek_landed
             && self.duration_ms == view.duration_ms
             && self.shuffle == view.queue.shuffle
             && self.repeat == view.queue.repeat
@@ -488,6 +492,7 @@ pub(crate) fn player_model(view: &CoreView<'_>) -> PlayerModel {
         elapsed_ms: view.elapsed_ms,
         duration_ms: view.duration_ms,
         position_epoch: view.position_epoch,
+        seek_landed: view.seek_landed,
         shuffle: view.queue.shuffle,
         repeat: view.queue.repeat,
         streaming: view.streaming,
@@ -810,6 +815,7 @@ pub(crate) fn test_view(queue: &Queue) -> CoreView<'_> {
         elapsed_ms: Some(1_000),
         duration_ms: Some(10_000),
         position_epoch: 1,
+        seek_landed: false,
         streaming: false,
         radio_mode: false,
         stream_now_playing: None,

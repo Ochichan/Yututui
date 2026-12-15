@@ -24,7 +24,9 @@ fn summarize(command: &PlayerCmd) -> Sent {
         PlayerCmd::SetProperty { name, value } if name == "ab-loop-b" => {
             Sent::SetAbB(value.clone())
         }
-        PlayerCmd::SeekAbsolute { seconds, precision } => Sent::Seek(*seconds, *precision),
+        PlayerCmd::SeekAbsolute {
+            seconds, precision, ..
+        } => Sent::Seek(*seconds, *precision),
         _ => Sent::Other,
     }
 }

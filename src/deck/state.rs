@@ -52,7 +52,6 @@ pub struct ToastMessage {
 struct PlayheadAnchor {
     elapsed_ms: u64,
     captured_at: Instant,
-    position_epoch: u64,
 }
 
 pub struct DeckState {
@@ -177,7 +176,6 @@ impl DeckState {
                 self.anchor = model.elapsed_ms.map(|elapsed_ms| PlayheadAnchor {
                     elapsed_ms,
                     captured_at: now,
-                    position_epoch: model.position_epoch,
                 });
                 self.player = Some(*model);
                 self.clamp_up_next_cursor();
@@ -219,12 +217,16 @@ impl DeckState {
             return;
         };
         let current_id = player.track.as_ref().map(|track| track.video_id.as_str());
-        if track_id.is_some() && current_id.is_some() && track_id != current_id {
+        if !refresh_is_current(track_id, position_epoch, current_id, player.position_epoch) {
             return;
         }
         player.paused = paused;
         if duration_ms.is_some() {
             player.duration_ms = duration_ms;
+        }
+        if position_epoch != player.position_epoch {
+            player.elapsed_ms = None;
+            self.anchor = None;
         }
         player.position_epoch = position_epoch;
         if let Some(ms) = elapsed_ms {
@@ -232,7 +234,6 @@ impl DeckState {
             self.anchor = Some(PlayheadAnchor {
                 elapsed_ms: ms,
                 captured_at: now,
-                position_epoch,
             });
         }
     }
@@ -240,7 +241,6 @@ impl DeckState {
     pub fn elapsed_ms(&self, now: Instant) -> Option<u64> {
         let player = self.player.as_ref()?;
         let anchor = self.anchor?;
-        let _ = anchor.position_epoch;
         if player.paused {
             return Some(clamp_to_duration(anchor.elapsed_ms, player.duration_ms));
         }
@@ -359,4 +359,14 @@ fn clamp_to_duration(ms: u64, duration_ms: Option<u64>) -> u64 {
         Some(duration) if duration > 0 => ms.min(duration),
         _ => ms,
     }
+}
+
+// The owner increments the epoch with wrapping_add on every discontinuity.
+pub(super) fn refresh_is_current(
+    track: Option<&str>,
+    epoch: u64,
+    current_track: Option<&str>,
+    current_epoch: u64,
+) -> bool {
+    track.is_some() && track == current_track && epoch.wrapping_sub(current_epoch) < 1 << 63
 }
